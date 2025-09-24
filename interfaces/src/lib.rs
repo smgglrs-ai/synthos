@@ -71,14 +71,20 @@ pub enum MessagePayload {
         target: ProcessId,
     },
 
-    /// Memory management
+    /// Memory management (Memory Monomer interface)
     MemoryAlloc {
         size: usize,
         alignment: usize,
+        flags: MemoryFlags,
     },
     MemoryFree {
         address: u64,
+        size: usize,
     },
+    MemoryQuery {
+        query_type: MemoryQueryType,
+    },
+    MemoryStats,
 
     /// AI workload management (Silicon Monomer interface)
     AiInference {
@@ -106,14 +112,47 @@ pub struct ResponsePayload {
     pub result: Result<heapless::Vec<u8, 1024>, ErrorCode>,
 }
 
-/// System services
-#[derive(Debug, Serialize, Deserialize)]
+/// System services (Monomer types)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ServiceType {
+    /// Memory Monomer - Heap and region management
+    MemoryManagement,
+    /// VFS Monomer - Virtual file system
     VirtualFileSystem,
+    /// Process Monomer - Process lifecycle management
+    ProcessManagement,
+    /// Network Monomer - TCP/IP stack (Phase 3)
     NetworkFlow,
+    /// Policy Monomer - Capability enforcement
     PolicyEnforcement,
+    /// Device Monomer - Hardware abstraction (Phase 3)
     HardwareAccess,
+    /// AI Monomer - Machine learning workloads (Phase 5)
     AiCompute,
+}
+
+/// Memory allocation flags
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MemoryFlags {
+    /// Memory must be zeroed
+    pub zero: bool,
+    /// Memory should be executable
+    pub executable: bool,
+    /// Memory is for DMA
+    pub dma_accessible: bool,
+    /// Memory must be physically contiguous
+    pub contiguous: bool,
+}
+
+/// Memory query types
+#[derive(Debug, Serialize, Deserialize)]
+pub enum MemoryQueryType {
+    /// Get total system memory
+    TotalMemory,
+    /// Get available memory
+    AvailableMemory,
+    /// Get allocations for a specific process
+    ProcessAllocations(ProcessId),
 }
 
 /// Standard error codes

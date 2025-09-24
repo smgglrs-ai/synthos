@@ -19,15 +19,15 @@ SynthOS uses Cargo workspace with custom targets for bare-metal kernel developme
 
 ### ✅ Basic Build
 ```bash
-# Build the kernel with custom target
-cargo build --target x86_64-synthos-catalyst
+# Build the kernel with custom target (requires nightly)
+cargo +nightly build
 
 # Build specific workspace member
-cargo build -p catalyst
-cargo build -p interfaces
+cargo +nightly build -p catalyst
+cargo +nightly build -p memory-monomer
 
 # Run workspace tests (host environment)
-cargo test --workspace
+cargo test --workspace --target x86_64-unknown-linux-gnu
 ```
 
 ### ✅ QEMU Testing

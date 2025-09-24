@@ -3,6 +3,7 @@ members = [
     "catalyst",
     "interfaces",
     "bootloader-runner",
+    "monomers/memory",
 ]
 resolver = "2"
 
@@ -31,7 +32,7 @@ proptest = "1.4"
 
 # Serialization for IPC
 serde = { version = "1.0", default-features = false, features = ["derive"] }
-postcard = { version = "1.0", default-features = false }
+postcard = { version = "1.0", default-features = false, features = ["heapless"] }
 
 # Cryptography for capabilities (ring temporarily disabled)
 # ring = { version = "0.17", default-features = false, features = ["alloc"] }
