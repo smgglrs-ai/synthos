@@ -1,0 +1,345 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Specification - SynthOS Documentation</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Research operating system with formal verification and AI optimization">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+        <!-- MathJax -->
+        <script async src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.1/MathJax.js?config=TeX-AMS-MML_HTMLorMML"></script>
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">SynthOS Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fabiendupont/synthos" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fabiendupont/synthos/edit/main/docs/src/spec.md" title="Suggest an edit" aria-label="Suggest an edit" rel="edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="synthos---official-specification-v10"><a class="header" href="#synthos---official-specification-v10"><strong>SynthOS - Official Specification v1.0</strong></a></h1>
+<ul>
+<li><strong>Project Name:</strong> SynthOS</li>
+<li><strong>Document Version:</strong> 1.0</li>
+<li><strong>Last Updated:</strong> 2025-09-19 22:04 CEST</li>
+<li><strong>Authored By:</strong> The Principal</li>
+<li><strong>Status:</strong> Ratified. This document serves as the primary source of truth for the SynthOS autonomous development team.</li>
+</ul>
+<h2 id="1-the-thesis-a-new-category-of-computing"><a class="header" href="#1-the-thesis-a-new-category-of-computing"><strong>1. The Thesis: A New Category of Computing</strong></a></h2>
+<p>SynthOS is not an incremental improvement upon existing operating systems. It is a scientific research project to create a new category of OS, founded on a revolutionary thesis:<br />
+<strong>An operating system whose primary purpose is to be the most secure, performant, and verifiable platform for the development and deployment of artificial intelligence can be built from scratch by a synthesized, non-human intelligence, governed by the principles of formal logic and provable correctness.</strong><br />
+This thesis dictates every architectural and philosophical decision that follows. Our core directive is to <strong>challenge legacy standards</strong> and innovate from first principles, creating a system that is not just engineered, but discovered.</p>
+<h2 id="2-the-lexicon-an-architecture-of-polymer-science"><a class="header" href="#2-the-lexicon-an-architecture-of-polymer-science"><strong>2. The Lexicon: An Architecture of Polymer Science</strong></a></h2>
+<p>To maintain a cohesive and deliberate internal culture, the project adheres to a unified lexicon based on the metaphor of synthetic chemistry and polymer science. The OS is a complex <strong>Polymer</strong>, created by linking simple, pure, and verifiable <strong>Monomers</strong> together in a precise, structured way.</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Standard Term</th><th style="text-align: left">SynthOS Lexicon</th><th style="text-align: left">Rationale &amp; Metaphor</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>The OS itself</strong></td><td style="text-align: left"><strong>SynthOS</strong></td><td style="text-align: left">The final, synthesized material.</td></tr>
+<tr><td style="text-align: left"><strong>The Kernel</strong></td><td style="text-align: left"><strong>The Catalyst</strong></td><td style="text-align: left">The microkernel; enables reactions (IPC) between Monomers without being consumed.</td></tr>
+<tr><td style="text-align: left"><strong>The Specification</strong></td><td style="text-align: left"><strong>The Formula</strong></td><td style="text-align: left">The formal recipe (SPEC.md) that defines the project.</td></tr>
+<tr><td style="text-align: left"><strong>System Servers</strong></td><td style="text-align: left"><strong>Monomers</strong></td><td style="text-align: left">The pure, independently verifiable building blocks of the system (e.g., VFSServer).</td></tr>
+<tr><td style="text-align: left"><strong>Device Drivers</strong></td><td style="text-align: left"><strong>Interfaces</strong></td><td style="text-align: left">The molecular "functional group" that bonds a Monomer to external hardware.</td></tr>
+<tr><td style="text-align: left"><strong>Containers</strong></td><td style="text-align: left"><strong>Vessels</strong></td><td style="text-align: left">An isolated container for conducting a specific, controlled reaction.</td></tr>
+<tr><td style="text-align: left"><strong>The SDK</strong></td><td style="text-align: left"><strong>The Formulary</strong></td><td style="text-align: left">The book of recipes (libsynth) for creating new Monomers.</td></tr>
+<tr><td style="text-align: left"><strong>The Shell</strong></td><td style="text-align: left"><strong>The Reactor</strong></td><td style="text-align: left">The interactive environment for initiating processes and reactions.</td></tr>
+<tr><td style="text-align: left"><strong>CLI Tools</strong></td><td style="text-align: left"><strong>Reagents</strong></td><td style="text-align: left">Pure substances (ls, cat) added to the Reactor to cause a predictable reaction.</td></tr>
+<tr><td style="text-align: left"><strong>GUI Environment</strong></td><td style="text-align: left"><strong>The Laboratory</strong></td><td style="text-align: left">The graphical workspace for arranging complex experimental setups.</td></tr>
+<tr><td style="text-align: left"><strong>GUI Applications</strong></td><td style="text-align: left"><strong>Apparatuses</strong></td><td style="text-align: left">A complex piece of laboratory equipment built from simpler components.</td></tr>
+</tbody></table>
+</div>
+<h3 id="21-flagship-component-names"><a class="header" href="#21-flagship-component-names"><strong>2.1. Flagship Component Names</strong></a></h3>
+<p>Singular, system-wide components are named after specific artificial elements or concepts:</p>
+<ul>
+<li><strong>Graphics Engine:</strong> <strong>Lattice</strong>. A perfect, repeating structure for managing the pixel grid.</li>
+<li><strong>Terminal:</strong> <strong>Cathode</strong>. A focused source for the flow of commands and energy.</li>
+</ul>
+<h2 id="3-the-manifold-of-synthetic-materials"><a class="header" href="#3-the-manifold-of-synthetic-materials"><strong>3. The Manifold of Synthetic Materials</strong></a></h2>
+<p>The Manifold is the foundational schema for classifying all components. It is organized by a material's <strong>Structural Class</strong> and its <strong>Dominant Property</strong>. This table is the source of truth for our architectural metaphors.</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left"></th><th style="text-align: left">Polymer (Chain-based)</th><th style="text-align: left">Crystalline (Ordered Lattice)</th><th style="text-align: left">Composite (Combined Materials)</th><th style="text-align: left">Amorphous (Disordered)</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Structural</strong></td><td style="text-align: left">Kevlar (Kv)</td><td style="text-align: left">Carbide (Cb)</td><td style="text-align: left">Carbon Fiber (Cf)</td><td style="text-align: left">Metallic Glass (Mg)</td></tr>
+<tr><td style="text-align: left"><strong>Information</strong></td><td style="text-align: left">Polyaniline (Pa)</td><td style="text-align: left">Silicon (Si)</td><td style="text-align: left">Fiber Optic (Fo)</td><td style="text-align: left">LCD (Lc)</td></tr>
+<tr><td style="text-align: left"><strong>Isolation</strong></td><td style="text-align: left">Teflon (Tf)</td><td style="text-align: left">Zirconia (Zr)</td><td style="text-align: left">Fiberglass (Fg)</td><td style="text-align: left">Silica Gel (Sg)</td></tr>
+<tr><td style="text-align: left"><strong>Energy</strong></td><td style="text-align: left">Nafion (Nf)</td><td style="text-align: left">Lithium-ion (Li)</td><td style="text-align: left">Graphene (Gr)</td><td style="text-align: left">Petrol (Pt)</td></tr>
+<tr><td style="text-align: left"><strong>Catalysis</strong></td><td style="text-align: left">Polystyrene Resin (Pr)</td><td style="text-align: left">Zeolite (Ze)</td><td style="text-align: left">Platinum (Pl)</td><td style="text-align: left">Silica-Alumina (Sa)</td></tr>
+</tbody></table>
+</div>
+<h2 id="4-core-architectural-principles"><a class="header" href="#4-core-architectural-principles"><strong>4. Core Architectural Principles</strong></a></h2>
+<ol>
+<li><strong>Written in Rust:</strong> The entire OS is to be written in Rust, leveraging its safety guarantees as the first level of provability.</li>
+<li><strong>Microkernel Architecture ("The Catalyst"):</strong> The kernel is minimal. Its sole responsibilities are process scheduling, memory management, interrupt handling, and facilitating the IPC mechanism. All other services (drivers, filesystems, etc.) are isolated user-space processes (<strong>Monomers</strong>).</li>
+<li><strong>Capability-Based Security:</strong> The fundamental unit of authority is the <strong>capability</strong>, an unforgeable token that grants a process a specific right to an object. A process can do nothing without a capability.</li>
+<li><strong>Provability Mandate:</strong> The system is not just tested; it is proven.
+<ul>
+<li><strong>Level 1 (Language):</strong> Rust's compiler guarantees.</li>
+<li><strong>Level 2 (Design):</strong> TLA+ verification for critical protocols (IPC).</li>
+<li><strong>Level 3 (Code):</strong> Kani verification for critical kernel components.</li>
+</ul>
+</li>
+<li><strong>No-Legacy Hardware Policy:</strong> The OS is UEFI-only and targets modern hardware interfaces like NVMe, PCIe, and USB/xHCI. It actively rejects legacy interfaces like BIOS, PS/2, and VGA.</li>
+<li><strong>Contract-Driven Development:</strong> All communication between Monomers is defined by formal API contracts in an Interface Definition Language (IDL). This is the source of truth for all system interactions.</li>
+</ol>
+<h2 id="5-key-architectural-components"><a class="header" href="#5-key-architectural-components"><strong>5. Key Architectural Components</strong></a></h2>
+<h3 id="51-the-kernel-the-catalyst"><a class="header" href="#51-the-kernel-the-catalyst"><strong>5.1. The Kernel ("The Catalyst")</strong></a></h3>
+<ul>
+<li>Implements the core process and capability model.</li>
+<li>Provides a minimal, synchronous, and formally verified send()/receive() IPC primitive. This is the "First Conversation."</li>
+<li>Handles memory management, scheduling, and hardware interrupts.</li>
+</ul>
+<h3 id="52-the-native-ai-framework-silicon"><a class="header" href="#52-the-native-ai-framework-silicon"><strong>5.2. The Native AI Framework ("Silicon")</strong></a></h3>
+<p>This is the central purpose of the OS.</p>
+<ul>
+<li><strong>Silicon Monomer:</strong> A core, Ring 1 Monomer written in 100% safe Rust. It acts as the system-wide, multi-tenant scheduler and executor for all AI workloads. It exposes a high-level, safe API for tasks like model inference and training.</li>
+<li><strong>AcceleratorInterface HAL:</strong> A "Carbon Fiber" class hardware abstraction layer. It contains 100% of the unsafe code required to interface with GPUs/NPUs. It is minimal, rigorously audited, and exposes a safe, internal API consumed only by the Silicon Monomer. This architecture is directly informed by the provided research papers.</li>
+</ul>
+<h3 id="53-native-networking-entanglement-protocol"><a class="header" href="#53-native-networking-entanglement-protocol"><strong>5.3. Native Networking ("Entanglement Protocol")</strong></a></h3>
+<ul>
+<li>Rejects the 7-layer OSI model for internal and datacenter communication.</li>
+<li>Communication is service-centric, not host-centric, based on cryptographic identities.</li>
+<li>The kernel provides a <strong>FlowCapability</strong>, a handle to a zero-copy, structured communication channel between two authenticated processes, local or remote.</li>
+<li><strong>LegacyStack.so Monomer:</strong> A sandboxed compatibility server that translates the traditional socket API (TCP/IP) into native Flow Capability requests.</li>
+</ul>
+<h3 id="54-legacy-compatibility-linux-bridge"><a class="header" href="#54-legacy-compatibility-linux-bridge"><strong>5.4. Legacy Compatibility (Linux Bridge)</strong></a></h3>
+<ul>
+<li><strong>Native Hypervisor:</strong> A native, Ring 2 Monomer (Hypervisor) built using principles from Rust-VMM, exposing a clean, minimal API for managing VMs.</li>
+<li><strong>Linux Guest:</strong> The hypervisor runs a full, real Linux kernel in a highly optimized VM for 100% syscall compatibility (WSL2 model).</li>
+<li><strong>crid-adapter Monomer:</strong> An API translator that implements the Kubernetes CRI standard. It receives CRI commands and translates them into calls to the native Hypervisor to manage Linux containers.</li>
+</ul>
+<h3 id="55-security--observability"><a class="header" href="#55-security--observability"><strong>5.5. Security &amp; Observability</strong></a></h3>
+<ul>
+<li><strong>Intent-Based Security:</strong> A Mandatory Access Control system. Applications must declare their intended behavior (IPC targets, file access, network hosts) in a manifest file (Synth.toml). The <strong>PolicyServer Monomer</strong> enforces these declarations at runtime.</li>
+<li><strong>Universal Trace Channel:</strong> A high-performance tracing mechanism built into the kernel's IPC dispatcher, allowing for system-wide performance and security auditing with minimal overhead.</li>
+</ul>
+<h2 id="6-the-development-model"><a class="header" href="#6-the-development-model"><strong>6. The Development Model</strong></a></h2>
+<ol>
+<li><strong>Autonomous Agentic Team:</strong> The project is built by an AI Brain Trust (The Conductor, Architect, Innovator, Adversary, Judge, Builder) managed by The Conductor. The human role is <strong>The Principal</strong>, who sets the mission and acts as the final arbiter.</li>
+<li><strong>The Foundry:</strong> A fully automated CI/CD and verification infrastructure. It is the crucible that enforces all quality and architectural standards.</li>
+<li><strong>Offensive Assurance:</strong> Fuzzing, penetration testing (via The Adversary), and chaos engineering are mandatory, automated parts of the development lifecycle.</li>
+<li><strong>Docs-First Philosophy:</strong> Development begins with documentation (this SPEC.md). Code is the "natural consequence" of a well-defined and proven design.</li>
+</ol>
+<h2 id="7-initial-roadmap-abbreviated"><a class="header" href="#7-initial-roadmap-abbreviated"><strong>7. Initial Roadmap (Abbreviated)</strong></a></h2>
+<p>The project will be executed in a massively parallel fashion once the foundational contracts are defined.</p>
+<ul>
+<li><strong>Epoch 0: The Manifesto (Complete):</strong> Creation of this specification.</li>
+<li><strong>Epoch 1: The Foundry:</strong> Build the automated development and verification infrastructure.</li>
+<li><strong>Epoch 2: The Swarm (Massively Parallel Build):</strong> Simultaneous, contract-driven development of all components (Kernel, Monomers, Interfaces).</li>
+<li><strong>Epoch 3: Integration &amp; Hardening:</strong> Forge the individual components into a cohesive system and subject it to rigorous adversarial testing.</li>
+<li><strong>Target:</strong> A feature-complete v1.0 release.</li>
+</ul>
+<p>This document is the Law. It is the Formula. The system will now be built.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="introduction.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="binary_format.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="introduction.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="binary_format.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

@@ -1,0 +1,1523 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>SynthOS Documentation</title>
+        <meta name="robots" content="noindex">
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="Research operating system with formal verification and AI optimization">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="highlight-css" href="highlight.css">
+        <link rel="stylesheet" id="tomorrow-night-css" href="tomorrow-night.css">
+        <link rel="stylesheet" id="ayu-highlight-css" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+
+        <!-- MathJax -->
+        <script async src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/2.7.1/MathJax.js?config=TeX-AMS-MML_HTMLorMML"></script>
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">SynthOS Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fabiendupont/synthos" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <i class="fa fa-spinner fa-spin"></i>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="introduction"><a class="header" href="#introduction">Introduction</a></h1>
+<p>SynthOS is a research operating system designed to explore the intersection of formal verification, deterministic execution, and AI optimization in system software. This project aims to create a microkernel architecture that can provide mathematical guarantees about system behavior while maintaining high performance.</p>
+<h2 id="project-goals"><a class="header" href="#project-goals">Project Goals</a></h2>
+<ul>
+<li><strong>Formal Verification</strong>: All critical system components have mathematical proofs of correctness</li>
+<li><strong>Deterministic Execution</strong>: System behavior is reproducible and predictable across different hardware</li>
+<li><strong>AI Optimization</strong>: Machine learning techniques optimize system performance and resource allocation</li>
+<li><strong>Research Platform</strong>: Provides a foundation for operating systems research and experimentation</li>
+</ul>
+<h2 id="architecture-overview"><a class="header" href="#architecture-overview">Architecture Overview</a></h2>
+<p>SynthOS follows a microkernel design with the following key components:</p>
+<ul>
+<li><strong>Catalyst</strong>: The microkernel core providing minimal privileged functionality</li>
+<li><strong>Monomers</strong>: User-space services implementing OS functionality</li>
+<li><strong>Polymer</strong>: The composition layer that orchestrates system components</li>
+</ul>
+<p>The system uses polymer chemistry naming conventions throughout the codebase to maintain conceptual consistency.</p>
+<h2 id="current-status"><a class="header" href="#current-status">Current Status</a></h2>
+<p>SynthOS is currently in <strong>Phase 1 Foundation (Epoch 1 - The Foundry)</strong>, focusing on:</p>
+<ul>
+<li>Build system setup and basic VM testing</li>
+<li>Core architectural documentation</li>
+<li>Formal verification framework establishment</li>
+<li>Initial cryptographic subsystem implementation</li>
+</ul>
+<p>For detailed project status and roadmap, see the <a href="../TODO.html">TODO.md</a> file in the project root.</p>
+<h2 id="documentation-structure"><a class="header" href="#documentation-structure">Documentation Structure</a></h2>
+<p>This documentation is organized into several sections:</p>
+<ul>
+<li><strong>Architecture</strong>: Core system design and specifications</li>
+<li><strong>Development</strong>: Tools, processes, and guidelines for contributors</li>
+<li><strong>Research</strong>: Formal methods, performance analysis, and security model</li>
+<li><strong>Appendices</strong>: Glossary, references, and additional resources</li>
+</ul>
+<h2 id="getting-started"><a class="header" href="#getting-started">Getting Started</a></h2>
+<p>To build and test SynthOS:</p>
+<pre><code class="language-bash"># Build the kernel
+cargo build --target x86_64-unknown-none
+
+# Run tests
+cargo test --workspace
+
+# Boot in QEMU
+qemu-system-x86_64 -kernel target/synthos.bin
+</code></pre>
+<p>For detailed build instructions, see the <a href="./build.html">Build System</a> documentation.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="synthos---official-specification-v10"><a class="header" href="#synthos---official-specification-v10"><strong>SynthOS - Official Specification v1.0</strong></a></h1>
+<ul>
+<li><strong>Project Name:</strong> SynthOS</li>
+<li><strong>Document Version:</strong> 1.0</li>
+<li><strong>Last Updated:</strong> 2025-09-19 22:04 CEST</li>
+<li><strong>Authored By:</strong> The Principal</li>
+<li><strong>Status:</strong> Ratified. This document serves as the primary source of truth for the SynthOS autonomous development team.</li>
+</ul>
+<h2 id="1-the-thesis-a-new-category-of-computing"><a class="header" href="#1-the-thesis-a-new-category-of-computing"><strong>1. The Thesis: A New Category of Computing</strong></a></h2>
+<p>SynthOS is not an incremental improvement upon existing operating systems. It is a scientific research project to create a new category of OS, founded on a revolutionary thesis:<br />
+<strong>An operating system whose primary purpose is to be the most secure, performant, and verifiable platform for the development and deployment of artificial intelligence can be built from scratch by a synthesized, non-human intelligence, governed by the principles of formal logic and provable correctness.</strong><br />
+This thesis dictates every architectural and philosophical decision that follows. Our core directive is to <strong>challenge legacy standards</strong> and innovate from first principles, creating a system that is not just engineered, but discovered.</p>
+<h2 id="2-the-lexicon-an-architecture-of-polymer-science"><a class="header" href="#2-the-lexicon-an-architecture-of-polymer-science"><strong>2. The Lexicon: An Architecture of Polymer Science</strong></a></h2>
+<p>To maintain a cohesive and deliberate internal culture, the project adheres to a unified lexicon based on the metaphor of synthetic chemistry and polymer science. The OS is a complex <strong>Polymer</strong>, created by linking simple, pure, and verifiable <strong>Monomers</strong> together in a precise, structured way.</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Standard Term</th><th style="text-align: left">SynthOS Lexicon</th><th style="text-align: left">Rationale &amp; Metaphor</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>The OS itself</strong></td><td style="text-align: left"><strong>SynthOS</strong></td><td style="text-align: left">The final, synthesized material.</td></tr>
+<tr><td style="text-align: left"><strong>The Kernel</strong></td><td style="text-align: left"><strong>The Catalyst</strong></td><td style="text-align: left">The microkernel; enables reactions (IPC) between Monomers without being consumed.</td></tr>
+<tr><td style="text-align: left"><strong>The Specification</strong></td><td style="text-align: left"><strong>The Formula</strong></td><td style="text-align: left">The formal recipe (SPEC.md) that defines the project.</td></tr>
+<tr><td style="text-align: left"><strong>System Servers</strong></td><td style="text-align: left"><strong>Monomers</strong></td><td style="text-align: left">The pure, independently verifiable building blocks of the system (e.g., VFSServer).</td></tr>
+<tr><td style="text-align: left"><strong>Device Drivers</strong></td><td style="text-align: left"><strong>Interfaces</strong></td><td style="text-align: left">The molecular "functional group" that bonds a Monomer to external hardware.</td></tr>
+<tr><td style="text-align: left"><strong>Containers</strong></td><td style="text-align: left"><strong>Vessels</strong></td><td style="text-align: left">An isolated container for conducting a specific, controlled reaction.</td></tr>
+<tr><td style="text-align: left"><strong>The SDK</strong></td><td style="text-align: left"><strong>The Formulary</strong></td><td style="text-align: left">The book of recipes (libsynth) for creating new Monomers.</td></tr>
+<tr><td style="text-align: left"><strong>The Shell</strong></td><td style="text-align: left"><strong>The Reactor</strong></td><td style="text-align: left">The interactive environment for initiating processes and reactions.</td></tr>
+<tr><td style="text-align: left"><strong>CLI Tools</strong></td><td style="text-align: left"><strong>Reagents</strong></td><td style="text-align: left">Pure substances (ls, cat) added to the Reactor to cause a predictable reaction.</td></tr>
+<tr><td style="text-align: left"><strong>GUI Environment</strong></td><td style="text-align: left"><strong>The Laboratory</strong></td><td style="text-align: left">The graphical workspace for arranging complex experimental setups.</td></tr>
+<tr><td style="text-align: left"><strong>GUI Applications</strong></td><td style="text-align: left"><strong>Apparatuses</strong></td><td style="text-align: left">A complex piece of laboratory equipment built from simpler components.</td></tr>
+</tbody></table>
+</div>
+<h3 id="21-flagship-component-names"><a class="header" href="#21-flagship-component-names"><strong>2.1. Flagship Component Names</strong></a></h3>
+<p>Singular, system-wide components are named after specific artificial elements or concepts:</p>
+<ul>
+<li><strong>Graphics Engine:</strong> <strong>Lattice</strong>. A perfect, repeating structure for managing the pixel grid.</li>
+<li><strong>Terminal:</strong> <strong>Cathode</strong>. A focused source for the flow of commands and energy.</li>
+</ul>
+<h2 id="3-the-manifold-of-synthetic-materials"><a class="header" href="#3-the-manifold-of-synthetic-materials"><strong>3. The Manifold of Synthetic Materials</strong></a></h2>
+<p>The Manifold is the foundational schema for classifying all components. It is organized by a material's <strong>Structural Class</strong> and its <strong>Dominant Property</strong>. This table is the source of truth for our architectural metaphors.</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left"></th><th style="text-align: left">Polymer (Chain-based)</th><th style="text-align: left">Crystalline (Ordered Lattice)</th><th style="text-align: left">Composite (Combined Materials)</th><th style="text-align: left">Amorphous (Disordered)</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Structural</strong></td><td style="text-align: left">Kevlar (Kv)</td><td style="text-align: left">Carbide (Cb)</td><td style="text-align: left">Carbon Fiber (Cf)</td><td style="text-align: left">Metallic Glass (Mg)</td></tr>
+<tr><td style="text-align: left"><strong>Information</strong></td><td style="text-align: left">Polyaniline (Pa)</td><td style="text-align: left">Silicon (Si)</td><td style="text-align: left">Fiber Optic (Fo)</td><td style="text-align: left">LCD (Lc)</td></tr>
+<tr><td style="text-align: left"><strong>Isolation</strong></td><td style="text-align: left">Teflon (Tf)</td><td style="text-align: left">Zirconia (Zr)</td><td style="text-align: left">Fiberglass (Fg)</td><td style="text-align: left">Silica Gel (Sg)</td></tr>
+<tr><td style="text-align: left"><strong>Energy</strong></td><td style="text-align: left">Nafion (Nf)</td><td style="text-align: left">Lithium-ion (Li)</td><td style="text-align: left">Graphene (Gr)</td><td style="text-align: left">Petrol (Pt)</td></tr>
+<tr><td style="text-align: left"><strong>Catalysis</strong></td><td style="text-align: left">Polystyrene Resin (Pr)</td><td style="text-align: left">Zeolite (Ze)</td><td style="text-align: left">Platinum (Pl)</td><td style="text-align: left">Silica-Alumina (Sa)</td></tr>
+</tbody></table>
+</div>
+<h2 id="4-core-architectural-principles"><a class="header" href="#4-core-architectural-principles"><strong>4. Core Architectural Principles</strong></a></h2>
+<ol>
+<li><strong>Written in Rust:</strong> The entire OS is to be written in Rust, leveraging its safety guarantees as the first level of provability.</li>
+<li><strong>Microkernel Architecture ("The Catalyst"):</strong> The kernel is minimal. Its sole responsibilities are process scheduling, memory management, interrupt handling, and facilitating the IPC mechanism. All other services (drivers, filesystems, etc.) are isolated user-space processes (<strong>Monomers</strong>).</li>
+<li><strong>Capability-Based Security:</strong> The fundamental unit of authority is the <strong>capability</strong>, an unforgeable token that grants a process a specific right to an object. A process can do nothing without a capability.</li>
+<li><strong>Provability Mandate:</strong> The system is not just tested; it is proven.
+<ul>
+<li><strong>Level 1 (Language):</strong> Rust's compiler guarantees.</li>
+<li><strong>Level 2 (Design):</strong> TLA+ verification for critical protocols (IPC).</li>
+<li><strong>Level 3 (Code):</strong> Kani verification for critical kernel components.</li>
+</ul>
+</li>
+<li><strong>No-Legacy Hardware Policy:</strong> The OS is UEFI-only and targets modern hardware interfaces like NVMe, PCIe, and USB/xHCI. It actively rejects legacy interfaces like BIOS, PS/2, and VGA.</li>
+<li><strong>Contract-Driven Development:</strong> All communication between Monomers is defined by formal API contracts in an Interface Definition Language (IDL). This is the source of truth for all system interactions.</li>
+</ol>
+<h2 id="5-key-architectural-components"><a class="header" href="#5-key-architectural-components"><strong>5. Key Architectural Components</strong></a></h2>
+<h3 id="51-the-kernel-the-catalyst"><a class="header" href="#51-the-kernel-the-catalyst"><strong>5.1. The Kernel ("The Catalyst")</strong></a></h3>
+<ul>
+<li>Implements the core process and capability model.</li>
+<li>Provides a minimal, synchronous, and formally verified send()/receive() IPC primitive. This is the "First Conversation."</li>
+<li>Handles memory management, scheduling, and hardware interrupts.</li>
+</ul>
+<h3 id="52-the-native-ai-framework-silicon"><a class="header" href="#52-the-native-ai-framework-silicon"><strong>5.2. The Native AI Framework ("Silicon")</strong></a></h3>
+<p>This is the central purpose of the OS.</p>
+<ul>
+<li><strong>Silicon Monomer:</strong> A core, Ring 1 Monomer written in 100% safe Rust. It acts as the system-wide, multi-tenant scheduler and executor for all AI workloads. It exposes a high-level, safe API for tasks like model inference and training.</li>
+<li><strong>AcceleratorInterface HAL:</strong> A "Carbon Fiber" class hardware abstraction layer. It contains 100% of the unsafe code required to interface with GPUs/NPUs. It is minimal, rigorously audited, and exposes a safe, internal API consumed only by the Silicon Monomer. This architecture is directly informed by the provided research papers.</li>
+</ul>
+<h3 id="53-native-networking-entanglement-protocol"><a class="header" href="#53-native-networking-entanglement-protocol"><strong>5.3. Native Networking ("Entanglement Protocol")</strong></a></h3>
+<ul>
+<li>Rejects the 7-layer OSI model for internal and datacenter communication.</li>
+<li>Communication is service-centric, not host-centric, based on cryptographic identities.</li>
+<li>The kernel provides a <strong>FlowCapability</strong>, a handle to a zero-copy, structured communication channel between two authenticated processes, local or remote.</li>
+<li><strong>LegacyStack.so Monomer:</strong> A sandboxed compatibility server that translates the traditional socket API (TCP/IP) into native Flow Capability requests.</li>
+</ul>
+<h3 id="54-legacy-compatibility-linux-bridge"><a class="header" href="#54-legacy-compatibility-linux-bridge"><strong>5.4. Legacy Compatibility (Linux Bridge)</strong></a></h3>
+<ul>
+<li><strong>Native Hypervisor:</strong> A native, Ring 2 Monomer (Hypervisor) built using principles from Rust-VMM, exposing a clean, minimal API for managing VMs.</li>
+<li><strong>Linux Guest:</strong> The hypervisor runs a full, real Linux kernel in a highly optimized VM for 100% syscall compatibility (WSL2 model).</li>
+<li><strong>crid-adapter Monomer:</strong> An API translator that implements the Kubernetes CRI standard. It receives CRI commands and translates them into calls to the native Hypervisor to manage Linux containers.</li>
+</ul>
+<h3 id="55-security--observability"><a class="header" href="#55-security--observability"><strong>5.5. Security &amp; Observability</strong></a></h3>
+<ul>
+<li><strong>Intent-Based Security:</strong> A Mandatory Access Control system. Applications must declare their intended behavior (IPC targets, file access, network hosts) in a manifest file (Synth.toml). The <strong>PolicyServer Monomer</strong> enforces these declarations at runtime.</li>
+<li><strong>Universal Trace Channel:</strong> A high-performance tracing mechanism built into the kernel's IPC dispatcher, allowing for system-wide performance and security auditing with minimal overhead.</li>
+</ul>
+<h2 id="6-the-development-model"><a class="header" href="#6-the-development-model"><strong>6. The Development Model</strong></a></h2>
+<ol>
+<li><strong>Autonomous Agentic Team:</strong> The project is built by an AI Brain Trust (The Conductor, Architect, Innovator, Adversary, Judge, Builder) managed by The Conductor. The human role is <strong>The Principal</strong>, who sets the mission and acts as the final arbiter.</li>
+<li><strong>The Foundry:</strong> A fully automated CI/CD and verification infrastructure. It is the crucible that enforces all quality and architectural standards.</li>
+<li><strong>Offensive Assurance:</strong> Fuzzing, penetration testing (via The Adversary), and chaos engineering are mandatory, automated parts of the development lifecycle.</li>
+<li><strong>Docs-First Philosophy:</strong> Development begins with documentation (this SPEC.md). Code is the "natural consequence" of a well-defined and proven design.</li>
+</ol>
+<h2 id="7-initial-roadmap-abbreviated"><a class="header" href="#7-initial-roadmap-abbreviated"><strong>7. Initial Roadmap (Abbreviated)</strong></a></h2>
+<p>The project will be executed in a massively parallel fashion once the foundational contracts are defined.</p>
+<ul>
+<li><strong>Epoch 0: The Manifesto (Complete):</strong> Creation of this specification.</li>
+<li><strong>Epoch 1: The Foundry:</strong> Build the automated development and verification infrastructure.</li>
+<li><strong>Epoch 2: The Swarm (Massively Parallel Build):</strong> Simultaneous, contract-driven development of all components (Kernel, Monomers, Interfaces).</li>
+<li><strong>Epoch 3: Integration &amp; Hardening:</strong> Forge the individual components into a cohesive system and subject it to rigorous adversarial testing.</li>
+<li><strong>Target:</strong> A feature-complete v1.0 release.</li>
+</ul>
+<p>This document is the Law. It is the Formula. The system will now be built.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="synthos-binary-format-design"><a class="header" href="#synthos-binary-format-design">SynthOS Binary Format Design</a></h1>
+<h2 id="overview"><a class="header" href="#overview">Overview</a></h2>
+<p>SynthOS uses a custom binary format optimized for modern CPU architectures with built-in formal verification and performance metrology capabilities.</p>
+<h2 id="architecture-decision"><a class="header" href="#architecture-decision">Architecture Decision</a></h2>
+<p><strong>Format Chain</strong>: <code>UEFI → bootloader.efi (PE/COFF) → synthos.syn (Custom Format)</code></p>
+<h3 id="why-custom-format"><a class="header" href="#why-custom-format">Why Custom Format?</a></h3>
+<ol>
+<li><strong>Provable Properties</strong> - Formal verification of loader behavior</li>
+<li><strong>CPU Optimization</strong> - Cache-aware layout for x86_64 architecture</li>
+<li><strong>Capability Integration</strong> - Security metadata embedded in format</li>
+<li><strong>Performance Metrology</strong> - Built-in measurement points</li>
+<li><strong>Research Value</strong> - Novel contribution to verified OS literature</li>
+</ol>
+<h2 id="design-principles"><a class="header" href="#design-principles">Design Principles</a></h2>
+<h3 id="formal-verification"><a class="header" href="#formal-verification">Formal Verification</a></h3>
+<ul>
+<li>Deterministic parsing (no ambiguous layouts)</li>
+<li>Bounded complexity (finite state machine)</li>
+<li>Type-safe section references</li>
+<li>Memory safety guarantees</li>
+<li>Kani-verifiable loader implementation</li>
+</ul>
+<h3 id="cpu-architecture-optimization"><a class="header" href="#cpu-architecture-optimization">CPU Architecture Optimization</a></h3>
+<ul>
+<li>64-byte cache line alignment for hot paths</li>
+<li>Page boundary awareness (4KB/2MB/1GB)</li>
+<li>Branch prediction optimization</li>
+<li>SIMD alignment requirements</li>
+<li>TLB efficiency considerations</li>
+</ul>
+<h3 id="performance-metrology"><a class="header" href="#performance-metrology">Performance Metrology</a></h3>
+<ul>
+<li>Embedded cycle count expectations</li>
+<li>Cache behavior annotations</li>
+<li>Memory access pattern hints</li>
+<li>Hardware counter integration points</li>
+<li>Statistical validation metadata</li>
+</ul>
+<h2 id="format-structure"><a class="header" href="#format-structure">Format Structure</a></h2>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>struct SynthOSExecutable {
+    header: VerifiedHeader,
+    performance_metadata: MetrologySection,
+    capability_manifest: CapabilitySection,
+    code_sections: Vec&lt;OptimizedSection&gt;,
+    verification_proofs: ProofSection,
+}
+
+struct OptimizedSection {
+    cache_hint: CacheLevel,     // L1/L2/L3 target
+    alignment: u64,             // CPU-specific alignment
+    access_pattern: AccessType, // Sequential/Random/Hot
+    expected_cycles: CycleBound, // Performance contract
+}
+<span class="boring">}</span></code></pre></pre>
+<h2 id="implementation-strategy"><a class="header" href="#implementation-strategy">Implementation Strategy</a></h2>
+<h3 id="phase-1-pe-bootloader"><a class="header" href="#phase-1-pe-bootloader">Phase 1: PE Bootloader</a></h3>
+<ul>
+<li>Minimal UEFI-compliant loader</li>
+<li>Custom format parser</li>
+<li>Memory setup and handoff</li>
+<li>Basic verification</li>
+</ul>
+<h3 id="phase-2-format-design"><a class="header" href="#phase-2-format-design">Phase 2: Format Design</a></h3>
+<ul>
+<li>TLA+ specification of format</li>
+<li>Rust parser implementation</li>
+<li>Kani verification harnesses</li>
+<li>Performance measurement integration</li>
+</ul>
+<h3 id="phase-3-optimization"><a class="header" href="#phase-3-optimization">Phase 3: Optimization</a></h3>
+<ul>
+<li>CPU-specific layout optimization</li>
+<li>Cache-aware code placement</li>
+<li>Performance validation</li>
+<li>Formal proof of optimization correctness</li>
+</ul>
+<h2 id="research-goals"><a class="header" href="#research-goals">Research Goals</a></h2>
+<ol>
+<li><strong>Formal Verification</strong> - Prove loader correctness</li>
+<li><strong>Performance Validation</strong> - Measure optimization benefits</li>
+<li><strong>Academic Contribution</strong> - Novel verified binary format</li>
+<li><strong>Reproducible Science</strong> - Statistical rigor in performance claims</li>
+</ol>
+<h2 id="related-documents"><a class="header" href="#related-documents">Related Documents</a></h2>
+<ul>
+<li><code>docs/PERFORMANCE.md</code> - Metrology standards and tools</li>
+<li><code>docs/VERIFICATION.md</code> - Formal methods approach</li>
+<li><code>SPEC.md</code> - Overall system architecture</li>
+<li><code>RESEARCH.md</code> - Academic context and goals</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="synthos-cryptographic-architecture"><a class="header" href="#synthos-cryptographic-architecture">SynthOS Cryptographic Architecture</a></h1>
+<p><em>Research Documentation v1.0</em>
+<em>Last Updated: 2025-09-19 CEST</em></p>
+<h2 id="cryptographic-philosophy"><a class="header" href="#cryptographic-philosophy">Cryptographic Philosophy</a></h2>
+<p>SynthOS implements a <strong>hybrid classical/post-quantum cryptographic architecture</strong> designed for both current security requirements and future quantum-resistant needs. This positions SynthOS as the first microkernel with native post-quantum capability primitives.</p>
+<h2 id="hardware-accelerated-classical-cryptography"><a class="header" href="#hardware-accelerated-classical-cryptography">Hardware-Accelerated Classical Cryptography</a></h2>
+<h3 id="cpu-native-instructions"><a class="header" href="#cpu-native-instructions">CPU Native Instructions</a></h3>
+<p>Modern x86-64 processors provide hardware acceleration for standard cryptographic operations:</p>
+<h4 id="aes-ni-advanced-encryption-standard-new-instructions"><a class="header" href="#aes-ni-advanced-encryption-standard-new-instructions">AES-NI (Advanced Encryption Standard New Instructions)</a></h4>
+<ul>
+<li><code>AESENC/AESENCLAST</code> - Encryption rounds</li>
+<li><code>AESDEC/AESDECLAST</code> - Decryption rounds</li>
+<li><code>AESKEYGENASSIST</code> - Key generation assistance</li>
+<li><code>AESIMC</code> - Inverse MixColumns for decryption</li>
+</ul>
+<h4 id="intel-sha-extensions"><a class="header" href="#intel-sha-extensions">Intel SHA Extensions</a></h4>
+<ul>
+<li><strong>SHA-1</strong>: <code>SHA1RNDS4</code>, <code>SHA1NEXTE</code>, <code>SHA1MSG1</code>, <code>SHA1MSG2</code></li>
+<li><strong>SHA-256</strong>: <code>SHA256RNDS2</code>, <code>SHA256MSG1</code>, <code>SHA256MSG2</code></li>
+<li><strong>SHA-512</strong>: <code>VSHA512RNDS2</code>, <code>VSHA512MSG1</code>, <code>VSHA512MSG2</code> (newer CPUs)</li>
+</ul>
+<h4 id="hardware-random-number-generation"><a class="header" href="#hardware-random-number-generation">Hardware Random Number Generation</a></h4>
+<ul>
+<li><code>RDRAND</code> - Pseudorandom number generation</li>
+<li><code>RDSEED</code> - True random seed generation</li>
+</ul>
+<h3 id="performance-benefits"><a class="header" href="#performance-benefits">Performance Benefits</a></h3>
+<ul>
+<li><strong>Zero software crypto libraries</strong> - Eliminates entire attack surface</li>
+<li><strong>Constant-time execution</strong> - Hardware resistance to side-channel attacks</li>
+<li><strong>Verified implementation</strong> - CPU vendors provide formal verification</li>
+<li><strong>Minimal code complexity</strong> - Direct instruction usage</li>
+</ul>
+<h2 id="post-quantum-cryptography-integration"><a class="header" href="#post-quantum-cryptography-integration">Post-Quantum Cryptography Integration</a></h2>
+<h3 id="nist-standardized-algorithms-2024"><a class="header" href="#nist-standardized-algorithms-2024">NIST Standardized Algorithms (2024)</a></h3>
+<h4 id="key-encapsulation-mechanisms"><a class="header" href="#key-encapsulation-mechanisms">Key Encapsulation Mechanisms</a></h4>
+<p><strong>CRYSTALS-Kyber</strong> (NIST FIPS 203)</p>
+<ul>
+<li><strong>Kyber-512</strong>: AES-128 equivalent security (~2^128)</li>
+<li><strong>Kyber-768</strong>: Recommended security level (~2^192)</li>
+<li><strong>Kyber-1024</strong>: AES-256 equivalent security (~2^256)</li>
+</ul>
+<h4 id="digital-signatures"><a class="header" href="#digital-signatures">Digital Signatures</a></h4>
+<p><strong>CRYSTALS-Dilithium</strong> (NIST FIPS 204)</p>
+<ul>
+<li><strong>Dilithium-2</strong>: Compact signatures (~2420 bytes)</li>
+<li><strong>Dilithium-3</strong>: Balanced security/performance</li>
+<li><strong>Dilithium-5</strong>: Maximum security</li>
+</ul>
+<p><strong>SPHINCS+</strong> (NIST FIPS 205)</p>
+<ul>
+<li>Hash-based signatures</li>
+<li>Simpler mathematical foundation</li>
+<li>Larger signature sizes but minimal assumptions</li>
+</ul>
+<h3 id="implementation-strategy-1"><a class="header" href="#implementation-strategy-1">Implementation Strategy</a></h3>
+<h4 id="hybrid-capability-tokens"><a class="header" href="#hybrid-capability-tokens">Hybrid Capability Tokens</a></h4>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>pub struct Capability {
+    // Classical cryptography (hardware accelerated)
+    classical_token: [u8; 32],          // AES-256-CTR generated
+    classical_mac: [u8; 32],            // SHA-256 HMAC
+
+    // Post-quantum cryptography
+    pq_signature: DilithiumSignature,   // Dilithium-2 signature
+    pq_public_key_id: KeyId,            // Reference to PQ public key
+
+    // Capability metadata
+    rights: Rights,
+    object_id: ObjectId,
+    timestamp: u64,
+}
+<span class="boring">}</span></code></pre></pre>
+<h4 id="verification-process"><a class="header" href="#verification-process">Verification Process</a></h4>
+<ol>
+<li><strong>Classical verification</strong>: AES-NI + SHA-256 hardware instructions</li>
+<li><strong>Post-quantum verification</strong>: Software Dilithium implementation</li>
+<li><strong>Both must pass</strong> for capability to be considered valid</li>
+</ol>
+<h2 id="cryptographic-primitives-by-use-case"><a class="header" href="#cryptographic-primitives-by-use-case">Cryptographic Primitives by Use Case</a></h2>
+<h3 id="capability-token-generation"><a class="header" href="#capability-token-generation">Capability Token Generation</a></h3>
+<ul>
+<li><strong>Primary</strong>: AES-256 in CTR mode (hardware accelerated)</li>
+<li><strong>MAC</strong>: SHA-256 HMAC (hardware accelerated)</li>
+<li><strong>Entropy</strong>: RDRAND/RDSEED instructions</li>
+<li><strong>PQ Signature</strong>: Dilithium-2 over (classical_token || metadata)</li>
+</ul>
+<h3 id="inter-process-communication"><a class="header" href="#inter-process-communication">Inter-Process Communication</a></h3>
+<ul>
+<li><strong>Message Authentication</strong>: SHA-256 (hardware accelerated)</li>
+<li><strong>Optional Encryption</strong>: AES-256-GCM (hardware accelerated)</li>
+<li><strong>Key Exchange</strong>: Hybrid Classical ECDH + Kyber-768</li>
+</ul>
+<h3 id="storage-and-persistence"><a class="header" href="#storage-and-persistence">Storage and Persistence</a></h3>
+<ul>
+<li><strong>File Encryption</strong>: AES-256-XTS (hardware accelerated)</li>
+<li><strong>Integrity</strong>: SHA-256 Merkle trees (hardware accelerated)</li>
+<li><strong>Long-term Signatures</strong>: SPHINCS+ for archival data</li>
+</ul>
+<h2 id="security-properties"><a class="header" href="#security-properties">Security Properties</a></h2>
+<h3 id="classical-security-guarantees"><a class="header" href="#classical-security-guarantees">Classical Security Guarantees</a></h3>
+<ul>
+<li><strong>Confidentiality</strong>: AES-256 provides 2^256 security against classical attacks</li>
+<li><strong>Integrity</strong>: SHA-256 provides 2^128 collision resistance</li>
+<li><strong>Authentication</strong>: HMAC-SHA-256 provides existential unforgeability</li>
+</ul>
+<h3 id="post-quantum-security-guarantees"><a class="header" href="#post-quantum-security-guarantees">Post-Quantum Security Guarantees</a></h3>
+<ul>
+<li><strong>Key Exchange</strong>: Kyber-768 provides security against Grover's algorithm</li>
+<li><strong>Digital Signatures</strong>: Dilithium provides security against Shor's algorithm</li>
+<li><strong>Hash Functions</strong>: SHA-256 retains 2^128 security against quantum attacks</li>
+</ul>
+<h3 id="formal-verification-targets"><a class="header" href="#formal-verification-targets">Formal Verification Targets</a></h3>
+<ol>
+<li><strong>Hardware instruction correctness</strong> - Rely on CPU vendor verification</li>
+<li><strong>Protocol composition</strong> - TLA+ specification of hybrid protocols</li>
+<li><strong>Implementation correctness</strong> - Kani verification of Rust code</li>
+<li><strong>Side-channel resistance</strong> - Formal analysis of information leakage</li>
+</ol>
+<h2 id="implementation-phases"><a class="header" href="#implementation-phases">Implementation Phases</a></h2>
+<h3 id="phase-1-classical-foundation"><a class="header" href="#phase-1-classical-foundation">Phase 1: Classical Foundation</a></h3>
+<ul>
+<li>Implement AES-NI and SHA hardware instruction wrappers</li>
+<li>Basic capability token generation and verification</li>
+<li>Hardware entropy integration</li>
+</ul>
+<h3 id="phase-2-post-quantum-integration"><a class="header" href="#phase-2-post-quantum-integration">Phase 2: Post-Quantum Integration</a></h3>
+<ul>
+<li>Add CRYSTALS-Dilithium signature support</li>
+<li>Implement hybrid verification protocol</li>
+<li>Performance benchmarking against classical-only</li>
+</ul>
+<h3 id="phase-3-full-hybrid-system"><a class="header" href="#phase-3-full-hybrid-system">Phase 3: Full Hybrid System</a></h3>
+<ul>
+<li>Complete Kyber key exchange integration</li>
+<li>SPHINCS+ for long-term signatures</li>
+<li>Comprehensive formal verification</li>
+</ul>
+<h2 id="research-contributions"><a class="header" href="#research-contributions">Research Contributions</a></h2>
+<h3 id="novel-aspects"><a class="header" href="#novel-aspects">Novel Aspects</a></h3>
+<ol>
+<li><strong>First microkernel</strong> with native post-quantum capability primitives</li>
+<li><strong>Hardware-software hybrid</strong> cryptographic architecture</li>
+<li><strong>Formally verified</strong> post-quantum protocol composition</li>
+<li><strong>Performance analysis</strong> of PQC in kernel-space applications</li>
+</ol>
+<h3 id="academic-publications"><a class="header" href="#academic-publications">Academic Publications</a></h3>
+<ul>
+<li><strong>SOSP Paper</strong>: "Hybrid Classical/Post-Quantum Cryptography in Microkernel Design"</li>
+<li><strong>Security Conference</strong>: "Formal Verification of Post-Quantum Capability Systems"</li>
+<li><strong>Performance Workshop</strong>: "Hardware Acceleration vs. Post-Quantum Overhead Analysis"</li>
+</ul>
+<h2 id="future-considerations"><a class="header" href="#future-considerations">Future Considerations</a></h2>
+<h3 id="hardware-evolution"><a class="header" href="#hardware-evolution">Hardware Evolution</a></h3>
+<ul>
+<li><strong>PQC instruction sets</strong> - Intel/AMD may add Kyber/Dilithium instructions</li>
+<li><strong>Quantum computing timeline</strong> - Adjust based on NIST quantum threat assessments</li>
+<li><strong>Side-channel countermeasures</strong> - Hardware mitigations for PQC algorithms</li>
+</ul>
+<h3 id="algorithm-agility"><a class="header" href="#algorithm-agility">Algorithm Agility</a></h3>
+<ul>
+<li><strong>Modular design</strong> - Easy algorithm replacement as standards evolve</li>
+<li><strong>Capability versioning</strong> - Support multiple crypto generations simultaneously</li>
+<li><strong>Migration protocols</strong> - Smooth transition between cryptographic epochs</li>
+</ul>
+<hr />
+<p><em>This document establishes SynthOS as a pioneer in post-quantum secure operating system design.</em></p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="deterministic-hardware-execution-for-formal-verification"><a class="header" href="#deterministic-hardware-execution-for-formal-verification">Deterministic Hardware Execution for Formal Verification</a></h1>
+<p><em>Research Documentation v1.0</em>
+<em>Last Updated: 2025-09-19 CEST</em></p>
+<h2 id="the-verification-performance-tension"><a class="header" href="#the-verification-performance-tension">The Verification-Performance Tension</a></h2>
+<p>Modern CPUs employ numerous optimizations that enhance performance but complicate formal verification:</p>
+<ul>
+<li><strong>Branch prediction</strong> - Non-deterministic execution paths</li>
+<li><strong>Out-of-order execution</strong> - Instructions complete unpredictably</li>
+<li><strong>Speculative execution</strong> - Side effects from rolled-back operations</li>
+<li><strong>Cache behavior</strong> - Timing depends on memory access patterns</li>
+<li><strong>Hyperthreading</strong> - Shared execution units create interference</li>
+<li><strong>Dynamic frequency scaling</strong> - Variable execution timing</li>
+</ul>
+<p>These optimizations make it extremely difficult to prove timing-based security properties, particularly for cryptographic operations where constant-time execution is critical.</p>
+<h2 id="synthos-deterministic-architecture"><a class="header" href="#synthos-deterministic-architecture">SynthOS Deterministic Architecture</a></h2>
+<h3 id="three-tier-execution-model"><a class="header" href="#three-tier-execution-model">Three-Tier Execution Model</a></h3>
+<h4 id="tier-1-hardware-deterministic-mode"><a class="header" href="#tier-1-hardware-deterministic-mode">Tier 1: Hardware Deterministic Mode</a></h4>
+<p><strong>For security-critical operations requiring formal verification</strong></p>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>// Boot-time hardware configuration
+unsafe fn configure_deterministic_mode() {
+    // Disable speculative execution
+    write_msr(MSR_IA32_SPEC_CTRL, DISABLE_SPECULATION);
+
+    // Configure cache for deterministic behavior
+    write_msr(MSR_IA32_CACHE_CTRL, DETERMINISTIC_CACHE);
+
+    // Disable branch prediction in security zones
+    write_msr(MSR_IA32_BRANCH_CTRL, DISABLE_PREDICTION);
+
+    // Fix CPU frequency
+    write_msr(MSR_IA32_PERF_CTL, FIXED_FREQUENCY);
+}
+
+#[deterministic_execution]
+unsafe fn capability_token_verify(token: &amp;[u8; 32]) -&gt; bool {
+    // Hardware AES-NI with guaranteed constant timing
+    let cycles_start = rdtsc();
+    let result = aes_encrypt_deterministic(token);
+    let cycles_end = rdtsc();
+
+    // Execution time must be constant
+    debug_assert_eq!(cycles_end - cycles_start, AES_FIXED_CYCLES);
+
+    result == EXPECTED_VALUE
+}
+<span class="boring">}</span></code></pre></pre>
+<h4 id="tier-2-software-constant-time-implementations"><a class="header" href="#tier-2-software-constant-time-implementations">Tier 2: Software Constant-Time Implementations</a></h4>
+<p><strong>For operations requiring verification but not hardware acceleration</strong></p>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[kani::proof]
+fn verify_constant_time_kyber() {
+    let secret_key: [u8; KYBER_SECRET_BYTES] = kani::any();
+    let ciphertext: [u8; KYBER_CIPHER_BYTES] = kani::any();
+
+    // Prove: Execution time independent of secret key value
+    let cycles_start = kani::any::&lt;u64&gt;();
+    let result = kyber_decrypt_constant_time(&amp;secret_key, &amp;ciphertext);
+    let cycles_end = cycles_start + KYBER_FIXED_CYCLES;
+
+    // Timing must not depend on secret_key contents
+    kani::assume(execution_time_independent_of_secrets());
+    assert_eq!(actual_cycles(), cycles_end);
+}
+<span class="boring">}</span></code></pre></pre>
+<h4 id="tier-3-optimized-performance-mode"><a class="header" href="#tier-3-optimized-performance-mode">Tier 3: Optimized Performance Mode</a></h4>
+<p><strong>For non-security-critical operations</strong></p>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[performance_optimized]
+fn ai_inference_workload() {
+    // Full CPU optimizations enabled
+    // - Speculative execution
+    // - Out-of-order execution
+    // - Branch prediction
+    // - Dynamic frequency scaling
+
+    // No formal verification guarantees
+    // Maximum performance for AI computations
+}
+<span class="boring">}</span></code></pre></pre>
+<h2 id="hardware-configuration-framework"><a class="header" href="#hardware-configuration-framework">Hardware Configuration Framework</a></h2>
+<h3 id="cpu-feature-control"><a class="header" href="#cpu-feature-control">CPU Feature Control</a></h3>
+<h4 id="msr-model-specific-register-configuration"><a class="header" href="#msr-model-specific-register-configuration">MSR (Model Specific Register) Configuration</a></h4>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>// Hardware feature control for deterministic execution
+const MSR_IA32_SPEC_CTRL: u32 = 0x48;        // Speculation control
+const MSR_IA32_CACHE_CTRL: u32 = 0x49;       // Cache behavior
+const MSR_IA32_BRANCH_CTRL: u32 = 0x4A;      // Branch prediction
+const MSR_IA32_PERF_CTL: u32 = 0x199;        // Performance control
+
+bitflags! {
+    struct SpeculationControl: u64 {
+        const DISABLE_IBRS = 1 &lt;&lt; 0;     // Indirect Branch Restricted Speculation
+        const DISABLE_STIBP = 1 &lt;&lt; 1;    // Single Thread Indirect Branch Predictors
+        const DISABLE_SSBD = 1 &lt;&lt; 2;     // Speculative Store Bypass Disable
+    }
+}
+
+unsafe fn enter_deterministic_mode() {
+    write_msr(MSR_IA32_SPEC_CTRL,
+        SpeculationControl::DISABLE_IBRS |
+        SpeculationControl::DISABLE_STIBP |
+        SpeculationControl::DISABLE_SSBD
+    );
+}
+<span class="boring">}</span></code></pre></pre>
+<h4 id="cache-configuration"><a class="header" href="#cache-configuration">Cache Configuration</a></h4>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>enum CacheMode {
+    Deterministic,  // Fixed latency, no prefetching
+    Performance,    // Full optimization enabled
+}
+
+unsafe fn configure_cache_behavior(mode: CacheMode) {
+    match mode {
+        CacheMode::Deterministic =&gt; {
+            // Disable hardware prefetching
+            write_msr(MSR_MISC_FEATURE_CONTROL, DISABLE_PREFETCH);
+            // Fixed cache replacement policy
+            write_msr(MSR_CACHE_POLICY, DETERMINISTIC_REPLACEMENT);
+        }
+        CacheMode::Performance =&gt; {
+            // Enable all optimizations
+            write_msr(MSR_MISC_FEATURE_CONTROL, ENABLE_ALL_FEATURES);
+        }
+    }
+}
+<span class="boring">}</span></code></pre></pre>
+<h2 id="formal-verification-integration"><a class="header" href="#formal-verification-integration">Formal Verification Integration</a></h2>
+<h3 id="kani-verification-with-hardware-models"><a class="header" href="#kani-verification-with-hardware-models">Kani Verification with Hardware Models</a></h3>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[cfg(feature = "verification")]
+mod hardware_model {
+    // Abstract model of deterministic hardware behavior
+
+    #[kani::proof]
+    fn verify_aes_ni_deterministic() {
+        let plaintext: [u8; 16] = kani::any();
+        let key: [u8; 16] = kani::any();
+
+        // Assume: Hardware is in deterministic mode
+        kani::assume(deterministic_mode_enabled());
+
+        let cycles_start = kani::any::&lt;u64&gt;();
+        let result = aes_encrypt_hardware(&amp;plaintext, &amp;key);
+        let cycles_end = cycles_start + AES_FIXED_CYCLE_COUNT;
+
+        // Prove: Execution time is constant
+        assert_eq!(read_cycle_counter(), cycles_end);
+
+        // Prove: Result is cryptographically correct
+        assert_eq!(result, reference_aes_encrypt(&amp;plaintext, &amp;key));
+    }
+
+    #[kani::proof]
+    fn verify_sha256_deterministic() {
+        let input: [u8; 64] = kani::any();
+
+        kani::assume(deterministic_mode_enabled());
+
+        let cycles_before = read_cycle_counter();
+        let hash = sha256_hardware(&amp;input);
+        let cycles_after = read_cycle_counter();
+
+        // Prove: SHA-256 execution time is input-independent
+        assert_eq!(cycles_after - cycles_before, SHA256_FIXED_CYCLES);
+
+        // Prove: Hash correctness
+        assert_eq!(hash, reference_sha256(&amp;input));
+    }
+}
+<span class="boring">}</span></code></pre></pre>
+<h3 id="tla-hardware-behavior-specification"><a class="header" href="#tla-hardware-behavior-specification">TLA+ Hardware Behavior Specification</a></h3>
+<pre><code class="language-tla">MODULE DeterministicHardware
+
+VARIABLES
+    cpu_mode,           \* {Deterministic, Performance}
+    execution_time,     \* Cycle count for operations
+    cache_state,        \* Abstract cache model
+    speculation_enabled \* Boolean speculation state
+
+TypeInvariant ==
+    /\ cpu_mode \in {"Deterministic", "Performance"}
+    /\ execution_time \in Nat
+    /\ speculation_enabled \in BOOLEAN
+
+DeterministicModeInvariant ==
+    cpu_mode = "Deterministic" =&gt;
+        /\ speculation_enabled = FALSE
+        /\ \A op \in CryptoOperations :
+            ExecutionTime(op) = FixedCycleCount(op)
+
+PerformanceModeInvariant ==
+    cpu_mode = "Performance" =&gt;
+        /\ speculation_enabled = TRUE
+        /\ \A op \in Operations :
+            ExecutionTime(op) \leq MaxCycleCount(op)
+</code></pre>
+<h2 id="performance-analysis-framework"><a class="header" href="#performance-analysis-framework">Performance Analysis Framework</a></h2>
+<h3 id="deterministic-vs-optimized-benchmarks"><a class="header" href="#deterministic-vs-optimized-benchmarks">Deterministic vs. Optimized Benchmarks</a></h3>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>#[cfg(test)]
+mod performance_analysis {
+    use criterion::{black_box, criterion_group, criterion_main, Criterion};
+
+    fn benchmark_aes_modes(c: &amp;mut Criterion) {
+        let plaintext = [0u8; 16];
+        let key = [0u8; 16];
+
+        c.bench_function("aes_deterministic", |b| {
+            unsafe { enter_deterministic_mode(); }
+            b.iter(|| {
+                black_box(aes_encrypt_hardware(&amp;plaintext, &amp;key))
+            });
+        });
+
+        c.bench_function("aes_optimized", |b| {
+            unsafe { enter_performance_mode(); }
+            b.iter(|| {
+                black_box(aes_encrypt_hardware(&amp;plaintext, &amp;key))
+            });
+        });
+    }
+
+    fn benchmark_kyber_modes(c: &amp;mut Criterion) {
+        let (public_key, secret_key) = kyber_keygen();
+        let message = [0u8; 32];
+
+        c.bench_function("kyber_constant_time", |b| {
+            b.iter(|| {
+                black_box(kyber_encrypt_constant_time(&amp;public_key, &amp;message))
+            });
+        });
+
+        c.bench_function("kyber_optimized", |b| {
+            b.iter(|| {
+                black_box(kyber_encrypt_optimized(&amp;public_key, &amp;message))
+            });
+        });
+    }
+}
+<span class="boring">}</span></code></pre></pre>
+<h3 id="metrology-and-measurement"><a class="header" href="#metrology-and-measurement">Metrology and Measurement</a></h3>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>pub struct ExecutionMetrics {
+    cycle_count: u64,
+    cache_misses: u64,
+    branch_mispredictions: u64,
+    speculation_rollbacks: u64,
+}
+
+pub fn measure_deterministic_operation&lt;F, R&gt;(op: F) -&gt; (R, ExecutionMetrics)
+where
+    F: FnOnce() -&gt; R,
+{
+    unsafe {
+        // Configure performance counters
+        setup_performance_counters();
+
+        let metrics_start = read_all_counters();
+        let result = op();
+        let metrics_end = read_all_counters();
+
+        let metrics = ExecutionMetrics {
+            cycle_count: metrics_end.cycles - metrics_start.cycles,
+            cache_misses: metrics_end.cache_misses - metrics_start.cache_misses,
+            branch_mispredictions: metrics_end.branch_misses - metrics_start.branch_misses,
+            speculation_rollbacks: metrics_end.spec_rollbacks - metrics_start.spec_rollbacks,
+        };
+
+        (result, metrics)
+    }
+}
+<span class="boring">}</span></code></pre></pre>
+<h2 id="research-contributions-1"><a class="header" href="#research-contributions-1">Research Contributions</a></h2>
+<h3 id="novel-aspects-1"><a class="header" href="#novel-aspects-1">Novel Aspects</a></h3>
+<ol>
+<li><strong>First OS with deterministic hardware mode</strong> for crypto operations</li>
+<li><strong>Formal verification</strong> of timing-sensitive cryptographic code</li>
+<li><strong>Performance quantification</strong> of verification overhead</li>
+<li><strong>Hardware-software co-design</strong> for provable security</li>
+</ol>
+<h3 id="academic-publications-1"><a class="header" href="#academic-publications-1">Academic Publications</a></h3>
+<ul>
+<li><strong>SOSP</strong>: "Deterministic Hardware Execution for Formally Verified Cryptography"</li>
+<li><strong>Security Conference</strong>: "Bridging the Gap Between Mathematical Proofs and Hardware Implementation"</li>
+<li><strong>Architecture Conference</strong>: "CPU Features for Cryptographic Formal Verification"</li>
+</ul>
+<h3 id="industry-impact"><a class="header" href="#industry-impact">Industry Impact</a></h3>
+<ul>
+<li><strong>CPU vendor collaboration</strong> - Propose deterministic execution modes</li>
+<li><strong>Standards development</strong> - Contribute to crypto implementation standards</li>
+<li><strong>Open source tooling</strong> - Release verification framework for broader adoption</li>
+</ul>
+<h2 id="implementation-roadmap"><a class="header" href="#implementation-roadmap">Implementation Roadmap</a></h2>
+<h3 id="phase-1-basic-deterministic-mode"><a class="header" href="#phase-1-basic-deterministic-mode">Phase 1: Basic Deterministic Mode</a></h3>
+<ul>
+<li>Implement MSR-based hardware configuration</li>
+<li>Create constant-time AES-NI and SHA wrappers</li>
+<li>Basic Kani verification of simple operations</li>
+</ul>
+<h3 id="phase-2-comprehensive-verification"><a class="header" href="#phase-2-comprehensive-verification">Phase 2: Comprehensive Verification</a></h3>
+<ul>
+<li>Full PQC algorithm verification in deterministic mode</li>
+<li>TLA+ specification of hardware behavior models</li>
+<li>Performance benchmarking framework</li>
+</ul>
+<h3 id="phase-3-advanced-features"><a class="header" href="#phase-3-advanced-features">Phase 3: Advanced Features</a></h3>
+<ul>
+<li>Dynamic mode switching based on security requirements</li>
+<li>Hardware vendor collaboration for enhanced deterministic features</li>
+<li>Integration with formal verification CI/CD pipeline</li>
+</ul>
+<hr />
+<p><em>This framework establishes SynthOS as a pioneer in bridging formal verification with real-world hardware constraints.</em></p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="rfcsnnrequest-for-comments-documents-for-major-design-decisionsnncoming-soon"><a class="header" href="#rfcsnnrequest-for-comments-documents-for-major-design-decisionsnncoming-soon">RFCs\n\nRequest for Comments documents for major design decisions.\n\nComing soon...</a></h1>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="adrsnnarchitectural-decision-recordsnncoming-soon"><a class="header" href="#adrsnnarchitectural-decision-recordsnncoming-soon">ADRs\n\nArchitectural Decision Records.\n\nComing soon...</a></h1>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="build-system"><a class="header" href="#build-system">Build System</a></h1>
+<p>SynthOS uses Cargo for build management with custom targets for bare-metal kernel development.</p>
+<h2 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h2>
+<ul>
+<li>Rust nightly toolchain</li>
+<li>QEMU for testing and development</li>
+<li>TLA+ tools for protocol verification</li>
+<li>Kani-verifier for code verification</li>
+<li>MSR-tools for deterministic hardware configuration</li>
+</ul>
+<h2 id="build-commands"><a class="header" href="#build-commands">Build Commands</a></h2>
+<h3 id="basic-build"><a class="header" href="#basic-build">Basic Build</a></h3>
+<pre><code class="language-bash"># Build the kernel
+cargo build --target x86_64-unknown-none
+
+# Run workspace tests
+cargo test --workspace
+</code></pre>
+<h3 id="verification"><a class="header" href="#verification">Verification</a></h3>
+<pre><code class="language-bash"># Formal verification with Kani
+kani --harness verify_ipc_safety
+
+# Protocol verification with TLA+
+tla+ check ipc_protocol.tla
+</code></pre>
+<h3 id="performance-testing"><a class="header" href="#performance-testing">Performance Testing</a></h3>
+<pre><code class="language-bash"># Benchmark suite
+cargo bench --workspace
+
+# Performance profiling with QEMU
+perf stat qemu-system-x86_64 -kernel target/synthos.bin
+
+# Read performance counters
+rdmsr 0x38f
+</code></pre>
+<h3 id="development-testing"><a class="header" href="#development-testing">Development Testing</a></h3>
+<pre><code class="language-bash"># Boot kernel in QEMU
+qemu-system-x86_64 -kernel target/synthos.bin
+</code></pre>
+<h2 id="target-configuration"><a class="header" href="#target-configuration">Target Configuration</a></h2>
+<p>The project uses a custom target specification for bare-metal x86_64 development. See the project's <code>.cargo/config.toml</code> for target details.</p>
+<h2 id="continuous-integration"><a class="header" href="#continuous-integration">Continuous Integration</a></h2>
+<p>The build system is designed to support:</p>
+<ul>
+<li>Automated testing on multiple architectures</li>
+<li>Formal verification in CI pipeline</li>
+<li>Performance regression detection</li>
+<li>Documentation generation and publishing</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="testing--verification"><a class="header" href="#testing--verification">Testing &amp; Verification</a></h1>
+<p>SynthOS employs multiple testing and verification strategies to ensure system correctness and reliability.</p>
+<h2 id="testing-strategy"><a class="header" href="#testing-strategy">Testing Strategy</a></h2>
+<h3 id="unit-testing"><a class="header" href="#unit-testing">Unit Testing</a></h3>
+<p>Standard Rust unit tests for individual components:</p>
+<pre><code class="language-bash">cargo test --workspace
+</code></pre>
+<h3 id="integration-testing"><a class="header" href="#integration-testing">Integration Testing</a></h3>
+<p>Full system integration tests running in QEMU environment.</p>
+<h3 id="property-based-testing"><a class="header" href="#property-based-testing">Property-Based Testing</a></h3>
+<p>Using QuickCheck-style property testing for protocol implementations to verify correctness across input spaces.</p>
+<h2 id="formal-verification-1"><a class="header" href="#formal-verification-1">Formal Verification</a></h2>
+<h3 id="kani-verification"><a class="header" href="#kani-verification">Kani Verification</a></h3>
+<p>Code-level verification using Kani-verifier:</p>
+<pre><code class="language-bash">kani --harness verify_ipc_safety
+</code></pre>
+<h3 id="tla-protocol-verification"><a class="header" href="#tla-protocol-verification">TLA+ Protocol Verification</a></h3>
+<p>High-level protocol verification:</p>
+<pre><code class="language-bash">tla+ check ipc_protocol.tla
+</code></pre>
+<h3 id="safety-proofs"><a class="header" href="#safety-proofs">Safety Proofs</a></h3>
+<p>All unsafe Rust code blocks must include:</p>
+<ul>
+<li>Safety invariant documentation</li>
+<li>Proof sketches or references to formal proofs</li>
+<li>Verification harnesses where applicable</li>
+</ul>
+<h2 id="performance-testing-1"><a class="header" href="#performance-testing-1">Performance Testing</a></h2>
+<h3 id="microbenchmarks"><a class="header" href="#microbenchmarks">Microbenchmarks</a></h3>
+<p>Component-level performance testing:</p>
+<pre><code class="language-bash">cargo bench --workspace
+</code></pre>
+<h3 id="system-benchmarks"><a class="header" href="#system-benchmarks">System Benchmarks</a></h3>
+<p>Full system performance measurement in controlled environments with statistical rigor.</p>
+<h3 id="deterministic-testing"><a class="header" href="#deterministic-testing">Deterministic Testing</a></h3>
+<p>Verification that system behavior is reproducible across different hardware configurations.</p>
+<h2 id="test-requirements"><a class="header" href="#test-requirements">Test Requirements</a></h2>
+<h3 id="critical-path-coverage"><a class="header" href="#critical-path-coverage">Critical Path Coverage</a></h3>
+<p>All security-critical and safety-critical code paths must have:</p>
+<ul>
+<li>Unit test coverage</li>
+<li>Formal verification (where applicable)</li>
+<li>Integration test coverage</li>
+</ul>
+<h3 id="documentation-requirements"><a class="header" href="#documentation-requirements">Documentation Requirements</a></h3>
+<p>Test documentation must include:</p>
+<ul>
+<li>Test objectives and scope</li>
+<li>Expected results and acceptance criteria</li>
+<li>Performance baselines and regression thresholds</li>
+<li>Verification methodology and tools used</li>
+</ul>
+<h2 id="continuous-verification"><a class="header" href="#continuous-verification">Continuous Verification</a></h2>
+<p>The CI/CD pipeline integrates:</p>
+<ul>
+<li>Automated test execution</li>
+<li>Formal verification checks</li>
+<li>Performance regression detection</li>
+<li>Documentation generation and validation</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="formal-methods"><a class="header" href="#formal-methods">Formal Methods</a></h1>
+<p>SynthOS integrates formal verification throughout the development process to provide mathematical guarantees about system behavior.</p>
+<h2 id="verification-framework"><a class="header" href="#verification-framework">Verification Framework</a></h2>
+<h3 id="multi-level-verification"><a class="header" href="#multi-level-verification">Multi-Level Verification</a></h3>
+<p>The system employs verification at multiple abstraction levels:</p>
+<ol>
+<li><strong>Code Level</strong>: Kani-verifier for Rust code verification</li>
+<li><strong>Protocol Level</strong>: TLA+ for distributed system protocols</li>
+<li><strong>System Level</strong>: Model checking for overall system properties</li>
+</ol>
+<h3 id="verification-targets"><a class="header" href="#verification-targets">Verification Targets</a></h3>
+<h4 id="safety-properties"><a class="header" href="#safety-properties">Safety Properties</a></h4>
+<ul>
+<li>Memory safety (no buffer overflows, use-after-free)</li>
+<li>Type safety (no undefined behavior)</li>
+<li>Temporal safety (proper resource lifecycle management)</li>
+</ul>
+<h4 id="security-properties-1"><a class="header" href="#security-properties-1">Security Properties</a></h4>
+<ul>
+<li>Information flow control</li>
+<li>Access control correctness</li>
+<li>Cryptographic protocol security</li>
+</ul>
+<h4 id="liveness-properties"><a class="header" href="#liveness-properties">Liveness Properties</a></h4>
+<ul>
+<li>Deadlock freedom</li>
+<li>Progress guarantees</li>
+<li>Resource availability</li>
+</ul>
+<h2 id="tools-and-techniques"><a class="header" href="#tools-and-techniques">Tools and Techniques</a></h2>
+<h3 id="kani-verifier"><a class="header" href="#kani-verifier">Kani Verifier</a></h3>
+<p>Used for verifying Rust code properties:</p>
+<pre><code class="language-bash">kani --harness verify_ipc_safety
+</code></pre>
+<p>Key verification harnesses:</p>
+<ul>
+<li>IPC message handling safety</li>
+<li>Memory management correctness</li>
+<li>Synchronization primitive safety</li>
+</ul>
+<h3 id="tla-specifications"><a class="header" href="#tla-specifications">TLA+ Specifications</a></h3>
+<p>High-level system protocol verification:</p>
+<pre><code class="language-bash">tla+ check ipc_protocol.tla
+</code></pre>
+<p>Protocol specifications cover:</p>
+<ul>
+<li>Inter-process communication protocols</li>
+<li>Distributed consensus algorithms</li>
+<li>Resource allocation strategies</li>
+</ul>
+<h3 id="model-checking"><a class="header" href="#model-checking">Model Checking</a></h3>
+<p>Systematic exploration of system state spaces to verify:</p>
+<ul>
+<li>Reachability properties</li>
+<li>Invariant maintenance</li>
+<li>Temporal logic properties</li>
+</ul>
+<h2 id="verification-process-1"><a class="header" href="#verification-process-1">Verification Process</a></h2>
+<h3 id="development-workflow"><a class="header" href="#development-workflow">Development Workflow</a></h3>
+<ol>
+<li><strong>Specification</strong>: Formal specification of component behavior</li>
+<li><strong>Implementation</strong>: Code implementation with verification annotations</li>
+<li><strong>Verification</strong>: Automated verification of implementation against specification</li>
+<li><strong>Validation</strong>: Testing that specification matches intended behavior</li>
+</ol>
+<h3 id="proof-obligations"><a class="header" href="#proof-obligations">Proof Obligations</a></h3>
+<p>All critical components must satisfy:</p>
+<ul>
+<li>Pre/post-condition specifications</li>
+<li>Loop invariants and termination proofs</li>
+<li>Resource usage bounds</li>
+<li>Security property proofs</li>
+</ul>
+<h2 id="research-applications"><a class="header" href="#research-applications">Research Applications</a></h2>
+<h3 id="novel-verification-techniques"><a class="header" href="#novel-verification-techniques">Novel Verification Techniques</a></h3>
+<p>SynthOS serves as a testbed for:</p>
+<ul>
+<li>Automated invariant inference</li>
+<li>Compositional verification methods</li>
+<li>Probabilistic verification techniques</li>
+<li>Verified compilation strategies</li>
+</ul>
+<h3 id="verification-metrics"><a class="header" href="#verification-metrics">Verification Metrics</a></h3>
+<p>The project tracks:</p>
+<ul>
+<li>Verification coverage (% of code formally verified)</li>
+<li>Proof complexity (verification time and resource usage)</li>
+<li>Bug detection effectiveness (verification vs. testing)</li>
+<li>Specification completeness (coverage of system properties)</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="performance-analysis"><a class="header" href="#performance-analysis">Performance Analysis</a></h1>
+<p>SynthOS emphasizes measurable performance with statistical rigor and reproducible benchmarking methodologies.</p>
+<h2 id="performance-philosophy"><a class="header" href="#performance-philosophy">Performance Philosophy</a></h2>
+<h3 id="metrology-standards"><a class="header" href="#metrology-standards">Metrology Standards</a></h3>
+<p>Following the binary format metrology standards outlined in <a href="./binary_format.html">Binary Format</a>:</p>
+<ul>
+<li>All performance claims require reproducible measurements</li>
+<li>Statistical analysis with confidence intervals</li>
+<li>Hardware configuration determinism</li>
+<li>Baseline comparisons with existing systems</li>
+</ul>
+<h3 id="performance-goals"><a class="header" href="#performance-goals">Performance Goals</a></h3>
+<ul>
+<li><strong>Predictability</strong>: Deterministic execution times for critical operations</li>
+<li><strong>Efficiency</strong>: Optimal resource utilization across CPU, memory, and I/O</li>
+<li><strong>Scalability</strong>: Linear performance scaling with system resources</li>
+<li><strong>Real-time</strong>: Bounded response times for time-critical operations</li>
+</ul>
+<h2 id="measurement-infrastructure"><a class="header" href="#measurement-infrastructure">Measurement Infrastructure</a></h2>
+<h3 id="hardware-determinism"><a class="header" href="#hardware-determinism">Hardware Determinism</a></h3>
+<p>Using MSR-tools for consistent hardware configuration:</p>
+<pre><code class="language-bash"># Configure performance counters
+rdmsr 0x38f
+
+# Set deterministic CPU state
+wrmsr 0x199 0x1a00
+</code></pre>
+<h3 id="benchmarking-framework"><a class="header" href="#benchmarking-framework">Benchmarking Framework</a></h3>
+<pre><code class="language-bash"># Component-level benchmarks
+cargo bench --workspace
+
+# System-level performance profiling
+perf stat qemu-system-x86_64 -kernel target/synthos.bin
+
+# Custom benchmark harnesses
+cargo run --bin perf-harness --release
+</code></pre>
+<h2 id="performance-metrics"><a class="header" href="#performance-metrics">Performance Metrics</a></h2>
+<h3 id="kernel-operations"><a class="header" href="#kernel-operations">Kernel Operations</a></h3>
+<ul>
+<li>Context switch latency</li>
+<li>System call overhead</li>
+<li>Interrupt handling time</li>
+<li>Memory allocation performance</li>
+</ul>
+<h3 id="ipc-performance"><a class="header" href="#ipc-performance">IPC Performance</a></h3>
+<ul>
+<li>Message passing latency</li>
+<li>Throughput under load</li>
+<li>Synchronization overhead</li>
+<li>Cross-core communication costs</li>
+</ul>
+<h3 id="io-performance"><a class="header" href="#io-performance">I/O Performance</a></h3>
+<ul>
+<li>Block device throughput</li>
+<li>Network packet processing</li>
+<li>File system operations</li>
+<li>Device driver efficiency</li>
+</ul>
+<h2 id="statistical-analysis"><a class="header" href="#statistical-analysis">Statistical Analysis</a></h2>
+<h3 id="measurement-methodology"><a class="header" href="#measurement-methodology">Measurement Methodology</a></h3>
+<p>All performance measurements must include:</p>
+<ul>
+<li>Sample size calculation (n ≥ 30 for parametric tests)</li>
+<li>Confidence intervals (95% CI minimum)</li>
+<li>Distribution analysis (normality testing)</li>
+<li>Outlier detection and handling</li>
+</ul>
+<h3 id="experimental-design"><a class="header" href="#experimental-design">Experimental Design</a></h3>
+<ul>
+<li>Controlled environment variables</li>
+<li>Randomized measurement order</li>
+<li>Multiple independent runs</li>
+<li>Cross-validation with different hardware</li>
+</ul>
+<h3 id="performance-regression-detection"><a class="header" href="#performance-regression-detection">Performance Regression Detection</a></h3>
+<ul>
+<li>Automated baseline comparison</li>
+<li>Statistical significance testing</li>
+<li>Performance delta thresholds</li>
+<li>Alert mechanisms for degradation</li>
+</ul>
+<h2 id="optimization-strategies"><a class="header" href="#optimization-strategies">Optimization Strategies</a></h2>
+<h3 id="ai-driven-optimization"><a class="header" href="#ai-driven-optimization">AI-Driven Optimization</a></h3>
+<p>Machine learning techniques for:</p>
+<ul>
+<li>Dynamic scheduling optimization</li>
+<li>Cache locality prediction</li>
+<li>Resource allocation tuning</li>
+<li>Workload pattern recognition</li>
+</ul>
+<h3 id="compiler-optimizations"><a class="header" href="#compiler-optimizations">Compiler Optimizations</a></h3>
+<ul>
+<li>Profile-guided optimization (PGO)</li>
+<li>Link-time optimization (LTO)</li>
+<li>Custom LLVM passes for kernel code</li>
+<li>Architecture-specific optimizations</li>
+</ul>
+<h3 id="hardware-acceleration"><a class="header" href="#hardware-acceleration">Hardware Acceleration</a></h3>
+<ul>
+<li>Vector instruction utilization</li>
+<li>Hardware crypto acceleration</li>
+<li>NUMA-aware memory management</li>
+<li>CPU feature detection and adaptation</li>
+</ul>
+<h2 id="research-applications-1"><a class="header" href="#research-applications-1">Research Applications</a></h2>
+<h3 id="performance-research-areas"><a class="header" href="#performance-research-areas">Performance Research Areas</a></h3>
+<ul>
+<li>Microkernel vs. monolithic performance analysis</li>
+<li>Formal verification impact on performance</li>
+<li>AI optimization effectiveness measurement</li>
+<li>Real-time guarantee verification</li>
+</ul>
+<h3 id="publication-standards"><a class="header" href="#publication-standards">Publication Standards</a></h3>
+<p>Performance research must meet academic standards:</p>
+<ul>
+<li>Reproducible experimental setup</li>
+<li>Statistical significance testing</li>
+<li>Comparison with state-of-the-art systems</li>
+<li>Open-source benchmark publication</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="security-model"><a class="header" href="#security-model">Security Model</a></h1>
+<p>SynthOS implements a comprehensive security architecture based on formal verification, capability-based access control, and cryptographic foundations.</p>
+<h2 id="security-architecture"><a class="header" href="#security-architecture">Security Architecture</a></h2>
+<h3 id="capability-based-security"><a class="header" href="#capability-based-security">Capability-Based Security</a></h3>
+<p>The system implements a pure capability model:</p>
+<ul>
+<li><strong>No Ambient Authority</strong>: Processes have only explicitly granted capabilities</li>
+<li><strong>Principle of Least Privilege</strong>: Minimal capability sets for each component</li>
+<li><strong>Revocable Access</strong>: Capabilities can be revoked dynamically</li>
+<li><strong>Delegation Control</strong>: Fine-grained control over capability transfer</li>
+</ul>
+<h3 id="formal-security-guarantees"><a class="header" href="#formal-security-guarantees">Formal Security Guarantees</a></h3>
+<p>All security properties are formally verified:</p>
+<ul>
+<li>Information flow control correctness</li>
+<li>Access control policy enforcement</li>
+<li>Cryptographic protocol security</li>
+<li>Side-channel resistance proofs</li>
+</ul>
+<h2 id="cryptographic-foundations"><a class="header" href="#cryptographic-foundations">Cryptographic Foundations</a></h2>
+<h3 id="hybrid-classicalpost-quantum-architecture"><a class="header" href="#hybrid-classicalpost-quantum-architecture">Hybrid Classical/Post-Quantum Architecture</a></h3>
+<p>As detailed in <a href="./cryptography.html">Cryptography</a>:</p>
+<ul>
+<li><strong>Classical Algorithms</strong>: RSA, ECDSA for current compatibility</li>
+<li><strong>Post-Quantum Algorithms</strong>: Lattice-based, hash-based for future security</li>
+<li><strong>Algorithm Agility</strong>: Dynamic selection based on threat assessment</li>
+<li><strong>Hardware Acceleration</strong>: Formal verification of crypto implementations</li>
+</ul>
+<h3 id="key-management"><a class="header" href="#key-management">Key Management</a></h3>
+<ul>
+<li>Hardware security module integration</li>
+<li>Secure boot chain verification</li>
+<li>Runtime key rotation mechanisms</li>
+<li>Quantum-safe key derivation</li>
+</ul>
+<h2 id="access-control"><a class="header" href="#access-control">Access Control</a></h2>
+<h3 id="capability-model-implementation"><a class="header" href="#capability-model-implementation">Capability Model Implementation</a></h3>
+<pre><pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>struct Capability {
+    object_id: ObjectId,
+    permissions: PermissionSet,
+    validity: TimeRange,
+    transferable: bool,
+}
+<span class="boring">}</span></code></pre></pre>
+<h3 id="policy-enforcement"><a class="header" href="#policy-enforcement">Policy Enforcement</a></h3>
+<ul>
+<li>Static policy verification at compile time</li>
+<li>Dynamic policy enforcement with formal guarantees</li>
+<li>Audit trail generation for security events</li>
+<li>Violation detection and response</li>
+</ul>
+<h2 id="threat-model"><a class="header" href="#threat-model">Threat Model</a></h2>
+<h3 id="assumptions"><a class="header" href="#assumptions">Assumptions</a></h3>
+<ul>
+<li><strong>Hardware Trust</strong>: Assume processor and primary memory integrity</li>
+<li><strong>Physical Security</strong>: Physical access implies compromise</li>
+<li><strong>Software Integrity</strong>: Boot chain and kernel code are trusted</li>
+<li><strong>Network Threats</strong>: All network communication is potentially compromised</li>
+</ul>
+<h3 id="attack-vectors"><a class="header" href="#attack-vectors">Attack Vectors</a></h3>
+<p>The system defenses against:</p>
+<ul>
+<li><strong>Memory Corruption</strong>: Type safety and bounds checking</li>
+<li><strong>Privilege Escalation</strong>: Capability model prevents unauthorized access</li>
+<li><strong>Side Channels</strong>: Constant-time algorithms and formal verification</li>
+<li><strong>Covert Channels</strong>: Information flow control and monitoring</li>
+</ul>
+<h3 id="advanced-persistent-threats"><a class="header" href="#advanced-persistent-threats">Advanced Persistent Threats</a></h3>
+<ul>
+<li><strong>State-Sponsored Attacks</strong>: Post-quantum cryptography preparation</li>
+<li><strong>Supply Chain Attacks</strong>: Verified boot and code signing</li>
+<li><strong>Insider Threats</strong>: Minimal privilege and audit logging</li>
+<li><strong>Zero-Day Exploits</strong>: Defense in depth and formal verification</li>
+</ul>
+<h2 id="security-verification"><a class="header" href="#security-verification">Security Verification</a></h2>
+<h3 id="formal-methods-integration"><a class="header" href="#formal-methods-integration">Formal Methods Integration</a></h3>
+<p>Security properties verified using:</p>
+<ul>
+<li><strong>Information Flow Analysis</strong>: Static analysis of data flow</li>
+<li><strong>Model Checking</strong>: Verification of security protocols</li>
+<li><strong>Theorem Proving</strong>: Mathematical proofs of security properties</li>
+<li><strong>Cryptographic Verification</strong>: Formal analysis of crypto implementations</li>
+</ul>
+<h3 id="security-testing"><a class="header" href="#security-testing">Security Testing</a></h3>
+<p>Comprehensive security testing including:</p>
+<ul>
+<li><strong>Penetration Testing</strong>: External security assessment</li>
+<li><strong>Fuzzing</strong>: Automated vulnerability discovery</li>
+<li><strong>Side-Channel Analysis</strong>: Power and timing analysis</li>
+<li><strong>Formal Verification</strong>: Mathematical proof of security properties</li>
+</ul>
+<h2 id="research-applications-2"><a class="header" href="#research-applications-2">Research Applications</a></h2>
+<h3 id="security-research-areas"><a class="header" href="#security-research-areas">Security Research Areas</a></h3>
+<ul>
+<li><strong>Verified Operating Systems</strong>: Security kernel verification</li>
+<li><strong>Post-Quantum Cryptography</strong>: Algorithm implementation and analysis</li>
+<li><strong>Capability Systems</strong>: Next-generation access control models</li>
+<li><strong>Side-Channel Resistance</strong>: Hardware/software co-design for security</li>
+</ul>
+<h3 id="compliance-and-standards"><a class="header" href="#compliance-and-standards">Compliance and Standards</a></h3>
+<p>The system targets compliance with:</p>
+<ul>
+<li><strong>Common Criteria</strong>: High assurance security evaluation</li>
+<li><strong>FIPS 140-2</strong>: Cryptographic module standards</li>
+<li><strong>DO-178C</strong>: Software safety for critical systems</li>
+<li><strong>Academic Standards</strong>: Peer review and reproducible research</li>
+</ul>
+<h2 id="security-monitoring"><a class="header" href="#security-monitoring">Security Monitoring</a></h2>
+<h3 id="audit-and-logging"><a class="header" href="#audit-and-logging">Audit and Logging</a></h3>
+<ul>
+<li><strong>Capability Operations</strong>: All capability grants and revocations</li>
+<li><strong>Security Events</strong>: Authentication, authorization, and violations</li>
+<li><strong>System Integrity</strong>: Hash verification and anomaly detection</li>
+<li><strong>Performance Monitoring</strong>: Security overhead measurement</li>
+</ul>
+<h3 id="incident-response"><a class="header" href="#incident-response">Incident Response</a></h3>
+<ul>
+<li><strong>Automated Detection</strong>: Real-time security event analysis</li>
+<li><strong>Isolation Mechanisms</strong>: Process and capability revocation</li>
+<li><strong>Recovery Procedures</strong>: Secure system state restoration</li>
+<li><strong>Forensic Analysis</strong>: Security event investigation and reporting</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="glossary"><a class="header" href="#glossary">Glossary</a></h1>
+<h2 id="a"><a class="header" href="#a">A</a></h2>
+<p><strong>ADR (Architectural Decision Record)</strong>: A document that captures an important architectural decision made along with its context and consequences.</p>
+<p><strong>AI Optimization</strong>: Machine learning techniques applied to optimize system performance, resource allocation, and operational efficiency.</p>
+<h2 id="c"><a class="header" href="#c">C</a></h2>
+<p><strong>Capability</strong>: An unforgeable token that grants specific permissions to access system resources, implementing the principle of least privilege.</p>
+<p><strong>Catalyst</strong>: The microkernel core of SynthOS, providing minimal privileged functionality including memory management, scheduling, and IPC primitives.</p>
+<h2 id="d"><a class="header" href="#d">D</a></h2>
+<p><strong>Deterministic Execution</strong>: System behavior that is reproducible and predictable across different hardware configurations and execution environments.</p>
+<h2 id="f"><a class="header" href="#f">F</a></h2>
+<p><strong>Formal Verification</strong>: Mathematical proof techniques used to verify that software and hardware systems meet their specifications.</p>
+<h2 id="i"><a class="header" href="#i">I</a></h2>
+<p><strong>IPC (Inter-Process Communication)</strong>: Mechanisms that allow processes to communicate and synchronize with each other.</p>
+<h2 id="k"><a class="header" href="#k">K</a></h2>
+<p><strong>Kani</strong>: A verification tool for Rust that uses symbolic execution and SAT/SMT solving to prove program properties.</p>
+<h2 id="m"><a class="header" href="#m">M</a></h2>
+<p><strong>Microkernel</strong>: An operating system architecture that implements minimal functionality in kernel space, with most services running in user space.</p>
+<p><strong>Monomer</strong>: User-space services in SynthOS that implement operating system functionality outside the kernel.</p>
+<h2 id="p"><a class="header" href="#p">P</a></h2>
+<p><strong>Polymer</strong>: The composition layer in SynthOS that orchestrates the interaction between different system components.</p>
+<p><strong>Post-Quantum Cryptography</strong>: Cryptographic algorithms designed to be secure against attacks by quantum computers.</p>
+<h2 id="r"><a class="header" href="#r">R</a></h2>
+<p><strong>RFC (Request for Comments)</strong>: A document that describes standards, protocols, procedures, or design decisions for review by the community.</p>
+<h2 id="s"><a class="header" href="#s">S</a></h2>
+<p><strong>SynthOS</strong>: The research operating system project focused on formal verification, deterministic execution, and AI optimization.</p>
+<h2 id="t"><a class="header" href="#t">T</a></h2>
+<p><strong>TLA+</strong>: A formal specification language used for designing, modeling, and verifying concurrent and distributed systems.</p>
+<h2 id="v"><a class="header" href="#v">V</a></h2>
+<p><strong>Verification Harness</strong>: Code specifically written to test and verify certain properties of a system or component using formal methods tools.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="references"><a class="header" href="#references">References</a></h1>
+<h2 id="operating-systems-research"><a class="header" href="#operating-systems-research">Operating Systems Research</a></h2>
+<h3 id="microkernel-architecture"><a class="header" href="#microkernel-architecture">Microkernel Architecture</a></h3>
+<ul>
+<li>Liedtke, J. (1995). "On micro-kernel construction." <em>ACM SIGOPS Operating Systems Review</em>, 29(5), 237-250.</li>
+<li>Heiser, G., &amp; Elphinstone, K. (2016). "L4 microkernels: The lessons from 20 years of research and deployment." <em>ACM Transactions on Computer Systems</em>, 34(1), 1-29.</li>
+</ul>
+<h3 id="capability-based-security-1"><a class="header" href="#capability-based-security-1">Capability-Based Security</a></h3>
+<ul>
+<li>Dennis, J. B., &amp; Van Horn, E. C. (1966). "Programming semantics for multiprogrammed computations." <em>Communications of the ACM</em>, 9(3), 143-155.</li>
+<li>Miller, M. S., Yee, K. P., &amp; Shapiro, J. (2003). "Capability myths demolished." <em>Technical Report SRL2003-02</em>, Johns Hopkins University Systems Research Laboratory.</li>
+</ul>
+<h2 id="formal-verification-2"><a class="header" href="#formal-verification-2">Formal Verification</a></h2>
+<h3 id="operating-system-verification"><a class="header" href="#operating-system-verification">Operating System Verification</a></h3>
+<ul>
+<li>Klein, G., et al. (2009). "seL4: Formal verification of an OS kernel." <em>ACM SIGOPS Operating Systems Review</em>, 43(3), 207-220.</li>
+<li>Nelson, L., et al. (2017). "Hyperkernel: Push-button verification of an OS kernel." <em>Proceedings of the 26th Symposium on Operating Systems Principles</em>, 252-269.</li>
+</ul>
+<h3 id="rust-verification"><a class="header" href="#rust-verification">Rust Verification</a></h3>
+<ul>
+<li>Matsushita, Y., et al. (2022). "RustHorn: CHC-based verification for Rust programs." <em>ACM Transactions on Programming Languages and Systems</em>, 44(4), 1-54.</li>
+<li>Denis, X., et al. (2022). "Creusot: A foundry for the deductive verification of Rust programs." <em>Proceedings of the 11th ACM SIGPLAN International Conference on Certified Programs and Proofs</em>, 90-105.</li>
+</ul>
+<h2 id="cryptography"><a class="header" href="#cryptography">Cryptography</a></h2>
+<h3 id="post-quantum-cryptography"><a class="header" href="#post-quantum-cryptography">Post-Quantum Cryptography</a></h3>
+<ul>
+<li>Bernstein, D. J., et al. (2017). "SPHINCS+: Practical stateless hash-based signatures." <em>IACR Cryptology ePrint Archive</em>, 2017/1493.</li>
+<li>Lyubashevsky, V., et al. (2017). "CRYSTALS-DILITHIUM: A lattice-based digital signature scheme." <em>IACR Transactions on Cryptographic Hardware and Embedded Systems</em>, 2018(1), 238-268.</li>
+</ul>
+<h3 id="hardware-security"><a class="header" href="#hardware-security">Hardware Security</a></h3>
+<ul>
+<li>Costan, V., &amp; Devadas, S. (2016). "Intel SGX explained." <em>IACR Cryptology ePrint Archive</em>, 2016/086.</li>
+<li>Lee, D., et al. (2017). "Keystone: An open framework for architecting trusted execution environments." <em>Proceedings of the Fifteenth European Conference on Computer Systems</em>, 1-16.</li>
+</ul>
+<h2 id="performance-analysis-1"><a class="header" href="#performance-analysis-1">Performance Analysis</a></h2>
+<h3 id="real-time-systems"><a class="header" href="#real-time-systems">Real-Time Systems</a></h3>
+<ul>
+<li>Liu, C. L., &amp; Layland, J. W. (1973). "Scheduling algorithms for multiprogramming in a hard-real-time environment." <em>Journal of the ACM</em>, 20(1), 46-61.</li>
+<li>Brandenburg, B. B. (2011). "Scheduling and locking in multiprocessor real-time operating systems." <em>PhD thesis</em>, University of North Carolina at Chapel Hill.</li>
+</ul>
+<h3 id="performance-measurement"><a class="header" href="#performance-measurement">Performance Measurement</a></h3>
+<ul>
+<li>Jain, R. (1991). <em>The Art of Computer Systems Performance Analysis</em>. John Wiley &amp; Sons.</li>
+<li>Mytkowicz, T., et al. (2009). "Producing wrong data without doing anything obviously wrong!" <em>ACM SIGPLAN Notices</em>, 44(3), 265-276.</li>
+</ul>
+<h2 id="deterministic-execution"><a class="header" href="#deterministic-execution">Deterministic Execution</a></h2>
+<h3 id="deterministic-systems"><a class="header" href="#deterministic-systems">Deterministic Systems</a></h3>
+<ul>
+<li>Bergan, T., et al. (2010). "CoreDet: A compiler and runtime system for deterministic multithreaded execution." <em>ACM SIGPLAN Notices</em>, 45(3), 53-64.</li>
+<li>Cui, H., et al. (2013). "Parrot: A practical runtime for deterministic, stable, and reliable threads." <em>Proceedings of the 24th ACM Symposium on Operating Systems Principles</em>, 388-405.</li>
+</ul>
+<h2 id="ai-and-machine-learning-in-systems"><a class="header" href="#ai-and-machine-learning-in-systems">AI and Machine Learning in Systems</a></h2>
+<h3 id="learning-based-systems-optimization"><a class="header" href="#learning-based-systems-optimization">Learning-Based Systems Optimization</a></h3>
+<ul>
+<li>Lo, D., et al. (2013). "Heracles: Improving resource efficiency at scale." <em>ACM SIGARCH Computer Architecture News</em>, 43(3), 450-462.</li>
+<li>Delimitrou, C., &amp; Kozyrakis, C. (2013). "Paragon: QoS-aware scheduling for heterogeneous datacenters." <em>ACM SIGPLAN Notices</em>, 48(4), 77-88.</li>
+</ul>
+<h2 id="tools-and-frameworks"><a class="header" href="#tools-and-frameworks">Tools and Frameworks</a></h2>
+<h3 id="verification-tools"><a class="header" href="#verification-tools">Verification Tools</a></h3>
+<ul>
+<li>De Moura, L., &amp; Bjørner, N. (2008). "Z3: An efficient SMT solver." <em>International conference on Tools and Algorithms for the Construction and Analysis of Systems</em>, 337-340.</li>
+<li>Lamport, L. (2002). "Specifying systems: The TLA+ language and tools for hardware and software engineers." Addison-Wesley.</li>
+</ul>
+<h3 id="rust-ecosystem"><a class="header" href="#rust-ecosystem">Rust Ecosystem</a></h3>
+<ul>
+<li>Klabnik, S., &amp; Nichols, C. (2019). <em>The Rust Programming Language</em>. No Starch Press.</li>
+<li>Jung, R., et al. (2017). "RustBelt: Securing the foundations of the Rust programming language." <em>Proceedings of the ACM on Programming Languages</em>, 2(POPL), 1-34.</li>
+</ul>
+<h2 id="standards-and-specifications"><a class="header" href="#standards-and-specifications">Standards and Specifications</a></h2>
+<h3 id="security-standards"><a class="header" href="#security-standards">Security Standards</a></h3>
+<ul>
+<li>Common Criteria Recognition Arrangement. (2017). "Common Criteria for Information Technology Security Evaluation, Part 1: Introduction and general model." <em>Version 3.1, Revision 5</em>.</li>
+<li>NIST. (2016). "Post-Quantum Cryptography: NIST's Plan for the Future." <em>NIST Cybersecurity White Paper</em>.</li>
+</ul>
+<h3 id="real-time-standards"><a class="header" href="#real-time-standards">Real-Time Standards</a></h3>
+<ul>
+<li>IEEE Computer Society. (2003). "IEEE Standard for Information Technology--Portable Operating System Interface (POSIX)." <em>IEEE Std 1003.1-2001</em>.</li>
+<li>RTCA. (2011). "DO-178C: Software Considerations in Airborne Systems and Equipment Certification." <em>RTCA/DO-178C</em>.</li>
+</ul>
+<hr />
+<p><em>Note: All references should be verified for accuracy and accessibility. ArXiv preprints and conference proceedings should be supplemented with DOI links where available.</em></p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+
+        <script>
+        window.addEventListener('load', function() {
+            MathJax.Hub.Register.StartupHook('End', function() {
+                window.setTimeout(window.print, 100);
+            });
+        });
+        </script>
+
+
+    </div>
+    </body>
+</html>

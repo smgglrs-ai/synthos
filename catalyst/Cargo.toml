@@ -1,0 +1,35 @@
+[package]
+name = "catalyst"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+spin.workspace = true
+linked_list_allocator.workspace = true
+x86_64.workspace = true
+uart_16550.workspace = true
+pic8259.workspace = true
+pc-keyboard.workspace = true
+# serde.workspace = true  # Temporarily disabled
+# postcard.workspace = true  # Temporarily disabled
+# ring.workspace = true  # Temporarily disabled
+# sha2.workspace = true  # Temporarily disabled
+# getrandom.workspace = true  # Temporarily disabled
+# heapless.workspace = true  # Temporarily disabled
+bootloader_api.workspace = true
+
+# kani-verifier is installed separately, not as a dependency
+
+[features]
+default = []
+verification = []
+
+# Bootloader features
+bios_bin = []
+uefi_bin = []
+
+[[bin]]
+name = "catalyst"
+path = "src/main.rs"

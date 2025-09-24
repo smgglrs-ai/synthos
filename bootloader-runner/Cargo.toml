@@ -1,0 +1,9 @@
+[package]
+name = "bootloader-runner"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+bootloader = { version = "0.11", features = ["bios", "uefi"] }
