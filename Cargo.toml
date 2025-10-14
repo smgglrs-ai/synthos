@@ -1,10 +1,11 @@
 [workspace]
 members = [
     "catalyst",
+    "catalyst-verified",
     "interfaces",
-    "bootloader-runner",
     "monomers/memory",
 ]
+exclude = ["bootloader-runner"]
 resolver = "2"
 
 [workspace.package]

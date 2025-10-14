@@ -1,0 +1,397 @@
+//! Catalyst Verified Components
+//!
+//! This crate contains the formally verified algorithms and data structures
+//! used by the Catalyst microkernel. By separating these from the kernel binary,
+//! we can use standard Kani verification without custom target conflicts.
+//!
+//! The kernel imports and uses these verified components, ensuring that
+//! critical algorithms have mathematical proofs of correctness.
+
+#![no_std]
+
+/// Exit codes for QEMU and kernel shutdown
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ExitCode {
+    Success = 0x10,
+    Failed = 0x11,
+}
+
+impl ExitCode {
+    /// Convert exit code to u32 value
+    pub const fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    /// Check if exit code represents success
+    pub const fn is_success(self) -> bool {
+        matches!(self, ExitCode::Success)
+    }
+
+    /// Check if exit code represents failure
+    pub const fn is_failure(self) -> bool {
+        matches!(self, ExitCode::Failed)
+    }
+}
+
+/// Process identifier
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(transparent)]
+pub struct ProcessId(u64);
+
+impl ProcessId {
+    /// Create a new process ID
+    pub const fn new(id: u64) -> Self {
+        ProcessId(id)
+    }
+
+    /// Get the raw process ID value
+    pub const fn as_u64(self) -> u64 {
+        self.0
+    }
+
+    /// Check if this is the kernel process (ID 0)
+    pub const fn is_kernel(self) -> bool {
+        self.0 == 0
+    }
+}
+
+/// Capability token for IPC operations
+/// Grants permission for one process to send messages to another
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capability {
+    /// Process that holds this capability
+    pub holder: ProcessId,
+    /// Process that this capability grants access to
+    pub target: ProcessId,
+}
+
+impl Capability {
+    /// Create a new capability
+    pub const fn new(holder: ProcessId, target: ProcessId) -> Self {
+        Capability { holder, target }
+    }
+
+    /// Check if this capability allows holder to send to target
+    pub const fn allows_send(&self, from: ProcessId, to: ProcessId) -> bool {
+        self.holder.as_u64() == from.as_u64() && self.target.as_u64() == to.as_u64()
+    }
+}
+
+/// IPC Message structure
+/// Maximum message size is fixed for verification purposes
+pub const MAX_MESSAGE_SIZE: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Message {
+    /// Sender process ID
+    pub from: ProcessId,
+    /// Recipient process ID
+    pub to: ProcessId,
+    /// Message payload length (bytes used in data array)
+    pub len: usize,
+    /// Message payload (fixed-size for stack allocation)
+    pub data: [u8; MAX_MESSAGE_SIZE],
+}
+
+impl Message {
+    /// Create a new message with empty payload
+    pub const fn new(from: ProcessId, to: ProcessId) -> Self {
+        Message {
+            from,
+            to,
+            len: 0,
+            data: [0; MAX_MESSAGE_SIZE],
+        }
+    }
+
+    /// Create a message from a byte slice
+    /// Returns None if data exceeds MAX_MESSAGE_SIZE
+    pub fn from_bytes(from: ProcessId, to: ProcessId, data: &[u8]) -> Option<Self> {
+        if data.len() > MAX_MESSAGE_SIZE {
+            return None;
+        }
+
+        let mut msg = Self::new(from, to);
+        msg.len = data.len();
+        msg.data[..data.len()].copy_from_slice(data);
+        Some(msg)
+    }
+
+    /// Get the payload as a slice
+    pub fn payload(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+
+    /// Check if message length is valid
+    pub const fn is_valid(&self) -> bool {
+        self.len <= MAX_MESSAGE_SIZE
+    }
+
+    /// Check if message is empty
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
+// Future verified components:
+// - Message queue implementation
+// - Process state transitions
+// - Memory region management
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    // ========== ProcessId Verification ==========
+
+    /// Verify ProcessId round-trip conversion
+    #[kani::proof]
+    fn verify_process_id_roundtrip() {
+        let id: u64 = kani::any();
+        let pid = ProcessId::new(id);
+        assert_eq!(pid.as_u64(), id);
+    }
+
+    /// Verify kernel process detection
+    #[kani::proof]
+    fn verify_process_id_is_kernel() {
+        let id: u64 = kani::any();
+        let pid = ProcessId::new(id);
+
+        if id == 0 {
+            assert!(pid.is_kernel());
+        } else {
+            assert!(!pid.is_kernel());
+        }
+    }
+
+    /// Verify ProcessId equality
+    #[kani::proof]
+    fn verify_process_id_equality() {
+        let id1: u64 = kani::any();
+        let id2: u64 = kani::any();
+        let pid1 = ProcessId::new(id1);
+        let pid2 = ProcessId::new(id2);
+
+        if id1 == id2 {
+            assert_eq!(pid1, pid2);
+        } else {
+            assert_ne!(pid1, pid2);
+        }
+    }
+
+    // ========== Capability Verification ==========
+
+    /// Verify capability allows_send correctness
+    #[kani::proof]
+    fn verify_capability_allows_send() {
+        let holder_id: u64 = kani::any();
+        let target_id: u64 = kani::any();
+        let from_id: u64 = kani::any();
+        let to_id: u64 = kani::any();
+
+        let cap = Capability::new(ProcessId::new(holder_id), ProcessId::new(target_id));
+        let allows = cap.allows_send(ProcessId::new(from_id), ProcessId::new(to_id));
+
+        // Capability should only allow send if holder matches from AND target matches to
+        if holder_id == from_id && target_id == to_id {
+            assert!(allows);
+        } else {
+            assert!(!allows);
+        }
+    }
+
+    /// Verify capability equality
+    #[kani::proof]
+    fn verify_capability_equality() {
+        let h1: u64 = kani::any();
+        let t1: u64 = kani::any();
+        let h2: u64 = kani::any();
+        let t2: u64 = kani::any();
+
+        let cap1 = Capability::new(ProcessId::new(h1), ProcessId::new(t1));
+        let cap2 = Capability::new(ProcessId::new(h2), ProcessId::new(t2));
+
+        if h1 == h2 && t1 == t2 {
+            assert_eq!(cap1, cap2);
+        } else {
+            assert_ne!(cap1, cap2);
+        }
+    }
+
+    // ========== Message Verification ==========
+
+    /// Verify message validity invariant
+    #[kani::proof]
+    fn verify_message_validity() {
+        let from: u64 = kani::any();
+        let to: u64 = kani::any();
+
+        let msg = Message::new(ProcessId::new(from), ProcessId::new(to));
+
+        // New messages are always valid
+        assert!(msg.is_valid());
+        assert_eq!(msg.len, 0);
+        assert!(msg.is_empty());
+    }
+
+    /// Verify message length bounds
+    #[kani::proof]
+    fn verify_message_length_bounds() {
+        let from: u64 = kani::any();
+        let to: u64 = kani::any();
+        let len: usize = kani::any();
+
+        let mut msg = Message::new(ProcessId::new(from), ProcessId::new(to));
+        msg.len = len;
+
+        // is_valid() should only be true if len <= MAX_MESSAGE_SIZE
+        if len <= MAX_MESSAGE_SIZE {
+            assert!(msg.is_valid());
+        } else {
+            assert!(!msg.is_valid());
+        }
+    }
+
+    /// Verify message emptiness predicate
+    #[kani::proof]
+    fn verify_message_is_empty() {
+        let from: u64 = kani::any();
+        let to: u64 = kani::any();
+        let len: usize = kani::any();
+
+        // Constrain len to valid range for performance
+        kani::assume(len <= MAX_MESSAGE_SIZE);
+
+        let mut msg = Message::new(ProcessId::new(from), ProcessId::new(to));
+        msg.len = len;
+
+        if len == 0 {
+            assert!(msg.is_empty());
+        } else {
+            assert!(!msg.is_empty());
+        }
+    }
+
+    /// Verify message sender/recipient immutability
+    #[kani::proof]
+    fn verify_message_identity() {
+        let from_id: u64 = kani::any();
+        let to_id: u64 = kani::any();
+
+        let msg = Message::new(ProcessId::new(from_id), ProcessId::new(to_id));
+
+        // Message preserves sender and recipient
+        assert_eq!(msg.from.as_u64(), from_id);
+        assert_eq!(msg.to.as_u64(), to_id);
+    }
+
+    // ========== ExitCode Verification ==========
+
+    /// Verify that ExitCode values are distinct and well-defined
+    #[kani::proof]
+    fn verify_exit_code_uniqueness() {
+        let success = ExitCode::Success;
+        let failed = ExitCode::Failed;
+
+        // Verify that success and failure codes are distinct
+        assert!(success.as_u32() != failed.as_u32());
+
+        // Verify that codes are in the expected range
+        assert_eq!(success.as_u32(), 0x10);
+        assert_eq!(failed.as_u32(), 0x11);
+    }
+
+    /// Verify that ExitCode is Copy and Clone
+    #[kani::proof]
+    fn verify_exit_code_copy_semantics() {
+        let code = ExitCode::Success;
+        let code_copy = code;
+        let code_clone = code.clone();
+
+        // After copying and cloning, all should be equal
+        assert_eq!(code.as_u32(), code_copy.as_u32());
+        assert_eq!(code.as_u32(), code_clone.as_u32());
+    }
+
+    /// Verify that ExitCode comparison operations are correct
+    #[kani::proof]
+    fn verify_exit_code_equality() {
+        let s1 = ExitCode::Success;
+        let s2 = ExitCode::Success;
+        let f1 = ExitCode::Failed;
+
+        // Reflexivity: a == a
+        assert_eq!(s1, s1);
+        assert_eq!(f1, f1);
+
+        // Symmetry: a == b implies b == a
+        assert_eq!(s1, s2);
+        assert_eq!(s2, s1);
+
+        // Different values are not equal
+        assert_ne!(s1, f1);
+        assert_ne!(f1, s1);
+    }
+
+    /// Verify that success/failure predicates are mutually exclusive
+    #[kani::proof]
+    fn verify_exit_code_predicates() {
+        // Non-deterministically choose an exit code
+        let code = if kani::any() {
+            ExitCode::Success
+        } else {
+            ExitCode::Failed
+        };
+
+        // An exit code is either success or failure, but not both
+        match code {
+            ExitCode::Success => {
+                assert!(code.is_success());
+                assert!(!code.is_failure());
+            }
+            ExitCode::Failed => {
+                assert!(!code.is_success());
+                assert!(code.is_failure());
+            }
+        }
+    }
+
+    /// Verify that as_u32() is consistent with the enum discriminant
+    #[kani::proof]
+    fn verify_exit_code_as_u32() {
+        // Non-deterministically choose an exit code
+        let code = if kani::any() {
+            ExitCode::Success
+        } else {
+            ExitCode::Failed
+        };
+
+        // as_u32() should return the same value as casting
+        assert_eq!(code.as_u32(), code as u32);
+
+        // Result should be one of the valid values
+        let value = code.as_u32();
+        assert!(value == 0x10 || value == 0x11);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_exit_code_values() {
+        assert_eq!(ExitCode::Success.as_u32(), 0x10);
+        assert_eq!(ExitCode::Failed.as_u32(), 0x11);
+    }
+
+    #[test]
+    fn test_exit_code_predicates() {
+        assert!(ExitCode::Success.is_success());
+        assert!(!ExitCode::Success.is_failure());
+        assert!(!ExitCode::Failed.is_success());
+        assert!(ExitCode::Failed.is_failure());
+    }
+}

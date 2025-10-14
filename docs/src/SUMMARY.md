@@ -20,6 +20,7 @@
 ## Research & Design
 
 - [Formal Methods](./formal_methods.md)
+- [Verification Setup](./verification_setup.md)
 - [Performance Analysis](./performance.md)
 - [Security Model](./security.md)
 - [RFCs](./rfcs/README.md)

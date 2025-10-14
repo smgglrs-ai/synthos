@@ -1,0 +1,7 @@
+# Override workspace config for verification
+# This crate needs standard target for Kani verification
+
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+# Don't use build-std for verification - use standard library

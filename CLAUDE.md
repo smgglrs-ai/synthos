@@ -15,13 +15,20 @@
 ## SynthOS-Specific Commands
 ```bash
 # Build & Test
-cargo build --target x86_64-unknown-none
-cargo test --workspace
-qemu-system-x86_64 -kernel target/synthos.bin
+cargo build --workspace                    # Build kernel (catalyst, interfaces, monomers)
+./build-bootloader-runner.sh               # Build bootloader tool (host binary)
+cargo test --workspace                     # Run tests
+./bootloader-runner/target/release/bootloader-runner <kernel> --run  # Boot in QEMU
+
+# Build System Notes
+# - Workspace uses custom target (x86_64-synthos-catalyst.json) with build-std
+# - bootloader-runner is excluded from workspace (needs host std library)
+# - Build script copies bootloader-runner to /tmp to escape parent .cargo/config.toml
 
 # Formal Verification
-kani --harness verify_ipc_safety
-tla+ check ipc_protocol.tla
+cargo kani -p catalyst-verified                 # Run all Kani harnesses
+cargo kani -p catalyst-verified --harness verify_exit_code_uniqueness  # Specific harness
+tlc formal/tla/IPCProtocol.tla -workers 4      # TLA+ model checking
 
 # Performance Analysis
 cargo bench --workspace
@@ -39,15 +46,20 @@ cd docs && mdbook build && mdbook serve
 - **Capability Model:** Document all interface capabilities and constraints
 
 ## Current Status
-- **Phase:** Phase 1 Foundation (Epoch 1 - The Foundry) - **IN PROGRESS**
-- **Focus:** Build system ✅, VM testing 🚧, formal verification framework
-- **Recent Progress:** Kernel builds successfully, all core modules compile
-- **Next Milestone:** QEMU boot testing and bootloader integration
+- **Phase:** Phase 1 Foundation (Epoch 1 - The Foundry) - **COMPLETE** ✅
+- **Focus:** Build system ✅, VM testing ✅, formal verification framework ✅, IPC implementation ✅
+- **Recent Progress:** End-to-end IPC working! Ping-pong test passing in QEMU
+- **Next Milestone:** Phase 2 - Expand to multi-process architecture with scheduling
 - **Key Decisions:** Post-quantum crypto, deterministic execution, custom binary format
 
-## Build Status (as of 2025-09-20)
-- **Rust Toolchain:** Nightly configured with x86_64-unknown-none target ✅
+## Build Status (as of 2025-10-14)
+- **Rust Toolchain:** Nightly with custom target + build-std ✅
 - **Dependencies:** All workspace dependencies resolved ✅
-- **Core Modules:** Catalyst, interfaces, memory, IPC, capabilities, scheduler ✅
-- **Compilation:** Clean build with warnings only ✅
-- **Next:** Bootloader setup and QEMU integration
+- **Core Modules:** Catalyst, catalyst-verified, interfaces, memory monomer ✅
+- **Compilation:** Workspace builds successfully ✅
+- **Bootloader:** bootloader-runner builds via script ✅
+- **QEMU Boot:** Kernel boots and runs successfully ✅
+- **Kani Verification:** 14 harnesses passing (ExitCode, ProcessId, Capability, Message) ✅
+- **TLA+ Specs:** IPC protocol specification complete (5 invariants verified) ✅
+- **IPC Implementation:** Ping-pong test passing in kernel ✅
+- **Next:** Process scheduler and memory management

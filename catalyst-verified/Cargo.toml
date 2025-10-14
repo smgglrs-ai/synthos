@@ -1,0 +1,16 @@
+[package]
+name = "catalyst-verified"
+version = "0.1.0"
+edition = "2021"
+authors = ["The Principal <principal@synthos.dev>"]
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "catalyst_verified"
+path = "src/lib.rs"
+
+[dependencies]
+# Keep dependencies minimal - only what's needed for verification
+
+[dev-dependencies]
+# Kani is installed separately, not as a dependency

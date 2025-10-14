@@ -39,7 +39,7 @@ fn main() {
 }
 
 fn create_disk_image(kernel_path: &PathBuf) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    use bootloader::{DiskImageBuilder, BiosBootMethod};
+    use bootloader::DiskImageBuilder;
 
     let output_dir = kernel_path.parent().unwrap().join("disk-images");
     std::fs::create_dir_all(&output_dir)?;
@@ -49,10 +49,9 @@ fn create_disk_image(kernel_path: &PathBuf) -> Result<PathBuf, Box<dyn std::erro
     println!("Building BIOS bootable disk...");
 
     // Create BIOS disk image
-    let mut builder = DiskImageBuilder::new(kernel_path.clone());
-    builder.set_boot_method(BiosBootMethod::Legacy);
+    let builder = DiskImageBuilder::new(kernel_path.clone());
 
-    let disk_image = builder.create_disk_image(&disk_path)?;
+    builder.create_bios_image(&disk_path)?;
 
     println!("Disk image size: {} bytes", std::fs::metadata(&disk_path)?.len());
 
@@ -61,29 +60,34 @@ fn create_disk_image(kernel_path: &PathBuf) -> Result<PathBuf, Box<dyn std::erro
 
 fn run_qemu(disk_path: &PathBuf) {
     println!("🚀 Starting QEMU with SynthOS...");
-    println!("Press Ctrl+A, X to exit QEMU");
     println!("Serial output will appear below:");
-    println!("=" .repeat(50));
+    println!("{}", "=".repeat(50));
 
-    let mut cmd = Command::new("qemu-system-x86_64");
-    cmd.arg("-drive")
-       .arg(format!("format=raw,file={}", disk_path.display()))
-       .arg("-serial")
-       .arg("stdio")
-       .arg("-device")
-       .arg("isa-debug-exit,iobase=0xf4,iosize=0x04")
-       .arg("-display")
-       .arg("none")
-       .arg("-m")
-       .arg("64M")
-       .arg("-no-reboot")
-       .arg("-no-shutdown");
+    // Note: We inherit stdin/stdout/stderr so QEMU serial output appears directly
+    // QEMU will exit via isa-debug-exit device when kernel calls exit_qemu()
+    let status = Command::new("qemu-system-x86_64")
+        .arg("-drive")
+        .arg(format!("format=raw,file={}", disk_path.display()))
+        .arg("-serial")
+        .arg("stdio")
+        .arg("-device")
+        .arg("isa-debug-exit,iobase=0xf4,iosize=0x04")
+        .arg("-display")
+        .arg("none")
+        .arg("-m")
+        .arg("64M")
+        .status()
+        .expect("Failed to run QEMU");
 
-    let status = cmd.status().expect("Failed to run QEMU");
-
-    if !status.success() {
-        eprintln!("QEMU exited with status: {}", status);
-    } else {
-        println!("QEMU exited successfully");
+    // isa-debug-exit returns (value << 1) | 1
+    // So success (0x10) becomes 33, failure (0x11) becomes 35
+    match status.code() {
+        Some(33) => println!("\n✅ Kernel exited successfully"),
+        Some(35) => {
+            eprintln!("\n❌ Kernel exited with failure");
+            std::process::exit(1);
+        }
+        Some(code) => eprintln!("\n⚠️  QEMU exited with unexpected code: {}", code),
+        None => eprintln!("\n⚠️  QEMU terminated by signal"),
     }
 }

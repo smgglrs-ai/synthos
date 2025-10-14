@@ -2,300 +2,299 @@
 //!
 //! Implements the fundamental send()/receive() primitives that form
 //! the basis of all communication in SynthOS. This is the "First Conversation."
+//!
+//! Based on verified types from catalyst-verified and TLA+ specification.
 
-use alloc::collections::{BTreeMap, VecDeque};
-use alloc::vec::Vec;
-use interfaces::{Message, ProcessId, Capability, ErrorCode};
+use catalyst_verified::{ProcessId, Capability, Message};
 use spin::Mutex;
-use core::time::Duration;
-use crate::println;
 
 /// Maximum number of queued messages per process
-const MAX_QUEUE_SIZE: usize = 64;
-
-/// Global IPC message router
-static MESSAGE_ROUTER: Mutex<MessageRouter> = Mutex::new(MessageRouter::new());
+/// Matches TLA+ specification MaxQueueSize
+pub const MAX_QUEUE_SIZE: usize = 16;
 
 /// IPC error types
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcError {
+    /// Target process not found
     ProcessNotFound,
+    /// Message queue is full
     QueueFull,
+    /// No capability to send to target
+    NoCapability,
+    /// Invalid message
     InvalidMessage,
-    CapabilityTransferFailed,
-    Timeout,
 }
 
-/// Message queue for a process
-#[derive(Debug)]
-struct MessageQueue {
-    messages: VecDeque<Message>,
-    blocked_senders: Vec<ProcessId>,
+/// Process state for IPC
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    Blocked,
+    Dead,
+}
+
+/// Ring buffer message queue (no_std, fixed size)
+/// Verified to maintain queue bounds invariant
+pub struct MessageQueue {
+    messages: [Option<Message>; MAX_QUEUE_SIZE],
+    head: usize,  // Next message to dequeue
+    tail: usize,  // Next slot to enqueue
+    count: usize, // Number of messages in queue
 }
 
 impl MessageQueue {
-    fn new() -> Self {
-        Self {
-            messages: VecDeque::new(),
-            blocked_senders: Vec::new(),
+    /// Create a new empty message queue
+    pub const fn new() -> Self {
+        MessageQueue {
+            messages: [None; MAX_QUEUE_SIZE],
+            head: 0,
+            tail: 0,
+            count: 0,
         }
     }
 
-    fn is_full(&self) -> bool {
-        self.messages.len() >= MAX_QUEUE_SIZE
+    /// Check if queue is empty
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
     }
 
-    fn push(&mut self, message: Message) -> Result<(), IpcError> {
+    /// Check if queue is full
+    pub const fn is_full(&self) -> bool {
+        self.count == MAX_QUEUE_SIZE
+    }
+
+    /// Get number of messages in queue
+    #[allow(dead_code)]
+    pub const fn len(&self) -> usize {
+        self.count
+    }
+
+    /// Enqueue a message (corresponds to TLA+ Send action)
+    /// Returns Ok(()) if successful, Err if queue is full
+    pub fn enqueue(&mut self, msg: Message) -> Result<(), IpcError> {
         if self.is_full() {
             return Err(IpcError::QueueFull);
         }
-        self.messages.push_back(message);
+
+        self.messages[self.tail] = Some(msg);
+        self.tail = (self.tail + 1) % MAX_QUEUE_SIZE;
+        self.count += 1;
         Ok(())
     }
 
-    fn pop(&mut self) -> Option<Message> {
-        self.messages.pop_front()
+    /// Dequeue a message (corresponds to TLA+ Receive action)
+    /// Returns Some(message) if queue non-empty, None otherwise
+    pub fn dequeue(&mut self) -> Option<Message> {
+        if self.is_empty() {
+            return None;
+        }
+
+        let msg = self.messages[self.head].take();
+        self.head = (self.head + 1) % MAX_QUEUE_SIZE;
+        self.count -= 1;
+        msg
     }
 }
 
-/// Central message routing system
-pub struct MessageRouter {
-    queues: BTreeMap<ProcessId, MessageQueue>,
-    blocked_receivers: BTreeMap<ProcessId, ProcessId>, // receiver -> sender they're waiting for
+/// Maximum number of processes (Phase 1 limitation)
+pub const MAX_PROCESSES: usize = 8;
+
+/// Simple process table entry
+struct ProcessEntry {
+    pid: ProcessId,
+    state: ProcessState,
+    queue: MessageQueue,
+    active: bool,
 }
 
-impl MessageRouter {
+impl ProcessEntry {
+    const fn new() -> Self {
+        ProcessEntry {
+            pid: ProcessId::new(0),
+            state: ProcessState::Dead,
+            queue: MessageQueue::new(),
+            active: false,
+        }
+    }
+}
+
+/// Central IPC system (no_std, fixed size)
+/// Phase 1: Simple fixed-size process table
+pub struct IpcSystem {
+    processes: [ProcessEntry; MAX_PROCESSES],
+}
+
+impl IpcSystem {
     pub const fn new() -> Self {
-        Self {
-            queues: BTreeMap::new(),
-            blocked_receivers: BTreeMap::new(),
+        const INIT: ProcessEntry = ProcessEntry::new();
+        IpcSystem {
+            processes: [INIT; MAX_PROCESSES],
         }
     }
 
-    /// Register a new process for IPC
-    pub fn register_process(&mut self, pid: ProcessId) {
-        self.queues.insert(pid, MessageQueue::new());
-    }
-
-    /// Unregister a process from IPC
-    pub fn unregister_process(&mut self, pid: ProcessId) {
-        self.queues.remove(&pid);
-        self.blocked_receivers.remove(&pid);
-    }
-
-    /// Send a message from one process to another
-    pub fn send_message(&mut self, message: Message) -> Result<(), IpcError> {
-        // Validate the message
-        #[cfg(feature = "verification")]
-        if !interfaces::verification::verify_message(&message) {
-            return Err(SendError::InvalidMessage);
+    /// Register a new process
+    pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
+        // Find empty slot
+        for entry in &mut self.processes {
+            if !entry.active {
+                entry.pid = pid;
+                entry.state = ProcessState::Running;
+                entry.queue = MessageQueue::new();
+                entry.active = true;
+                return Ok(());
+            }
         }
-        #[cfg(not(feature = "verification"))]
-        if false { // Simplified check for now
+        Err(IpcError::ProcessNotFound) // No free slots
+    }
+
+    /// Find process entry
+    fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
+        self.processes.iter_mut().find(|e| e.active && e.pid == pid)
+    }
+
+    /// Send a message (implements TLA+ Send action)
+    pub fn send(&mut self, msg: Message, cap: &Capability) -> Result<(), IpcError> {
+        // Validate message
+        if !msg.is_valid() {
             return Err(IpcError::InvalidMessage);
         }
 
-        // Get the receiver ID before moving the message
-        let receiver_id = message.receiver;
+        // Check capability (TLA+ precondition: capabilities[from][to] = TRUE)
+        if !cap.allows_send(msg.from, msg.to) {
+            return Err(IpcError::NoCapability);
+        }
 
-        // Get the receiver's queue
-        let queue = self.queues.get_mut(&receiver_id)
-            .ok_or(IpcError::ProcessNotFound)?;
+        // Find sender and verify state
+        {
+            let sender = self.find_process(msg.from).ok_or(IpcError::ProcessNotFound)?;
+            if sender.state != ProcessState::Running {
+                return Err(IpcError::ProcessNotFound); // Sender must be running
+            }
+        }
 
-        // Try to deliver the message
-        queue.push(message)?;
+        // Find receiver and enqueue
+        let receiver = self.find_process(msg.to).ok_or(IpcError::ProcessNotFound)?;
+        if receiver.state == ProcessState::Dead {
+            return Err(IpcError::ProcessNotFound); // Can't send to dead process
+        }
 
-        // Wake up receiver if they were blocked waiting
-        if self.blocked_receivers.contains_key(&receiver_id) {
-            self.blocked_receivers.remove(&receiver_id);
-            // TODO: Actually wake up the process via scheduler
+        receiver.queue.enqueue(msg)?;
+
+        // If receiver was blocked, unblock it
+        if receiver.state == ProcessState::Blocked {
+            receiver.state = ProcessState::Running;
         }
 
         Ok(())
     }
 
-    /// Receive a message for a process
-    pub fn receive_message(&mut self, receiver: ProcessId) -> Option<Message> {
-        self.queues.get_mut(&receiver)?.pop()
-    }
+    /// Receive a message (implements TLA+ Receive action)
+    pub fn receive(&mut self, pid: ProcessId) -> Result<Option<Message>, IpcError> {
+        let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
 
-    /// Receive a message from a specific sender
-    pub fn receive_from(&mut self, receiver: ProcessId, sender: ProcessId) -> Option<Message> {
-        if let Some(queue) = self.queues.get_mut(&receiver) {
-            // Find a message from the specific sender
-            if let Some(pos) = queue.messages.iter().position(|msg| msg.sender == sender) {
-                return queue.messages.remove(pos);
-            }
+        if let Some(msg) = process.queue.dequeue() {
+            // Got a message, stay running
+            Ok(Some(msg))
+        } else {
+            // No message, block process
+            process.state = ProcessState::Blocked;
+            Ok(None)
         }
-        None
     }
 }
 
-/// Initialize the IPC subsystem
+/// Global IPC system
+static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
+
+/// Initialize IPC subsystem
 pub fn init() {
-    println!("Initializing IPC subsystem...");
+    crate::serial_println!("IPC: Initializing...");
 
-    // Register the kernel process
-    let mut router = MESSAGE_ROUTER.lock();
-    router.register_process(interfaces::constants::KERNEL_PID);
+    // Register kernel process (PID 0)
+    let mut ipc = IPC.lock();
+    ipc.register_process(ProcessId::new(0)).expect("Failed to register kernel");
 
-    println!("IPC subsystem initialized");
+    crate::serial_println!("IPC: Initialized");
 }
 
-/// Send a message (public API)
-pub fn send(message: Message) -> Result<(), IpcError> {
-    let mut router = MESSAGE_ROUTER.lock();
-    router.send_message(message)
+/// Send a message
+pub fn send(msg: Message, cap: &Capability) -> Result<(), IpcError> {
+    IPC.lock().send(msg, cap)
 }
 
-/// Receive any message (public API)
-pub fn receive(receiver: ProcessId) -> Option<Message> {
-    let mut router = MESSAGE_ROUTER.lock();
-    router.receive_message(receiver)
+/// Receive a message
+pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
+    IPC.lock().receive(pid)
 }
 
-/// Receive message from specific sender (public API)
-pub fn receive_from(receiver: ProcessId, sender: ProcessId) -> Option<Message> {
-    let mut router = MESSAGE_ROUTER.lock();
-    router.receive_from(receiver, sender)
-}
-
-/// Register a process for IPC
-pub fn register_process(pid: ProcessId) {
-    let mut router = MESSAGE_ROUTER.lock();
-    router.register_process(pid);
-}
-
-/// Unregister a process from IPC
-pub fn unregister_process(pid: ProcessId) {
-    let mut router = MESSAGE_ROUTER.lock();
-    router.unregister_process(pid);
-}
-
-/// Capability transfer verification
-fn verify_capability_transfer(
-    sender: ProcessId,
-    capabilities: &[Capability],
-) -> Result<(), IpcError> {
-    // In a real system, we would:
-    // 1. Check that sender owns all capabilities being transferred
-    // 2. Verify delegation rights where applicable
-    // 3. Update capability ownership records
-
-    // Simplified verification for now
-    for cap in capabilities {
-        #[cfg(feature = "verification")]
-        if !interfaces::verification::verify_capability(cap) {
-            return false;
-        }
-        #[cfg(not(feature = "verification"))]
-        if false { // Simplified check for now
-            return Err(IpcError::CapabilityTransferFailed);
-        }
-    }
-
-    Ok(())
-}
-
-/// Verification helpers for formal methods
-#[cfg(feature = "verification")]
-pub mod verification {
-    use super::*;
-
-    /// Verify that message delivery preserves system invariants
-    pub fn verify_message_delivery_safety(
-        sender: ProcessId,
-        receiver: ProcessId,
-        message: &Message,
-    ) -> bool {
-        // Message source matches claimed sender
-        message.sender == sender &&
-        // Message target matches intended receiver
-        message.receiver == receiver &&
-        // Message is well-formed
-        interfaces::verification::verify_message(message) &&
-        // No self-messaging
-        sender != receiver
-    }
-
-    /// Verify IPC queue operations maintain bounds
-    pub fn verify_queue_bounds(queue_size: usize) -> bool {
-        queue_size <= MAX_QUEUE_SIZE
-    }
-
-    /// Property: Messages are delivered in FIFO order for each sender-receiver pair
-    pub fn verify_fifo_property(
-        sent_messages: &[Message],
-        received_messages: &[Message],
-        sender: ProcessId,
-        receiver: ProcessId,
-    ) -> bool {
-        let sent_filtered: Vec<_> = sent_messages.iter()
-            .filter(|m| m.sender == sender && m.receiver == receiver)
-            .collect();
-
-        let received_filtered: Vec<_> = received_messages.iter()
-            .filter(|m| m.sender == sender && m.receiver == receiver)
-            .collect();
-
-        // Check that received messages are a prefix of sent messages
-        // (accounting for messages still in queue)
-        received_filtered.len() <= sent_filtered.len() &&
-        received_filtered.iter().zip(sent_filtered.iter()).all(|(r, s)| {
-            // Compare message contents (simplified)
-            r.sender == s.sender && r.receiver == s.receiver
-        })
-    }
+/// Register a process
+pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
+    IPC.lock().register_process(pid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use interfaces::{MessagePayload, RequestPayload, ServiceType};
 
-    #[test_case]
-    fn test_message_router_creation() {
-        let router = MessageRouter::new();
-        assert!(router.queues.is_empty());
-    }
-
-    #[test_case]
-    fn test_process_registration() {
-        let mut router = MessageRouter::new();
-        let pid = ProcessId(1);
-
-        router.register_process(pid);
-        assert!(router.queues.contains_key(&pid));
-    }
-
-    #[test_case]
-    fn test_message_queue_bounds() {
+    #[test]
+    fn test_message_queue_basic() {
         let mut queue = MessageQueue::new();
-        assert!(!queue.is_full());
+        assert!(queue.is_empty());
+        assert_eq!(queue.len(), 0);
 
-        // Fill queue to capacity
-        for i in 0..MAX_QUEUE_SIZE {
-            let msg = create_test_message(ProcessId(1), ProcessId(2));
-            assert!(queue.push(msg).is_ok());
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+        let msg = Message::new(p1, p2);
+
+        assert!(queue.enqueue(msg).is_ok());
+        assert!(!queue.is_empty());
+        assert_eq!(queue.len(), 1);
+
+        let dequeued = queue.dequeue();
+        assert!(dequeued.is_some());
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn test_message_queue_full() {
+        let mut queue = MessageQueue::new();
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+
+        // Fill the queue
+        for _ in 0..MAX_QUEUE_SIZE {
+            assert!(queue.enqueue(Message::new(p1, p2)).is_ok());
         }
 
         assert!(queue.is_full());
+        assert_eq!(queue.len(), MAX_QUEUE_SIZE);
 
-        // One more should fail
-        let msg = create_test_message(ProcessId(1), ProcessId(2));
-        assert!(queue.push(msg).is_err());
+        // Next enqueue should fail
+        assert_eq!(queue.enqueue(Message::new(p1, p2)), Err(IpcError::QueueFull));
     }
 
-    fn create_test_message(sender: ProcessId, receiver: ProcessId) -> Message {
-        Message {
-            sender,
-            receiver,
-            payload: MessagePayload::Request(RequestPayload {
-                request_id: 1,
-                service: ServiceType::VirtualFileSystem,
-                data: heapless::Vec::new(),
-            }),
-            capabilities: heapless::Vec::new(),
-        }
+    #[test]
+    fn test_ipc_system_send_receive() {
+        let mut ipc = IpcSystem::new();
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+
+        // Register processes
+        ipc.register_process(p1).unwrap();
+        ipc.register_process(p2).unwrap();
+
+        // Create capability for p1 -> p2
+        let cap = Capability::new(p1, p2);
+
+        // Send message
+        let msg = Message::new(p1, p2);
+        assert!(ipc.send(msg, &cap).is_ok());
+
+        // Receive message
+        let received = ipc.receive(p2).unwrap();
+        assert!(received.is_some());
+        let msg = received.unwrap();
+        assert_eq!(msg.from, p1);
+        assert_eq!(msg.to, p2);
     }
 }

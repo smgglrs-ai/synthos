@@ -19,6 +19,7 @@ pc-keyboard.workspace = true
 # getrandom.workspace = true  # Temporarily disabled
 # heapless.workspace = true  # Temporarily disabled
 bootloader_api.workspace = true
+catalyst-verified = { path = "../catalyst-verified", default-features = false }
 
 # kani-verifier is installed separately, not as a dependency
 
