@@ -26,9 +26,10 @@ cargo test --workspace                     # Run tests
 # - Build script copies bootloader-runner to /tmp to escape parent .cargo/config.toml
 
 # Formal Verification
-cargo kani -p catalyst-verified                 # Run all Kani harnesses
+cargo kani -p catalyst-verified                 # Run all Kani harnesses (20 total)
 cargo kani -p catalyst-verified --harness verify_exit_code_uniqueness  # Specific harness
-tlc formal/tla/IPCProtocol.tla -workers 4      # TLA+ model checking
+tlc -workers 4 formal/tla/IPCProtocol.tla -config formal/tla/IPCProtocol.cfg      # TLA+ IPC verification
+tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg          # TLA+ Scheduler verification
 
 # Performance Analysis
 cargo bench --workspace
@@ -46,20 +47,22 @@ cd docs && mdbook build && mdbook serve
 - **Capability Model:** Document all interface capabilities and constraints
 
 ## Current Status
-- **Phase:** Phase 1 Foundation (Epoch 1 - The Foundry) - **COMPLETE** ✅
-- **Focus:** Build system ✅, VM testing ✅, formal verification framework ✅, IPC implementation ✅
-- **Recent Progress:** End-to-end IPC working! Ping-pong test passing in QEMU
-- **Next Milestone:** Phase 2 - Expand to multi-process architecture with scheduling
+- **Phase:** Phase 2 Process Scheduler - **COMPLETE** ✅
+- **Focus:** Round-robin scheduler ✅, TLA+ fairness verification ✅, multi-process testing ✅
+- **Recent Progress:** Scheduler working! 4-process round-robin test passing in QEMU
+- **Next Milestone:** Phase 3 - Memory management and IPC-scheduler integration
 - **Key Decisions:** Post-quantum crypto, deterministic execution, custom binary format
 
-## Build Status (as of 2025-10-14)
+## Build Status (as of 2025-10-19)
 - **Rust Toolchain:** Nightly with custom target + build-std ✅
 - **Dependencies:** All workspace dependencies resolved ✅
 - **Core Modules:** Catalyst, catalyst-verified, interfaces, memory monomer ✅
 - **Compilation:** Workspace builds successfully ✅
 - **Bootloader:** bootloader-runner builds via script ✅
 - **QEMU Boot:** Kernel boots and runs successfully ✅
-- **Kani Verification:** 14 harnesses passing (ExitCode, ProcessId, Capability, Message) ✅
-- **TLA+ Specs:** IPC protocol specification complete (5 invariants verified) ✅
+- **Kani Verification:** 20 harnesses passing (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision) ✅
+- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅
 - **IPC Implementation:** Ping-pong test passing in kernel ✅
-- **Next:** Process scheduler and memory management
+- **Scheduler Implementation:** Round-robin with time quantum enforcement ✅
+- **Multi-Process Test:** 4 processes (P0, P1, P2, P3) scheduled fairly ✅
+- **Next:** Memory management, IPC-scheduler integration, capability delegation

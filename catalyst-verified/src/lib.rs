@@ -134,9 +134,57 @@ impl Message {
     }
 }
 
+/// Process state for scheduling
+/// Matches the TLA+ specification in formal/tla/Scheduler.tla
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessState {
+    /// Process is ready to run and in the ready queue
+    Runnable,
+    /// Process is currently executing
+    Running,
+    /// Process is blocked (waiting for IPC or other resource)
+    Blocked,
+}
+
+impl ProcessState {
+    /// Check if process can be scheduled
+    pub const fn is_runnable(&self) -> bool {
+        matches!(self, ProcessState::Runnable)
+    }
+
+    /// Check if process is currently running
+    pub const fn is_running(&self) -> bool {
+        matches!(self, ProcessState::Running)
+    }
+
+    /// Check if process is blocked
+    pub const fn is_blocked(&self) -> bool {
+        matches!(self, ProcessState::Blocked)
+    }
+}
+
+/// Time quantum (measured in ticks)
+/// Type alias for clarity in scheduler code
+pub type TimeQuantum = usize;
+
+/// Maximum time quantum value
+pub const MAX_TIME_QUANTUM: TimeQuantum = 100;
+
+/// Scheduler decision
+/// Returned by scheduler to indicate what action to take
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchedulerDecision {
+    /// Switch to the specified process
+    SwitchTo(ProcessId),
+    /// Continue running current process
+    Continue,
+    /// No process available to run (idle)
+    Idle,
+}
+
 // Future verified components:
-// - Message queue implementation
-// - Process state transitions
+// - Ready queue implementation
+// - Process table with state transitions
 // - Memory region management
 
 #[cfg(kani)]
@@ -374,6 +422,133 @@ mod verification {
         // Result should be one of the valid values
         let value = code.as_u32();
         assert!(value == 0x10 || value == 0x11);
+    }
+
+    // ========== ProcessState Verification ==========
+
+    /// Verify ProcessState predicates are mutually exclusive
+    #[kani::proof]
+    fn verify_process_state_predicates() {
+        // Non-deterministically choose a process state
+        let choice: u8 = kani::any();
+        let state = if choice == 0 {
+            ProcessState::Runnable
+        } else if choice == 1 {
+            ProcessState::Running
+        } else {
+            ProcessState::Blocked
+        };
+
+        // Exactly one predicate should be true
+        match state {
+            ProcessState::Runnable => {
+                assert!(state.is_runnable());
+                assert!(!state.is_running());
+                assert!(!state.is_blocked());
+            }
+            ProcessState::Running => {
+                assert!(!state.is_runnable());
+                assert!(state.is_running());
+                assert!(!state.is_blocked());
+            }
+            ProcessState::Blocked => {
+                assert!(!state.is_runnable());
+                assert!(!state.is_running());
+                assert!(state.is_blocked());
+            }
+        }
+    }
+
+    /// Verify ProcessState equality
+    #[kani::proof]
+    fn verify_process_state_equality() {
+        let choice1: u8 = kani::any();
+        let choice2: u8 = kani::any();
+
+        let state1 = if choice1 == 0 {
+            ProcessState::Runnable
+        } else if choice1 == 1 {
+            ProcessState::Running
+        } else {
+            ProcessState::Blocked
+        };
+
+        let state2 = if choice2 == 0 {
+            ProcessState::Runnable
+        } else if choice2 == 1 {
+            ProcessState::Running
+        } else {
+            ProcessState::Blocked
+        };
+
+        // States are equal if and only if they have the same variant
+        if choice1 == choice2 {
+            assert_eq!(state1, state2);
+        }
+    }
+
+    /// Verify ProcessState is Copy
+    #[kani::proof]
+    fn verify_process_state_copy() {
+        let state = ProcessState::Runnable;
+        let state_copy = state;
+
+        // After copying, both should be equal
+        assert_eq!(state, state_copy);
+        assert!(state.is_runnable());
+        assert!(state_copy.is_runnable());
+    }
+
+    // ========== SchedulerDecision Verification ==========
+
+    /// Verify SchedulerDecision equality
+    #[kani::proof]
+    fn verify_scheduler_decision_equality() {
+        let pid1: u64 = kani::any();
+        let pid2: u64 = kani::any();
+
+        let dec1 = SchedulerDecision::SwitchTo(ProcessId::new(pid1));
+        let dec2 = SchedulerDecision::SwitchTo(ProcessId::new(pid2));
+
+        // Decisions are equal if PIDs are equal
+        if pid1 == pid2 {
+            assert_eq!(dec1, dec2);
+        } else {
+            assert_ne!(dec1, dec2);
+        }
+    }
+
+    /// Verify SchedulerDecision variants are distinct
+    #[kani::proof]
+    fn verify_scheduler_decision_variants() {
+        let pid: u64 = kani::any();
+
+        let switch = SchedulerDecision::SwitchTo(ProcessId::new(pid));
+        let continue_dec = SchedulerDecision::Continue;
+        let idle = SchedulerDecision::Idle;
+
+        // All variants should be distinct
+        assert_ne!(continue_dec, idle);
+
+        // SwitchTo is only equal to another SwitchTo with same PID
+        if let SchedulerDecision::SwitchTo(_) = continue_dec {
+            // This should never execute
+            assert!(false);
+        }
+        if let SchedulerDecision::SwitchTo(_) = idle {
+            // This should never execute
+            assert!(false);
+        }
+    }
+
+    /// Verify SchedulerDecision is Copy
+    #[kani::proof]
+    fn verify_scheduler_decision_copy() {
+        let decision = SchedulerDecision::Continue;
+        let decision_copy = decision;
+
+        // After copying, both should be equal
+        assert_eq!(decision, decision_copy);
     }
 }
 

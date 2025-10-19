@@ -85,7 +85,7 @@ macro_rules! serial_println {
 // mod process;
 mod ipc;
 // mod capabilities;
-// mod scheduler;
+mod scheduler;
 // mod interrupts;  // Temporarily disabled
 // mod serial;  // Temporarily disabled
 // mod getrandom_impl;
@@ -137,11 +137,23 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Initialize IPC subsystem
     ipc::init();
 
+    // Initialize scheduler
+    scheduler::init();
+
     serial_println!("Running IPC ping-pong test...");
     if run_ipc_test() {
         serial_println!("✓ IPC test PASSED");
     } else {
         serial_println!("✗ IPC test FAILED");
+        exit_qemu(ExitCode::Failed);
+    }
+
+    serial_println!();
+    serial_println!("Running scheduler round-robin test...");
+    if run_scheduler_test() {
+        serial_println!("✓ Scheduler test PASSED");
+    } else {
+        serial_println!("✗ Scheduler test FAILED");
         exit_qemu(ExitCode::Failed);
     }
 
@@ -229,6 +241,161 @@ fn run_ipc_test() -> bool {
     }
 
     serial_println!("  P1 received pong from P2");
+
+    true
+}
+
+/// Multi-process scheduler round-robin test
+/// Tests: 3 processes scheduled in round-robin fashion with time quantums
+fn run_scheduler_test() -> bool {
+    use catalyst_verified::{ProcessId, SchedulerDecision};
+
+    let p1 = ProcessId::new(1);
+    let p2 = ProcessId::new(2);
+    let p3 = ProcessId::new(3);
+
+    // Register processes (they'll be added to ready queue)
+    serial_println!("  Registering processes...");
+    if scheduler::register_process(p1).is_err() {
+        serial_println!("  Failed to register P1");
+        return false;
+    }
+    if scheduler::register_process(p2).is_err() {
+        serial_println!("  Failed to register P2");
+        return false;
+    }
+    if scheduler::register_process(p3).is_err() {
+        serial_println!("  Failed to register P3");
+        return false;
+    }
+
+    serial_println!("  Testing round-robin scheduling...");
+
+    // Round 0: Kernel process (P0) goes first since it was registered during init
+    serial_println!("  Round 0: Kernel process (P0)");
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == ProcessId::new(0) => {
+            serial_println!("  ✓ P0 (kernel) scheduled");
+        }
+        _ => {
+            serial_println!("  Error: Expected P0, got {:?}", decision);
+            return false;
+        }
+    }
+
+    // Exhaust kernel's quantum so we move to P1
+    for _ in 0..scheduler::DEFAULT_QUANTUM {
+        scheduler::tick();
+    }
+    scheduler::yield_current();
+
+    // Round 1: Schedule P1
+    serial_println!("  Round 1: Expecting P1");
+    if !scheduler::should_schedule() {
+        serial_println!("  Error: Scheduler should have processes ready");
+        return false;
+    }
+
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == p1 => {
+            serial_println!("  ✓ P1 scheduled");
+        }
+        _ => {
+            serial_println!("  Error: Expected P1, got {:?}", decision);
+            return false;
+        }
+    }
+
+    // Simulate P1 running and exhausting quantum
+    for _ in 0..scheduler::DEFAULT_QUANTUM {
+        scheduler::tick();
+    }
+
+    if !scheduler::should_yield() {
+        serial_println!("  Error: P1 should yield after quantum");
+        return false;
+    }
+
+    scheduler::yield_current();
+    serial_println!("  ✓ P1 yielded after quantum");
+
+    // Round 2: Schedule P2
+    serial_println!("  Round 2: Expecting P2");
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == p2 => {
+            serial_println!("  ✓ P2 scheduled");
+        }
+        _ => {
+            serial_println!("  Error: Expected P2, got {:?}", decision);
+            return false;
+        }
+    }
+
+    // Exhaust P2's quantum
+    for _ in 0..scheduler::DEFAULT_QUANTUM {
+        scheduler::tick();
+    }
+    scheduler::yield_current();
+    serial_println!("  ✓ P2 yielded after quantum");
+
+    // Round 3: Schedule P3
+    serial_println!("  Round 3: Expecting P3");
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == p3 => {
+            serial_println!("  ✓ P3 scheduled");
+        }
+        _ => {
+            serial_println!("  Error: Expected P3, got {:?}", decision);
+            return false;
+        }
+    }
+
+    // Exhaust P3's quantum
+    for _ in 0..scheduler::DEFAULT_QUANTUM {
+        scheduler::tick();
+    }
+    scheduler::yield_current();
+    serial_println!("  ✓ P3 yielded after quantum");
+
+    // Round 4: Back to P0 (kernel), then P1 (verifies round-robin)
+    serial_println!("  Round 4: Expecting P0 again (round-robin)");
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == ProcessId::new(0) => {
+            serial_println!("  ✓ P0 scheduled again (round-robin working)");
+        }
+        _ => {
+            serial_println!("  Error: Expected P0, got {:?}", decision);
+            return false;
+        }
+    }
+
+    // Exhaust kernel's quantum
+    for _ in 0..scheduler::DEFAULT_QUANTUM {
+        scheduler::tick();
+    }
+    scheduler::yield_current();
+
+    // Round 5: P1 comes back
+    serial_println!("  Round 5: Expecting P1 again");
+    let decision = scheduler::schedule();
+    match decision {
+        SchedulerDecision::SwitchTo(pid) if pid == p1 => {
+            serial_println!("  ✓ P1 scheduled again (full round-robin cycle confirmed)");
+        }
+        _ => {
+            serial_println!("  Error: Expected P1, got {:?}", decision);
+            return false;
+        }
+    }
+
+    serial_println!("  ✓ All 4 processes (P0, P1, P2, P3) scheduled fairly");
+    serial_println!("  ✓ Round-robin order maintained (P0 -> P1 -> P2 -> P3 -> P0 -> P1)");
+    serial_println!("  ✓ Time quantum enforcement working");
 
     true
 }
