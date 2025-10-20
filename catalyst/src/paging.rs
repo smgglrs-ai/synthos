@@ -145,10 +145,35 @@ pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
     Ok(())
 }
 
+/// Convert page table flags to required permissions
+///
+/// Maps x86-64 page table protection flags to our Permissions type
+/// for capability checking.
+fn flags_to_permissions(flags: PageTableFlags) -> Permissions {
+    let mut perms_bits = Permissions::READ.bits(); // All pages need read
+
+    if flags.contains(PageTableFlags::WRITABLE) {
+        perms_bits |= Permissions::WRITE.bits();
+    }
+
+    // NO_EXECUTE means execute is NOT allowed
+    // So if NO_EXECUTE is clear, we need execute permission
+    if !flags.contains(PageTableFlags::NO_EXECUTE) {
+        perms_bits |= Permissions::EXECUTE.bits();
+    }
+
+    Permissions::from_bits(perms_bits)
+}
+
 /// Map a page with capability-based access control
 ///
 /// Verifies that the caller has a valid capability covering the target
 /// physical frame before performing the mapping.
+///
+/// # Security Checks
+/// 1. Capability must cover the target physical frame
+/// 2. Capability owner must match calling process
+/// 3. Capability permissions must satisfy page table flags
 ///
 /// # Safety
 /// Same as `map_page`, plus caller must provide a valid capability
@@ -163,37 +188,46 @@ pub unsafe fn map_page_with_capability<A>(
 where
     A: FrameAllocator<Size4KiB>,
 {
-    // Convert frame to PhysAddr for capability check
+    // 1. Convert frame to PhysAddr for capability check
     let frame_addr = PhysAddr::new(frame.start_address().as_u64() as usize);
 
-    // Verify capability covers this frame
+    // 2. Verify capability covers this physical frame
     if !capability.covers_address(frame_addr) {
         return Err(PagingError::NoCapability);
     }
 
-    // Determine required permissions from page table flags
-    let mut required_perms_bits = Permissions::READ.bits();
-    if flags.contains(PageTableFlags::WRITABLE) {
-        required_perms_bits |= Permissions::WRITE.bits();
-    }
-    if !flags.contains(PageTableFlags::NO_EXECUTE) {
-        required_perms_bits |= Permissions::EXECUTE.bits();
-    }
-    let required_perms = Permissions::from_bits(required_perms_bits);
+    // 3. Determine required permissions from page table flags
+    let required_perms = flags_to_permissions(flags);
 
-    // Verify capability grants sufficient permissions
+    // 4. Verify capability grants sufficient permissions
     if !capability.allows_operation(process, required_perms) {
         return Err(PagingError::InsufficientPermissions);
     }
 
-    // Capability check passed - perform mapping
-    map_page(page, frame, flags, frame_allocator)
+    // 5. All checks passed - perform atomic mapping
+    map_page(page, frame, flags, frame_allocator)?;
+
+    // 6. Explicitly flush TLB for this virtual address
+    // (map_page already does this, but being explicit for security)
+    tlb::flush_page(VirtAddr::new(page.start_address().as_u64() as usize));
+
+    Ok(())
 }
 
 /// Unmap a page with capability-based access control
 ///
 /// Verifies that the caller has write permission on the mapped frame
 /// before allowing unmapping.
+///
+/// # Security Checks
+/// 1. Page must currently be mapped
+/// 2. Capability must cover the currently-mapped physical frame
+/// 3. Capability owner must match calling process
+/// 4. Capability must grant WRITE permission (to modify page tables)
+///
+/// # Rationale
+/// We require WRITE (not just ownership) to unmap because unmapping
+/// is a destructive operation that affects the page table structure.
 ///
 /// # Safety
 /// Same as `unmap_page`, plus caller must provide a valid capability
@@ -202,21 +236,27 @@ pub unsafe fn unmap_page_with_capability(
     capability: &MemoryCapability,
     process: ProcessId,
 ) -> Result<(), PagingError> {
-    // Get current mapping to verify capability covers it
+    // 1. Get current mapping to verify capability covers it
+    // This also verifies the page is currently mapped
     let phys_addr = translate_addr(VirtAddr::new(page.start_address().as_u64() as usize))?;
 
-    // Verify capability covers the mapped frame
+    // 2. Verify capability covers the currently-mapped physical frame
     if !capability.covers_address(phys_addr) {
         return Err(PagingError::NoCapability);
     }
 
-    // Require write permission to unmap
+    // 3. Require write permission to unmap (destructive operation)
     if !capability.allows_operation(process, Permissions::WRITE) {
         return Err(PagingError::InsufficientPermissions);
     }
 
-    // Capability check passed - perform unmap
-    unmap_page(page)
+    // 4. All checks passed - perform unmap
+    unmap_page(page)?;
+
+    // 5. Explicitly flush TLB for this virtual address
+    tlb::flush_page(VirtAddr::new(page.start_address().as_u64() as usize));
+
+    Ok(())
 }
 
 /// Frame allocator wrapper for our page frame allocator
