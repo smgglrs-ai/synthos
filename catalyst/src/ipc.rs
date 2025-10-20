@@ -9,8 +9,9 @@ use catalyst_verified::{ProcessId, Capability, Message};
 use spin::Mutex;
 
 /// Maximum number of queued messages per process
-/// Matches TLA+ specification MaxQueueSize
-pub const MAX_QUEUE_SIZE: usize = 16;
+/// Reduced from 16 to 4 to avoid stack overflow
+/// (16 messages × 64 bytes × 8 processes was causing issues)
+pub const MAX_QUEUE_SIZE: usize = 4;
 
 /// IPC error types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,8 +212,12 @@ pub fn init() {
     crate::serial_println!("IPC: Initializing...");
 
     // Register kernel process (PID 0)
+    crate::serial_println!("IPC: About to acquire lock...");
     let mut ipc = IPC.lock();
+    crate::serial_println!("IPC: Lock acquired, registering kernel process...");
     ipc.register_process(ProcessId::new(0)).expect("Failed to register kernel");
+    crate::serial_println!("IPC: Kernel process registered");
+    drop(ipc);
 
     crate::serial_println!("IPC: Initialized");
 }

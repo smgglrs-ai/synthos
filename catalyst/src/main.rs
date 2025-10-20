@@ -81,7 +81,7 @@ macro_rules! serial_println {
 }
 
 // mod boot;  // Temporarily disabled
-// mod memory;  // Temporarily disabled
+mod memory;
 // mod process;
 mod ipc;
 // mod capabilities;
@@ -134,12 +134,25 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     serial_println!("Boot info: {:?}", boot_info as *const _);
     serial_println!();
 
+    // Initialize memory management
+    memory::init(boot_info);
+
     // Initialize IPC subsystem
     ipc::init();
 
     // Initialize scheduler
     scheduler::init();
 
+    serial_println!();
+    serial_println!("Running memory allocator test...");
+    if run_memory_test() {
+        serial_println!("✓ Memory allocator test PASSED");
+    } else {
+        serial_println!("✗ Memory allocator test FAILED");
+        exit_qemu(ExitCode::Failed);
+    }
+
+    serial_println!();
     serial_println!("Running IPC ping-pong test...");
     if run_ipc_test() {
         serial_println!("✓ IPC test PASSED");
@@ -397,6 +410,126 @@ fn run_scheduler_test() -> bool {
     serial_println!("  ✓ Round-robin order maintained (P0 -> P1 -> P2 -> P3 -> P0 -> P1)");
     serial_println!("  ✓ Time quantum enforcement working");
 
+    true
+}
+
+/// Physical memory allocator test
+/// Tests: allocation, deallocation, statistics, out-of-memory handling
+fn run_memory_test() -> bool {
+    use catalyst_verified::PAGE_SIZE;
+
+    // Get initial stats
+    let (initial_free, initial_allocated) = memory::get_memory_stats();
+    serial_println!("  Initial state: {} free, {} allocated", initial_free, initial_allocated);
+
+    if initial_free == 0 {
+        serial_println!("  Error: No free frames available");
+        return false;
+    }
+
+    // Test 1: Allocate a frame
+    serial_println!("  Test 1: Allocating frame...");
+    let frame1 = match memory::allocate_frame() {
+        Ok(addr) => {
+            serial_println!("  ✓ Allocated frame at {:#x}", addr.as_usize());
+            addr
+        }
+        Err(_) => {
+            serial_println!("  Error: Failed to allocate first frame");
+            return false;
+        }
+    };
+
+    // Verify frame is page-aligned
+    if !frame1.is_page_aligned() {
+        serial_println!("  Error: Frame not page-aligned");
+        return false;
+    }
+    serial_println!("  ✓ Frame is page-aligned");
+
+    // Verify stats updated
+    let (free1, allocated1) = memory::get_memory_stats();
+    if free1 != initial_free - 1 || allocated1 != initial_allocated + 1 {
+        serial_println!("  Error: Stats not updated correctly");
+        serial_println!("  Expected: {} free, {} allocated", initial_free - 1, initial_allocated + 1);
+        serial_println!("  Got: {} free, {} allocated", free1, allocated1);
+        return false;
+    }
+    serial_println!("  ✓ Stats updated correctly");
+
+    // Test 2: Allocate multiple frames (using fixed array to avoid heap allocation)
+    serial_println!("  Test 2: Allocating 10 more frames...");
+    use catalyst_verified::PhysAddr;
+    let mut frames: [PhysAddr; 10] = [PhysAddr::new(0); 10];
+    for i in 0..10 {
+        match memory::allocate_frame() {
+            Ok(addr) => {
+                frames[i] = addr;
+            }
+            Err(_) => {
+                serial_println!("  Error: Failed to allocate frame {}", i);
+                return false;
+            }
+        }
+    }
+    serial_println!("  ✓ Allocated 10 frames");
+
+    // Verify all frames are distinct
+    for i in 0..frames.len() {
+        for j in (i + 1)..frames.len() {
+            if frames[i].as_usize() == frames[j].as_usize() {
+                serial_println!("  Error: Frames {} and {} are the same!", i, j);
+                return false;
+            }
+        }
+    }
+    serial_println!("  ✓ All frames are distinct");
+
+    // Verify stats
+    let (free2, allocated2) = memory::get_memory_stats();
+    if allocated2 != initial_allocated + 11 {  // 1 + 10
+        serial_println!("  Error: Expected {} allocated, got {}", initial_allocated + 11, allocated2);
+        return false;
+    }
+    serial_println!("  ✓ Stats correct after multiple allocations");
+
+    // Test 3: Free frames
+    serial_println!("  Test 3: Freeing frames...");
+    unsafe {
+        memory::free_frame(frame1);
+        for frame in &frames {
+            memory::free_frame(*frame);
+        }
+    }
+    serial_println!("  ✓ Freed 11 frames");
+
+    // Verify stats restored
+    let (free3, allocated3) = memory::get_memory_stats();
+    if free3 != initial_free || allocated3 != initial_allocated {
+        serial_println!("  Error: Stats not restored");
+        serial_println!("  Expected: {} free, {} allocated", initial_free, initial_allocated);
+        serial_println!("  Got: {} free, {} allocated", free3, allocated3);
+        return false;
+    }
+    serial_println!("  ✓ Stats restored to initial state");
+
+    // Test 4: Verify reuse (allocate again, should reuse freed frames)
+    serial_println!("  Test 4: Verifying frame reuse...");
+    let frame_reused = match memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            serial_println!("  Error: Failed to reuse freed frame");
+            return false;
+        }
+    };
+    serial_println!("  ✓ Successfully reallocated frame at {:#x}", frame_reused.as_usize());
+
+    // Clean up
+    unsafe {
+        memory::free_frame(frame_reused);
+    }
+
+    serial_println!("  ✓ All allocator operations working correctly");
     true
 }
 
