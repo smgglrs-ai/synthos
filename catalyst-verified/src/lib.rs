@@ -373,6 +373,165 @@ impl MemoryRegion {
     }
 }
 
+/// Memory capability - grants rights to a memory region
+/// This is the core of capability-based memory protection
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryCapability {
+    /// Memory region this capability grants access to
+    pub region: MemoryRegion,
+    /// Process that owns this capability
+    pub owner: ProcessId,
+    /// Permissions granted by this capability
+    pub permissions: Permissions,
+    /// Unique capability ID for tracking delegation chains
+    pub capability_id: u64,
+}
+
+impl MemoryCapability {
+    /// Create a new memory capability
+    pub const fn new(
+        region: MemoryRegion,
+        owner: ProcessId,
+        permissions: Permissions,
+        capability_id: u64,
+    ) -> Self {
+        MemoryCapability {
+            region,
+            owner,
+            permissions,
+            capability_id,
+        }
+    }
+
+    /// Check if this capability allows the given operation
+    pub const fn allows_operation(&self, process: ProcessId, required_perms: Permissions) -> bool {
+        // Process must be the owner
+        if self.owner.as_u64() != process.as_u64() {
+            return false;
+        }
+
+        // Required permissions must be subset of granted permissions
+        (self.permissions.bits() & required_perms.bits()) == required_perms.bits()
+    }
+
+    /// Check if this capability grants access to a specific address
+    pub const fn covers_address(&self, addr: PhysAddr) -> bool {
+        self.region.contains(addr)
+    }
+
+    /// Derive a restricted capability (for delegation)
+    /// Returns None if requested permissions exceed available permissions
+    pub const fn derive(&self, new_perms: Permissions, new_owner: ProcessId) -> Option<Self> {
+        // Cannot grant more permissions than we have
+        if (new_perms.bits() & self.permissions.bits()) != new_perms.bits() {
+            return None;
+        }
+
+        Some(MemoryCapability {
+            region: self.region,
+            owner: new_owner,
+            permissions: new_perms,
+            capability_id: self.capability_id, // Keep same ID to track delegation chain
+        })
+    }
+}
+
+// Kani verification harnesses for MemoryCapability
+#[cfg(kani)]
+mod memory_capability_verification {
+    use super::*;
+
+    /// Verify that capability derivation never grants more permissions
+    #[kani::proof]
+    fn verify_capability_derivation_safety() {
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+        let owner = ProcessId::new(kani::any());
+        let new_owner = ProcessId::new(kani::any());
+
+        // Create capability with READ_WRITE
+        let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, 1);
+
+        // Try to derive with ALL permissions (should fail)
+        let derived = cap.derive(Permissions::ALL, new_owner);
+
+        // Verification: Cannot grant more permissions than available
+        assert!(derived.is_none());
+    }
+
+    /// Verify that capability covers_address works correctly
+    #[kani::proof]
+    fn verify_capability_address_coverage() {
+        let base_addr = PhysAddr::new(0x1000);
+        let size = PAGE_SIZE;
+        let region = MemoryRegion::new(base_addr, size, Permissions::READ);
+
+        let cap = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::READ,
+            1,
+        );
+
+        // Address within region should be covered
+        let inside_addr = PhysAddr::new(0x1000 + PAGE_SIZE / 2);
+        assert!(cap.covers_address(inside_addr));
+
+        // Address outside region should not be covered
+        let outside_addr = PhysAddr::new(0x1000 + PAGE_SIZE + 1);
+        assert!(!cap.covers_address(outside_addr));
+    }
+
+    /// Verify that allows_operation checks ownership
+    #[kani::proof]
+    fn verify_capability_ownership() {
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+
+        let owner = ProcessId::new(42);
+        let non_owner = ProcessId::new(99);
+
+        let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, 1);
+
+        // Owner should be allowed
+        assert!(cap.allows_operation(owner, Permissions::READ));
+
+        // Non-owner should be denied
+        assert!(!cap.allows_operation(non_owner, Permissions::READ));
+    }
+
+    /// Verify that derived capabilities preserve delegation chain ID
+    #[kani::proof]
+    fn verify_capability_delegation_chain() {
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::ALL,
+        );
+
+        let original_id = 12345u64;
+        let cap = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::ALL,
+            original_id,
+        );
+
+        // Derive a restricted capability
+        let derived = cap.derive(Permissions::READ, ProcessId::new(2));
+
+        // Capability ID should be preserved
+        assert!(derived.is_some());
+        assert_eq!(derived.unwrap().capability_id, original_id);
+    }
+}
+
 /// Maximum number of page frames we can manage
 /// This allows us to manage up to 256 MB of physical memory (64K * 4KB)
 pub const MAX_FRAMES: usize = 65536;
