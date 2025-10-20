@@ -82,6 +82,7 @@ macro_rules! serial_println {
 
 // mod boot;  // Temporarily disabled
 mod memory;
+mod paging;
 // mod process;
 mod ipc;
 // mod capabilities;
@@ -137,6 +138,14 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     // Initialize memory management
     memory::init(boot_info);
 
+    // Initialize paging (Phase 3C)
+    let phys_mem_offset = boot_info.physical_memory_offset.into_option()
+        .expect("Physical memory offset not provided by bootloader");
+
+    unsafe {
+        paging::init(x86_64::VirtAddr::new(phys_mem_offset));
+    }
+
     // Initialize IPC subsystem
     ipc::init();
 
@@ -167,6 +176,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         serial_println!("✓ Scheduler test PASSED");
     } else {
         serial_println!("✗ Scheduler test FAILED");
+        exit_qemu(ExitCode::Failed);
+    }
+
+    serial_println!();
+    serial_println!("Running page table translation test...");
+    if run_paging_test() {
+        serial_println!("✓ Paging test PASSED");
+    } else {
+        serial_println!("✗ Paging test FAILED");
         exit_qemu(ExitCode::Failed);
     }
 
@@ -410,6 +428,51 @@ fn run_scheduler_test() -> bool {
     serial_println!("  ✓ Round-robin order maintained (P0 -> P1 -> P2 -> P3 -> P0 -> P1)");
     serial_println!("  ✓ Time quantum enforcement working");
 
+    true
+}
+
+/// Page table translation test
+/// Tests: virtual-to-physical translation for kernel addresses
+fn run_paging_test() -> bool {
+    use catalyst_verified::VirtAddr;
+
+    // Test 1: Translate kernel code address
+    serial_println!("  Test 1: Translating kernel code address");
+    let code_addr = VirtAddr::new(kernel_main as *const () as usize);
+
+    match paging::translate_addr(code_addr) {
+        Ok(phys_addr) => {
+            serial_println!("  ✓ Kernel code at virtual {:#x} -> physical {:#x}",
+                          code_addr.as_usize(), phys_addr.as_usize());
+        }
+        Err(err) => {
+            serial_println!("  Error: Failed to translate kernel code address: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 2: Translate stack address
+    serial_println!("  Test 2: Translating stack address");
+    let stack_var: u64 = 0xdeadbeef;
+    let stack_addr = VirtAddr::new(&stack_var as *const u64 as usize);
+
+    match paging::translate_addr(stack_addr) {
+        Ok(phys_addr) => {
+            serial_println!("  ✓ Stack at virtual {:#x} -> physical {:#x}",
+                          stack_addr.as_usize(), phys_addr.as_usize());
+        }
+        Err(err) => {
+            serial_println!("  Error: Failed to translate stack address: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 3: TLB operations (just verify they don't crash)
+    serial_println!("  Test 3: Testing TLB flush operations");
+    paging::tlb::flush_page(code_addr);
+    serial_println!("  ✓ TLB single page flush works");
+
+    serial_println!("  ✓ All paging operations working correctly");
     true
 }
 

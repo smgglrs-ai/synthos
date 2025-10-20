@@ -1,0 +1,205 @@
+//! Page Table Management for x86-64
+//!
+//! Implements the 4-level page table hierarchy for SynthOS:
+//! - PML4 (Level 4) -> PDPT (Level 3) -> PD (Level 2) -> PT (Level 1) -> Frame
+//!
+//! Uses the x86_64 crate for type-safe page table operations.
+//! Based on research from docs/MEMORY_VERIFICATION_RESEARCH.md Section 7.4.
+
+use x86_64::{
+    structures::paging::{
+        FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags,
+        PhysFrame, Size4KiB, Translate,
+    },
+    PhysAddr as X86PhysAddr,
+    VirtAddr as X86VirtAddr,
+};
+use catalyst_verified::{PhysAddr, VirtAddr, PAGE_SIZE};
+use spin::Mutex;
+use bootloader_api::info::{MemoryRegions, MemoryRegionKind};
+
+/// Global page table (initially None until initialized)
+static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None);
+
+/// Physical memory offset (set during initialization)
+static mut PHYS_MEM_OFFSET: u64 = 0;
+
+/// Page table error types
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PagingError {
+    /// Page table not initialized
+    NotInitialized,
+    /// Failed to map page
+    MapFailed,
+    /// Failed to translate address
+    TranslateFailed,
+    /// Invalid address alignment
+    InvalidAlignment,
+    /// Frame allocation failed
+    FrameAllocFailed,
+}
+
+/// Initialize paging subsystem
+///
+/// # Safety
+/// This function must be called exactly once during kernel initialization,
+/// after the bootloader has set up identity mapping for physical memory.
+pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
+    PHYS_MEM_OFFSET = physical_memory_offset.as_u64();
+
+    // Get access to the active level 4 page table
+    let level_4_table = active_level_4_table(physical_memory_offset);
+
+    // Create offset page table mapper
+    let page_table = OffsetPageTable::new(level_4_table, physical_memory_offset);
+
+    *PAGE_TABLE.lock() = Some(page_table);
+
+    crate::serial_println!("Paging: Initialized (offset {:#x})", PHYS_MEM_OFFSET);
+}
+
+/// Get reference to the active level 4 page table
+///
+/// # Safety
+/// Caller must ensure physical_memory_offset is correct.
+unsafe fn active_level_4_table(physical_memory_offset: X86VirtAddr) -> &'static mut PageTable {
+    use x86_64::registers::control::Cr3;
+
+    let (level_4_table_frame, _) = Cr3::read();
+
+    let phys = level_4_table_frame.start_address();
+    let virt = physical_memory_offset + phys.as_u64();
+    let page_table_ptr: *mut PageTable = virt.as_mut_ptr();
+
+    &mut *page_table_ptr
+}
+
+/// Translate a virtual address to physical address
+///
+/// Uses page table walk to find the physical frame corresponding to
+/// the given virtual address.
+pub fn translate_addr(addr: VirtAddr) -> Result<PhysAddr, PagingError> {
+    let virt = X86VirtAddr::new(addr.as_usize() as u64);
+
+    let mut page_table = PAGE_TABLE.lock();
+    let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
+
+    use x86_64::structures::paging::mapper::TranslateResult;
+
+    match mapper.translate(virt) {
+        TranslateResult::Mapped { frame, offset, .. } => {
+            let phys_addr = frame.start_address().as_u64() + offset;
+            Ok(PhysAddr::new(phys_addr as usize))
+        }
+        _ => Err(PagingError::TranslateFailed),
+    }
+}
+
+/// Map a page to a frame with specified flags
+///
+/// # Safety
+/// Caller must ensure:
+/// - Frame is not already mapped elsewhere
+/// - Flags are appropriate for intended use
+/// - Frame allocator provides valid frames
+pub unsafe fn map_page<A>(
+    page: Page<Size4KiB>,
+    frame: PhysFrame<Size4KiB>,
+    flags: PageTableFlags,
+    frame_allocator: &mut A,
+) -> Result<(), PagingError>
+where
+    A: FrameAllocator<Size4KiB>,
+{
+    let mut page_table = PAGE_TABLE.lock();
+    let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
+
+    mapper
+        .map_to(page, frame, flags, frame_allocator)
+        .map_err(|_| PagingError::MapFailed)?
+        .flush();
+
+    Ok(())
+}
+
+/// Unmap a page
+///
+/// # Safety
+/// Caller must ensure:
+/// - Page is not currently in use
+/// - No references to the page's memory exist
+pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
+    let mut page_table = PAGE_TABLE.lock();
+    let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
+
+    let (_frame, flush) = mapper
+        .unmap(page)
+        .map_err(|_| PagingError::MapFailed)?;
+
+    flush.flush();
+
+    Ok(())
+}
+
+/// Frame allocator wrapper for our page frame allocator
+///
+/// Implements the x86_64 crate's FrameAllocator trait to work with
+/// the page table mapper.
+pub struct CatalystFrameAllocator;
+
+unsafe impl FrameAllocator<Size4KiB> for CatalystFrameAllocator {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        // Allocate a frame using our allocator
+        let phys_addr = crate::memory::allocate_frame().ok()?;
+
+        // Convert to x86_64 crate's PhysFrame
+        let x86_addr = X86PhysAddr::new(phys_addr.as_usize() as u64);
+        Some(PhysFrame::containing_address(x86_addr))
+    }
+}
+
+/// TLB (Translation Lookaside Buffer) Management
+pub mod tlb {
+    use x86_64::structures::paging::Page;
+    use x86_64::VirtAddr as X86VirtAddr;
+    use catalyst_verified::VirtAddr;
+
+    /// Flush TLB entry for a single page
+    ///
+    /// After modifying a page table entry, the TLB must be flushed to
+    /// ensure the CPU doesn't use a stale cached translation.
+    pub fn flush_page(addr: VirtAddr) {
+        use x86_64::instructions::tlb;
+
+        let virt = X86VirtAddr::new(addr.as_usize() as u64);
+        tlb::flush(virt);
+    }
+
+    /// Flush entire TLB
+    ///
+    /// Used after major page table restructuring or when switching
+    /// to a different process's page table.
+    pub fn flush_all() {
+        use x86_64::instructions::tlb;
+        tlb::flush_all();
+    }
+}
+
+/// Page table statistics (for debugging and testing)
+pub fn get_paging_stats() -> (usize, usize) {
+    // For now, just return dummy stats
+    // In future, we could walk the page table to count mapped pages
+    (0, 0)  // (mapped_pages, total_capacity)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_paging_types() {
+        // Just verify types compile
+        let _addr = VirtAddr::new(0x1000);
+        let _phys = PhysAddr::new(0x2000);
+    }
+}
