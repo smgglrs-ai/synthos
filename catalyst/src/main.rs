@@ -189,6 +189,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
     }
 
     serial_println!();
+    serial_println!("Running capability-based paging test...");
+    if run_capability_paging_test() {
+        serial_println!("✓ Capability paging test PASSED");
+    } else {
+        serial_println!("✗ Capability paging test FAILED");
+        exit_qemu(ExitCode::Failed);
+    }
+
+    serial_println!();
     serial_println!("All tests passed. Shutting down...");
 
     // Clean exit
@@ -473,6 +482,301 @@ fn run_paging_test() -> bool {
     serial_println!("  ✓ TLB single page flush works");
 
     serial_println!("  ✓ All paging operations working correctly");
+    true
+}
+
+/// Capability-based paging test
+/// Tests: map/unmap with capability checks, permission enforcement, security violations
+fn run_capability_paging_test() -> bool {
+    use catalyst_verified::{ProcessId, MemoryCapability, MemoryRegion, Permissions, PhysAddr, VirtAddr, PAGE_SIZE};
+    use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+    use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
+
+    // Test 1: Map page with valid capability
+    serial_println!("  Test 1: Mapping page with valid capability");
+
+    // Allocate a physical frame
+    let frame_addr = match memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            serial_println!("  Error: Failed to allocate frame");
+            return false;
+        }
+    };
+
+    // Create a capability covering this frame
+    let region = MemoryRegion::new(
+        frame_addr,
+        PAGE_SIZE,
+        Permissions::READ_WRITE,
+    );
+    let process = ProcessId::new(1);
+    let capability = MemoryCapability::new(
+        region,
+        process,
+        Permissions::READ_WRITE,
+        1234, // capability ID
+    );
+
+    // Choose a virtual address to map to (high address to avoid conflicts)
+    let virt_addr = VirtAddr::new(0x5000_0000_0000);
+    let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr.as_usize() as u64));
+    let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr.as_usize() as u64));
+
+    // Map with capability - should succeed
+    // NOTE: Must include NO_EXECUTE since capability doesn't grant EXECUTE permission
+    let mut allocator = paging::CatalystFrameAllocator;
+    let map_result = unsafe {
+        paging::map_page_with_capability(
+            page,
+            frame,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE,
+            &mut allocator,
+            &capability,
+            process,
+        )
+    };
+
+    match map_result {
+        Ok(_) => {
+            serial_println!("  ✓ Mapped page with capability successfully");
+        }
+        Err(err) => {
+            serial_println!("  Error: Failed to map with capability: {:?}", err);
+            return false;
+        }
+    }
+
+    // Verify translation works
+    match paging::translate_addr(virt_addr) {
+        Ok(phys) => {
+            if phys.as_usize() != frame_addr.as_usize() {
+                serial_println!("  Error: Translation mismatch. Expected {:#x}, got {:#x}",
+                              frame_addr.as_usize(), phys.as_usize());
+                return false;
+            }
+            serial_println!("  ✓ Translation verified: {:#x} -> {:#x}",
+                          virt_addr.as_usize(), phys.as_usize());
+        }
+        Err(err) => {
+            serial_println!("  Error: Translation failed: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 2: Attempt to map with insufficient permissions
+    serial_println!("  Test 2: Rejecting map with insufficient permissions");
+
+    let frame_addr2 = match memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            serial_println!("  Error: Failed to allocate second frame");
+            return false;
+        }
+    };
+
+    // Create capability with only READ permission
+    let region2 = MemoryRegion::new(frame_addr2, PAGE_SIZE, Permissions::READ);
+    let read_only_cap = MemoryCapability::new(region2, process, Permissions::READ, 5678);
+
+    let virt_addr2 = VirtAddr::new(0x5000_0000_1000);
+    let page2 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr2.as_usize() as u64));
+    let frame2 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr2.as_usize() as u64));
+
+    // Try to map with WRITABLE flag but only have READ permission - should fail
+    let bad_map_result = unsafe {
+        paging::map_page_with_capability(
+            page2,
+            frame2,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE,
+            &mut allocator,
+            &read_only_cap,
+            process,
+        )
+    };
+
+    match bad_map_result {
+        Err(paging::PagingError::InsufficientPermissions) => {
+            serial_println!("  ✓ Correctly rejected mapping with insufficient permissions");
+        }
+        Ok(_) => {
+            serial_println!("  Error: Should have rejected map with insufficient permissions!");
+            return false;
+        }
+        Err(err) => {
+            serial_println!("  Error: Wrong error type: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 3: Attempt to map with wrong process
+    serial_println!("  Test 3: Rejecting map from non-owner process");
+
+    let wrong_process = ProcessId::new(999);
+    let wrong_owner_result = unsafe {
+        paging::map_page_with_capability(
+            page2,
+            frame2,
+            PageTableFlags::PRESENT,
+            &mut allocator,
+            &read_only_cap,  // Owned by process 1, not 999
+            wrong_process,
+        )
+    };
+
+    match wrong_owner_result {
+        Err(paging::PagingError::InsufficientPermissions) => {
+            serial_println!("  ✓ Correctly rejected mapping from non-owner process");
+        }
+        Ok(_) => {
+            serial_println!("  Error: Should have rejected map from non-owner!");
+            return false;
+        }
+        Err(err) => {
+            serial_println!("  Error: Wrong error type: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 4: Attempt to map frame not covered by capability
+    serial_println!("  Test 4: Rejecting map to frame not covered by capability");
+
+    let frame_addr3 = match memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            serial_println!("  Error: Failed to allocate third frame");
+            return false;
+        }
+    };
+
+    // Try to use read_only_cap (covers frame_addr2) with frame_addr3 - should fail
+    let frame3 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr3.as_usize() as u64));
+    let virt_addr3 = VirtAddr::new(0x5000_0000_2000);
+    let page3 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr3.as_usize() as u64));
+
+    let no_coverage_result = unsafe {
+        paging::map_page_with_capability(
+            page3,
+            frame3,
+            PageTableFlags::PRESENT,
+            &mut allocator,
+            &read_only_cap,  // Covers frame_addr2, not frame_addr3
+            process,
+        )
+    };
+
+    match no_coverage_result {
+        Err(paging::PagingError::NoCapability) => {
+            serial_println!("  ✓ Correctly rejected mapping to uncovered frame");
+        }
+        Ok(_) => {
+            serial_println!("  Error: Should have rejected map to uncovered frame!");
+            return false;
+        }
+        Err(err) => {
+            serial_println!("  Error: Wrong error type: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 5: Unmap with capability
+    serial_println!("  Test 5: Unmapping page with capability");
+
+    let unmap_result = unsafe {
+        paging::unmap_page_with_capability(page, &capability, process)
+    };
+
+    match unmap_result {
+        Ok(_) => {
+            serial_println!("  ✓ Unmapped page with capability successfully");
+        }
+        Err(err) => {
+            serial_println!("  Error: Failed to unmap with capability: {:?}", err);
+            return false;
+        }
+    }
+
+    // Verify page is now unmapped
+    match paging::translate_addr(virt_addr) {
+        Err(paging::PagingError::TranslateFailed) => {
+            serial_println!("  ✓ Verified page is unmapped (translation fails)");
+        }
+        Ok(phys) => {
+            serial_println!("  Error: Page should be unmapped but still translates to {:#x}", phys.as_usize());
+            return false;
+        }
+        Err(err) => {
+            serial_println!("  Error: Wrong error type: {:?}", err);
+            return false;
+        }
+    }
+
+    // Test 6: Attempt to unmap without WRITE permission
+    serial_println!("  Test 6: Rejecting unmap without WRITE permission");
+
+    // First, map with read-only capability (we can map READ, just not WRITE)
+    let frame4_addr = match memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            serial_println!("  Error: Failed to allocate fourth frame");
+            return false;
+        }
+    };
+
+    let region4 = MemoryRegion::new(frame4_addr, PAGE_SIZE, Permissions::READ);
+    let read_cap = MemoryCapability::new(region4, process, Permissions::READ, 9999);
+
+    let virt_addr4 = VirtAddr::new(0x5000_0000_3000);
+    let page4 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr4.as_usize() as u64));
+    let frame4 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame4_addr.as_usize() as u64));
+
+    // Map with READ permission only (no WRITABLE flag)
+    unsafe {
+        paging::map_page_with_capability(
+            page4,
+            frame4,
+            PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE,
+            &mut allocator,
+            &read_cap,
+            process,
+        ).expect("Should be able to map with READ permission");
+    }
+
+    // Now try to unmap with read-only capability - should fail (need WRITE for destructive ops)
+    let bad_unmap_result = unsafe {
+        paging::unmap_page_with_capability(page4, &read_cap, process)
+    };
+
+    match bad_unmap_result {
+        Err(paging::PagingError::InsufficientPermissions) => {
+            serial_println!("  ✓ Correctly rejected unmap without WRITE permission");
+        }
+        Ok(_) => {
+            serial_println!("  Error: Should have rejected unmap without WRITE permission!");
+            return false;
+        }
+        Err(err) => {
+            serial_println!("  Error: Wrong error type: {:?}", err);
+            return false;
+        }
+    }
+
+    // Clean up: unmap page4 with proper capability (need WRITE)
+    let write_cap = MemoryCapability::new(region4, process, Permissions::READ_WRITE, 9999);
+    unsafe {
+        paging::unmap_page_with_capability(page4, &write_cap, process)
+            .expect("Should be able to unmap with WRITE permission");
+    }
+
+    // Free allocated frames
+    unsafe {
+        memory::free_frame(frame_addr);
+        memory::free_frame(frame_addr2);
+        memory::free_frame(frame_addr3);
+        memory::free_frame(frame4_addr);
+    }
+
+    serial_println!("  ✓ All capability-based paging security checks passed");
     true
 }
 

@@ -208,7 +208,7 @@ where
     map_page(page, frame, flags, frame_allocator)?;
 
     // 6. Explicitly flush TLB for this virtual address
-    // (map_page already does this, but being explicit for security)
+    // (map_page already does this, but being explicit for defense in depth)
     tlb::flush_page(VirtAddr::new(page.start_address().as_u64() as usize));
 
     Ok(())

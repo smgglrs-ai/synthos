@@ -11,6 +11,10 @@ use bootloader_api::{BootInfo, info::{MemoryRegions, MemoryRegionKind}};
 /// Global physical memory allocator
 static FRAME_ALLOCATOR: Mutex<Option<PageFrameAllocator>> = Mutex::new(None);
 
+/// Base address of the managed memory region
+/// Frame numbers are offsets from this base
+static mut FRAME_BASE_ADDR: usize = 0;
+
 /// Memory management error types
 #[derive(Debug)]
 pub enum MemoryError {
@@ -46,6 +50,11 @@ pub fn init(boot_info: &'static BootInfo) {
                    region_start, region_end, region_size / (1024 * 1024));
     serial_println!("  Managing {} frames ({} MB)",
                    num_frames, num_frames * PAGE_SIZE / (1024 * 1024));
+
+    // Store base address for frame-to-address conversion
+    unsafe {
+        FRAME_BASE_ADDR = region_start;
+    }
 
     // Create allocator
     let allocator = PageFrameAllocator::new(num_frames);
@@ -91,7 +100,12 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
     match allocator.as_mut() {
         Some(alloc) => {
             match alloc.alloc() {
-                Some(frame) => Ok(frame.to_phys_addr()),
+                Some(frame) => {
+                    // Convert frame number to physical address by adding base offset
+                    let offset_addr = frame.to_phys_addr().as_usize();
+                    let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
+                    Ok(PhysAddr::new(absolute_addr))
+                }
                 None => Err(MemoryError::OutOfMemory),
             }
         }
@@ -110,7 +124,10 @@ pub unsafe fn free_frame(addr: PhysAddr) {
     let mut allocator = FRAME_ALLOCATOR.lock();
 
     if let Some(alloc) = allocator.as_mut() {
-        let frame = addr.to_page_frame();
+        // Convert absolute address back to frame number by subtracting base
+        let absolute_addr = addr.as_usize();
+        let offset_addr = absolute_addr - FRAME_BASE_ADDR;
+        let frame = PhysAddr::new(offset_addr).to_page_frame();
         alloc.free(frame);
     }
 }
@@ -123,7 +140,10 @@ pub fn is_frame_allocated(addr: PhysAddr) -> bool {
 
     match allocator.as_ref() {
         Some(alloc) => {
-            let frame = addr.to_page_frame();
+            // Convert absolute address back to offset
+            let absolute_addr = addr.as_usize();
+            let offset_addr = unsafe { absolute_addr - FRAME_BASE_ADDR };
+            let frame = PhysAddr::new(offset_addr).to_page_frame();
             alloc.is_allocated(frame)
         }
         None => false,
