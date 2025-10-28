@@ -1,0 +1,4 @@
+# TLA+ verification artifacts
+*_TTrace_*.tla
+states/
+*.out
