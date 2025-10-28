@@ -26,8 +26,9 @@ cargo test --workspace                     # Run tests
 # - Build script copies bootloader-runner to /tmp to escape parent .cargo/config.toml
 
 # Formal Verification
-cargo kani -p catalyst-verified                 # Run all Kani harnesses (20 total)
-cargo kani -p catalyst-verified --harness verify_exit_code_uniqueness  # Specific harness
+./run-kani.sh                                   # Run all Kani harnesses (53 total)
+./run-kani.sh --harness verify_exit_code_uniqueness  # Run specific harness
+# Note: Use run-kani.sh script (not direct cargo kani) to avoid build-std conflict
 tlc -workers 4 formal/tla/IPCProtocol.tla -config formal/tla/IPCProtocol.cfg      # TLA+ IPC verification
 tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg          # TLA+ Scheduler verification
 
@@ -60,7 +61,7 @@ cd docs && mdbook build && mdbook serve
 - **Compilation:** Workspace builds successfully ✅
 - **Bootloader:** bootloader-runner builds via script ✅
 - **QEMU Boot:** Kernel boots and runs successfully ✅
-- **Kani Verification:** 20 harnesses passing (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision) ✅
+- **Kani Verification:** 53 harnesses passing - all core components verified (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision, Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types) ✅
 - **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅
 - **IPC Implementation:** Ping-pong test passing in kernel ✅
 - **Scheduler Implementation:** Round-robin with time quantum enforcement ✅
