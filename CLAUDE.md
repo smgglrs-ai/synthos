@@ -48,19 +48,18 @@ cd docs && mdbook build && mdbook serve
 - **Capability Model:** Document all interface capabilities and constraints
 
 ## Current Status
-- **Phase:** Phase 3 Memory & IPC Integration - **COMPLETE** ✅
-- **Sub-phases:**
-  - 3B: Verified Memory Allocator ✅
-  - 3C: x86-64 Page Table Management ✅
-  - 3D: TLA+ Verification for Page Tables ✅
-  - 3E: Capability-Based Memory Protection ✅
-  - 3F+3G: TLA+ specs for MemoryCapability and PageTable ✅
-  - 3H: Compose IPC+Scheduler TLA+ specs (optional, skipped)
-  - 3I: Kani verification expansion (53 harnesses) ✅
-  - 3J: IPC-Memory Integration with shared memory ✅
-- **Recent Progress:** Zero-copy shared memory IPC working with capability-based security!
-- **Next Milestone:** Phase 4 - User processes (ELF loading, syscalls, user/kernel mode)
-- **Key Decisions:** Post-quantum crypto, deterministic execution, custom binary format
+- **Phase:** Phase 4 User Processes - **IN PROGRESS** 🔄
+- **Completed Phases:**
+  - Phase 3: Memory & IPC Integration ✅ (3B-3J, all sub-phases complete)
+- **Current Sub-phase:**
+  - 4A: Polymer Binary Format Specification ✅
+- **Recent Progress:** Designed Polymer binary format - architecture-agnostic, capability-native, post-quantum signed executable format supporting x86-64, ARM64, and RISC-V
+- **Next Milestone:** Phase 4B - Implement Polymer loader in kernel
+- **Key Decisions:**
+  - Custom Polymer binary format (.poly) with post-quantum signatures
+  - Multi-architecture support (x86-64, ARM64, RISC-V)
+  - Capability-native design (capabilities embedded in binary)
+  - Deterministic execution with explicit resource bounds
 
 ## Build Status (as of 2025-10-28)
 - **Rust Toolchain:** Nightly with custom target + build-std ✅
@@ -73,4 +72,5 @@ cd docs && mdbook build && mdbook serve
 - **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅ + MemoryCapability ✅ + PageTable ✅
 - **Test Suite:** 6 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC) ✅
 - **Shared Memory IPC:** Zero-copy data transfer with capability-based permission enforcement ✅
-- **Next:** User processes with ELF loading and syscall interface
+- **Binary Format:** Polymer format specification complete (x86-64, ARM64, RISC-V support) ✅
+- **Next:** Implement Polymer loader (Phase 4B), then syscalls and user/kernel mode separation
