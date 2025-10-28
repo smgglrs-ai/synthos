@@ -4,8 +4,10 @@
 //! the basis of all communication in SynthOS. This is the "First Conversation."
 //!
 //! Based on verified types from catalyst-verified and TLA+ specification.
+//!
+//! Phase 3D: Extended with shared memory capabilities for zero-copy IPC.
 
-use catalyst_verified::{ProcessId, Capability, Message};
+use catalyst_verified::{ProcessId, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
 use spin::Mutex;
 
 /// Maximum number of queued messages per process
@@ -24,6 +26,12 @@ pub enum IpcError {
     NoCapability,
     /// Invalid message
     InvalidMessage,
+    /// Memory allocation failed
+    OutOfMemory,
+    /// Capability table is full
+    CapabilityTableFull,
+    /// Capability not found
+    CapabilityNotFound,
 }
 
 /// Process state for IPC
@@ -100,12 +108,19 @@ impl MessageQueue {
 /// Maximum number of processes (Phase 1 limitation)
 pub const MAX_PROCESSES: usize = 8;
 
+/// Maximum memory capabilities per process
+/// Allows each process to hold multiple shared memory regions
+pub const MAX_CAPABILITIES_PER_PROCESS: usize = 8;
+
 /// Simple process table entry
 struct ProcessEntry {
     pid: ProcessId,
     state: ProcessState,
     queue: MessageQueue,
     active: bool,
+    /// Memory capabilities owned by this process
+    /// Phase 3D: Enables shared memory IPC
+    capabilities: [Option<MemoryCapability>; MAX_CAPABILITIES_PER_PROCESS],
 }
 
 impl ProcessEntry {
@@ -115,6 +130,7 @@ impl ProcessEntry {
             state: ProcessState::Dead,
             queue: MessageQueue::new(),
             active: false,
+            capabilities: [None; MAX_CAPABILITIES_PER_PROCESS],
         }
     }
 }
@@ -202,6 +218,75 @@ impl IpcSystem {
             Ok(None)
         }
     }
+
+    /// Grant a memory capability to a process
+    /// Returns the index where the capability was stored
+    fn grant_capability(&mut self, pid: ProcessId, cap: MemoryCapability) -> Result<usize, IpcError> {
+        let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
+
+        // Find empty slot in capability table
+        for (idx, slot) in process.capabilities.iter_mut().enumerate() {
+            if slot.is_none() {
+                *slot = Some(cap);
+                return Ok(idx);
+            }
+        }
+
+        Err(IpcError::CapabilityTableFull)
+    }
+
+    /// Get a capability by index from a process's table
+    pub fn get_capability(&mut self, pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
+        let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
+
+        if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
+            return Err(IpcError::CapabilityNotFound);
+        }
+
+        process.capabilities[cap_idx].ok_or(IpcError::CapabilityNotFound)
+    }
+
+    /// Share memory between two processes
+    ///
+    /// Allocates a physical frame and creates memory capabilities:
+    /// - Sender gets READ_WRITE permissions
+    /// - Receiver gets READ-only permissions (derived capability)
+    ///
+    /// Returns (sender_cap_idx, receiver_cap_idx, physical_address)
+    pub fn share_memory(
+        &mut self,
+        sender: ProcessId,
+        receiver: ProcessId,
+    ) -> Result<(usize, usize, PhysAddr), IpcError> {
+        // Allocate a physical frame for shared memory
+        let frame_addr = crate::memory::allocate_frame()
+            .map_err(|_| IpcError::OutOfMemory)?;
+
+        // Create memory region covering the frame
+        let region = MemoryRegion::new(
+            frame_addr,
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+
+        // Create capability for sender with full READ_WRITE permissions
+        let sender_cap = MemoryCapability::new(
+            region,
+            sender,
+            Permissions::READ_WRITE,
+            frame_addr.as_usize() as u64, // Use frame address as capability ID
+        );
+
+        // Derive read-only capability for receiver
+        let receiver_cap = sender_cap.derive(Permissions::READ, receiver)
+            .ok_or(IpcError::NoCapability)?; // Should never fail since READ ⊂ READ_WRITE
+
+        // Grant capabilities to both processes
+        let sender_idx = self.grant_capability(sender, sender_cap)?;
+        let receiver_idx = self.grant_capability(receiver, receiver_cap)?;
+
+        Ok((sender_idx, receiver_idx, frame_addr))
+    }
 }
 
 /// Global IPC system
@@ -235,6 +320,24 @@ pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
 /// Register a process
 pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
     IPC.lock().register_process(pid)
+}
+
+/// Share memory between two processes
+///
+/// Allocates a frame and creates capabilities for both processes.
+/// Sender gets READ_WRITE, receiver gets READ-only (derived capability).
+///
+/// Returns (sender_cap_idx, receiver_cap_idx, physical_address)
+pub fn share_memory(
+    sender: ProcessId,
+    receiver: ProcessId,
+) -> Result<(usize, usize, PhysAddr), IpcError> {
+    IPC.lock().share_memory(sender, receiver)
+}
+
+/// Get a memory capability from a process's capability table
+pub fn get_capability(pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
+    IPC.lock().get_capability(pid, cap_idx)
 }
 
 #[cfg(test)]
