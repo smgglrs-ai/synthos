@@ -48,13 +48,21 @@ cd docs && mdbook build && mdbook serve
 - **Capability Model:** Document all interface capabilities and constraints
 
 ## Current Status
-- **Phase:** Phase 2 Process Scheduler - **COMPLETE** ✅
-- **Focus:** Round-robin scheduler ✅, TLA+ fairness verification ✅, multi-process testing ✅
-- **Recent Progress:** Scheduler working! 4-process round-robin test passing in QEMU
-- **Next Milestone:** Phase 3 - Memory management and IPC-scheduler integration
+- **Phase:** Phase 3 Memory & IPC Integration - **COMPLETE** ✅
+- **Sub-phases:**
+  - 3B: Verified Memory Allocator ✅
+  - 3C: x86-64 Page Table Management ✅
+  - 3D: TLA+ Verification for Page Tables ✅
+  - 3E: Capability-Based Memory Protection ✅
+  - 3F+3G: TLA+ specs for MemoryCapability and PageTable ✅
+  - 3H: Compose IPC+Scheduler TLA+ specs (optional, skipped)
+  - 3I: Kani verification expansion (53 harnesses) ✅
+  - 3J: IPC-Memory Integration with shared memory ✅
+- **Recent Progress:** Zero-copy shared memory IPC working with capability-based security!
+- **Next Milestone:** Phase 4 - User processes (ELF loading, syscalls, user/kernel mode)
 - **Key Decisions:** Post-quantum crypto, deterministic execution, custom binary format
 
-## Build Status (as of 2025-10-19)
+## Build Status (as of 2025-10-28)
 - **Rust Toolchain:** Nightly with custom target + build-std ✅
 - **Dependencies:** All workspace dependencies resolved ✅
 - **Core Modules:** Catalyst, catalyst-verified, interfaces, memory monomer ✅
@@ -62,8 +70,7 @@ cd docs && mdbook build && mdbook serve
 - **Bootloader:** bootloader-runner builds via script ✅
 - **QEMU Boot:** Kernel boots and runs successfully ✅
 - **Kani Verification:** 53 harnesses passing - all core components verified (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision, Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types) ✅
-- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅
-- **IPC Implementation:** Ping-pong test passing in kernel ✅
-- **Scheduler Implementation:** Round-robin with time quantum enforcement ✅
-- **Multi-Process Test:** 4 processes (P0, P1, P2, P3) scheduled fairly ✅
-- **Next:** Memory management, IPC-scheduler integration, capability delegation
+- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅ + MemoryCapability ✅ + PageTable ✅
+- **Test Suite:** 6 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC) ✅
+- **Shared Memory IPC:** Zero-copy data transfer with capability-based permission enforcement ✅
+- **Next:** User processes with ELF loading and syscall interface
