@@ -530,6 +530,45 @@ mod memory_capability_verification {
         assert!(derived.is_some());
         assert_eq!(derived.unwrap().capability_id, original_id);
     }
+
+    /// Verify allows_operation with all permission combinations
+    #[kani::proof]
+    fn verify_capability_allows_operation_exhaustive() {
+        let granted_perms: u8 = kani::any();
+        let required_perms: u8 = kani::any();
+
+        kani::assume(granted_perms <= 7);
+        kani::assume(required_perms <= 7);
+
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::from_bits(granted_perms),
+        );
+
+        let owner = ProcessId::new(42);
+        let non_owner = ProcessId::new(99);
+
+        let cap = MemoryCapability::new(
+            region,
+            owner,
+            Permissions::from_bits(granted_perms),
+            1,
+        );
+
+        // Test owner with all permission combinations
+        let allows_owner = cap.allows_operation(owner, Permissions::from_bits(required_perms));
+
+        // Owner should be allowed IFF required_perms is subset of granted_perms
+        if (required_perms & granted_perms) == required_perms {
+            assert!(allows_owner);
+        } else {
+            assert!(!allows_owner);
+        }
+
+        // Non-owner should always be denied
+        assert!(!cap.allows_operation(non_owner, Permissions::from_bits(required_perms)));
+    }
 }
 
 /// Maximum number of page frames we can manage
@@ -734,6 +773,24 @@ mod verification {
         }
     }
 
+    /// Verify capability holder/target fields are accessible
+    #[kani::proof]
+    fn verify_capability_fields() {
+        let holder_id: u64 = kani::any();
+        let target_id: u64 = kani::any();
+
+        let cap = Capability::new(ProcessId::new(holder_id), ProcessId::new(target_id));
+
+        // Fields are accessible and preserve values
+        assert_eq!(cap.holder.as_u64(), holder_id);
+        assert_eq!(cap.target.as_u64(), target_id);
+
+        // Capability is Copy
+        let cap_copy = cap;
+        assert_eq!(cap_copy.holder.as_u64(), holder_id);
+        assert_eq!(cap_copy.target.as_u64(), target_id);
+    }
+
     // ========== Message Verification ==========
 
     /// Verify message validity invariant
@@ -799,6 +856,59 @@ mod verification {
         // Message preserves sender and recipient
         assert_eq!(msg.from.as_u64(), from_id);
         assert_eq!(msg.to.as_u64(), to_id);
+    }
+
+    /// Verify Message::from_bytes edge cases
+    #[kani::proof]
+    fn verify_message_from_bytes() {
+        let from = ProcessId::new(1);
+        let to = ProcessId::new(2);
+
+        // Empty payload
+        let msg1 = Message::from_bytes(from, to, &[]);
+        assert!(msg1.is_some());
+        assert!(msg1.unwrap().is_empty());
+        assert_eq!(msg1.unwrap().payload().len(), 0);
+
+        // Small payload
+        let msg2 = Message::from_bytes(from, to, &[1, 2, 3]);
+        assert!(msg2.is_some());
+        assert_eq!(msg2.unwrap().payload().len(), 3);
+        assert_eq!(msg2.unwrap().payload()[0], 1);
+        assert_eq!(msg2.unwrap().payload()[1], 2);
+        assert_eq!(msg2.unwrap().payload()[2], 3);
+
+        // Max size payload (64 bytes)
+        let max_data = [0x42; MAX_MESSAGE_SIZE];
+        let msg3 = Message::from_bytes(from, to, &max_data);
+        assert!(msg3.is_some());
+        assert_eq!(msg3.unwrap().payload().len(), MAX_MESSAGE_SIZE);
+
+        // Over-size payload should fail
+        let oversized = [0u8; MAX_MESSAGE_SIZE + 1];
+        let msg4 = Message::from_bytes(from, to, &oversized);
+        assert!(msg4.is_none());
+    }
+
+    /// Verify Message payload getter returns correct slice
+    #[kani::proof]
+    fn verify_message_payload_slice() {
+        let from = ProcessId::new(1);
+        let to = ProcessId::new(2);
+        let data = [1, 2, 3, 4, 5];
+
+        let msg = Message::from_bytes(from, to, &data).unwrap();
+
+        // Payload length matches
+        assert_eq!(msg.payload().len(), 5);
+
+        // Payload contents match
+        for i in 0..5 {
+            assert_eq!(msg.payload()[i], data[i]);
+        }
+
+        // Payload is exactly the used portion (not full array)
+        assert!(msg.payload().len() < MAX_MESSAGE_SIZE);
     }
 
     // ========== ExitCode Verification ==========
@@ -1267,9 +1377,384 @@ mod verification {
         assert!(!allocator.is_allocated(frame));
     }
 
-    // TODO: Additional allocator harnesses commented out due to Kani performance
-    // The alloc() function with loops creates too large a state space.
-    // These properties are verified through runtime testing instead.
+    /// Verify bounded alloc() succeeds when frames available
+    #[kani::proof]
+    fn verify_allocator_alloc_bounded() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // First allocation should succeed
+        let frame1 = allocator.alloc();
+        assert!(frame1.is_some());
+
+        let f1 = frame1.unwrap();
+        assert!(allocator.is_allocated(f1));
+        assert!(f1.as_usize() < 4);
+
+        // Second allocation should succeed and be different
+        let frame2 = allocator.alloc();
+        assert!(frame2.is_some());
+
+        let f2 = frame2.unwrap();
+        assert!(allocator.is_allocated(f2));
+        assert_ne!(f1.as_usize(), f2.as_usize());
+    }
+
+    /// Verify alloc() returns None when allocator is exhausted
+    #[kani::proof]
+    fn verify_allocator_alloc_exhaustion() {
+        let mut allocator = PageFrameAllocator::new(1);
+
+        // Allocate single frame
+        let f1 = allocator.alloc();
+        assert!(f1.is_some());
+
+        // Second allocation should fail (exhausted)
+        let f2 = allocator.alloc();
+        assert!(f2.is_none());
+    }
+
+    /// Verify free clears bitmap bit and updates next_free hint
+    #[kani::proof]
+    fn verify_allocator_free_updates_state() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Manually allocate frame 2
+        allocator.bitmap[0] |= 1 << 2;
+        allocator.next_free = 3;
+
+        // Frame 2 should be allocated
+        assert!(allocator.is_allocated(PageFrame::new(2)));
+
+        // Free it
+        allocator.free(PageFrame::new(2));
+
+        // Should be free now
+        assert!(!allocator.is_allocated(PageFrame::new(2)));
+
+        // next_free hint should be updated to 2 (earlier than 3)
+        assert_eq!(allocator.next_free, 2);
+    }
+
+    /// Verify count functions without calling alloc()
+    #[kani::proof]
+    fn verify_allocator_counts_accurate() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Initially all free
+        assert_eq!(allocator.free_count(), 4);
+        assert_eq!(allocator.allocated_count(), 0);
+
+        // Manually allocate frame 0 and 2
+        allocator.bitmap[0] |= 0b0101;  // Frames 0 and 2
+
+        // Counts should update
+        assert_eq!(allocator.free_count(), 2);
+        assert_eq!(allocator.allocated_count(), 2);
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 4);
+
+        // Free frame 0
+        allocator.free(PageFrame::new(0));
+
+        // Counts should update again
+        assert_eq!(allocator.free_count(), 3);
+        assert_eq!(allocator.allocated_count(), 1);
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 4);
+    }
+
+    /// Verify alloc() wraparound behavior
+    #[kani::proof]
+    fn verify_allocator_wraparound() {
+        let mut allocator = PageFrameAllocator::new(3);
+
+        // Allocate all frames manually, but free frame 0
+        allocator.bitmap[0] |= 0b110;  // Frames 1 and 2 allocated, frame 0 free
+        allocator.next_free = 3;  // next_free points past end
+
+        // alloc() should wrap around and find frame 0
+        let frame = allocator.alloc();
+        assert!(frame.is_some());
+        assert_eq!(frame.unwrap().as_usize(), 0);
+
+        // Frame 0 should now be allocated
+        assert!(allocator.is_allocated(PageFrame::new(0)));
+    }
+
+    /// Verify free() handles out-of-bounds frames gracefully
+    #[kani::proof]
+    fn verify_allocator_free_bounds_check() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Manually allocate frames 0-3
+        allocator.bitmap[0] |= 0b1111;
+
+        // Free out-of-bounds frame (should not panic, just return)
+        allocator.free(PageFrame::new(100));
+
+        // Frames 0-3 should still be allocated (unchanged)
+        assert!(allocator.is_allocated(PageFrame::new(0)));
+        assert!(allocator.is_allocated(PageFrame::new(1)));
+        assert!(allocator.is_allocated(PageFrame::new(2)));
+        assert!(allocator.is_allocated(PageFrame::new(3)));
+
+        // Free at exact boundary (num_frames)
+        allocator.free(PageFrame::new(4));
+
+        // Should also be no-op
+        assert!(allocator.is_allocated(PageFrame::new(0)));
+    }
+
+    // ========== Capability-Paging Integration Verification ==========
+
+    /// Verify capability derivation chains maintain permission restrictions
+    #[kani::proof]
+    fn verify_capability_derivation_chain_depth_3() {
+        let parent_perms: u8 = kani::any();
+        kani::assume(parent_perms <= 7);  // Valid permission bits (READ=1, WRITE=2, EXEC=4)
+
+        let child_perms: u8 = kani::any();
+        kani::assume(child_perms <= 7);
+
+        let grandchild_perms: u8 = kani::any();
+        kani::assume(grandchild_perms <= 7);
+
+        // Create parent capability
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::from_bits(parent_perms)
+        );
+        let parent = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::from_bits(parent_perms),
+            1  // generation
+        );
+
+        // Try to derive child
+        if let Some(child) = parent.derive(Permissions::from_bits(child_perms), ProcessId::new(2)) {
+            // Child derivation succeeded - permissions must be subset
+            assert_eq!(child_perms & parent_perms, child_perms);
+
+            // Try to derive grandchild
+            if let Some(grandchild) = child.derive(Permissions::from_bits(grandchild_perms), ProcessId::new(3)) {
+                // Grandchild permissions must be subset of both child and parent
+                assert_eq!(grandchild_perms & child_perms, grandchild_perms);
+                assert_eq!(grandchild_perms & parent_perms, grandchild_perms);
+            }
+        }
+    }
+
+    /// Verify permission bits are correctly represented
+    /// This catches the implicit EXECUTE bug we found in QEMU testing
+    #[kani::proof]
+    fn verify_permissions_bitwise_operations() {
+        let perms: u8 = kani::any();
+        kani::assume(perms <= 7);
+
+        let p = Permissions::from_bits(perms);
+
+        // Verify the implicit EXECUTE bug scenario doesn't exist
+        // WRITE permission (bit 2) should NOT imply EXECUTE permission (bit 4)
+        if p.is_writable() && !p.is_executable() {
+            // WRITE-only should be perms=2 or READ|WRITE=3, not 6 or 7
+            assert!(perms == 2 || perms == 3);
+            assert!(perms != 6 && perms != 7);
+        }
+
+        // Verify bit independence
+        if p.is_readable() {
+            assert!((perms & 1) != 0);
+        }
+        if p.is_writable() {
+            assert!((perms & 2) != 0);
+        }
+        if p.is_executable() {
+            assert!((perms & 4) != 0);
+        }
+    }
+
+    /// Verify capability frame coverage has correct boundaries (no off-by-one errors)
+    #[kani::proof]
+    fn verify_capability_frame_coverage_boundaries() {
+        let region_start: usize = kani::any();
+        let region_size: usize = kani::any();
+        let test_addr: usize = kani::any();
+
+        kani::assume(region_start % PAGE_SIZE == 0);  // Page-aligned
+        kani::assume(region_size > 0 && region_size <= 16 * PAGE_SIZE);  // Reasonable size
+        kani::assume(region_start <= usize::MAX - region_size);  // No overflow
+
+        let region = MemoryRegion::new(
+            PhysAddr::new(region_start),
+            region_size,
+            Permissions::READ
+        );
+
+        let addr = PhysAddr::new(test_addr);
+
+        // Verify boundary conditions
+        // Start address SHOULD be covered (inclusive)
+        if test_addr == region_start {
+            assert!(region.contains(addr));
+        }
+
+        // End address should NOT be covered (exclusive)
+        if test_addr == region_start + region_size {
+            assert!(!region.contains(addr));
+        }
+
+        // Address before start should NOT be covered
+        if test_addr < region_start {
+            assert!(!region.contains(addr));
+        }
+
+        // General coverage check
+        if test_addr >= region_start && test_addr < region_start + region_size {
+            assert!(region.contains(addr));
+        } else {
+            assert!(!region.contains(addr));
+        }
+    }
+
+    /// Verify permission subset checking is transitive
+    #[kani::proof]
+    fn verify_permissions_subset_transitivity() {
+        let a: u8 = kani::any();
+        let b: u8 = kani::any();
+        let c: u8 = kani::any();
+
+        kani::assume(a <= 7);
+        kani::assume(b <= 7);
+        kani::assume(c <= 7);
+
+        let perm_a = Permissions::from_bits(a);
+        let perm_b = Permissions::from_bits(b);
+        let perm_c = Permissions::from_bits(c);
+
+        // If A ⊆ B and B ⊆ C, then A ⊆ C
+        if perm_a.is_subset_of(perm_b) && perm_b.is_subset_of(perm_c) {
+            assert!(perm_a.is_subset_of(perm_c));
+        }
+    }
+
+    /// Verify permission constants have correct bit values
+    #[kani::proof]
+    fn verify_permissions_constants() {
+        // NONE has no bits set
+        assert_eq!(Permissions::NONE.bits(), 0);
+
+        // Individual permissions
+        assert_eq!(Permissions::READ.bits(), 1);
+        assert_eq!(Permissions::WRITE.bits(), 2);
+        assert_eq!(Permissions::EXECUTE.bits(), 4);
+
+        // Combinations
+        assert_eq!(Permissions::READ_WRITE.bits(), 3);
+        assert_eq!(Permissions::READ_EXECUTE.bits(), 5);
+        assert_eq!(Permissions::ALL.bits(), 7);
+
+        // Predicates match bits
+        assert!(Permissions::READ.is_readable());
+        assert!(!Permissions::READ.is_writable());
+        assert!(!Permissions::READ.is_executable());
+
+        assert!(Permissions::ALL.is_readable());
+        assert!(Permissions::ALL.is_writable());
+        assert!(Permissions::ALL.is_executable());
+    }
+
+    /// Verify memory region overlap detection is symmetric
+    #[kani::proof]
+    fn verify_memory_region_overlap_symmetry() {
+        let base1: usize = kani::any();
+        let size1: usize = kani::any();
+        let base2: usize = kani::any();
+        let size2: usize = kani::any();
+
+        kani::assume(base1 % PAGE_SIZE == 0);
+        kani::assume(base2 % PAGE_SIZE == 0);
+        kani::assume(size1 > 0 && size1 <= 16 * PAGE_SIZE);
+        kani::assume(size2 > 0 && size2 <= 16 * PAGE_SIZE);
+        kani::assume(base1 <= usize::MAX - size1);
+        kani::assume(base2 <= usize::MAX - size2);
+
+        let region1 = MemoryRegion::new(
+            PhysAddr::new(base1),
+            size1,
+            Permissions::READ
+        );
+
+        let region2 = MemoryRegion::new(
+            PhysAddr::new(base2),
+            size2,
+            Permissions::WRITE
+        );
+
+        // Overlap must be symmetric: A overlaps B ⟺ B overlaps A
+        assert_eq!(region1.overlaps(region2), region2.overlaps(region1));
+    }
+
+    /// Verify zero-permission capability denies all operations
+    #[kani::proof]
+    fn verify_zero_permissions_denies_all() {
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::NONE
+        );
+
+        let cap = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::NONE,
+            1
+        );
+
+        // Zero permissions should deny READ, WRITE, EXECUTE
+        assert!(!cap.permissions.is_readable());
+        assert!(!cap.permissions.is_writable());
+        assert!(!cap.permissions.is_executable());
+
+        // Cannot derive any permissions from zero-permission capability
+        assert!(cap.derive(Permissions::READ, ProcessId::new(2)).is_none());
+        assert!(cap.derive(Permissions::WRITE, ProcessId::new(2)).is_none());
+        assert!(cap.derive(Permissions::EXECUTE, ProcessId::new(2)).is_none());
+        assert!(cap.derive(Permissions::READ_WRITE, ProcessId::new(2)).is_none());
+    }
+
+    /// Verify address coverage is independent of permissions
+    #[kani::proof]
+    fn verify_coverage_independent_of_permissions() {
+        let base: usize = kani::any();
+        let size: usize = kani::any();
+        let test_addr: usize = kani::any();
+        let perm1: u8 = kani::any();
+        let perm2: u8 = kani::any();
+
+        kani::assume(base % PAGE_SIZE == 0);
+        kani::assume(size > 0 && size <= 16 * PAGE_SIZE);
+        kani::assume(base <= usize::MAX - size);
+        kani::assume(perm1 <= 7);
+        kani::assume(perm2 <= 7);
+
+        // Create two capabilities with same region but different permissions
+        let region1 = MemoryRegion::new(
+            PhysAddr::new(base),
+            size,
+            Permissions::from_bits(perm1)
+        );
+
+        let region2 = MemoryRegion::new(
+            PhysAddr::new(base),
+            size,
+            Permissions::from_bits(perm2)
+        );
+
+        let addr = PhysAddr::new(test_addr);
+
+        // Coverage should be identical regardless of permissions
+        assert_eq!(region1.contains(addr), region2.contains(addr));
+    }
 }
 
 #[cfg(test)]
