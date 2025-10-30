@@ -1,0 +1,36 @@
+[package]
+name = "polymer-link"
+version = "0.1.0"
+edition = "2021"
+authors = ["SynthOS Project"]
+description = "Linker tool for Polymer binary format"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+# This is a standalone tool, not part of the main workspace
+
+[dependencies]
+# ELF parsing
+object = "0.36"
+gimli = "0.31"
+
+# Binary serialization
+bincode = "1.3"
+serde = { version = "1.0", features = ["derive"] }
+
+# Post-quantum cryptography
+pqcrypto-dilithium = "0.5"
+pqcrypto-traits = "0.3"
+
+# CLI
+clap = { version = "4.5", features = ["derive"] }
+anyhow = "1.0"
+thiserror = "1.0"
+
+# Utilities
+sha2 = "0.10"
+toml = "0.8"
+
+[[bin]]
+name = "polymer-link"
+path = "src/main.rs"

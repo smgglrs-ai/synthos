@@ -87,6 +87,7 @@ mod paging;
 mod ipc;
 // mod capabilities;
 mod scheduler;
+mod loader;
 // mod interrupts;  // Temporarily disabled
 // mod serial;  // Temporarily disabled
 // mod getrandom_impl;
@@ -203,6 +204,15 @@ fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
         serial_println!("✓ Shared memory IPC test PASSED");
     } else {
         serial_println!("✗ Shared memory IPC test FAILED");
+        exit_qemu(ExitCode::Failed);
+    }
+
+    serial_println!();
+    serial_println!("Running Polymer binary loader test...");
+    if run_polymer_loader_test() {
+        serial_println!("✓ Polymer loader test PASSED");
+    } else {
+        serial_println!("✗ Polymer loader test FAILED");
         exit_qemu(ExitCode::Failed);
     }
 
@@ -1069,6 +1079,51 @@ fn run_shared_memory_test() -> bool {
     serial_println!("  ✓ All shared memory operations successful");
     serial_println!("  ✓ Zero-copy data transfer verified");
     serial_println!("  ✓ Capability-based permission enforcement verified");
+    true
+}
+
+/// Test Polymer binary loader
+fn run_polymer_loader_test() -> bool {
+    use catalyst_verified::ProcessId;
+
+    serial_println!("Running Polymer loader test...");
+
+    // Embed the hello.poly binary
+    const HELLO_POLY: &[u8] = include_bytes!("../../examples/hello.poly");
+
+    serial_println!("  Test 1: Parsing Polymer binary");
+    serial_println!("  Binary size: {} bytes", HELLO_POLY.len());
+
+    // Parse the binary
+    let parsed = match loader::ParsedBinary::parse(HELLO_POLY) {
+        Ok(binary) => {
+            serial_println!("  ✓ Binary parsed successfully");
+            serial_println!("    Sections: {}", binary.section_count());
+            let (entry_section, entry_offset) = binary.entry_point();
+            serial_println!("    Entry: section {}, offset {:#x}", entry_section, entry_offset);
+            binary
+        }
+        Err(e) => {
+            serial_println!("  ✗ Parse failed: {:?}", e);
+            return false;
+        }
+    };
+
+    serial_println!("  Test 2: Loading binary into memory");
+
+    let test_pid = ProcessId::new(100);
+    match loader::load_binary(HELLO_POLY, test_pid) {
+        Ok(entry_addr) => {
+            serial_println!("  ✓ Binary loaded successfully");
+            serial_println!("    Entry point: {:#x}", entry_addr.as_usize());
+        }
+        Err(e) => {
+            serial_println!("  ✗ Load failed: {:?}", e);
+            return false;
+        }
+    }
+
+    serial_println!("  ✓ Polymer loader test passed");
     true
 }
 

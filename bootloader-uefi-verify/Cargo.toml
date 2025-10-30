@@ -1,0 +1,15 @@
+[package]
+name = "bootloader-uefi-verify"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# No dependencies - we're extracting just the pure logic
+
+[dev-dependencies]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

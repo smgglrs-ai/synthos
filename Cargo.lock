@@ -56,6 +56,7 @@ dependencies = [
  "linked_list_allocator",
  "pc-keyboard",
  "pic8259",
+ "polymer-format",
  "spin",
  "uart_16550",
  "x86_64 0.15.2",
@@ -177,6 +178,14 @@ checksum = "cb844b5b01db1e0b17938685738f113bfc903846f18932b378bc0eabfa40e194"
 dependencies = [
  "x86_64 0.14.13",
 ]
+
+[[package]]
+name = "polymer-format"
+version = "0.1.0"
+
+[[package]]
+name = "polymer-format-verify"
+version = "0.1.0"
 
 [[package]]
 name = "postcard"

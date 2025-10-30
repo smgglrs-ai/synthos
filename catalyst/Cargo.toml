@@ -20,6 +20,7 @@ pc-keyboard.workspace = true
 # heapless.workspace = true  # Temporarily disabled
 bootloader_api.workspace = true
 catalyst-verified = { path = "../catalyst-verified", default-features = false }
+polymer-format = { path = "../polymer-format", default-features = false, features = ["alloc"] }
 
 # kani-verifier is installed separately, not as a dependency
 

@@ -1,0 +1,7 @@
+[package]
+name = "polymer-format-verify"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Directly copy polymer-format sources for verification

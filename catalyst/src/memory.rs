@@ -113,6 +113,13 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
     }
 }
 
+/// Allocate a physical page frame (short form)
+///
+/// Convenience wrapper around allocate_frame() that returns Option instead of Result
+pub fn alloc_frame() -> Option<PhysAddr> {
+    allocate_frame().ok()
+}
+
 /// Free a physical page frame
 ///
 /// # Safety
@@ -129,6 +136,25 @@ pub unsafe fn free_frame(addr: PhysAddr) {
         let offset_addr = absolute_addr - FRAME_BASE_ADDR;
         let frame = PhysAddr::new(offset_addr).to_page_frame();
         alloc.free(frame);
+    }
+}
+
+/// Bootstrap frame allocator for temporary mappings
+///
+/// This is a minimal allocator used during early boot before the full
+/// allocator is available. It's used by the paging system.
+pub struct BootstrapFrameAllocator;
+
+unsafe impl x86_64::structures::paging::FrameAllocator<x86_64::structures::paging::Size4KiB>
+    for BootstrapFrameAllocator
+{
+    fn allocate_frame(&mut self) -> Option<x86_64::structures::paging::PhysFrame<x86_64::structures::paging::Size4KiB>> {
+        // Use our global frame allocator
+        alloc_frame().map(|addr| {
+            x86_64::structures::paging::PhysFrame::containing_address(
+                x86_64::PhysAddr::new(addr.as_usize() as u64)
+            )
+        })
     }
 }
 

@@ -22,7 +22,7 @@ use bootloader_api::info::{MemoryRegions, MemoryRegionKind};
 static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None);
 
 /// Physical memory offset (set during initialization)
-static mut PHYS_MEM_OFFSET: u64 = 0;
+pub static mut PHYS_MEM_OFFSET: u64 = 0;
 
 /// Page table error types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

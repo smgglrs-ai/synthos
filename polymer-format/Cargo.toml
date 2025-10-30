@@ -1,0 +1,21 @@
+[package]
+name = "polymer-format"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# No dependencies - pure no_std parsing
+
+[features]
+default = ["alloc"]
+alloc = []  # Enable Vec-based parsing
+
+[lib]
+name = "polymer_format"
+path = "src/lib.rs"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

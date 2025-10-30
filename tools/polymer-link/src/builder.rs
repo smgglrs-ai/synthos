@@ -1,0 +1,295 @@
+//! Polymer binary builder
+//!
+//! Constructs Polymer format binaries from extracted sections
+
+use crate::format::*;
+use crate::elf_parser::ExtractedSections;
+use anyhow::Result;
+use std::io::Write;
+
+/// In-memory Polymer binary being constructed
+pub struct PolymerBuilder {
+    header: PolymerHeader,
+    sections: Vec<Section>,
+    capabilities: Vec<CapabilityDescriptor>,
+    resources: ResourceSection,
+}
+
+/// Internal section representation
+struct Section {
+    section_type: SectionType,
+    flags: u32,
+    alignment: u32,
+    data: Vec<u8>,
+}
+
+impl PolymerBuilder {
+    /// Create a new Polymer binary builder
+    pub fn new() -> Self {
+        PolymerBuilder {
+            header: PolymerHeader {
+                magic: POLYMER_MAGIC,
+                version_major: FORMAT_VERSION_MAJOR,
+                version_minor: FORMAT_VERSION_MINOR,
+                format_flags: FormatFlags::new()
+                    .with_pic()
+                    .with_deterministic()
+                    .with_capability_native()
+                    .0,
+                arch_target: Architecture::X86_64 as u16,
+                section_count: 0,
+                section_table_offset: 0,
+                signature_offset: 0,
+                entry_point_section: 0,
+                entry_point_offset: 0,
+                required_capabilities: 0,
+                reserved: [0; 14],
+            },
+            sections: Vec::new(),
+            capabilities: Vec::new(),
+            resources: ResourceSection::default(),
+        }
+    }
+
+    /// Set architecture
+    pub fn architecture(mut self, arch: Architecture) -> Self {
+        self.header.arch_target = arch as u16;
+        self
+    }
+
+    /// Add code section
+    pub fn code_section(mut self, code: Vec<u8>) -> Self {
+        if !code.is_empty() {
+            self.sections.push(Section {
+                section_type: SectionType::Code,
+                flags: SectionFlags::new()
+                    .readable()
+                    .executable()
+                    .required()
+                    .integrity_protected()
+                    .0,
+                alignment: 64, // Cache line alignment
+                data: code,
+            });
+        }
+        self
+    }
+
+    /// Add read-only data section
+    pub fn rodata_section(mut self, rodata: Vec<u8>) -> Self {
+        if !rodata.is_empty() {
+            self.sections.push(Section {
+                section_type: SectionType::RoData,
+                flags: SectionFlags::new()
+                    .readable()
+                    .integrity_protected()
+                    .0,
+                alignment: 8,
+                data: rodata,
+            });
+        }
+        self
+    }
+
+    /// Add read-write data section
+    pub fn data_section(mut self, data: Vec<u8>) -> Self {
+        if !data.is_empty() {
+            self.sections.push(Section {
+                section_type: SectionType::Data,
+                flags: SectionFlags::new()
+                    .readable()
+                    .writable()
+                    .0,
+                alignment: 8,
+                data,
+            });
+        }
+        self
+    }
+
+    /// Add BSS section (zero-initialized data)
+    pub fn bss_section(mut self, size: u64) -> Self {
+        if size > 0 {
+            // BSS doesn't have data in the file, just size
+            let mut bss_data = Vec::new();
+            bss_data.extend_from_slice(&size.to_le_bytes());
+
+            self.sections.push(Section {
+                section_type: SectionType::Bss,
+                flags: SectionFlags::new()
+                    .readable()
+                    .writable()
+                    .0,
+                alignment: 8,
+                data: bss_data,
+            });
+        }
+        self
+    }
+
+    /// Set entry point
+    pub fn entry_point(mut self, offset: u64) -> Self {
+        self.header.entry_point_section = 0; // Assume entry is in first code section
+        self.header.entry_point_offset = offset;
+        self
+    }
+
+    /// Add capabilities
+    pub fn capabilities(mut self, caps: Vec<CapabilityDescriptor>) -> Self {
+        self.capabilities = caps;
+        self
+    }
+
+    /// Set resource limits
+    pub fn resources(mut self, resources: ResourceSection) -> Self {
+        self.resources = resources;
+        self
+    }
+
+    /// Build from extracted ELF sections
+    pub fn from_elf(sections: &ExtractedSections) -> Self {
+        let mut builder = PolymerBuilder::new()
+            .code_section(sections.code.clone())
+            .rodata_section(sections.rodata.clone())
+            .data_section(sections.data.clone())
+            .bss_section(sections.bss_size);
+
+        if let Some(entry) = sections.entry_point {
+            builder = builder.entry_point(entry);
+        }
+
+        builder
+    }
+
+    /// Build the final binary
+    pub fn build(mut self) -> Result<Vec<u8>> {
+        let mut output = Vec::new();
+
+        // Add capability section if we have capabilities
+        if !self.capabilities.is_empty() {
+            let mut cap_data = Vec::new();
+            let count = self.capabilities.len() as u32;
+            cap_data.extend_from_slice(&count.to_le_bytes());
+
+            for cap in &self.capabilities {
+                cap_data.extend_from_slice(&cap.capability_type.to_le_bytes());
+                cap_data.extend_from_slice(&cap.permissions.to_le_bytes());
+                cap_data.extend_from_slice(&cap.base_address.to_le_bytes());
+                cap_data.extend_from_slice(&cap.length.to_le_bytes());
+                cap_data.extend_from_slice(&cap.metadata.to_le_bytes());
+            }
+
+            self.sections.insert(0, Section {
+                section_type: SectionType::Capabilities,
+                flags: SectionFlags::new().required().integrity_protected().0,
+                alignment: 8,
+                data: cap_data,
+            });
+        }
+
+        // Add resource section
+        let mut resource_data = Vec::new();
+        resource_data.extend_from_slice(&self.resources.stack_size.to_le_bytes());
+        resource_data.extend_from_slice(&self.resources.heap_max.to_le_bytes());
+        resource_data.extend_from_slice(&self.resources.execution_quantum.to_le_bytes());
+        resource_data.extend_from_slice(&self.resources.memory_limit.to_le_bytes());
+        resource_data.extend_from_slice(&self.resources.ipc_queue_depth.to_le_bytes());
+        resource_data.extend_from_slice(&self.resources.open_capabilities_max.to_le_bytes());
+
+        self.sections.push(Section {
+            section_type: SectionType::Resource,
+            flags: SectionFlags::new().required().0,
+            alignment: 8,
+            data: resource_data,
+        });
+
+        // Update section count
+        self.header.section_count = self.sections.len() as u16;
+
+        // Calculate offsets
+        let header_size = HEADER_SIZE;
+        let section_table_size = self.sections.len() * std::mem::size_of::<SectionTableEntry>();
+        let section_table_offset = header_size;
+        let first_section_offset = align_up(section_table_offset + section_table_size, 64);
+
+        self.header.section_table_offset = section_table_offset as u64;
+
+        // Write header
+        output.write_all(&self.header.magic.to_le_bytes())?;
+        output.write_all(&self.header.version_major.to_le_bytes())?;
+        output.write_all(&self.header.version_minor.to_le_bytes())?;
+        output.write_all(&self.header.format_flags.to_le_bytes())?;
+        output.write_all(&self.header.arch_target.to_le_bytes())?;
+        output.write_all(&self.header.section_count.to_le_bytes())?;
+        output.write_all(&self.header.section_table_offset.to_le_bytes())?;
+        output.write_all(&self.header.signature_offset.to_le_bytes())?;
+        output.write_all(&self.header.entry_point_section.to_le_bytes())?;
+        output.write_all(&self.header.entry_point_offset.to_le_bytes())?;
+        output.write_all(&self.header.required_capabilities.to_le_bytes())?;
+        output.write_all(&self.header.reserved)?;
+
+        assert_eq!(output.len(), HEADER_SIZE, "Header size mismatch");
+
+        // Build section table
+        let mut section_entries = Vec::new();
+        let mut current_offset = first_section_offset;
+
+        for section in &self.sections {
+            // Align section
+            current_offset = align_up(current_offset, section.alignment);
+
+            let entry = SectionTableEntry {
+                section_type: section.section_type as u32,
+                section_flags: section.flags,
+                section_offset: current_offset as u64,
+                section_size: section.data.len() as u64,
+                section_align: section.alignment,
+                section_name_offset: 0, // Not using names for now
+            };
+
+            section_entries.push(entry);
+            current_offset += section.data.len();
+        }
+
+        // Write section table
+        for entry in &section_entries {
+            output.write_all(&entry.section_type.to_le_bytes())?;
+            output.write_all(&entry.section_flags.to_le_bytes())?;
+            output.write_all(&entry.section_offset.to_le_bytes())?;
+            output.write_all(&entry.section_size.to_le_bytes())?;
+            output.write_all(&entry.section_align.to_le_bytes())?;
+            output.write_all(&entry.section_name_offset.to_le_bytes())?;
+        }
+
+        // Pad to first section
+        while output.len() < first_section_offset {
+            output.write_all(&[0])?;
+        }
+
+        // Write sections
+        for (section, entry) in self.sections.iter().zip(section_entries.iter()) {
+            // Align to section offset
+            while output.len() < entry.section_offset as usize {
+                output.write_all(&[0])?;
+            }
+
+            // Write section data
+            output.write_all(&section.data)?;
+        }
+
+        eprintln!();
+        eprintln!("Built Polymer binary:");
+        eprintln!("  Total size: {} bytes", output.len());
+        eprintln!("  Sections: {}", self.header.section_count);
+        eprintln!("  Entry point: section {}, offset {:#x}",
+                 self.header.entry_point_section, self.header.entry_point_offset);
+
+        Ok(output)
+    }
+}
+
+/// Align value up to alignment boundary
+fn align_up(val: usize, alignment: u32) -> usize {
+    let alignment = alignment as usize;
+    (val + alignment - 1) & !(alignment - 1)
+}

@@ -1,0 +1,59 @@
+//! ESP Filesystem Access
+//!
+//! Provides functions to read files from the EFI System Partition (ESP).
+
+use alloc::vec::Vec;
+use uefi::boot;
+use uefi::proto::media::file::{File, FileAttribute, FileInfo, FileMode};
+use uefi::proto::media::fs::SimpleFileSystem;
+use uefi::{cstr16, CStr16, Result};
+
+/// Load a file from the ESP filesystem
+pub fn load_file_cstr(path: &CStr16) -> Result<Vec<u8>> {
+    log::info!("Loading file...");
+
+    // Get boot services and locate SimpleFileSystem
+    let fs_handle = boot::get_handle_for_protocol::<SimpleFileSystem>()?;
+
+    log::info!("  Found ESP filesystem");
+
+    // Open filesystem protocol
+    let mut fs = boot::open_protocol_exclusive::<SimpleFileSystem>(fs_handle)?;
+
+    // Open root directory
+    let mut root = fs.open_volume()?;
+    log::info!("  Opened root volume");
+
+    // Open the requested file
+    let file_handle = root.open(path, FileMode::Read, FileAttribute::empty())?;
+    log::info!("  Opened file");
+
+    // Convert to RegularFile for easier reading
+    let mut regular_file = file_handle.into_regular_file().ok_or(uefi::Status::INVALID_PARAMETER)?;
+
+    // Get file info to determine size
+    let mut info_buffer = Vec::with_capacity(512);
+    info_buffer.resize(512, 0);
+
+    let file_info = regular_file.get_boxed_info::<FileInfo>()?;
+    let file_size = file_info.file_size() as usize;
+
+    log::info!("  File size: {} bytes", file_size);
+
+    // Read entire file into buffer
+    let mut buffer = Vec::with_capacity(file_size);
+    buffer.resize(file_size, 0);
+
+    let bytes_read = regular_file.read(&mut buffer)?;
+    log::info!("  Read {} bytes", bytes_read);
+
+    // Truncate to actual bytes read
+    buffer.truncate(bytes_read);
+
+    Ok(buffer)
+}
+
+/// Load catalyst.poly from standard location
+pub fn load_catalyst() -> Result<Vec<u8>> {
+    load_file_cstr(cstr16!("\\EFI\\SYNTHOS\\CATALYST.POLY"))
+}
