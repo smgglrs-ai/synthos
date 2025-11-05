@@ -37,50 +37,90 @@ static ALLOCATOR: DummyAllocator = DummyAllocator;
 // - Capability enforcement
 
 use core::panic::PanicInfo;
-use bootloader_api::{BootInfo, config::Mapping};
 use uart_16550::SerialPort;
-use spin::Mutex;
+use core::cell::UnsafeCell;
+
+// Sync wrapper for UnsafeCell (safe in single-threaded early boot)
+struct SyncUnsafeCell<T>(UnsafeCell<T>);
+unsafe impl<T> Sync for SyncUnsafeCell<T> {}
+
+impl<T> SyncUnsafeCell<T> {
+    const fn new(value: T) -> Self {
+        SyncUnsafeCell(UnsafeCell::new(value))
+    }
+
+    fn get(&self) -> *mut T {
+        self.0.get()
+    }
+}
 
 // Serial port for debugging output
-static SERIAL: Mutex<Option<SerialPort>> = Mutex::new(None);
-
-// Bootloader configuration for 0.11
-pub static BOOTLOADER_CONFIG: bootloader_api::BootloaderConfig = {
-    let mut config = bootloader_api::BootloaderConfig::new_default();
-    config.mappings.physical_memory = Some(Mapping::Dynamic);
-    config
-};
-
-bootloader_api::entry_point!(kernel_main, config = &BOOTLOADER_CONFIG);
+// FIXME: Using UnsafeCell instead of Mutex because spinlock hangs after UEFI exit
+// This is safe in early boot (single-threaded, no interrupts) but needs proper locking later
+static SERIAL: SyncUnsafeCell<Option<SerialPort>> = SyncUnsafeCell::new(None);
 
 /// Initialize serial port
+/// Note: This initializes the uart_16550 SerialPort but we don't actually use it
+/// after UEFI exit. We use direct port I/O via serial_write_byte() instead.
 fn init_serial() {
     let mut serial_port = unsafe { SerialPort::new(0x3F8) };
     serial_port.init();
-    *SERIAL.lock() = Some(serial_port);
+
+    unsafe {
+        *SERIAL.get() = Some(serial_port);
+    }
 }
 
-/// Print to serial port
-#[macro_export]
-macro_rules! serial_print {
-    ($($arg:tt)*) => {
-        {
-            use core::fmt::Write;
-            if let Some(ref mut serial) = *$crate::SERIAL.lock() {
-                let _ = write!(serial, $($arg)*);
+/// Direct serial port output using port I/O
+/// (uart_16550 crate doesn't work after UEFI exit_boot_services)
+#[inline(never)]
+fn serial_write_byte(b: u8) {
+    unsafe {
+        // Simple version: just write directly without waiting
+        // (Serial port should be fast enough from UEFI initialization)
+        core::arch::asm!(
+            "out dx, al",
+            in("dx") 0x3F8u16,  // Data port
+            in("al") b,
+            options(nomem, nostack)
+        );
+    }
+}
+
+/// Stack-based serial writer that uses direct port I/O
+pub struct SerialWriter;
+
+impl core::fmt::Write for SerialWriter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for b in s.bytes() {
+            serial_write_byte(b);
+            // Convert \n to \r\n for proper terminal display
+            if b == b'\n' {
+                serial_write_byte(b'\r');
             }
         }
-    };
+        Ok(())
+    }
 }
 
-/// Print to serial port with newline
+/// Print to serial port (works after UEFI exit)
+#[macro_export]
+macro_rules! serial_print {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write;
+        let mut writer = $crate::SerialWriter;
+        let _ = write!(writer, $($arg)*);
+    }};
+}
+
+/// Print to serial port with newline (works after UEFI exit)
 #[macro_export]
 macro_rules! serial_println {
     () => ($crate::serial_print!("\n"));
     ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
 }
 
-// mod boot;  // Temporarily disabled
+mod boot;  // Custom bootloader handoff
 mod memory;
 mod paging;
 // mod process;
@@ -88,6 +128,7 @@ mod ipc;
 // mod capabilities;
 mod scheduler;
 mod loader;
+// mod syscall;  // Temporarily disabled - fixing compilation errors
 // mod interrupts;  // Temporarily disabled
 // mod serial;  // Temporarily disabled
 // mod getrandom_impl;
@@ -123,35 +164,76 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
     }
 }
 
+/// Kernel entry point called by UEFI bootloader
+///
+/// UEFI uses Microsoft x64 calling convention (first arg in RCX),
+/// but we need to convert to System V (first arg in RDI) for Rust code.
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    core::arch::naked_asm!(
+        // UEFI bootloader passes BootInfo pointer in RCX
+        // Move it to RDI for System V calling convention
+        "mov rdi, rcx",
+        // Jump to Rust entry point
+        "jmp {rust_entry}",
+        rust_entry = sym rust_entry,
+    )
+}
+
+/// Rust entry point with BootInfo in RDI (System V convention)
+unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
+    // Convert pointer to reference
+    let boot_info = &*(boot_info_ptr as *const boot::BootInfo);
+
+    kernel_main(boot_info)
+}
+
+/// Simple helper to output a string literal byte-by-byte
+fn print_str(s: &str) {
+    for b in s.bytes() {
+        serial_write_byte(b);
+    }
+}
+
 /// The kernel's main entry point after bootloader setup
-fn kernel_main(boot_info: &'static mut BootInfo) -> ! {
-    // Initialize serial port
+fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
+    // Initialize serial port (for uart_16550, though we use direct I/O after UEFI exit)
     init_serial();
 
-    serial_println!("========================================");
-    serial_println!("SynthOS Catalyst Microkernel v0.1.0");
-    serial_println!("========================================");
-    serial_println!();
-    serial_println!("Boot complete. Entry point reached.");
-    serial_println!("Boot info: {:?}", boot_info as *const _);
-    serial_println!();
+    // Print boot banner using direct byte output (avoiding Write trait for early boot)
+    print_str("SynthOS Catalyst Microkernel v0.1.0\n\r");
+    print_str("========================================\n\r");
+    print_str("\n\r");
+    print_str("Boot complete. Entry point reached.\n\r");
+    print_str("\n\r");
 
     // Initialize memory management
     memory::init(boot_info);
 
     // Initialize paging (Phase 3C)
-    let phys_mem_offset = boot_info.physical_memory_offset.into_option()
-        .expect("Physical memory offset not provided by bootloader");
+    let phys_mem_offset = match boot_info.physical_memory_offset {
+        Some(offset) => offset,
+        None => {
+            print_str("ERROR: No physical memory offset from bootloader\n\r");
+            loop {}
+        }
+    };
 
+    print_str("Initializing paging...\n\r");
     unsafe {
         paging::init(x86_64::VirtAddr::new(phys_mem_offset));
     }
+    print_str("Paging initialized\n\r");
 
     // Initialize IPC subsystem
     ipc::init();
 
     // Initialize scheduler
     scheduler::init();
+
+    // TODO: Initialize syscall interface (Phase 5) - temporarily disabled for testing
+    // syscall::init(kernel_stack);
 
     serial_println!();
     serial_println!("Running memory allocator test...");

@@ -20,6 +20,7 @@ struct Section {
     section_type: SectionType,
     flags: u32,
     alignment: u32,
+    virtual_addr: u64,
     data: Vec<u8>,
 }
 
@@ -69,6 +70,7 @@ impl PolymerBuilder {
                     .integrity_protected()
                     .0,
                 alignment: 64, // Cache line alignment
+                virtual_addr: 0, // Will be set properly in from_elf
                 data: code,
             });
         }
@@ -85,6 +87,7 @@ impl PolymerBuilder {
                     .integrity_protected()
                     .0,
                 alignment: 8,
+                virtual_addr: 0,
                 data: rodata,
             });
         }
@@ -101,6 +104,7 @@ impl PolymerBuilder {
                     .writable()
                     .0,
                 alignment: 8,
+                virtual_addr: 0,
                 data,
             });
         }
@@ -121,6 +125,7 @@ impl PolymerBuilder {
                     .writable()
                     .0,
                 alignment: 8,
+                virtual_addr: 0,
                 data: bss_data,
             });
         }
@@ -148,11 +153,69 @@ impl PolymerBuilder {
 
     /// Build from extracted ELF sections
     pub fn from_elf(sections: &ExtractedSections) -> Self {
-        let mut builder = PolymerBuilder::new()
-            .code_section(sections.code.clone())
-            .rodata_section(sections.rodata.clone())
-            .data_section(sections.data.clone())
-            .bss_section(sections.bss_size);
+        let mut builder = PolymerBuilder::new();
+
+        // Add code section with virtual address
+        if !sections.code.is_empty() {
+            eprintln!("  [Builder] Code section: vaddr={:#x}", sections.code_vaddr);
+            builder.sections.push(Section {
+                section_type: SectionType::Code,
+                flags: SectionFlags::new()
+                    .readable()
+                    .executable()
+                    .required()
+                    .integrity_protected()
+                    .0,
+                alignment: 64,
+                virtual_addr: sections.code_vaddr,
+                data: sections.code.clone(),
+            });
+        }
+
+        // Add rodata section with virtual address
+        if !sections.rodata.is_empty() {
+            builder.sections.push(Section {
+                section_type: SectionType::RoData,
+                flags: SectionFlags::new()
+                    .readable()
+                    .integrity_protected()
+                    .0,
+                alignment: 8,
+                virtual_addr: sections.rodata_vaddr,
+                data: sections.rodata.clone(),
+            });
+        }
+
+        // Add data section with virtual address
+        if !sections.data.is_empty() {
+            builder.sections.push(Section {
+                section_type: SectionType::Data,
+                flags: SectionFlags::new()
+                    .readable()
+                    .writable()
+                    .0,
+                alignment: 8,
+                virtual_addr: sections.data_vaddr,
+                data: sections.data.clone(),
+            });
+        }
+
+        // Add BSS section with virtual address
+        if sections.bss_size > 0 {
+            let mut bss_data = Vec::new();
+            bss_data.extend_from_slice(&sections.bss_size.to_le_bytes());
+
+            builder.sections.push(Section {
+                section_type: SectionType::Bss,
+                flags: SectionFlags::new()
+                    .readable()
+                    .writable()
+                    .0,
+                alignment: 8,
+                virtual_addr: sections.bss_vaddr,
+                data: bss_data,
+            });
+        }
 
         if let Some(entry) = sections.entry_point {
             builder = builder.entry_point(entry);
@@ -183,6 +246,7 @@ impl PolymerBuilder {
                 section_type: SectionType::Capabilities,
                 flags: SectionFlags::new().required().integrity_protected().0,
                 alignment: 8,
+                virtual_addr: 0,
                 data: cap_data,
             });
         }
@@ -200,6 +264,7 @@ impl PolymerBuilder {
             section_type: SectionType::Resource,
             flags: SectionFlags::new().required().0,
             alignment: 8,
+            virtual_addr: 0,
             data: resource_data,
         });
 
@@ -243,6 +308,7 @@ impl PolymerBuilder {
                 section_flags: section.flags,
                 section_offset: current_offset as u64,
                 section_size: section.data.len() as u64,
+                virtual_addr: section.virtual_addr,
                 section_align: section.alignment,
                 section_name_offset: 0, // Not using names for now
             };
@@ -257,6 +323,7 @@ impl PolymerBuilder {
             output.write_all(&entry.section_flags.to_le_bytes())?;
             output.write_all(&entry.section_offset.to_le_bytes())?;
             output.write_all(&entry.section_size.to_le_bytes())?;
+            output.write_all(&entry.virtual_addr.to_le_bytes())?;
             output.write_all(&entry.section_align.to_le_bytes())?;
             output.write_all(&entry.section_name_offset.to_le_bytes())?;
         }

@@ -12,6 +12,7 @@ mod verify;
 
 use polymer_format::{ParsedBinary, ParseError, Architecture};
 use uefi::prelude::*;
+use uefi::boot::AllocateType;
 use uefi::mem::memory_map::MemoryType;
 
 #[entry]
@@ -101,29 +102,41 @@ fn efi_main() -> Status {
     }
 
     let entry_section = &loaded_sections[entry_section_idx];
-    let kernel_entry = entry_section.base_addr + entry_offset;
+    let kernel_entry = entry_section.virtual_addr + entry_offset;
 
     log::info!("  Entry section: {} (type: {:?})", entry_section_idx, entry_section.section_type);
-    log::info!("  Section base: {:#x}", entry_section.base_addr);
+    log::info!("  Section physical: {:#x}", entry_section.base_addr);
+    log::info!("  Section virtual: {:#x}", entry_section.virtual_addr);
     log::info!("  Entry offset: {:#x}", entry_offset);
-    log::info!("  Kernel entry: {:#x}", kernel_entry);
+    log::info!("  Kernel entry (virtual): {:#x}", kernel_entry);
     log::info!("");
 
     log::info!("Preparing to exit boot services...");
     log::info!("WARNING: After this point, UEFI services will be unavailable!");
     log::info!("");
 
-    // Test serial (COM1) before exiting boot services
-    unsafe {
-        let msg = b"[BOOTLOADER] Testing serial\n";
-        for &byte in msg {
-            core::arch::asm!(
-                "out dx, al",
-                in("dx") 0x3F8u16,  // COM1
-                in("al") byte,
-            );
-        }
-    }
+    // Create BootInfo for kernel
+    let boot_info = memory::create_boot_info();
+    let boot_info_ptr = boot_info as *const _ as u64;
+    log::info!("BootInfo created at: {:#x}", boot_info_ptr);
+    log::info!("");
+
+    // Allocate kernel stack (64 KB) in ACPI_RECLAIM memory
+    // Place it at 0x80000 (512 KB) to avoid conflicting with kernel code
+    log::info!("Allocating kernel stack...");
+    let stack_pages = 16; // 64 KB
+    let stack_addr = 0x80000u64; // 512 KB - well away from kernel at ~100MB
+    let stack_base = uefi::boot::allocate_pages(
+        AllocateType::Address(stack_addr),
+        MemoryType::ACPI_RECLAIM,
+        stack_pages,
+    ).expect("Failed to allocate kernel stack at 0x80000");
+
+    // Stack grows down, so kernel_rsp = stack_base + size
+    let kernel_rsp = stack_addr + (stack_pages as u64 * 4096);
+    log::info!("  Kernel stack: {:#x} - {:#x} (64 KB)",
+               stack_base.as_ptr() as u64, kernel_rsp);
+    log::info!("");
 
     // Exit boot services and jump to kernel
     // SAFETY: We've prepared everything needed for the transition
@@ -132,16 +145,31 @@ fn efi_main() -> Status {
         log::info!("Exiting boot services...");
         let _ = uefi::boot::exit_boot_services(Some(MemoryType::LOADER_DATA));
 
-        // At this point, we're in a bare metal environment
-        // No more UEFI services available (including logging!)
-
-        // Note: We don't load custom page tables here. UEFI's identity mapping
-        // is sufficient for the kernel to start. The kernel sets up its own
-        // page tables after gaining control.
-
-        // Jump to kernel entry point
-        jump_to_kernel(kernel_entry);
+        // Jump to context switch function
+        // Must be separate function to avoid Rust code after exit_boot_services
+        context_switch(page_tables.pml4_addr(), kernel_entry, boot_info_ptr as u64, kernel_rsp);
     }
+}
+
+/// Context switch to kernel - separate function to avoid Rust code after exit_boot_services
+#[unsafe(naked)]
+unsafe extern "C" fn context_switch(cr3: u64, entry_point: u64, boot_info: u64, kernel_rsp: u64) -> ! {
+    core::arch::naked_asm!(
+        // Context switch (args in RCX, RDX, R8, R9 per Microsoft x64 calling convention)
+        // RCX = cr3, RDX = entry_point, R8 = boot_info, R9 = kernel_rsp
+
+        // Load CR3 from RCX argument (passed by caller)
+        "mov cr3, rcx",     // Load custom page tables (arg 1: cr3)
+
+        // Now set up kernel stack (safe because it's mapped in our page tables)
+        "mov rsp, r9",      // Load kernel stack pointer (arg 4)
+        "xor rbp, rbp",     // Clear frame pointer
+        "push 0",           // Align stack to 16-byte boundary
+
+        // Set up kernel entry
+        "mov rcx, r8",      // Move boot_info from R8 to RCX for kernel (System V convention)
+        "jmp rdx",          // Jump to kernel entry point (arg 2)
+    )
 }
 
 /// Load and parse Polymer kernel from ESP
@@ -181,7 +209,13 @@ fn load_and_parse_kernel() -> Result<(alloc::vec::Vec<u8>, ParsedBinary), &'stat
 ///
 /// # Safety
 /// Entry point must be valid executable code
-unsafe fn jump_to_kernel(entry_addr: u64) -> ! {
-    let entry_fn: extern "C" fn() -> ! = core::mem::transmute(entry_addr);
-    entry_fn()
+unsafe fn jump_to_kernel(entry_addr: u64, boot_info_ptr: u64) -> ! {
+    // Pass BootInfo pointer in RCX and jump to kernel entry
+    // Use explicit register names to ensure correct values
+    core::arch::asm!(
+        "jmp rax",  // Jump to entry point in RAX
+        in("rax") entry_addr,        // Entry address in RAX
+        in("rcx") boot_info_ptr,     // BootInfo pointer in RCX
+        options(noreturn)
+    )
 }

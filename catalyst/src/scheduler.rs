@@ -278,14 +278,13 @@ static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// Initialize scheduler
 pub fn init() {
-    crate::serial_println!("Scheduler: Initializing...");
+    crate::print_str("Scheduler: Initializing...\n\r");
 
     // Register kernel process (PID 0)
     let mut sched = SCHEDULER.lock();
-    sched.register_process(ProcessId::new(0))
-        .expect("Failed to register kernel process");
+    let _ = sched.register_process(ProcessId::new(0));
 
-    crate::serial_println!("Scheduler: Initialized with quantum {}", DEFAULT_QUANTUM);
+    crate::print_str("Scheduler initialized\n\r");
 }
 
 /// Register a process

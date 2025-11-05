@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 /// Magic number: "POLYMER!" in ASCII
 pub const POLYMER_MAGIC: u64 = 0x504F4C594D455221;
 
-/// Current format version
-pub const FORMAT_VERSION_MAJOR: u16 = 0;
-pub const FORMAT_VERSION_MINOR: u16 = 1;
+/// Current format version (must match polymer-format/src/types.rs)
+pub const FORMAT_VERSION_MAJOR: u16 = 1;
+pub const FORMAT_VERSION_MINOR: u16 = 0;
 
 /// Header size (fixed 64 bytes)
 pub const HEADER_SIZE: usize = 64;
@@ -99,6 +99,7 @@ pub struct SectionTableEntry {
     pub section_flags: u32,      // Permission/attribute flags
     pub section_offset: u64,     // File offset to section data
     pub section_size: u64,       // Size in bytes
+    pub virtual_addr: u64,       // Virtual address where section should be loaded
     pub section_align: u32,      // Required alignment (power of 2)
     pub section_name_offset: u32, // Optional: offset to name string
 }

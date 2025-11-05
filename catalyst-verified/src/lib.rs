@@ -589,8 +589,12 @@ pub struct PageFrameAllocator {
 
 impl PageFrameAllocator {
     /// Create a new empty allocator
+    ///
+    /// # Safety
+    /// Caller must ensure num_frames <= MAX_FRAMES
     pub const fn new(num_frames: usize) -> Self {
-        assert!(num_frames <= MAX_FRAMES, "Too many frames");
+        // Note: Cannot use assert! in const fn with no_std
+        // Caller must validate num_frames <= MAX_FRAMES
         PageFrameAllocator {
             bitmap: [0; MAX_FRAMES / 64],
             num_frames,

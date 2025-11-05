@@ -1,0 +1,25 @@
+/* SynthOS Catalyst Kernel Linker Script */
+OUTPUT_FORMAT(elf64-x86-64)
+OUTPUT_ARCH(i386:x86-64)
+ENTRY(_start)
+
+SECTIONS
+{
+    /* Kernel virtual base: 2MB (0x200000)
+     * - Avoids NULL guard pages (0-4KB)
+     * - Avoids low memory (< 1MB)
+     * - Safe for most architectures
+     * Bootloader maps these virtual addresses to actual physical frames */
+    . = 0x200000;
+
+    .text : ALIGN(4K) { *(.text .text.*) }
+    .rodata : ALIGN(4K) { *(.rodata .rodata.*) }
+    .data : ALIGN(4K) { *(.data .data.* .data.rel.ro .data.rel.ro.*) }
+    .bss : ALIGN(4K) { *(.bss .bss.*) *(COMMON) }
+
+    /DISCARD/ : {
+        *(.eh_frame*)
+        *(.note*)
+        *(.comment)
+    }
+}

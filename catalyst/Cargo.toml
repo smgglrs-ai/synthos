@@ -18,7 +18,7 @@ pc-keyboard.workspace = true
 # sha2.workspace = true  # Temporarily disabled
 # getrandom.workspace = true  # Temporarily disabled
 # heapless.workspace = true  # Temporarily disabled
-bootloader_api.workspace = true
+# bootloader_api.workspace = true  # Removed - using custom bootloader
 catalyst-verified = { path = "../catalyst-verified", default-features = false }
 polymer-format = { path = "../polymer-format", default-features = false, features = ["alloc"] }
 

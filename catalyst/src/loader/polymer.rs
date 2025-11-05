@@ -346,8 +346,9 @@ fn parse_section_entry(data: &[u8]) -> Option<SectionTableEntry> {
         section_flags: read_u32_le(data, 4)?,
         section_offset: read_u64_le(data, 8)?,
         section_size: read_u64_le(data, 16)?,
-        section_align: read_u32_le(data, 24)?,
-        section_name_offset: read_u32_le(data, 28)?,
+        virtual_addr: read_u64_le(data, 24)?,
+        section_align: read_u32_le(data, 32)?,
+        section_name_offset: read_u32_le(data, 36)?,
     })
 }
 

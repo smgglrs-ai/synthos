@@ -33,6 +33,12 @@ impl ParsedBinary {
     /// Validate section bounds against binary size
     pub fn validate_sections(&self, binary_len: usize) -> Result<(), ParseError> {
         for section in &self.sections {
+            // BSS sections are NOBITS - they have no data in the file
+            // The section_size represents the runtime allocation size, not file data
+            if section.section_type == 0x13 {  // SectionType::Bss = 0x13
+                continue;
+            }
+
             let start = section.section_offset as usize;
             let size = section.section_size as usize;
 
@@ -121,14 +127,16 @@ fn parse_section_table(
         let section_flags = u32::from_le_bytes(entry_data[4..8].try_into().unwrap());
         let section_offset = u64::from_le_bytes(entry_data[8..16].try_into().unwrap());
         let section_size = u64::from_le_bytes(entry_data[16..24].try_into().unwrap());
-        let section_align = u32::from_le_bytes(entry_data[24..28].try_into().unwrap());
-        let section_name_offset = u32::from_le_bytes(entry_data[28..32].try_into().unwrap());
+        let virtual_addr = u64::from_le_bytes(entry_data[24..32].try_into().unwrap());
+        let section_align = u32::from_le_bytes(entry_data[32..36].try_into().unwrap());
+        let section_name_offset = u32::from_le_bytes(entry_data[36..40].try_into().unwrap());
 
         sections.push(SectionTableEntry {
             section_type,
             section_flags,
             section_offset,
             section_size,
+            virtual_addr,
             section_align,
             section_name_offset,
         });

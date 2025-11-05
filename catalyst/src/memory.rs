@@ -6,7 +6,7 @@
 
 use catalyst_verified::{PageFrameAllocator, PageFrame, PhysAddr, PAGE_SIZE};
 use spin::Mutex;
-use bootloader_api::{BootInfo, info::{MemoryRegions, MemoryRegionKind}};
+use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
 /// Global physical memory allocator
 static FRAME_ALLOCATOR: Mutex<Option<PageFrameAllocator>> = Mutex::new(None);
@@ -30,39 +30,55 @@ pub enum MemoryError {
 /// 2. Initializes the PageFrameAllocator with the largest usable region
 /// 3. Marks bootloader-reserved regions as allocated
 pub fn init(boot_info: &'static BootInfo) {
-    use crate::serial_println;
+    use crate::print_str;
 
-    serial_println!("Initializing memory management...");
+    print_str("Initializing memory management...\n\r");
 
     // Find the largest usable memory region
     let memory_regions = &boot_info.memory_regions;
     let (region_start, region_end) = find_largest_usable_region(memory_regions);
 
     if region_start == 0 && region_end == 0 {
-        panic!("No usable memory found!");
+        print_str("ERROR: No usable memory found!\n\r");
+        loop {}
     }
 
     // Calculate number of frames
     let region_size = region_end - region_start;
-    let num_frames = (region_size / PAGE_SIZE).min(catalyst_verified::MAX_FRAMES);
+    let max_frames = catalyst_verified::MAX_FRAMES;
+    let num_frames_raw = region_size / PAGE_SIZE;
+    let num_frames = num_frames_raw.min(max_frames);
 
-    serial_println!("  Memory region: {:#x} - {:#x} ({} MB)",
-                   region_start, region_end, region_size / (1024 * 1024));
-    serial_println!("  Managing {} frames ({} MB)",
-                   num_frames, num_frames * PAGE_SIZE / (1024 * 1024));
+    print_str("  Memory region found\n\r");
+
+    // Debug: Check if we're exceeding MAX_FRAMES
+    if num_frames_raw > max_frames {
+        print_str("  WARNING: Region too large, capping frames\n\r");
+    }
 
     // Store base address for frame-to-address conversion
     unsafe {
         FRAME_BASE_ADDR = region_start;
     }
+    print_str("  Base address stored\n\r");
+
+    // Sanity check before creating allocator
+    if num_frames == 0 || num_frames > max_frames {
+        print_str("  ERROR: Invalid num_frames\n\r");
+        loop {}
+    }
 
     // Create allocator
+    print_str("  Creating allocator...\n\r");
     let allocator = PageFrameAllocator::new(num_frames);
+    print_str("  Frame allocator created\n\r");
 
     // Store in global
+    print_str("  Storing in global...\n\r");
     *FRAME_ALLOCATOR.lock() = Some(allocator);
+    print_str("  Stored in global\n\r");
 
-    serial_println!("Memory management initialized");
+    print_str("Memory management initialized\n\r");
 }
 
 /// Find the largest usable memory region from bootloader info

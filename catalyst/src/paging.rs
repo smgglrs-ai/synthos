@@ -16,7 +16,7 @@ use x86_64::{
 };
 use catalyst_verified::{PhysAddr, VirtAddr, PAGE_SIZE, ProcessId, MemoryCapability, Permissions, MemoryRegion};
 use spin::Mutex;
-use bootloader_api::info::{MemoryRegions, MemoryRegionKind};
+use crate::boot::{MemoryRegions, MemoryRegionKind};
 
 /// Global page table (initially None until initialized)
 static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None);
@@ -59,7 +59,8 @@ pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
 
     *PAGE_TABLE.lock() = Some(page_table);
 
-    crate::serial_println!("Paging: Initialized (offset {:#x})", PHYS_MEM_OFFSET);
+    // Note: Avoiding serial_println! with formatting due to stack execution issues in early boot
+    crate::print_str("Paging initialized\n\r");
 }
 
 /// Get reference to the active level 4 page table

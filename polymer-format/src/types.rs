@@ -11,7 +11,7 @@ pub const POLYMER_VERSION_MINOR: u16 = 0;
 
 /// Size constants
 pub const HEADER_SIZE: usize = 64;
-pub const SECTION_ENTRY_SIZE: usize = 32;
+pub const SECTION_ENTRY_SIZE: usize = 40;
 
 /// Polymer binary header (64 bytes)
 #[repr(C)]
@@ -55,7 +55,7 @@ impl Architecture {
     }
 }
 
-/// Section table entry (32 bytes)
+/// Section table entry (40 bytes)
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct SectionTableEntry {
@@ -63,6 +63,7 @@ pub struct SectionTableEntry {
     pub section_flags: u32,
     pub section_offset: u64,
     pub section_size: u64,
+    pub virtual_addr: u64,      // Virtual address where section should be loaded
     pub section_align: u32,
     pub section_name_offset: u32,
 }
