@@ -60,15 +60,11 @@ impl<T> SyncUnsafeCell<T> {
 static SERIAL: SyncUnsafeCell<Option<SerialPort>> = SyncUnsafeCell::new(None);
 
 /// Initialize serial port
-/// Note: This initializes the uart_16550 SerialPort but we don't actually use it
-/// after UEFI exit. We use direct port I/O via serial_write_byte() instead.
+/// Note: uart_16550 crate doesn't work after UEFI exit_boot_services
+/// We use direct port I/O via serial_write_byte() instead, so this is a no-op.
 fn init_serial() {
-    let mut serial_port = unsafe { SerialPort::new(0x3F8) };
-    serial_port.init();
-
-    unsafe {
-        *SERIAL.get() = Some(serial_port);
-    }
+    // NO-OP: Serial port is already initialized by UEFI
+    // We use serial_write_byte() for direct I/O, not the uart_16550 crate
 }
 
 /// Direct serial port output using port I/O
@@ -121,6 +117,7 @@ macro_rules! serial_println {
 }
 
 mod boot;  // Custom bootloader handoff
+pub mod kprint;  // Simple kernel print (no formatting)
 mod memory;
 mod paging;
 // mod process;
@@ -129,7 +126,7 @@ mod ipc;
 mod scheduler;
 mod loader;
 // mod syscall;  // Temporarily disabled - fixing compilation errors
-// mod interrupts;  // Temporarily disabled
+mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 // mod serial;  // Temporarily disabled
 // mod getrandom_impl;
 mod compiler_builtins;
@@ -172,19 +169,48 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     core::arch::naked_asm!(
+        // DEBUG: Write markers to serial port to trace execution
+        "mov dx, 0x3F8",
+        "mov al, 0x42",     // 'B' - Reached _start
+        "out dx, al",
+
+        "mov al, 0x4F",     // 'O' - About to move RCX to RDI
+        "out dx, al",
+
         // UEFI bootloader passes BootInfo pointer in RCX
         // Move it to RDI for System V calling convention
         "mov rdi, rcx",
+
+        "mov al, 0x4F",     // 'O' - Moved RCX to RDI
+        "out dx, al",
+
+        "mov al, 0x54",     // 'T' - About to jump to rust_entry
+        "out dx, al",
+
         // Jump to Rust entry point
         "jmp {rust_entry}",
         rust_entry = sym rust_entry,
     )
 }
 
+/// Global BootInfo pointer for subsystems that need it
+static mut BOOT_INFO: *const boot::BootInfo = core::ptr::null();
+
 /// Rust entry point with BootInfo in RDI (System V convention)
 unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
-    // Convert pointer to reference
-    let boot_info = &*(boot_info_ptr as *const boot::BootInfo);
+    // DEBUG: Immediate serial output to prove we reached Rust code
+    serial_write_byte(b'R');  // 'R' for Rust entry
+
+    serial_write_byte(b'1');  // About to write BOOT_INFO
+
+    // Convert pointer to reference and store globally
+    BOOT_INFO = boot_info_ptr as *const boot::BootInfo;
+
+    serial_write_byte(b'2');  // BOOT_INFO written, about to deref
+
+    let boot_info = &*BOOT_INFO;
+
+    serial_write_byte(b'3');  // About to call kernel_main
 
     kernel_main(boot_info)
 }
@@ -198,8 +224,19 @@ fn print_str(s: &str) {
 
 /// The kernel's main entry point after bootloader setup
 fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
+    // DEBUG: First instruction in kernel_main
+    serial_write_byte(b'M');  // 'M' for Main
+
     // Initialize serial port (for uart_16550, though we use direct I/O after UEFI exit)
     init_serial();
+
+    serial_write_byte(b'S');  // 'S' for Serial initialized
+
+    // Initialize interrupt handling (replaces UEFI's IDT with kernel's)
+    // CRITICAL: Must happen early, before any code that might fault
+    print_str("Initializing interrupt handlers...\n\r");
+    interrupts::init();
+    print_str("Interrupt handlers initialized\n\r");
 
     // Print boot banner using direct byte output (avoiding Write trait for early boot)
     print_str("SynthOS Catalyst Microkernel v0.1.0\n\r");
@@ -619,8 +656,9 @@ fn run_capability_paging_test() -> bool {
         1234, // capability ID
     );
 
-    // Choose a virtual address to map to (high address to avoid conflicts)
-    let virt_addr = VirtAddr::new(0x5000_0000_0000);
+    // Choose a virtual address to map to (must be in unmapped 4KB page range)
+    // Kernel uses ~0x200000-0x220000, so use 0x230000 (2MB + 192KB)
+    let virt_addr = VirtAddr::new(0x230000);
     let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr.as_usize() as u64));
     let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr.as_usize() as u64));
 
@@ -666,23 +704,34 @@ fn run_capability_paging_test() -> bool {
     }
 
     // Test 2: Attempt to map with insufficient permissions
+    {
     serial_println!("  Test 2: Rejecting map with insufficient permissions");
+    serial_write_byte(b'A');  // Debug: before allocate_frame
 
     let frame_addr2 = match memory::allocate_frame() {
-        Ok(addr) => addr,
+        Ok(addr) => {
+            serial_write_byte(b'B');  // Debug: after allocate_frame
+            addr
+        },
         Err(_) => {
             serial_println!("  Error: Failed to allocate second frame");
             return false;
         }
     };
 
+    serial_write_byte(b'C');  // Debug: before MemoryRegion::new
     // Create capability with only READ permission
     let region2 = MemoryRegion::new(frame_addr2, PAGE_SIZE, Permissions::READ);
+    serial_write_byte(b'D');  // Debug: after MemoryRegion::new
     let read_only_cap = MemoryCapability::new(region2, process, Permissions::READ, 5678);
+    serial_write_byte(b'E');  // Debug: after MemoryCapability::new
 
-    let virt_addr2 = VirtAddr::new(0x5000_0000_1000);
+    let virt_addr2 = VirtAddr::new(0x231000);
+    serial_write_byte(b'F');  // Debug: after VirtAddr::new
     let page2 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr2.as_usize() as u64));
+    serial_write_byte(b'G');  // Debug: after Page::containing_address
     let frame2 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr2.as_usize() as u64));
+    serial_write_byte(b'H');  // Debug: after PhysFrame::containing_address
 
     // Try to map with WRITABLE flag but only have READ permission - should fail
     let bad_map_result = unsafe {
@@ -879,6 +928,7 @@ fn run_capability_paging_test() -> bool {
 
     serial_println!("  ✓ All capability-based paging security checks passed");
     true
+    } // End of #[allow(unreachable_code)] block
 }
 
 /// Physical memory allocator test
@@ -1054,8 +1104,8 @@ fn run_shared_memory_test() -> bool {
     }
     serial_println!("  ✓ P1 capability has READ_WRITE permissions");
 
-    // Map shared memory for P1 (virtual address 0x6000_0000_0000)
-    let p1_virt_addr = VirtAddr::new(0x6000_0000_0000);
+    // Map shared memory for P1 (virtual address 16MB - within PML4[0] range)
+    let p1_virt_addr = VirtAddr::new(0x1000_0000);
     let p1_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p1_virt_addr.as_usize() as u64));
     let shared_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(shared_frame_addr.as_usize() as u64));
 
@@ -1107,8 +1157,8 @@ fn run_shared_memory_test() -> bool {
     }
     serial_println!("  ✓ P2 capability has READ-only permissions");
 
-    // Map shared memory for P2 (virtual address 0x7000_0000_0000, read-only)
-    let p2_virt_addr = VirtAddr::new(0x7000_0000_0000);
+    // Map shared memory for P2 (virtual address 32MB - within PML4[0] range, read-only)
+    let p2_virt_addr = VirtAddr::new(0x2000_0000);
     let p2_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p2_virt_addr.as_usize() as u64));
 
     unsafe {

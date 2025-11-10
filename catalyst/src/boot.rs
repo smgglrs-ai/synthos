@@ -9,6 +9,34 @@ pub struct BootInfo {
 
     /// Memory regions from UEFI memory map
     pub memory_regions: MemoryRegions,
+
+    /// Pre-initialized PageFrameAllocator (capability transfer)
+    /// Bootloader creates the 8KB allocator to avoid kernel stack issues
+    pub frame_allocator_addr: u64,
+
+    /// Base physical address of managed memory region
+    pub frame_base_addr: u64,
+
+    /// Kernel mapping information (for creating fresh page tables)
+    pub kernel_addr: KernelAddresses,
+}
+
+/// Kernel address layout
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KernelAddresses {
+    /// Kernel virtual base address (where sections start)
+    pub virt_base: u64,
+    /// Kernel physical base address (where sections are in RAM)
+    pub phys_base: u64,
+    /// Total kernel size (all sections)
+    pub size: u64,
+    /// Stack virtual address
+    pub stack_virt: u64,
+    /// Stack physical address
+    pub stack_phys: u64,
+    /// Stack size
+    pub stack_size: u64,
 }
 
 /// Memory map wrapper (matches bootloader format)

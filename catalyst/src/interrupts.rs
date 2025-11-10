@@ -39,18 +39,21 @@ static PICS: Mutex<ChainedPics> = Mutex::new(unsafe { ChainedPics::new(PIC_1_OFF
 
 /// Initialize interrupt handling
 pub fn init() {
-    // println!("Initializing interrupt handling...");  // Temporarily disabled
+    crate::serial_write_byte(b'I');  // Debug: IDT init start
 
     unsafe {
-        // Set up interrupt handlers
+        // Set up exception handlers (critical for post-UEFI operation)
+        IDT.page_fault.set_handler_fn(page_fault_handler);
         IDT.breakpoint.set_handler_fn(breakpoint_handler);
         IDT.double_fault.set_handler_fn(double_fault_handler);
         IDT[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         IDT[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
-        // Load the IDT
+        // Load the IDT (replaces UEFI's IDT)
         IDT.load();
     }
+
+    crate::serial_write_byte(b'D');  // Debug: IDT loaded
 
     // Initialize and unmask PICs
     unsafe {
@@ -61,6 +64,41 @@ pub fn init() {
     x86_64::instructions::interrupts::enable();
 
     // println!("Interrupt handling initialized");  // Temporarily disabled
+}
+
+/// Page fault handler
+extern "x86-interrupt" fn page_fault_handler(
+    stack_frame: InterruptStackFrame,
+    error_code: x86_64::structures::idt::PageFaultErrorCode,
+) {
+    use x86_64::registers::control::Cr2;
+    use crate::kprint::print_str;
+
+    // Use minimal output to avoid triggering more faults during formatting
+    print_str("\n\r!!! PAGE FAULT !!!\n\r");
+
+    // Print raw addresses without formatting
+    let fault_addr = Cr2::read_raw();
+    let rip = stack_frame.instruction_pointer.as_u64();
+
+    print_str("Fault addr: 0x");
+    print_hex(fault_addr);
+    print_str("\n\rRIP: 0x");
+    print_hex(rip);
+    print_str("\n\rError: ");
+    print_hex(error_code.bits());
+    print_str("\n\r");
+
+    panic!("Page fault - halting");
+}
+
+// Helper to print hex without formatting
+fn print_hex(value: u64) {
+    let hex_chars = b"0123456789abcdef";
+    for i in (0..16).rev() {
+        let nibble = ((value >> (i * 4)) & 0xf) as usize;
+        crate::serial_write_byte(hex_chars[nibble]);
+    }
 }
 
 /// Breakpoint exception handler

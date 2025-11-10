@@ -3,9 +3,9 @@ members = [
     "catalyst",
     "catalyst-verified",
     "interfaces",
-    "monomers/memory", "polymer-format-verify",
+    "monomers/memory",
 ]
-exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format"]
+exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify"]
 resolver = "2"
 
 [workspace.package]

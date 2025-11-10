@@ -45,21 +45,20 @@ pub enum PagingError {
 
 /// Initialize paging subsystem
 ///
+/// Uses the bootloader's page tables which already have 4KB granularity
+/// for kernel sections (PML4[0] range 0-512GB).
+///
 /// # Safety
 /// This function must be called exactly once during kernel initialization,
 /// after the bootloader has set up identity mapping for physical memory.
 pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
     PHYS_MEM_OFFSET = physical_memory_offset.as_u64();
 
-    // Get access to the active level 4 page table
+    // Use bootloader's page tables (already configured with 4KB pages)
     let level_4_table = active_level_4_table(physical_memory_offset);
-
-    // Create offset page table mapper
     let page_table = OffsetPageTable::new(level_4_table, physical_memory_offset);
-
     *PAGE_TABLE.lock() = Some(page_table);
 
-    // Note: Avoiding serial_println! with formatting due to stack execution issues in early boot
     crate::print_str("Paging initialized\n\r");
 }
 

@@ -147,7 +147,8 @@ impl Scheduler {
                 self.ready_queue.enqueue(pid)
                     .map_err(|_| "Ready queue full")?;
 
-                crate::serial_println!("Scheduler: Registered process {:?}", pid);
+                crate::print_str("Scheduler: Registered process\n\r");
+                // TODO: Add PID printing once kprint number formatting is stable
                 return Ok(());
             }
         }

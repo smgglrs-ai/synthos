@@ -98,27 +98,32 @@ cd tools/polymer-link && cargo build --release
   - 4A: Polymer Binary Format Specification ✅
   - 4B: Polymer Linker Tool (polymer-link) ✅
   - 4C: Kernel Loader Implementation ✅
-  - **4D: Custom UEFI Bootloader** (IN PROGRESS - Phase 3/8 complete)
-    - Phase 1: Minimal UEFI app ✅
-    - Phase 2: Filesystem loading ✅
-    - Phase 3: Polymer parser integration ✅ (Verified 2025-10-29)
+  - **4D: Custom UEFI Bootloader ✅ COMPLETE** (2025-11-06)
+    - Loads Polymer kernel from ESP (`\EFI\SYNTHOS\CATALYST.POLY`) ✅
+    - Allocates memory for all sections with correct page counts ✅
+    - Sets up 4-level page tables (PML4→PDPT→PD→PT) ✅
+    - Identity maps 0-1GB for bootloader code (with 2MB huge pages) ✅
+    - Maps kernel sections with 4KB pages (allows arbitrary virt→phys) ✅
+    - Enforces section permissions (Code: RX, RoData: R, Data/BSS: RW) ✅
+    - Exits UEFI boot services successfully ✅
+    - **Switches CR3 to custom page tables via identity-mapped trampoline** ✅
+    - Jumps to kernel entry point with correct calling convention ✅
+    - **Kernel executes successfully** (assembly + Rust code verified) ✅
+    - Binary size: 54 KB (highly optimized) ✅
 - **Recent Progress:**
-  - **Phase 4C** (Complete):
-    - Implemented polymer-link tool (~1100 lines) - converts ELF .o → .poly ✅
-    - Implemented kernel loader (~650 lines) in `catalyst/src/loader/` ✅
-    - Parser working: Header, section table, resource limits ✅
-    - Section loading: Code, rodata, data, BSS with permissions ✅
-    - Test embedded: hello.poly (176 bytes) in kernel ✅
-    - Memory offset fix: Added PHYS_MEM_OFFSET for physical frame access ✅
-    - All tests passing: Polymer loader test runs successfully in QEMU ✅
-  - **Phase 4D** (In Progress):
-    - Created `bootloader-uefi/` with custom UEFI bootloader (~370 lines) ✅
-    - Filesystem: Loads `\EFI\SYNTHOS\CATALYST.POLY` from ESP ✅
-    - Parser: Validates Polymer binaries (magic, arch, sections) ✅
-    - **Verified working**: GUI test shows full kernel info display ✅
-    - Binary size: 32 KB (release build) ✅
-    - Test script: `test-bootloader.sh` ✅
-- **Next Milestone:** Phase 4D completion (memory allocation, page tables, kernel jump)
+  - **Phase 4D** (COMPLETE 2025-11-06):
+    - Fixed BSS span calculation for non-contiguous sections ✅
+    - Fixed page count to account for offset in first page ✅
+    - Added kernel linker script (0x200000 base, 4KB alignment) ✅
+    - Removed const fn assertion causing Invalid Opcode ✅
+    - Fixed early boot printing (replaced formatted output) ✅
+    - Added UEFI→System V calling convention trampoline ✅
+    - **CRITICAL FIX**: Corrected base_addr to include page offset (not just page-aligned allocation) ✅
+    - Implemented identity-mapped trampoline for safe CR3 switching ✅
+    - Used inline asm JMP (not CALL) to avoid stack operations after exit_boot_services ✅
+    - **Result**: Kernel boots with custom page tables, executes both assembly and Rust code ✅
+    - **Verification**: Serial output "BOOTR" confirms kernel entry point reached ✅
+- **Next Milestone:** Phase 5 - User/kernel mode separation (Ring 3, syscalls, TSS)
 - **Key Decisions:**
   - Custom Polymer binary format (.poly) with post-quantum signatures
   - Multi-architecture support (x86-64, ARM64, RISC-V)
@@ -127,21 +132,25 @@ cd tools/polymer-link && cargo build --release
   - **Bootstrap strategy**: Use existing rustc, add custom linker (no need for custom compiler!) ✅
   - **Loader strategy**: One-pass parsing, capability validation, direct section mapping
   - **Boot chain**: Custom UEFI bootloader (synthos-boot.efi) loads Polymer kernel directly ✅
+  - **Page table strategy**: Create custom 4-level page tables, switch CR3 via identity-mapped trampoline ✅
+  - **Critical insight**: Code executing `mov cr3` must be identity-mapped in BOTH old and new page tables ✅
+  - **Handoff mechanism**: Use naked asm JMP (not CALL) to trampoline after exit_boot_services ✅
   - **Verification**: 80-90% of bootloader verified with Kani + TLA+ (higher than seL4's ~40%) ✅
 
-## Build Status (as of 2025-10-29)
+## Build Status (as of 2025-11-06)
 - **Rust Toolchain:** Nightly with custom target + build-std ✅
 - **Dependencies:** All workspace dependencies resolved ✅
 - **Core Modules:** Catalyst, catalyst-verified, interfaces, memory monomer ✅
 - **Compilation:** Workspace builds successfully ✅
 - **Bootloader:** bootloader-runner builds via script ✅
-- **UEFI Bootloader:** synthos-boot.efi builds (32 KB, Phase 3/8 complete) ✅
-- **QEMU Boot:** Kernel boots and runs successfully ✅
-- **UEFI Boot:** Bootloader loads and parses Polymer kernel in OVMF ✅
+- **UEFI Bootloader:** synthos-boot.efi builds (54 KB, optimized release build) ✅
+- **QEMU Boot:** Kernel boots successfully in OVMF with custom page tables ✅
+- **UEFI Boot:** Bootloader loads Polymer kernel, switches CR3, jumps to kernel ✅
+- **Kernel Execution:** Verified via serial output - both assembly and Rust code execute ✅
 - **Kani Verification:** 53 harnesses passing - all core components verified (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision, Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types) ✅
 - **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅ + MemoryCapability ✅ + PageTable ✅
 - **Test Suite:** 7 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC, Polymer loader) ✅
 - **Shared Memory IPC:** Zero-copy data transfer with capability-based permission enforcement ✅
 - **Binary Format:** Polymer format specification complete (x86-64, ARM64, RISC-V support) ✅
-- **Polymer Toolchain:** Complete end-to-end: rustc → polymer-link → kernel loader ✅
-- **Next:** Phase 4D User/kernel mode separation (syscall interface, Ring 3 transition, TSS setup)
+- **Polymer Toolchain:** Complete end-to-end: rustc → polymer-link → bootloader → kernel execution ✅
+- **Next:** Phase 5 User/kernel mode separation (syscall interface, Ring 3 transition, TSS setup)

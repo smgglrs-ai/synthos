@@ -24,6 +24,8 @@ pub struct ExtractedSections {
     /// Zero-initialized data size (.bss)
     pub bss_size: u64,
     pub bss_vaddr: u64,
+    bss_min_addr: u64,  // Minimum BSS virtual address
+    bss_max_addr: u64,  // Maximum BSS virtual address (end)
 
     /// Entry point offset (from symbol table)
     pub entry_point: Option<u64>,
@@ -73,10 +75,15 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                 eprintln!("  [ELF] Found .rodata section: {} bytes at {:#x}", section_data.len(), vaddr);
             }
             SectionKind::UninitializedData => {
-                if sections.bss_size == 0 {
-                    sections.bss_vaddr = vaddr;
+                let section_end = vaddr + section.size();
+
+                if sections.bss_min_addr == 0 || vaddr < sections.bss_min_addr {
+                    sections.bss_min_addr = vaddr;
                 }
-                sections.bss_size += section.size();
+                if section_end > sections.bss_max_addr {
+                    sections.bss_max_addr = section_end;
+                }
+
                 eprintln!("  [ELF] Found .bss section: {} bytes at {:#x}", section.size(), vaddr);
             }
             _ => {
@@ -93,6 +100,16 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                 }
             }
         }
+    }
+
+    // Calculate BSS span (page-aligned base to max address)
+    if sections.bss_max_addr > 0 {
+        // Align base to page boundary (4KB)
+        let page_size = 4096u64;
+        sections.bss_vaddr = (sections.bss_min_addr / page_size) * page_size;
+        sections.bss_size = sections.bss_max_addr - sections.bss_vaddr;
+        eprintln!("  [ELF] BSS span: {:#x} to {:#x} = {} bytes",
+                  sections.bss_vaddr, sections.bss_max_addr, sections.bss_size);
     }
 
     // Extract symbols
@@ -222,14 +239,20 @@ pub fn merge_object_files(files: &[&[u8]]) -> Result<ExtractedSections> {
         if merged.data.is_empty() && !sections.data.is_empty() {
             merged.data_vaddr = sections.data_vaddr;
         }
-        if merged.bss_size == 0 && sections.bss_size > 0 {
-            merged.bss_vaddr = sections.bss_vaddr;
+        // Merge BSS span (track min/max across all files)
+        if sections.bss_size > 0 {
+            if merged.bss_min_addr == 0 || sections.bss_vaddr < merged.bss_min_addr {
+                merged.bss_min_addr = sections.bss_vaddr;
+            }
+            let sections_bss_end = sections.bss_vaddr + sections.bss_size;
+            if sections_bss_end > merged.bss_max_addr {
+                merged.bss_max_addr = sections_bss_end;
+            }
         }
 
         merged.code.extend_from_slice(&sections.code);
         merged.rodata.extend_from_slice(&sections.rodata);
         merged.data.extend_from_slice(&sections.data);
-        merged.bss_size += sections.bss_size;
 
         // Merge symbols with adjusted offsets
         for (name, addr) in sections.symbols {
@@ -250,6 +273,12 @@ pub fn merge_object_files(files: &[&[u8]]) -> Result<ExtractedSections> {
         if merged.entry_point.is_none() {
             merged.entry_point = sections.entry_point.map(|ep| code_offset + ep);
         }
+    }
+
+    // Calculate final merged BSS span
+    if merged.bss_max_addr > 0 {
+        merged.bss_vaddr = merged.bss_min_addr;
+        merged.bss_size = merged.bss_max_addr - merged.bss_min_addr;
     }
 
     eprintln!();

@@ -22,6 +22,7 @@ struct Section {
     alignment: u32,
     virtual_addr: u64,
     data: Vec<u8>,
+    runtime_size: u64,  // For BSS: allocation size; For others: data.len()
 }
 
 impl PolymerBuilder {
@@ -61,6 +62,7 @@ impl PolymerBuilder {
     /// Add code section
     pub fn code_section(mut self, code: Vec<u8>) -> Self {
         if !code.is_empty() {
+            let code_size = code.len() as u64;
             self.sections.push(Section {
                 section_type: SectionType::Code,
                 flags: SectionFlags::new()
@@ -72,6 +74,7 @@ impl PolymerBuilder {
                 alignment: 64, // Cache line alignment
                 virtual_addr: 0, // Will be set properly in from_elf
                 data: code,
+                runtime_size: code_size,
             });
         }
         self
@@ -80,6 +83,7 @@ impl PolymerBuilder {
     /// Add read-only data section
     pub fn rodata_section(mut self, rodata: Vec<u8>) -> Self {
         if !rodata.is_empty() {
+            let rodata_size = rodata.len() as u64;
             self.sections.push(Section {
                 section_type: SectionType::RoData,
                 flags: SectionFlags::new()
@@ -89,6 +93,7 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: 0,
                 data: rodata,
+                runtime_size: rodata_size,
             });
         }
         self
@@ -97,6 +102,7 @@ impl PolymerBuilder {
     /// Add read-write data section
     pub fn data_section(mut self, data: Vec<u8>) -> Self {
         if !data.is_empty() {
+            let data_size = data.len() as u64;
             self.sections.push(Section {
                 section_type: SectionType::Data,
                 flags: SectionFlags::new()
@@ -106,6 +112,7 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: 0,
                 data,
+                runtime_size: data_size,
             });
         }
         self
@@ -127,6 +134,7 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: 0,
                 data: bss_data,
+                runtime_size: size,  // BSS runtime allocation size
             });
         }
         self
@@ -158,6 +166,7 @@ impl PolymerBuilder {
         // Add code section with virtual address
         if !sections.code.is_empty() {
             eprintln!("  [Builder] Code section: vaddr={:#x}", sections.code_vaddr);
+            let code_size = sections.code.len() as u64;
             builder.sections.push(Section {
                 section_type: SectionType::Code,
                 flags: SectionFlags::new()
@@ -169,11 +178,13 @@ impl PolymerBuilder {
                 alignment: 64,
                 virtual_addr: sections.code_vaddr,
                 data: sections.code.clone(),
+                runtime_size: code_size,
             });
         }
 
         // Add rodata section with virtual address
         if !sections.rodata.is_empty() {
+            let rodata_size = sections.rodata.len() as u64;
             builder.sections.push(Section {
                 section_type: SectionType::RoData,
                 flags: SectionFlags::new()
@@ -183,11 +194,13 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: sections.rodata_vaddr,
                 data: sections.rodata.clone(),
+                runtime_size: rodata_size,
             });
         }
 
         // Add data section with virtual address
         if !sections.data.is_empty() {
+            let data_size = sections.data.len() as u64;
             builder.sections.push(Section {
                 section_type: SectionType::Data,
                 flags: SectionFlags::new()
@@ -197,6 +210,7 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: sections.data_vaddr,
                 data: sections.data.clone(),
+                runtime_size: data_size,
             });
         }
 
@@ -214,6 +228,7 @@ impl PolymerBuilder {
                 alignment: 8,
                 virtual_addr: sections.bss_vaddr,
                 data: bss_data,
+                runtime_size: sections.bss_size,  // BSS runtime allocation size
             });
         }
 
@@ -242,12 +257,14 @@ impl PolymerBuilder {
                 cap_data.extend_from_slice(&cap.metadata.to_le_bytes());
             }
 
+            let cap_size = cap_data.len() as u64;
             self.sections.insert(0, Section {
                 section_type: SectionType::Capabilities,
                 flags: SectionFlags::new().required().integrity_protected().0,
                 alignment: 8,
                 virtual_addr: 0,
                 data: cap_data,
+                runtime_size: cap_size,
             });
         }
 
@@ -260,12 +277,14 @@ impl PolymerBuilder {
         resource_data.extend_from_slice(&self.resources.ipc_queue_depth.to_le_bytes());
         resource_data.extend_from_slice(&self.resources.open_capabilities_max.to_le_bytes());
 
+        let resource_size = resource_data.len() as u64;
         self.sections.push(Section {
             section_type: SectionType::Resource,
             flags: SectionFlags::new().required().0,
             alignment: 8,
             virtual_addr: 0,
             data: resource_data,
+            runtime_size: resource_size,
         });
 
         // Update section count
@@ -307,7 +326,7 @@ impl PolymerBuilder {
                 section_type: section.section_type as u32,
                 section_flags: section.flags,
                 section_offset: current_offset as u64,
-                section_size: section.data.len() as u64,
+                section_size: section.runtime_size,  // Use runtime size, not file data size
                 virtual_addr: section.virtual_addr,
                 section_align: section.alignment,
                 section_name_offset: 0, // Not using names for now

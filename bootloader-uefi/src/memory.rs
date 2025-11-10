@@ -10,6 +10,20 @@ use polymer_format::{SectionTableEntry, SectionType};
 pub struct BootInfo {
     pub physical_memory_offset: Option<u64>,
     pub memory_regions: MemoryRegions,
+    pub frame_allocator_addr: u64,
+    pub frame_base_addr: u64,
+    pub kernel_addr: KernelAddresses,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct KernelAddresses {
+    pub virt_base: u64,
+    pub phys_base: u64,
+    pub size: u64,
+    pub stack_virt: u64,
+    pub stack_phys: u64,
+    pub stack_size: u64,
 }
 
 #[repr(C)]
@@ -134,9 +148,13 @@ fn load_section(
 
     log::info!("    ✓ Section loaded");
 
+    // CRITICAL: base_addr must point to where the data actually starts (with page offset)
+    // Not the page-aligned allocation base! This ensures page table mappings are correct.
+    let actual_data_addr = base_addr + page_offset as u64;
+
     Ok(LoadedSection {
         section_type,
-        base_addr,
+        base_addr: actual_data_addr,  // Actual data location (not page-aligned base!)
         virtual_addr: section.virtual_addr,  // Where kernel expects this section
         size,
         pages,
@@ -162,7 +180,20 @@ fn get_section_data<'a>(
 ///
 /// Creates a minimal BootInfo with identity mapping and a simple memory map.
 /// Allocates in ACPI_RECLAIM memory which survives exit_boot_services().
-pub fn create_boot_info() -> &'static BootInfo {
+///
+/// # Parameters
+/// - `sections`: Loaded kernel sections to mark as allocated
+/// - `page_tables_start`: Start address of page table allocations
+/// - `page_tables_size`: Total size of page table allocations
+/// - `stack_start`: Start address of kernel stack
+/// - `stack_size`: Size of kernel stack
+pub fn create_boot_info(
+    sections: &[LoadedSection],
+    page_tables_start: u64,
+    page_tables_size: u64,
+    stack_start: u64,
+    stack_size: u64,
+) -> &'static BootInfo {
     use uefi::boot::AllocateType;
     use uefi::mem::memory_map::MemoryType;
 
@@ -185,11 +216,92 @@ pub fn create_boot_info() -> &'static BootInfo {
 
         // Initialize memory regions array
         let regions_ptr = regions_addr.as_ptr() as *mut MemoryRegion;
+        let region_start = 0x100000u64;   // Start at 1 MB
+        let region_end = 0x8000000u64;     // 128 MB
         *regions_ptr = MemoryRegion {
-            start: 0x100000,      // Start at 1 MB
-            end: 0x8000000,       // 128 MB
+            start: region_start,
+            end: region_end,
             kind: MemoryRegionKind::Usable,
         };
+
+        // Capability Transfer: Pre-initialize PageFrameAllocator for kernel
+        // This avoids 8KB stack allocation in kernel, enabling formal verification
+        use catalyst_verified::PageFrameAllocator;
+
+        // Calculate number of frames in usable region
+        let region_size = (region_end - region_start) as usize;
+        let num_frames = region_size / PAGE_SIZE;
+
+        // Allocate 2 pages (8KB) for PageFrameAllocator struct
+        let allocator_pages = 2;
+        let allocator_addr = uefi::boot::allocate_pages(
+            AllocateType::AnyPages,
+            MemoryType::ACPI_RECLAIM,
+            allocator_pages,
+        ).expect("Failed to allocate PageFrameAllocator");
+
+        // Initialize allocator in-place (zero-copy capability creation)
+        let allocator_ptr = allocator_addr.as_ptr() as *mut PageFrameAllocator;
+        core::ptr::write(allocator_ptr, PageFrameAllocator::new(num_frames));
+
+        // Mark bootloader allocations as used to prevent kernel from reusing them
+        // This is CRITICAL - otherwise kernel will corrupt page tables/stack/etc.
+        let allocator = &mut *allocator_ptr;
+
+        // Helper to mark a physical address range as allocated
+        let mark_used = |allocator: &mut PageFrameAllocator, start_addr: u64, size_bytes: u64| {
+            use catalyst_verified::{PhysAddr, PageFrame};
+            let start_frame = PhysAddr::new((start_addr - region_start) as usize).to_page_frame();
+            let num_frames_to_mark = ((size_bytes + PAGE_SIZE as u64 - 1) / PAGE_SIZE as u64) as usize;
+            for i in 0..num_frames_to_mark {
+                let frame = PageFrame::new(start_frame.as_usize() + i);
+                allocator.mark_used(frame);
+            }
+        };
+
+        log::info!("  Created PageFrameAllocator: {} frames ({} MB)", num_frames, region_size / 1048576);
+        log::info!("  Allocator at: {:#x}", allocator_ptr as u64);
+        log::info!("  Marking bootloader allocations as used...");
+
+        // Mark bootinfo itself
+        mark_used(allocator, boot_info_addr.as_ptr() as u64, (boot_info_pages * PAGE_SIZE as usize) as u64);
+        mark_used(allocator, regions_addr.as_ptr() as u64, (regions_pages * PAGE_SIZE as usize) as u64);
+        mark_used(allocator, allocator_addr.as_ptr() as u64, (allocator_pages * PAGE_SIZE as usize) as u64);
+
+        // Mark kernel sections
+        for section in sections {
+            mark_used(allocator, section.base_addr, section.size as u64);
+        }
+
+        // Mark page tables
+        mark_used(allocator, page_tables_start, page_tables_size);
+
+        // Mark kernel stack
+        mark_used(allocator, stack_start, stack_size);
+
+        log::info!("  Marked {} frames as used", allocator.allocated_count());
+
+        // Calculate kernel address bounds from sections
+        let (virt_min, virt_max, phys_min, phys_max) = sections.iter().fold(
+            (u64::MAX, 0u64, u64::MAX, 0u64),
+            |(v_min, v_max, p_min, p_max), section| {
+                let v_end = section.virtual_addr + section.size as u64;
+                let p_end = section.base_addr + section.size as u64;
+                (
+                    v_min.min(section.virtual_addr),
+                    v_max.max(v_end),
+                    p_min.min(section.base_addr),
+                    p_max.max(p_end),
+                )
+            }
+        );
+
+        let kernel_virt_base = virt_min;
+        let kernel_phys_base = phys_min;
+        let kernel_size = phys_max - phys_min;
+
+        log::info!("  Kernel: virt {:#x}-{:#x}, phys {:#x}-{:#x}",
+                   virt_min, virt_max, phys_min, phys_max);
 
         // Initialize BootInfo
         let boot_info_ptr = boot_info_addr.as_ptr() as *mut BootInfo;
@@ -198,6 +310,16 @@ pub fn create_boot_info() -> &'static BootInfo {
             memory_regions: MemoryRegions {
                 regions_ptr: regions_ptr as *const MemoryRegion,
                 regions_len: 1,
+            },
+            frame_allocator_addr: allocator_ptr as u64,
+            frame_base_addr: region_start,
+            kernel_addr: KernelAddresses {
+                virt_base: kernel_virt_base,
+                phys_base: kernel_phys_base,
+                size: kernel_size,
+                stack_virt: stack_start,
+                stack_phys: stack_start, // Identity mapped
+                stack_size,
             },
         };
 

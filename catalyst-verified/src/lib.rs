@@ -660,6 +660,24 @@ impl PageFrameAllocator {
         }
     }
 
+    /// Mark a specific frame as used (allocated)
+    /// This is used by bootloader to mark pre-allocated frames
+    pub fn mark_used(&mut self, frame: PageFrame) {
+        let frame_num = frame.as_usize();
+
+        // Bounds check
+        if frame_num >= self.num_frames {
+            return;
+        }
+
+        let word_idx = frame_num / 64;
+        let bit_idx = frame_num % 64;
+        let bit_mask = 1u64 << bit_idx;
+
+        // Mark as allocated (set bit)
+        self.bitmap[word_idx] |= bit_mask;
+    }
+
     /// Check if a frame is allocated
     pub fn is_allocated(&self, frame: PageFrame) -> bool {
         let frame_num = frame.as_usize();

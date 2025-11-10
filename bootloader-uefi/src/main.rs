@@ -82,9 +82,13 @@ fn efi_main() -> Status {
         }
     };
 
+    // NOTE: We create custom page tables but DON'T load them into CR3 yet
+    // UEFI needs its page tables during exit_boot_services()
+    // Since kernel is identity mapped, we can just keep using UEFI's page tables
+
     log::info!("");
     log::info!("✓ Page tables created!");
-    log::info!("  PML4 (CR3): {:#x}", page_tables.pml4_addr());
+    log::info!("  PML4 (CR3): {:#x} (NOT loaded - using UEFI's tables)", page_tables.pml4_addr());
     log::info!("");
     log::info!("Phase 5 COMPLETE - Page tables ready!");
 
@@ -115,39 +119,74 @@ fn efi_main() -> Status {
     log::info!("WARNING: After this point, UEFI services will be unavailable!");
     log::info!("");
 
-    // Create BootInfo for kernel
-    let boot_info = memory::create_boot_info();
-    let boot_info_ptr = boot_info as *const _ as u64;
-    log::info!("BootInfo created at: {:#x}", boot_info_ptr);
-    log::info!("");
-
-    // Allocate kernel stack (64 KB) in ACPI_RECLAIM memory
-    // Place it at 0x80000 (512 KB) to avoid conflicting with kernel code
+    // Allocate kernel stack (256 KB) in ACPI_RECLAIM memory BEFORE creating BootInfo
+    // Place it at 0x100000 (1 MB) - above legacy PC reserved regions (VGA, BIOS ROM)
     log::info!("Allocating kernel stack...");
-    let stack_pages = 16; // 64 KB
-    let stack_addr = 0x80000u64; // 512 KB - well away from kernel at ~100MB
+    let stack_pages = 64; // 256 KB (increased from 64KB due to stack-heavy init)
+    let stack_addr = 0x100000u64; // 1 MB - safe location above legacy regions
     let stack_base = uefi::boot::allocate_pages(
         AllocateType::Address(stack_addr),
         MemoryType::ACPI_RECLAIM,
         stack_pages,
-    ).expect("Failed to allocate kernel stack at 0x80000");
+    ).expect("Failed to allocate kernel stack at 0x100000");
 
     // Stack grows down, so kernel_rsp = stack_base + size
     let kernel_rsp = stack_addr + (stack_pages as u64 * 4096);
-    log::info!("  Kernel stack: {:#x} - {:#x} (64 KB)",
+    log::info!("  Kernel stack: {:#x} - {:#x} (256 KB)",
                stack_base.as_ptr() as u64, kernel_rsp);
+    log::info!("");
+
+    // Create BootInfo for kernel (with all allocation info)
+    // Page tables: PML4 + PDPT0 + PD0 + PT_kernel = 4 pages = 16KB
+    let page_tables_size = 4 * 4096;
+    let boot_info = memory::create_boot_info(
+        &loaded_sections,
+        page_tables.pml4_addr(),
+        page_tables_size,
+        stack_addr,
+        (stack_pages * 4096) as u64,
+    );
+    let boot_info_ptr = boot_info as *const _ as u64;
+    log::info!("BootInfo created at: {:#x}", boot_info_ptr);
     log::info!("");
 
     // Exit boot services and jump to kernel
     // SAFETY: We've prepared everything needed for the transition
+    log::info!("About to context switch:");
+    log::info!("  CR3 (new): {:#x}", page_tables.pml4_addr());
+    log::info!("  Entry: {:#x}", kernel_entry);
+    log::info!("  BootInfo: {:#x}", boot_info_ptr);
+    log::info!("  Stack: {:#x}", kernel_rsp);
+    log::info!("");
+
+    // CRITICAL: After exit_boot_services, we must JMP to the identity-mapped trampoline
+    // The context_switch function is identity-mapped in both UEFI's and our page tables,
+    // so it can safely switch CR3 without causing a page fault.
+
+    log::info!("Exiting boot services...");
+    log::info!("DEBUG: About to exit UEFI and jump to trampoline at {:#x}", context_switch as *const () as u64);
+
+    // Prepare arguments in local variables to avoid any code after exit_boot_services
+    let cr3_val = page_tables.pml4_addr();
+    let entry_val = kernel_entry;
+    let boot_info_val = boot_info_ptr as u64;
+    let stack_val = kernel_rsp;
+
     unsafe {
-        // Exit boot services
-        log::info!("Exiting boot services...");
+        // Exit boot services - this is the last Rust function call!
         let _ = uefi::boot::exit_boot_services(Some(MemoryType::LOADER_DATA));
 
-        // Jump to context switch function
-        // Must be separate function to avoid Rust code after exit_boot_services
-        context_switch(page_tables.pml4_addr(), kernel_entry, boot_info_ptr as u64, kernel_rsp);
+        // IMMEDIATELY jump to trampoline - NO Rust code can execute here!
+        // Use volatile asm to prevent compiler reordering
+        core::arch::asm!(
+            "jmp {trampoline}",
+            trampoline = sym context_switch,
+            in("rcx") cr3_val,
+            in("rdx") entry_val,
+            in("r8") boot_info_val,
+            in("r9") stack_val,
+            options(noreturn)
+        );
     }
 }
 
@@ -158,10 +197,11 @@ unsafe extern "C" fn context_switch(cr3: u64, entry_point: u64, boot_info: u64, 
         // Context switch (args in RCX, RDX, R8, R9 per Microsoft x64 calling convention)
         // RCX = cr3, RDX = entry_point, R8 = boot_info, R9 = kernel_rsp
 
-        // Load CR3 from RCX argument (passed by caller)
-        "mov cr3, rcx",     // Load custom page tables (arg 1: cr3)
+        // Load CR3 with our custom page tables (after exit_boot_services)
+        // UEFI has exited, so its mappings are gone - use our kernel mappings
+        "mov cr3, rcx",     // Load kernel page tables (arg 1: cr3)
 
-        // Now set up kernel stack (safe because it's mapped in our page tables)
+        // Set up kernel stack (safe because it's mapped in our page tables)
         "mov rsp, r9",      // Load kernel stack pointer (arg 4)
         "xor rbp, rbp",     // Clear frame pointer
         "push 0",           // Align stack to 16-byte boundary
