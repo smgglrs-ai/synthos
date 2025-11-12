@@ -97,11 +97,31 @@ impl<'a> ParsedBinary<'a> {
 
     /// Get section at index
     pub fn section(&self, index: usize) -> Option<SectionTableEntry> {
+        crate::kprint::print_str("    section(): index=");
+        crate::kprint::print_usize(index);
+        crate::kprint::print_str(", section_count=");
+        crate::kprint::print_usize(self.section_count());
+        crate::kprint::print_str(", sections.len=");
+        crate::kprint::print_usize(self.sections.len());
+        crate::kprint::print_str("\n\r");
+
         if index >= self.section_count() {
+            crate::kprint::print_str("    section(): index >= section_count\n\r");
             return None;
         }
 
         let offset = index * SECTION_ENTRY_SIZE;
+        crate::kprint::print_str("    section(): offset=");
+        crate::kprint::print_usize(offset);
+        crate::kprint::print_str(", SECTION_ENTRY_SIZE=");
+        crate::kprint::print_usize(SECTION_ENTRY_SIZE);
+        crate::kprint::print_str("\n\r");
+
+        if offset + SECTION_ENTRY_SIZE > self.sections.len() {
+            crate::kprint::print_str("    section(): offset + SECTION_ENTRY_SIZE > sections.len\n\r");
+            return None;
+        }
+
         parse_section_entry(&self.sections[offset..offset + SECTION_ENTRY_SIZE])
     }
 
@@ -111,6 +131,13 @@ impl<'a> ParsedBinary<'a> {
         let end = start + entry.section_size as usize;
 
         if end > self.binary_data.len() {
+            crate::kprint::print_str("    ERROR: Section data out of bounds: offset=");
+            crate::kprint::print_usize(start);
+            crate::kprint::print_str(", size=");
+            crate::kprint::print_usize(entry.section_size as usize);
+            crate::kprint::print_str(", binary_len=");
+            crate::kprint::print_usize(self.binary_data.len());
+            crate::kprint::print_str("\n\r");
             return None;
         }
 
@@ -137,28 +164,41 @@ impl<'a> ParsedBinary<'a> {
 
 /// Load a Polymer binary and create a process
 pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadError> {
-    crate::serial_println!("Loading Polymer binary for process {:?}...", process_id);
+    crate::kprint::print_str("Loading Polymer binary...\n\r");
 
     // Parse binary
     let binary = ParsedBinary::parse(data)?;
 
-    crate::serial_println!("  Header parsed: {} sections", binary.section_count());
-    crate::serial_println!("  Architecture: {:?}", Architecture::from_u16(binary.header.arch_target));
-    crate::serial_println!("  Entry point: section {}, offset {:#x}",
-                          binary.header.entry_point_section,
-                          binary.header.entry_point_offset);
+    crate::kprint::print_str("  Header parsed\n\r");
+    crate::kprint::print_str("  Architecture: x86-64\n\r");
+    crate::kprint::print_str("  Entry point located\n\r");
 
     // Load sections into memory
     let mut entry_virt_addr = None;
 
     for i in 0..binary.section_count() {
-        let section = binary.section(i).ok_or(LoadError::InvalidSectionTable)?;
+        crate::kprint::print_str("  Processing section ");
+        crate::kprint::print_usize(i);
+        crate::kprint::print_str("\n\r");
+
+        let section = match binary.section(i) {
+            Some(s) => s,
+            None => {
+                crate::kprint::print_str("  ERROR: Failed to get section ");
+                crate::kprint::print_usize(i);
+                crate::kprint::print_str("\n\r");
+                return Err(LoadError::InvalidSectionTable);
+            }
+        };
+
         let section_type = SectionType::from_u32(section.section_type)
             .ok_or(LoadError::InvalidSectionTable)?;
 
         match section_type {
             SectionType::Code => {
-                crate::serial_println!("  Loading code section: {} bytes", section.section_size);
+                crate::kprint::print_str("  Loading code section: ");
+                crate::kprint::print_u64(section.section_size);
+                crate::kprint::print_str(" bytes\n\r");
                 let virt_addr = load_code_section(&binary, &section, process_id)?;
 
                 // Calculate entry point
@@ -169,31 +209,41 @@ pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadE
                 }
             }
             SectionType::RoData => {
-                crate::serial_println!("  Loading rodata section: {} bytes", section.section_size);
+                crate::kprint::print_str("  Loading rodata section: ");
+                crate::kprint::print_u64(section.section_size);
+                crate::kprint::print_str(" bytes\n\r");
                 load_rodata_section(&binary, &section, process_id)?;
             }
             SectionType::Data => {
-                crate::serial_println!("  Loading data section: {} bytes", section.section_size);
+                crate::kprint::print_str("  Loading data section: ");
+                crate::kprint::print_u64(section.section_size);
+                crate::kprint::print_str(" bytes\n\r");
                 load_data_section(&binary, &section, process_id)?;
             }
             SectionType::Bss => {
-                crate::serial_println!("  Allocating BSS section: {} bytes", section.section_size);
+                crate::kprint::print_str("  Allocating BSS section: ");
+                crate::kprint::print_u64(section.section_size);
+                crate::kprint::print_str(" bytes\n\r");
                 // BSS is zero-initialized, handled during mapping
             }
             SectionType::Resource => {
-                crate::serial_println!("  Resource section found");
+                crate::kprint::print_str("  Resource section found\n\r");
                 // Already parsed
             }
             _ => {
-                crate::serial_println!("  Skipping section type {:?}", section_type);
+                crate::kprint::print_str("  Skipping section type ");
+                crate::kprint::print_u64(section.section_type as u64);
+                crate::kprint::print_str("\n\r");
             }
         }
     }
 
     let entry = entry_virt_addr.ok_or(LoadError::MissingRequiredSection)?;
 
-    crate::serial_println!("  Binary loaded successfully");
-    crate::serial_println!("  Entry point: {:#x}", entry.as_usize());
+    crate::kprint::print_str("  Binary loaded successfully\n\r");
+    crate::kprint::print_str("  Entry point: ");
+    crate::kprint::print_hex(entry.as_usize() as u64);
+    crate::kprint::print_str("\n\r");
 
     Ok(entry)
 }
@@ -261,9 +311,18 @@ fn allocate_and_map_section(
 ) -> Result<usize, LoadError> {
     // For now, use a simple virtual address allocation scheme
     // TODO: Implement proper virtual memory management per-process
-    static mut NEXT_VIRT_ADDR: usize = 0x400000;  // Start at 4MB
+    // Start at 2GB to avoid bootloader's 0-1GB identity mapping (2MB huge pages)
+    // NOTE: Static initializers don't work reliably in Polymer format, so we check and initialize at runtime
+    static mut NEXT_VIRT_ADDR: usize = 0;
 
     unsafe {
+        // Initialize on first use (static initializers aren't preserved in Polymer format)
+        if NEXT_VIRT_ADDR == 0 {
+            // Use 16MB - simple address above bootloader identity map but still reasonable
+            // This is likely unmapped by UEFI, avoiding huge page splitting complications
+            NEXT_VIRT_ADDR = 0x1000000;  // Start at 16MB
+        }
+
         let virt_base = NEXT_VIRT_ADDR;
         NEXT_VIRT_ADDR += num_pages * PAGE_SIZE;
 
@@ -281,26 +340,38 @@ fn allocate_and_map_section(
             let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(virt_addr as u64));
             let frame = PhysFrame::containing_address(x86_64::PhysAddr::new(phys_addr.as_usize() as u64));
 
+            // DEBUG: Print virtual address being mapped
+            if page_i == 0 {
+                crate::kprint::print_str("  Mapping first page at virt ");
+                crate::kprint::print_hex(virt_addr as u64);
+                crate::kprint::print_str(" -> phys ");
+                crate::kprint::print_hex(phys_addr.as_usize() as u64);
+                crate::kprint::print_str("\n\r");
+            }
+
             // Use simplified mapping for now (TODO: use per-process page tables)
             let mut frame_alloc = memory::BootstrapFrameAllocator;
             paging::map_page(page, frame, flags, &mut frame_alloc)
                 .map_err(|_| LoadError::MappingFailed)?;
 
-            // Copy data to physical frame (via bootloader identity mapping)
-            if page_data_size > 0 {
-                // Get physical memory offset from paging module
-                let phys_offset = crate::paging::PHYS_MEM_OFFSET;
-                let dest = (phys_offset as usize + phys_addr.as_usize()) as *mut u8;
-                let src = &data[page_offset..page_offset + page_data_size];
-                core::ptr::copy_nonoverlapping(src.as_ptr(), dest, src.len());
+            crate::kprint::print_str("  Returned from map_page\n\r");
 
-                // Zero rest of page if partial
+            // Copy data to physical frame using identity mapping (phys_offset is 0 in Polymer format)
+            // Use bootloader's identity mapping to access frame directly
+            if page_data_size > 0 {
+                let dest = phys_addr.as_usize() as *mut u8;
+                let src = &data[page_offset..page_offset + page_data_size];
+
+                // Manual copy to avoid function pointers in Polymer format
+                for i in 0..src.len() {
+                    core::ptr::write_volatile(dest.add(i), src[i]);
+                }
+
+                // Zero rest of page if partial (avoid write_bytes - uses function pointers)
                 if page_data_size < PAGE_SIZE {
-                    core::ptr::write_bytes(
-                        dest.add(page_data_size),
-                        0,
-                        PAGE_SIZE - page_data_size
-                    );
+                    for i in page_data_size..PAGE_SIZE {
+                        core::ptr::write_volatile(dest.add(i), 0);
+                    }
                 }
             }
         }
@@ -337,18 +408,62 @@ fn parse_header(data: &[u8]) -> Result<PolymerHeader, LoadError> {
 
 /// Parse section table entry
 fn parse_section_entry(data: &[u8]) -> Option<SectionTableEntry> {
+    crate::kprint::print_str("    parse_section_entry: CALLED with data.len=");
+    crate::kprint::print_usize(data.len());
+    crate::kprint::print_str("\n\r");
+
     if data.len() < SECTION_ENTRY_SIZE {
+        crate::kprint::print_str("    parse_section_entry: data.len=");
+        crate::kprint::print_usize(data.len());
+        crate::kprint::print_str(" < SECTION_ENTRY_SIZE=");
+        crate::kprint::print_usize(SECTION_ENTRY_SIZE);
+        crate::kprint::print_str("\n\r");
         return None;
     }
 
+    crate::kprint::print_str("    About to read section_type\n\r");
+    let section_type = match read_u32_le(data, 0) {
+        Some(v) => {
+            crate::kprint::print_str("    Read section_type OK\n\r");
+            v
+        }
+        None => {
+            crate::kprint::print_str("    Failed to read section_type\n\r");
+            return None;
+        }
+    };
+
+    crate::kprint::print_str("    About to read section_flags\n\r");
+    let section_flags = match read_u32_le(data, 4) {
+        Some(v) => v,
+        None => {
+            crate::kprint::print_str("    Failed to read section_flags\n\r");
+            return None;
+        }
+    };
+
+    crate::kprint::print_str("    About to read section_offset\n\r");
+    let section_offset = match read_u64_le(data, 8) {
+        Some(v) => v,
+        None => {
+            crate::kprint::print_str("    Failed to read section_offset\n\r");
+            return None;
+        }
+    };
+
+    let section_size = read_u64_le(data, 16)?;
+    let virtual_addr = read_u64_le(data, 24)?;
+    let section_align = read_u32_le(data, 32)?;
+    let section_name_offset = read_u32_le(data, 36)?;
+
     Some(SectionTableEntry {
-        section_type: read_u32_le(data, 0)?,
-        section_flags: read_u32_le(data, 4)?,
-        section_offset: read_u64_le(data, 8)?,
-        section_size: read_u64_le(data, 16)?,
-        virtual_addr: read_u64_le(data, 24)?,
-        section_align: read_u32_le(data, 32)?,
-        section_name_offset: read_u32_le(data, 36)?,
+        section_type,
+        section_flags,
+        section_offset,
+        section_size,
+        virtual_addr,
+        section_align,
+        section_name_offset,
     })
 }
 
@@ -391,13 +506,38 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
     if offset + 4 > data.len() {
         return None;
     }
-    Some(u32::from_le_bytes(data[offset..offset + 4].try_into().ok()?))
+    // Manual array conversion to avoid function pointers in Polymer format
+    let mut bytes = [0u8; 4];
+    for i in 0..4 {
+        bytes[i] = data[offset + i];
+    }
+    Some(u32::from_le_bytes(bytes))
 }
 
 /// Helper: Parse u64 from little-endian bytes
 fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
+    crate::kprint::print_str("      read_u64_le: offset=");
+    crate::kprint::print_usize(offset);
+    crate::kprint::print_str(", data.len=");
+    crate::kprint::print_usize(data.len());
+    crate::kprint::print_str("\n\r");
+
     if offset + 8 > data.len() {
+        crate::kprint::print_str("      read_u64_le: FAILED length check\n\r");
         return None;
     }
-    Some(u64::from_le_bytes(data[offset..offset + 8].try_into().ok()?))
+
+    crate::kprint::print_str("      read_u64_le: copying bytes...\n\r");
+    // Manual array conversion to avoid function pointers in Polymer format
+    let mut bytes = [0u8; 8];
+    for i in 0..8 {
+        bytes[i] = data[offset + i];
+    }
+
+    crate::kprint::print_str("      read_u64_le: calling from_le_bytes...\n\r");
+    let result = u64::from_le_bytes(bytes);
+    crate::kprint::print_str("      read_u64_le: SUCCESS, result=");
+    crate::kprint::print_u64(result);
+    crate::kprint::print_str("\n\r");
+    Some(result)
 }

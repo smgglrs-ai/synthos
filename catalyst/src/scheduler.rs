@@ -170,7 +170,9 @@ impl Scheduler {
                 self.current = Some(next_pid);
                 self.quantum_remaining = self.quantum;
 
-                crate::serial_println!("Scheduler: Switching to {:?}", next_pid);
+                crate::kprint::print_str("Scheduler: Switching to ");
+                crate::kprint::print_process_id(next_pid);
+                crate::kprint::print_str("\n\r");
                 return SchedulerDecision::SwitchTo(next_pid);
             }
         }
@@ -203,7 +205,9 @@ impl Scheduler {
                 // Clear current
                 self.current = None;
 
-                crate::serial_println!("Scheduler: Process {:?} yielded", current_pid);
+                crate::kprint::print_str("Scheduler: Process ");
+                crate::kprint::print_process_id(current_pid);
+                crate::kprint::print_str(" yielded\n\r");
             }
         }
     }
@@ -225,7 +229,9 @@ impl Scheduler {
             self.current = None;
             self.quantum_remaining = 0;
 
-            crate::serial_println!("Scheduler: Process {:?} blocked", pid);
+            crate::kprint::print_str("Scheduler: Process ");
+            crate::kprint::print_process_id(pid);
+            crate::kprint::print_str(" blocked\n\r");
             Ok(())
         } else {
             Err("Process not found")
@@ -245,7 +251,9 @@ impl Scheduler {
             self.ready_queue.enqueue(pid)
                 .map_err(|_| "Ready queue full")?;
 
-            crate::serial_println!("Scheduler: Process {:?} unblocked", pid);
+            crate::kprint::print_str("Scheduler: Process ");
+            crate::kprint::print_process_id(pid);
+            crate::kprint::print_str(" unblocked\n\r");
             Ok(())
         } else {
             Err("Process not found")

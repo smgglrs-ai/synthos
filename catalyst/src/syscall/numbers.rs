@@ -1,0 +1,65 @@
+//! Syscall Numbers
+//!
+//! Defines all syscall numbers organized by functionality.
+
+/// Process Management (0x00-0x0F)
+pub const SYS_EXIT: u64 = 0x00;           // Terminate process
+pub const SYS_YIELD: u64 = 0x01;          // Yield to scheduler
+pub const SYS_SLEEP: u64 = 0x02;          // Sleep for duration
+pub const SYS_GET_PID: u64 = 0x03;        // Get process ID
+
+/// IPC (0x10-0x2F)
+pub const SYS_SEND: u64 = 0x10;           // Send message (requires Send capability)
+pub const SYS_RECEIVE: u64 = 0x11;        // Receive message (requires Receive capability)
+pub const SYS_CALL: u64 = 0x12;           // Synchronous call (Send + Receive)
+pub const SYS_REPLY: u64 = 0x13;          // Reply to caller
+
+/// Memory Management (0x30-0x4F)
+pub const SYS_MAP: u64 = 0x30;            // Map memory (requires Memory capability)
+pub const SYS_UNMAP: u64 = 0x31;          // Unmap memory
+pub const SYS_GRANT: u64 = 0x32;          // Grant memory capability
+pub const SYS_REVOKE: u64 = 0x33;         // Revoke memory capability
+
+/// Capability Management (0x50-0x6F)
+pub const SYS_CAP_DERIVE: u64 = 0x50;     // Derive new capability
+pub const SYS_CAP_GRANT: u64 = 0x51;      // Grant capability to process
+pub const SYS_CAP_REVOKE: u64 = 0x52;     // Revoke capability
+pub const SYS_CAP_IDENTIFY: u64 = 0x53;   // Get capability info
+
+/// Debug/Info (0xF0-0xFF)
+pub const SYS_DEBUG_PRINT: u64 = 0xF0;    // Debug output (removed in release)
+pub const SYS_GET_TIME: u64 = 0xF1;       // Get system time
+pub const SYS_GET_INFO: u64 = 0xF2;       // Get system info
+
+/// Error codes (high values to avoid confusion with success)
+pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+pub const ERR_INVALID_CAPABILITY: u64 = 0xFFFF_FFFF_FFFF_FFFE;
+pub const ERR_PERMISSION_DENIED: u64 = 0xFFFF_FFFF_FFFF_FFFD;
+pub const ERR_INVALID_ARGUMENT: u64 = 0xFFFF_FFFF_FFFF_FFFC;
+pub const ERR_OUT_OF_RESOURCES: u64 = 0xFFFF_FFFF_FFFF_FFFB;
+
+/// Convert syscall number to string (for debugging)
+pub fn syscall_name(num: u64) -> &'static str {
+    match num {
+        SYS_EXIT => "exit",
+        SYS_YIELD => "yield",
+        SYS_SLEEP => "sleep",
+        SYS_GET_PID => "get_pid",
+        SYS_SEND => "send",
+        SYS_RECEIVE => "receive",
+        SYS_CALL => "call",
+        SYS_REPLY => "reply",
+        SYS_MAP => "map",
+        SYS_UNMAP => "unmap",
+        SYS_GRANT => "grant",
+        SYS_REVOKE => "revoke",
+        SYS_CAP_DERIVE => "cap_derive",
+        SYS_CAP_GRANT => "cap_grant",
+        SYS_CAP_REVOKE => "cap_revoke",
+        SYS_CAP_IDENTIFY => "cap_identify",
+        SYS_DEBUG_PRINT => "debug_print",
+        SYS_GET_TIME => "get_time",
+        SYS_GET_INFO => "get_info",
+        _ => "unknown",
+    }
+}

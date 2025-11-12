@@ -146,14 +146,19 @@ pub enum ExitCode {
 pub fn exit_qemu(exit_code: ExitCode) -> ! {
     use x86_64::instructions::port::Port;
 
-    serial_println!("Attempting QEMU exit with code {:?}...", exit_code);
+    kprint::print_str("Attempting QEMU exit with code ");
+    kprint::print_str(match exit_code {
+        ExitCode::Success => "Success",
+        ExitCode::Failed => "Failed",
+    });
+    kprint::print_str("...\n\r");
 
     unsafe {
         let mut port = Port::new(0xf4);
         port.write(exit_code as u32);
     }
 
-    serial_println!("Exit port write completed, waiting for QEMU...");
+    kprint::print_str("Exit port write completed, waiting for QEMU...\n\r");
 
     // If exit fails, halt forever
     loop {
@@ -216,9 +221,14 @@ unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
 }
 
 /// Simple helper to output a string literal byte-by-byte
+/// IMPORTANT: Polymer format doesn't support .bytes() iterator (uses function pointers)
+/// so we use manual indexing instead
 fn print_str(s: &str) {
-    for b in s.bytes() {
-        serial_write_byte(b);
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        serial_write_byte(bytes[i]);
+        i += 1;
     }
 }
 
@@ -272,71 +282,71 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // TODO: Initialize syscall interface (Phase 5) - temporarily disabled for testing
     // syscall::init(kernel_stack);
 
-    serial_println!();
-    serial_println!("Running memory allocator test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running memory allocator test...\n\r");
     if run_memory_test() {
-        serial_println!("✓ Memory allocator test PASSED");
+        kprint::print_str("✓ Memory allocator test PASSED\n\r");
     } else {
-        serial_println!("✗ Memory allocator test FAILED");
+        kprint::print_str("✗ Memory allocator test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running IPC ping-pong test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running IPC ping-pong test...\n\r");
     if run_ipc_test() {
-        serial_println!("✓ IPC test PASSED");
+        kprint::print_str("✓ IPC test PASSED\n\r");
     } else {
-        serial_println!("✗ IPC test FAILED");
+        kprint::print_str("✗ IPC test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running scheduler round-robin test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running scheduler round-robin test...\n\r");
     if run_scheduler_test() {
-        serial_println!("✓ Scheduler test PASSED");
+        kprint::print_str("✓ Scheduler test PASSED\n\r");
     } else {
-        serial_println!("✗ Scheduler test FAILED");
+        kprint::print_str("✗ Scheduler test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running page table translation test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running page table translation test...\n\r");
     if run_paging_test() {
-        serial_println!("✓ Paging test PASSED");
+        kprint::print_str("✓ Paging test PASSED\n\r");
     } else {
-        serial_println!("✗ Paging test FAILED");
+        kprint::print_str("✗ Paging test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running capability-based paging test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running capability-based paging test...\n\r");
     if run_capability_paging_test() {
-        serial_println!("✓ Capability paging test PASSED");
+        kprint::print_str("✓ Capability paging test PASSED\n\r");
     } else {
-        serial_println!("✗ Capability paging test FAILED");
+        kprint::print_str("✗ Capability paging test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running shared memory IPC test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running shared memory IPC test...\n\r");
     if run_shared_memory_test() {
-        serial_println!("✓ Shared memory IPC test PASSED");
+        kprint::print_str("✓ Shared memory IPC test PASSED\n\r");
     } else {
-        serial_println!("✗ Shared memory IPC test FAILED");
+        kprint::print_str("✗ Shared memory IPC test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("Running Polymer binary loader test...");
+    kprint::print_str("\n\r");
+    kprint::print_str("Running Polymer binary loader test...\n\r");
     if run_polymer_loader_test() {
-        serial_println!("✓ Polymer loader test PASSED");
+        kprint::print_str("✓ Polymer loader test PASSED\n\r");
     } else {
-        serial_println!("✗ Polymer loader test FAILED");
+        kprint::print_str("✗ Polymer loader test FAILED\n\r");
         exit_qemu(ExitCode::Failed);
     }
 
-    serial_println!();
-    serial_println!("All tests passed. Shutting down...");
+    kprint::print_str("\n\r");
+    kprint::print_str("All tests passed. Shutting down...\n\r");
 
     // Clean exit
     exit_qemu(ExitCode::Success);
@@ -352,11 +362,11 @@ fn run_ipc_test() -> bool {
 
     // Register test processes
     if ipc::register_process(p1).is_err() {
-        serial_println!("  Failed to register P1");
+        kprint::print_str("  Failed to register P1\n\r");
         return false;
     }
     if ipc::register_process(p2).is_err() {
-        serial_println!("  Failed to register P2");
+        kprint::print_str("  Failed to register P2\n\r");
         return false;
     }
 
@@ -365,10 +375,10 @@ fn run_ipc_test() -> bool {
     let cap_2to1 = Capability::new(p2, p1);  // P2 can send to P1
 
     // P1 sends "ping" to P2
-    serial_println!("  P1 -> P2: ping");
+    kprint::print_str("  P1 -> P2: ping\n\r");
     let ping = Message::new(p1, p2);
     if ipc::send(ping, &cap_1to2).is_err() {
-        serial_println!("  Failed to send ping");
+        kprint::print_str("  Failed to send ping\n\r");
         return false;
     }
 
@@ -376,27 +386,27 @@ fn run_ipc_test() -> bool {
     let received = match ipc::receive(p2) {
         Ok(Some(msg)) => msg,
         Ok(None) => {
-            serial_println!("  P2 received nothing");
+            kprint::print_str("  P2 received nothing\n\r");
             return false;
         }
         Err(_) => {
-            serial_println!("  P2 receive failed");
+            kprint::print_str("  P2 receive failed\n\r");
             return false;
         }
     };
 
     if received.from != p1 || received.to != p2 {
-        serial_println!("  Message mismatch");
+        kprint::print_str("  Message mismatch\n\r");
         return false;
     }
 
-    serial_println!("  P2 received ping from P1");
+    kprint::print_str("  P2 received ping from P1\n\r");
 
     // P2 sends "pong" back to P1
-    serial_println!("  P2 -> P1: pong");
+    kprint::print_str("  P2 -> P1: pong\n\r");
     let pong = Message::new(p2, p1);
     if ipc::send(pong, &cap_2to1).is_err() {
-        serial_println!("  Failed to send pong");
+        kprint::print_str("  Failed to send pong\n\r");
         return false;
     }
 
@@ -404,21 +414,21 @@ fn run_ipc_test() -> bool {
     let received = match ipc::receive(p1) {
         Ok(Some(msg)) => msg,
         Ok(None) => {
-            serial_println!("  P1 received nothing");
+            kprint::print_str("  P1 received nothing\n\r");
             return false;
         }
         Err(_) => {
-            serial_println!("  P1 receive failed");
+            kprint::print_str("  P1 receive failed\n\r");
             return false;
         }
     };
 
     if received.from != p2 || received.to != p1 {
-        serial_println!("  Message mismatch");
+        kprint::print_str("  Message mismatch\n\r");
         return false;
     }
 
-    serial_println!("  P1 received pong from P2");
+    kprint::print_str("  P1 received pong from P2\n\r");
 
     true
 }
@@ -433,31 +443,33 @@ fn run_scheduler_test() -> bool {
     let p3 = ProcessId::new(3);
 
     // Register processes (they'll be added to ready queue)
-    serial_println!("  Registering processes...");
+    kprint::print_str("  Registering processes...\n\r");
     if scheduler::register_process(p1).is_err() {
-        serial_println!("  Failed to register P1");
+        kprint::print_str("  Failed to register P1\n\r");
         return false;
     }
     if scheduler::register_process(p2).is_err() {
-        serial_println!("  Failed to register P2");
+        kprint::print_str("  Failed to register P2\n\r");
         return false;
     }
     if scheduler::register_process(p3).is_err() {
-        serial_println!("  Failed to register P3");
+        kprint::print_str("  Failed to register P3\n\r");
         return false;
     }
 
-    serial_println!("  Testing round-robin scheduling...");
+    kprint::print_str("  Testing round-robin scheduling...\n\r");
 
     // Round 0: Kernel process (P0) goes first since it was registered during init
-    serial_println!("  Round 0: Kernel process (P0)");
+    kprint::print_str("  Round 0: Kernel process (P0)\n\r");
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == ProcessId::new(0) => {
-            serial_println!("  ✓ P0 (kernel) scheduled");
+            kprint::print_str("  ✓ P0 (kernel) scheduled\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P0, got {:?}", decision);
+            kprint::print_str("  Error: Expected P0, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -469,19 +481,21 @@ fn run_scheduler_test() -> bool {
     scheduler::yield_current();
 
     // Round 1: Schedule P1
-    serial_println!("  Round 1: Expecting P1");
+    kprint::print_str("  Round 1: Expecting P1\n\r");
     if !scheduler::should_schedule() {
-        serial_println!("  Error: Scheduler should have processes ready");
+        kprint::print_str("  Error: Scheduler should have processes ready\n\r");
         return false;
     }
 
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == p1 => {
-            serial_println!("  ✓ P1 scheduled");
+            kprint::print_str("  ✓ P1 scheduled\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P1, got {:?}", decision);
+            kprint::print_str("  Error: Expected P1, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -492,22 +506,24 @@ fn run_scheduler_test() -> bool {
     }
 
     if !scheduler::should_yield() {
-        serial_println!("  Error: P1 should yield after quantum");
+        kprint::print_str("  Error: P1 should yield after quantum\n\r");
         return false;
     }
 
     scheduler::yield_current();
-    serial_println!("  ✓ P1 yielded after quantum");
+    kprint::print_str("  ✓ P1 yielded after quantum\n\r");
 
     // Round 2: Schedule P2
-    serial_println!("  Round 2: Expecting P2");
+    kprint::print_str("  Round 2: Expecting P2\n\r");
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == p2 => {
-            serial_println!("  ✓ P2 scheduled");
+            kprint::print_str("  ✓ P2 scheduled\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P2, got {:?}", decision);
+            kprint::print_str("  Error: Expected P2, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -517,17 +533,19 @@ fn run_scheduler_test() -> bool {
         scheduler::tick();
     }
     scheduler::yield_current();
-    serial_println!("  ✓ P2 yielded after quantum");
+    kprint::print_str("  ✓ P2 yielded after quantum\n\r");
 
     // Round 3: Schedule P3
-    serial_println!("  Round 3: Expecting P3");
+    kprint::print_str("  Round 3: Expecting P3\n\r");
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == p3 => {
-            serial_println!("  ✓ P3 scheduled");
+            kprint::print_str("  ✓ P3 scheduled\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P3, got {:?}", decision);
+            kprint::print_str("  Error: Expected P3, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -537,17 +555,19 @@ fn run_scheduler_test() -> bool {
         scheduler::tick();
     }
     scheduler::yield_current();
-    serial_println!("  ✓ P3 yielded after quantum");
+    kprint::print_str("  ✓ P3 yielded after quantum\n\r");
 
     // Round 4: Back to P0 (kernel), then P1 (verifies round-robin)
-    serial_println!("  Round 4: Expecting P0 again (round-robin)");
+    kprint::print_str("  Round 4: Expecting P0 again (round-robin)\n\r");
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == ProcessId::new(0) => {
-            serial_println!("  ✓ P0 scheduled again (round-robin working)");
+            kprint::print_str("  ✓ P0 scheduled again (round-robin working)\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P0, got {:?}", decision);
+            kprint::print_str("  Error: Expected P0, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -559,21 +579,23 @@ fn run_scheduler_test() -> bool {
     scheduler::yield_current();
 
     // Round 5: P1 comes back
-    serial_println!("  Round 5: Expecting P1 again");
+    kprint::print_str("  Round 5: Expecting P1 again\n\r");
     let decision = scheduler::schedule();
     match decision {
         SchedulerDecision::SwitchTo(pid) if pid == p1 => {
-            serial_println!("  ✓ P1 scheduled again (full round-robin cycle confirmed)");
+            kprint::print_str("  ✓ P1 scheduled again (full round-robin cycle confirmed)\n\r");
         }
         _ => {
-            serial_println!("  Error: Expected P1, got {:?}", decision);
+            kprint::print_str("  Error: Expected P1, got ");
+            kprint::print_scheduler_decision(decision);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
-    serial_println!("  ✓ All 4 processes (P0, P1, P2, P3) scheduled fairly");
-    serial_println!("  ✓ Round-robin order maintained (P0 -> P1 -> P2 -> P3 -> P0 -> P1)");
-    serial_println!("  ✓ Time quantum enforcement working");
+    kprint::print_str("  ✓ All 4 processes (P0, P1, P2, P3) scheduled fairly\n\r");
+    kprint::print_str("  ✓ Round-robin order maintained (P0 -> P1 -> P2 -> P3 -> P0 -> P1)\n\r");
+    kprint::print_str("  ✓ Time quantum enforcement working\n\r");
 
     true
 }
@@ -584,42 +606,52 @@ fn run_paging_test() -> bool {
     use catalyst_verified::VirtAddr;
 
     // Test 1: Translate kernel code address
-    serial_println!("  Test 1: Translating kernel code address");
+    kprint::print_str("  Test 1: Translating kernel code address\n\r");
     let code_addr = VirtAddr::new(kernel_main as *const () as usize);
 
     match paging::translate_addr(code_addr) {
         Ok(phys_addr) => {
-            serial_println!("  ✓ Kernel code at virtual {:#x} -> physical {:#x}",
-                          code_addr.as_usize(), phys_addr.as_usize());
+            kprint::print_str("  ✓ Kernel code at virtual ");
+            kprint::print_hex(code_addr.as_usize() as u64);
+            kprint::print_str(" -> physical ");
+            kprint::print_hex(phys_addr.as_usize() as u64);
+            kprint::print_str("\n\r");
         }
         Err(err) => {
-            serial_println!("  Error: Failed to translate kernel code address: {:?}", err);
+            kprint::print_str("  Error: Failed to translate kernel code address: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 2: Translate stack address
-    serial_println!("  Test 2: Translating stack address");
+    kprint::print_str("  Test 2: Translating stack address\n\r");
     let stack_var: u64 = 0xdeadbeef;
     let stack_addr = VirtAddr::new(&stack_var as *const u64 as usize);
 
     match paging::translate_addr(stack_addr) {
         Ok(phys_addr) => {
-            serial_println!("  ✓ Stack at virtual {:#x} -> physical {:#x}",
-                          stack_addr.as_usize(), phys_addr.as_usize());
+            kprint::print_str("  ✓ Stack at virtual ");
+            kprint::print_hex(stack_addr.as_usize() as u64);
+            kprint::print_str(" -> physical ");
+            kprint::print_hex(phys_addr.as_usize() as u64);
+            kprint::print_str("\n\r");
         }
         Err(err) => {
-            serial_println!("  Error: Failed to translate stack address: {:?}", err);
+            kprint::print_str("  Error: Failed to translate stack address: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 3: TLB operations (just verify they don't crash)
-    serial_println!("  Test 3: Testing TLB flush operations");
+    kprint::print_str("  Test 3: Testing TLB flush operations\n\r");
     paging::tlb::flush_page(code_addr);
-    serial_println!("  ✓ TLB single page flush works");
+    kprint::print_str("  ✓ TLB single page flush works\n\r");
 
-    serial_println!("  ✓ All paging operations working correctly");
+    kprint::print_str("  ✓ All paging operations working correctly\n\r");
     true
 }
 
@@ -631,13 +663,13 @@ fn run_capability_paging_test() -> bool {
     use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
 
     // Test 1: Map page with valid capability
-    serial_println!("  Test 1: Mapping page with valid capability");
+    kprint::print_str("  Test 1: Mapping page with valid capability\n\r");
 
     // Allocate a physical frame
     let frame_addr = match memory::allocate_frame() {
         Ok(addr) => addr,
         Err(_) => {
-            serial_println!("  Error: Failed to allocate frame");
+            kprint::print_str("  Error: Failed to allocate frame\n\r");
             return false;
         }
     };
@@ -678,10 +710,12 @@ fn run_capability_paging_test() -> bool {
 
     match map_result {
         Ok(_) => {
-            serial_println!("  ✓ Mapped page with capability successfully");
+            kprint::print_str("  ✓ Mapped page with capability successfully\n\r");
         }
         Err(err) => {
-            serial_println!("  Error: Failed to map with capability: {:?}", err);
+            kprint::print_str("  Error: Failed to map with capability: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -690,22 +724,30 @@ fn run_capability_paging_test() -> bool {
     match paging::translate_addr(virt_addr) {
         Ok(phys) => {
             if phys.as_usize() != frame_addr.as_usize() {
-                serial_println!("  Error: Translation mismatch. Expected {:#x}, got {:#x}",
-                              frame_addr.as_usize(), phys.as_usize());
+                kprint::print_str("  Error: Translation mismatch. Expected ");
+                kprint::print_hex(frame_addr.as_usize() as u64);
+                kprint::print_str(", got ");
+                kprint::print_hex(phys.as_usize() as u64);
+                kprint::print_str("\n\r");
                 return false;
             }
-            serial_println!("  ✓ Translation verified: {:#x} -> {:#x}",
-                          virt_addr.as_usize(), phys.as_usize());
+            kprint::print_str("  ✓ Translation verified: ");
+            kprint::print_hex(virt_addr.as_usize() as u64);
+            kprint::print_str(" -> ");
+            kprint::print_hex(phys.as_usize() as u64);
+            kprint::print_str("\n\r");
         }
         Err(err) => {
-            serial_println!("  Error: Translation failed: {:?}", err);
+            kprint::print_str("  Error: Translation failed: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 2: Attempt to map with insufficient permissions
     {
-    serial_println!("  Test 2: Rejecting map with insufficient permissions");
+    kprint::print_str("  Test 2: Rejecting map with insufficient permissions\n\r");
     serial_write_byte(b'A');  // Debug: before allocate_frame
 
     let frame_addr2 = match memory::allocate_frame() {
@@ -714,7 +756,7 @@ fn run_capability_paging_test() -> bool {
             addr
         },
         Err(_) => {
-            serial_println!("  Error: Failed to allocate second frame");
+            kprint::print_str("  Error: Failed to allocate second frame\n\r");
             return false;
         }
     };
@@ -747,20 +789,22 @@ fn run_capability_paging_test() -> bool {
 
     match bad_map_result {
         Err(paging::PagingError::InsufficientPermissions) => {
-            serial_println!("  ✓ Correctly rejected mapping with insufficient permissions");
+            kprint::print_str("  ✓ Correctly rejected mapping with insufficient permissions\n\r");
         }
         Ok(_) => {
-            serial_println!("  Error: Should have rejected map with insufficient permissions!");
+            kprint::print_str("  Error: Should have rejected map with insufficient permissions!\n\r");
             return false;
         }
         Err(err) => {
-            serial_println!("  Error: Wrong error type: {:?}", err);
+            kprint::print_str("  Error: Wrong error type, got ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 3: Attempt to map with wrong process
-    serial_println!("  Test 3: Rejecting map from non-owner process");
+    kprint::print_str("  Test 3: Rejecting map from non-owner process\n\r");
 
     let wrong_process = ProcessId::new(999);
     let wrong_owner_result = unsafe {
@@ -776,32 +820,34 @@ fn run_capability_paging_test() -> bool {
 
     match wrong_owner_result {
         Err(paging::PagingError::InsufficientPermissions) => {
-            serial_println!("  ✓ Correctly rejected mapping from non-owner process");
+            kprint::print_str("  ✓ Correctly rejected mapping from non-owner process\n\r");
         }
         Ok(_) => {
-            serial_println!("  Error: Should have rejected map from non-owner!");
+            kprint::print_str("  Error: Should have rejected map from non-owner!\n\r");
             return false;
         }
         Err(err) => {
-            serial_println!("  Error: Wrong error type: {:?}", err);
+            kprint::print_str("  Error: Wrong error type, got ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 4: Attempt to map frame not covered by capability
-    serial_println!("  Test 4: Rejecting map to frame not covered by capability");
+    kprint::print_str("  Test 4: Rejecting map to frame not covered by capability\n\r");
 
     let frame_addr3 = match memory::allocate_frame() {
         Ok(addr) => addr,
         Err(_) => {
-            serial_println!("  Error: Failed to allocate third frame");
+            kprint::print_str("  Error: Failed to allocate third frame\n\r");
             return false;
         }
     };
 
     // Try to use read_only_cap (covers frame_addr2) with frame_addr3 - should fail
     let frame3 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr3.as_usize() as u64));
-    let virt_addr3 = VirtAddr::new(0x5000_0000_2000);
+    let virt_addr3 = VirtAddr::new(0x232000);  // Use safe sequential addresses
     let page3 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr3.as_usize() as u64));
 
     let no_coverage_result = unsafe {
@@ -817,20 +863,22 @@ fn run_capability_paging_test() -> bool {
 
     match no_coverage_result {
         Err(paging::PagingError::NoCapability) => {
-            serial_println!("  ✓ Correctly rejected mapping to uncovered frame");
+            kprint::print_str("  ✓ Correctly rejected mapping to uncovered frame\n\r");
         }
         Ok(_) => {
-            serial_println!("  Error: Should have rejected map to uncovered frame!");
+            kprint::print_str("  Error: Should have rejected map to uncovered frame!\n\r");
             return false;
         }
         Err(err) => {
-            serial_println!("  Error: Wrong error type: {:?}", err);
+            kprint::print_str("  Error: Wrong error type, got ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 5: Unmap with capability
-    serial_println!("  Test 5: Unmapping page with capability");
+    kprint::print_str("  Test 5: Unmapping page with capability\n\r");
 
     let unmap_result = unsafe {
         paging::unmap_page_with_capability(page, &capability, process)
@@ -838,10 +886,12 @@ fn run_capability_paging_test() -> bool {
 
     match unmap_result {
         Ok(_) => {
-            serial_println!("  ✓ Unmapped page with capability successfully");
+            kprint::print_str("  ✓ Unmapped page with capability successfully\n\r");
         }
         Err(err) => {
-            serial_println!("  Error: Failed to unmap with capability: {:?}", err);
+            kprint::print_str("  Error: Failed to unmap with capability: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -849,26 +899,30 @@ fn run_capability_paging_test() -> bool {
     // Verify page is now unmapped
     match paging::translate_addr(virt_addr) {
         Err(paging::PagingError::TranslateFailed) => {
-            serial_println!("  ✓ Verified page is unmapped (translation fails)");
+            kprint::print_str("  ✓ Verified page is unmapped (translation fails)\n\r");
         }
         Ok(phys) => {
-            serial_println!("  Error: Page should be unmapped but still translates to {:#x}", phys.as_usize());
+            kprint::print_str("  Error: Page should be unmapped but still translates to ");
+            kprint::print_hex(phys.as_usize() as u64);
+            kprint::print_str("\n\r");
             return false;
         }
         Err(err) => {
-            serial_println!("  Error: Wrong error type: {:?}", err);
+            kprint::print_str("  Error: Wrong error type, got ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
     // Test 6: Attempt to unmap without WRITE permission
-    serial_println!("  Test 6: Rejecting unmap without WRITE permission");
+    kprint::print_str("  Test 6: Rejecting unmap without WRITE permission\n\r");
 
     // First, map with read-only capability (we can map READ, just not WRITE)
     let frame4_addr = match memory::allocate_frame() {
         Ok(addr) => addr,
         Err(_) => {
-            serial_println!("  Error: Failed to allocate fourth frame");
+            kprint::print_str("  Error: Failed to allocate fourth frame\n\r");
             return false;
         }
     };
@@ -876,7 +930,7 @@ fn run_capability_paging_test() -> bool {
     let region4 = MemoryRegion::new(frame4_addr, PAGE_SIZE, Permissions::READ);
     let read_cap = MemoryCapability::new(region4, process, Permissions::READ, 9999);
 
-    let virt_addr4 = VirtAddr::new(0x5000_0000_3000);
+    let virt_addr4 = VirtAddr::new(0x233000);  // Sequential safe address
     let page4 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr4.as_usize() as u64));
     let frame4 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame4_addr.as_usize() as u64));
 
@@ -899,14 +953,16 @@ fn run_capability_paging_test() -> bool {
 
     match bad_unmap_result {
         Err(paging::PagingError::InsufficientPermissions) => {
-            serial_println!("  ✓ Correctly rejected unmap without WRITE permission");
+            kprint::print_str("  ✓ Correctly rejected unmap without WRITE permission\n\r");
         }
         Ok(_) => {
-            serial_println!("  Error: Should have rejected unmap without WRITE permission!");
+            kprint::print_str("  Error: Should have rejected unmap without WRITE permission!\n\r");
             return false;
         }
         Err(err) => {
-            serial_println!("  Error: Wrong error type: {:?}", err);
+            kprint::print_str("  Error: Wrong error type, got ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
@@ -926,7 +982,7 @@ fn run_capability_paging_test() -> bool {
         memory::free_frame(frame4_addr);
     }
 
-    serial_println!("  ✓ All capability-based paging security checks passed");
+    kprint::print_str("  ✓ All capability-based paging security checks passed\n\r");
     true
     } // End of #[allow(unreachable_code)] block
 }
@@ -938,45 +994,59 @@ fn run_memory_test() -> bool {
 
     // Get initial stats
     let (initial_free, initial_allocated) = memory::get_memory_stats();
-    serial_println!("  Initial state: {} free, {} allocated", initial_free, initial_allocated);
+    kprint::print_str("  Initial state: ");
+    kprint::print_usize(initial_free);
+    kprint::print_str(" free, ");
+    kprint::print_usize(initial_allocated);
+    kprint::print_str(" allocated\n\r");
 
     if initial_free == 0 {
-        serial_println!("  Error: No free frames available");
+        kprint::print_str("  Error: No free frames available\n\r");
         return false;
     }
 
     // Test 1: Allocate a frame
-    serial_println!("  Test 1: Allocating frame...");
+    kprint::print_str("  Test 1: Allocating frame...\n\r");
     let frame1 = match memory::allocate_frame() {
         Ok(addr) => {
-            serial_println!("  ✓ Allocated frame at {:#x}", addr.as_usize());
+            kprint::print_str("  ✓ Allocated frame at ");
+            kprint::print_hex(addr.as_usize() as u64);
+            kprint::print_str("\n\r");
             addr
         }
         Err(_) => {
-            serial_println!("  Error: Failed to allocate first frame");
+            kprint::print_str("  Error: Failed to allocate first frame\n\r");
             return false;
         }
     };
 
     // Verify frame is page-aligned
     if !frame1.is_page_aligned() {
-        serial_println!("  Error: Frame not page-aligned");
+        kprint::print_str("  Error: Frame not page-aligned\n\r");
         return false;
     }
-    serial_println!("  ✓ Frame is page-aligned");
+    kprint::print_str("  ✓ Frame is page-aligned\n\r");
 
     // Verify stats updated
     let (free1, allocated1) = memory::get_memory_stats();
     if free1 != initial_free - 1 || allocated1 != initial_allocated + 1 {
-        serial_println!("  Error: Stats not updated correctly");
-        serial_println!("  Expected: {} free, {} allocated", initial_free - 1, initial_allocated + 1);
-        serial_println!("  Got: {} free, {} allocated", free1, allocated1);
+        kprint::print_str("  Error: Stats not updated correctly\n\r");
+        kprint::print_str("  Expected: ");
+        kprint::print_usize(initial_free - 1);
+        kprint::print_str(" free, ");
+        kprint::print_usize(initial_allocated + 1);
+        kprint::print_str(" allocated\n\r");
+        kprint::print_str("  Got: ");
+        kprint::print_usize(free1);
+        kprint::print_str(" free, ");
+        kprint::print_usize(allocated1);
+        kprint::print_str(" allocated\n\r");
         return false;
     }
-    serial_println!("  ✓ Stats updated correctly");
+    kprint::print_str("  ✓ Stats updated correctly\n\r");
 
     // Test 2: Allocate multiple frames (using fixed array to avoid heap allocation)
-    serial_println!("  Test 2: Allocating 10 more frames...");
+    kprint::print_str("  Test 2: Allocating 10 more frames...\n\r");
     use catalyst_verified::PhysAddr;
     let mut frames: [PhysAddr; 10] = [PhysAddr::new(0); 10];
     for i in 0..10 {
@@ -985,69 +1055,89 @@ fn run_memory_test() -> bool {
                 frames[i] = addr;
             }
             Err(_) => {
-                serial_println!("  Error: Failed to allocate frame {}", i);
+                kprint::print_str("  Error: Failed to allocate frame ");
+                kprint::print_usize(i);
+                kprint::print_str("\n\r");
                 return false;
             }
         }
     }
-    serial_println!("  ✓ Allocated 10 frames");
+    kprint::print_str("  ✓ Allocated 10 frames\n\r");
 
     // Verify all frames are distinct
     for i in 0..frames.len() {
         for j in (i + 1)..frames.len() {
             if frames[i].as_usize() == frames[j].as_usize() {
-                serial_println!("  Error: Frames {} and {} are the same!", i, j);
+                kprint::print_str("  Error: Frames ");
+                kprint::print_usize(i);
+                kprint::print_str(" and ");
+                kprint::print_usize(j);
+                kprint::print_str(" are the same!\n\r");
                 return false;
             }
         }
     }
-    serial_println!("  ✓ All frames are distinct");
+    kprint::print_str("  ✓ All frames are distinct\n\r");
 
     // Verify stats
     let (free2, allocated2) = memory::get_memory_stats();
     if allocated2 != initial_allocated + 11 {  // 1 + 10
-        serial_println!("  Error: Expected {} allocated, got {}", initial_allocated + 11, allocated2);
+        kprint::print_str("  Error: Expected ");
+        kprint::print_usize(initial_allocated + 11);
+        kprint::print_str(" allocated, got ");
+        kprint::print_usize(allocated2);
+        kprint::print_str("\n\r");
         return false;
     }
-    serial_println!("  ✓ Stats correct after multiple allocations");
+    kprint::print_str("  ✓ Stats correct after multiple allocations\n\r");
 
     // Test 3: Free frames
-    serial_println!("  Test 3: Freeing frames...");
+    kprint::print_str("  Test 3: Freeing frames...\n\r");
     unsafe {
         memory::free_frame(frame1);
         for frame in &frames {
             memory::free_frame(*frame);
         }
     }
-    serial_println!("  ✓ Freed 11 frames");
+    kprint::print_str("  ✓ Freed 11 frames\n\r");
 
     // Verify stats restored
     let (free3, allocated3) = memory::get_memory_stats();
     if free3 != initial_free || allocated3 != initial_allocated {
-        serial_println!("  Error: Stats not restored");
-        serial_println!("  Expected: {} free, {} allocated", initial_free, initial_allocated);
-        serial_println!("  Got: {} free, {} allocated", free3, allocated3);
+        kprint::print_str("  Error: Stats not restored\n\r");
+        kprint::print_str("  Expected: ");
+        kprint::print_usize(initial_free);
+        kprint::print_str(" free, ");
+        kprint::print_usize(initial_allocated);
+        kprint::print_str(" allocated\n\r");
+        kprint::print_str("  Got: ");
+        kprint::print_usize(free3);
+        kprint::print_str(" free, ");
+        kprint::print_usize(allocated3);
+        kprint::print_str(" allocated\n\r");
         return false;
     }
-    serial_println!("  ✓ Stats restored to initial state");
+    kprint::print_str("  ✓ Stats restored to initial state\n\r");
 
     // Test 4: Verify reuse (allocate again, should reuse freed frames)
-    serial_println!("  Test 4: Verifying frame reuse...");
+    kprint::print_str("  Test 4: Verifying frame reuse...\n\r");
     let frame_reused = match memory::allocate_frame() {
         Ok(addr) => addr,
         Err(_) => {
-            serial_println!("  Error: Failed to reuse freed frame");
+            kprint::print_str("  Error: Failed to reuse freed frame\n\r");
             return false;
         }
     };
-    serial_println!("  ✓ Successfully reallocated frame at {:#x}", frame_reused.as_usize());
+    kprint::print_str("  ✓ Successfully reallocated frame at ");
+    kprint::print_hex(frame_reused.as_usize() as u64);
+    kprint::print_str("\n\r");
 
     // Clean up
     unsafe {
         memory::free_frame(frame_reused);
     }
 
-    serial_println!("  ✓ All allocator operations working correctly");
+    kprint::print_str("  ✓ All allocator operations working correctly\n\r");
     true
 }
 
@@ -1059,18 +1149,18 @@ fn run_shared_memory_test() -> bool {
     use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
 
     // Test 1: Share memory from P1 to P2
-    serial_println!("  Test 1: Sharing memory from P1 to P2");
+    kprint::print_str("  Test 1: Sharing memory from P1 to P2\n\r");
 
     let p1 = ProcessId::new(10);
     let p2 = ProcessId::new(11);
 
     // Register processes
     if ipc::register_process(p1).is_err() {
-        serial_println!("  Error: Failed to register P1");
+        kprint::print_str("  Error: Failed to register P1\n\r");
         return false;
     }
     if ipc::register_process(p2).is_err() {
-        serial_println!("  Error: Failed to register P2");
+        kprint::print_str("  Error: Failed to register P2\n\r");
         return false;
     }
 
@@ -1078,34 +1168,44 @@ fn run_shared_memory_test() -> bool {
     let (p1_cap_idx, p2_cap_idx, shared_frame_addr) = match ipc::share_memory(p1, p2) {
         Ok(result) => result,
         Err(err) => {
-            serial_println!("  Error: Failed to share memory: {:?}", err);
+            kprint::print_str("  Error: Failed to share memory: ");
+            kprint::print_ipc_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     };
 
-    serial_println!("  ✓ Shared memory allocated at {:#x}", shared_frame_addr.as_usize());
-    serial_println!("  ✓ P1 capability index: {}, P2 capability index: {}", p1_cap_idx, p2_cap_idx);
+    kprint::print_str("  ✓ Shared memory allocated at ");
+    kprint::print_hex(shared_frame_addr.as_usize() as u64);
+    kprint::print_str("\n\r");
+    kprint::print_str("  ✓ P1 capability index: ");
+    kprint::print_usize(p1_cap_idx);
+    kprint::print_str(", P2 capability index: ");
+    kprint::print_usize(p2_cap_idx);
+    kprint::print_str("\n\r");
 
     // Test 2: P1 retrieves capability and maps shared memory
-    serial_println!("  Test 2: P1 mapping shared memory with WRITE access");
+    kprint::print_str("  Test 2: P1 mapping shared memory with WRITE access\n\r");
 
     let p1_cap = match ipc::get_capability(p1, p1_cap_idx) {
         Ok(cap) => cap,
         Err(err) => {
-            serial_println!("  Error: P1 failed to get capability: {:?}", err);
+            kprint::print_str("  Error: P1 failed to get capability: ");
+            kprint::print_ipc_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     };
 
     // Verify P1 has READ_WRITE permissions
     if !p1_cap.allows_operation(p1, Permissions::READ_WRITE) {
-        serial_println!("  Error: P1 capability doesn't have READ_WRITE permissions");
+        kprint::print_str("  Error: P1 capability doesn't have READ_WRITE permissions\n\r");
         return false;
     }
-    serial_println!("  ✓ P1 capability has READ_WRITE permissions");
+    kprint::print_str("  ✓ P1 capability has READ_WRITE permissions\n\r");
 
-    // Map shared memory for P1 (virtual address 16MB - within PML4[0] range)
-    let p1_virt_addr = VirtAddr::new(0x1000_0000);
+    // Map shared memory for P1 (use safe sequential address)
+    let p1_virt_addr = VirtAddr::new(0x234000);  // Sequential safe address
     let p1_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p1_virt_addr.as_usize() as u64));
     let shared_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(shared_frame_addr.as_usize() as u64));
 
@@ -1119,46 +1219,54 @@ fn run_shared_memory_test() -> bool {
             &p1_cap,
             p1,
         ) {
-            serial_println!("  Error: P1 failed to map shared memory: {:?}", err);
+            kprint::print_str("  Error: P1 failed to map shared memory: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
-    serial_println!("  ✓ P1 mapped shared memory at virtual {:#x}", p1_virt_addr.as_usize());
+    kprint::print_str("  ✓ P1 mapped shared memory at virtual ");
+    kprint::print_hex(p1_virt_addr.as_usize() as u64);
+    kprint::print_str("\n\r");
 
     // Test 3: P1 writes data to shared memory
-    serial_println!("  Test 3: P1 writing test data to shared memory");
+    kprint::print_str("  Test 3: P1 writing test data to shared memory\n\r");
 
     const TEST_DATA: u64 = 0xDEADBEEF_CAFEBABE;
     unsafe {
         let ptr = p1_virt_addr.as_usize() as *mut u64;
         core::ptr::write_volatile(ptr, TEST_DATA);
     }
-    serial_println!("  ✓ P1 wrote data: {:#x}", TEST_DATA);
+    kprint::print_str("  ✓ P1 wrote data: ");
+    kprint::print_hex(TEST_DATA);
+    kprint::print_str("\n\r");
 
     // Test 4: P2 retrieves capability and maps shared memory (read-only)
-    serial_println!("  Test 4: P2 mapping shared memory with READ-only access");
+    kprint::print_str("  Test 4: P2 mapping shared memory with READ-only access\n\r");
 
     let p2_cap = match ipc::get_capability(p2, p2_cap_idx) {
         Ok(cap) => cap,
         Err(err) => {
-            serial_println!("  Error: P2 failed to get capability: {:?}", err);
+            kprint::print_str("  Error: P2 failed to get capability: ");
+            kprint::print_ipc_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     };
 
     // Verify P2 has READ permission but NOT WRITE
     if !p2_cap.allows_operation(p2, Permissions::READ) {
-        serial_println!("  Error: P2 capability doesn't have READ permission");
+        kprint::print_str("  Error: P2 capability doesn't have READ permission\n\r");
         return false;
     }
     if p2_cap.allows_operation(p2, Permissions::WRITE) {
-        serial_println!("  Error: P2 capability should NOT have WRITE permission");
+        kprint::print_str("  Error: P2 capability should NOT have WRITE permission\n\r");
         return false;
     }
-    serial_println!("  ✓ P2 capability has READ-only permissions");
+    kprint::print_str("  ✓ P2 capability has READ-only permissions\n\r");
 
-    // Map shared memory for P2 (virtual address 32MB - within PML4[0] range, read-only)
-    let p2_virt_addr = VirtAddr::new(0x2000_0000);
+    // Map shared memory for P2 (use safe sequential address, read-only)
+    let p2_virt_addr = VirtAddr::new(0x235000);  // Sequential safe address
     let p2_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p2_virt_addr.as_usize() as u64));
 
     unsafe {
@@ -1170,14 +1278,18 @@ fn run_shared_memory_test() -> bool {
             &p2_cap,
             p2,
         ) {
-            serial_println!("  Error: P2 failed to map shared memory: {:?}", err);
+            kprint::print_str("  Error: P2 failed to map shared memory: ");
+            kprint::print_paging_error(err);
+            kprint::print_str("\n\r");
             return false;
         }
     }
-    serial_println!("  ✓ P2 mapped shared memory at virtual {:#x} (read-only)", p2_virt_addr.as_usize());
+    kprint::print_str("  ✓ P2 mapped shared memory at virtual ");
+    kprint::print_hex(p2_virt_addr.as_usize() as u64);
+    kprint::print_str(" (read-only)\n\r");
 
     // Test 5: P2 reads data from shared memory
-    serial_println!("  Test 5: P2 reading shared data");
+    kprint::print_str("  Test 5: P2 reading shared data\n\r");
 
     let read_data = unsafe {
         let ptr = p2_virt_addr.as_usize() as *const u64;
@@ -1185,16 +1297,22 @@ fn run_shared_memory_test() -> bool {
     };
 
     if read_data != TEST_DATA {
-        serial_println!("  Error: P2 read incorrect data: {:#x}, expected {:#x}", read_data, TEST_DATA);
+        kprint::print_str("  Error: P2 read incorrect data: ");
+        kprint::print_hex(read_data);
+        kprint::print_str(", expected ");
+        kprint::print_hex(TEST_DATA);
+        kprint::print_str("\n\r");
         return false;
     }
-    serial_println!("  ✓ P2 successfully read data: {:#x}", read_data);
+    kprint::print_str("  ✓ P2 successfully read data: ");
+    kprint::print_hex(read_data);
+    kprint::print_str("\n\r");
 
     // Test 6: Verify P2 cannot write (page table should enforce read-only)
-    serial_println!("  Test 6: Verifying P2 cannot write to shared memory");
+    kprint::print_str("  Test 6: Verifying P2 cannot write to shared memory\n\r");
     // Note: We can't actually test this without taking a page fault,
     // but we've verified the capability check prevents mapping with WRITE flag
-    serial_println!("  ✓ P2 mapping enforced read-only (no WRITABLE page flag)");
+    kprint::print_str("  ✓ P2 mapping enforced read-only (no WRITABLE page flag)\n\r");
 
     // Cleanup
     // Note: Only P1 can unmap both pages since it has WRITE permission.
@@ -1208,9 +1326,9 @@ fn run_shared_memory_test() -> bool {
         memory::free_frame(shared_frame_addr);
     }
 
-    serial_println!("  ✓ All shared memory operations successful");
-    serial_println!("  ✓ Zero-copy data transfer verified");
-    serial_println!("  ✓ Capability-based permission enforcement verified");
+    kprint::print_str("  ✓ All shared memory operations successful\n\r");
+    kprint::print_str("  ✓ Zero-copy data transfer verified\n\r");
+    kprint::print_str("  ✓ Capability-based permission enforcement verified\n\r");
     true
 }
 
@@ -1218,53 +1336,83 @@ fn run_shared_memory_test() -> bool {
 fn run_polymer_loader_test() -> bool {
     use catalyst_verified::ProcessId;
 
-    serial_println!("Running Polymer loader test...");
+    kprint::print_str("Running Polymer loader test...\n\r");
 
     // Embed the hello.poly binary
     const HELLO_POLY: &[u8] = include_bytes!("../../examples/hello.poly");
 
-    serial_println!("  Test 1: Parsing Polymer binary");
-    serial_println!("  Binary size: {} bytes", HELLO_POLY.len());
+    kprint::print_str("  Test 1: Parsing Polymer binary\n\r");
+    kprint::print_str("  Binary size: ");
+    kprint::print_usize(HELLO_POLY.len());
+    kprint::print_str(" bytes\n\r");
 
     // Parse the binary
     let parsed = match loader::ParsedBinary::parse(HELLO_POLY) {
         Ok(binary) => {
-            serial_println!("  ✓ Binary parsed successfully");
-            serial_println!("    Sections: {}", binary.section_count());
+            kprint::print_str("  ✓ Binary parsed successfully\n\r");
+            kprint::print_str("    Sections: ");
+            kprint::print_usize(binary.section_count());
+            kprint::print_str("\n\r");
             let (entry_section, entry_offset) = binary.entry_point();
-            serial_println!("    Entry: section {}, offset {:#x}", entry_section, entry_offset);
+            kprint::print_str("    Entry: section ");
+            kprint::print_usize(entry_section as usize);
+            kprint::print_str(", offset ");
+            kprint::print_hex(entry_offset as u64);
+            kprint::print_str("\n\r");
             binary
         }
         Err(e) => {
-            serial_println!("  ✗ Parse failed: {:?}", e);
+            kprint::print_str("  ✗ Parse failed: ");
+            kprint::print_load_error(e);
+            kprint::print_str("\n\r");
             return false;
         }
     };
 
-    serial_println!("  Test 2: Loading binary into memory");
+    kprint::print_str("  Test 2: Loading binary into memory\n\r");
 
     let test_pid = ProcessId::new(100);
     match loader::load_binary(HELLO_POLY, test_pid) {
         Ok(entry_addr) => {
-            serial_println!("  ✓ Binary loaded successfully");
-            serial_println!("    Entry point: {:#x}", entry_addr.as_usize());
+            kprint::print_str("  ✓ Binary loaded successfully\n\r");
+            kprint::print_str("    Entry point: ");
+            kprint::print_hex(entry_addr.as_usize() as u64);
+            kprint::print_str("\n\r");
         }
         Err(e) => {
-            serial_println!("  ✗ Load failed: {:?}", e);
+            kprint::print_str("  ✗ Load failed: ");
+            kprint::print_load_error(e);
+            kprint::print_str("\n\r");
             return false;
         }
     }
 
-    serial_println!("  ✓ Polymer loader test passed");
+    kprint::print_str("  ✓ Polymer loader test passed\n\r");
     true
 }
 
 /// Panic handler - in a real kernel this would do more sophisticated error handling
 #[panic_handler]
-fn panic(info: &PanicInfo) -> ! {
-    serial_println!();
-    serial_println!("KERNEL PANIC!");
-    serial_println!("{}", info);
+fn panic(_info: &PanicInfo) -> ! {
+    kprint::print_str("\n\r");
+    kprint::print_str("KERNEL PANIC!\n\r");
+    // Note: PanicInfo formatting uses Display trait which accesses complex memory
+    // In a panic handler, we avoid that to prevent nested panics
+    kprint::print_str("panicked at ");
+    if let Some(location) = _info.location() {
+        kprint::print_str(location.file());
+        kprint::print_str(":");
+        kprint::print_usize(location.line() as usize);
+        kprint::print_str(":");
+        kprint::print_usize(location.column() as usize);
+    } else {
+        kprint::print_str("<unknown location>");
+    }
+    kprint::print_str("\n\r");
+    if let Some(msg) = _info.payload().downcast_ref::<&str>() {
+        kprint::print_str(msg);
+        kprint::print_str("\n\r");
+    }
 
     // Exit with failure code
     exit_qemu(ExitCode::Failed);

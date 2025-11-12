@@ -106,7 +106,7 @@ fn load_section(
     let total_span = page_offset + size;
     let pages = (total_span + PAGE_SIZE - 1) / PAGE_SIZE;
 
-    log::info!("  Loading {:?} section: {} bytes ({} pages)", section_type, size, pages);
+    log::info!("  Loading {:?} section: {} bytes ({} pages), vaddr={:#x}", section_type, size, pages, section.virtual_addr);
 
     // Allocate memory wherever UEFI wants to give it to us (relocatable loading)
     // This is what real bootloaders like GRUB do - they don't try to force specific addresses

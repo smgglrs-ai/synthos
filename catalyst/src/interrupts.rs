@@ -31,39 +31,102 @@ impl InterruptIndex {
     }
 }
 
-/// Global interrupt descriptor table
-static mut IDT: InterruptDescriptorTable = InterruptDescriptorTable::new();
+/// IDT storage location in BSS section
+/// IMPORTANT: Polymer format doesn't support relocations, so we use a fixed address
+/// BSS section starts at 0x22A000 (from linker script), size ~19KB
+/// IDT needs 4096 bytes, placed at start of BSS (zeroed by bootloader)
+const IDT_STORAGE_ADDR: usize = 0x22A000;
 
-/// Programmable Interrupt Controllers
-static PICS: Mutex<ChainedPics> = Mutex::new(unsafe { ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET) });
+/// PICS storage location (right after IDT)
+const PICS_STORAGE_ADDR: usize = 0x22B000;
+
+/// Flag to track PICS initialization (at fixed BSS address)
+const PICS_INITIALIZED_ADDR: usize = 0x22B100;
+
+/// Keyboard state storage (after PICS)
+const KEYBOARD_STORAGE_ADDR: usize = 0x22B200;
 
 /// Initialize interrupt handling
 pub fn init() {
-    crate::serial_write_byte(b'I');  // Debug: IDT init start
+    crate::serial_write_byte(b'1');  // Start
 
     unsafe {
+        crate::serial_write_byte(b'2');  // About to cast IDT
+        // Cast fixed BSS address to IDT reference (BSS is zeroed by bootloader)
+        let idt: &mut InterruptDescriptorTable = &mut *(IDT_STORAGE_ADDR as *mut InterruptDescriptorTable);
+
+        crate::serial_write_byte(b'3');  // About to set handlers
+
+        // WORKAROUND: Polymer format doesn't relocate function pointers
+        // We use the function addresses as-is since the kernel is loaded at the
+        // virtual addresses specified in the linker script (0x200000 base)
+        // The bootloader maps code sections correctly, so these addresses work
+
         // Set up exception handlers (critical for post-UEFI operation)
-        IDT.page_fault.set_handler_fn(page_fault_handler);
-        IDT.breakpoint.set_handler_fn(breakpoint_handler);
-        IDT.double_fault.set_handler_fn(double_fault_handler);
-        IDT[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
-        IDT[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+        idt.page_fault.set_handler_fn(page_fault_handler);
+        crate::serial_write_byte(b'4');
+
+        idt.breakpoint.set_handler_fn(breakpoint_handler);
+        crate::serial_write_byte(b'5');
+
+        idt.double_fault.set_handler_fn(double_fault_handler);
+        crate::serial_write_byte(b'6');
+
+        idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
+        crate::serial_write_byte(b'7');
+
+        idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+        crate::serial_write_byte(b'8');
 
         // Load the IDT (replaces UEFI's IDT)
-        IDT.load();
+        crate::serial_write_byte(b'L');  // Before load
+
+        // WORKAROUND: x86_64 crate's idt.load() uses statics that need relocation
+        // Manually load IDT using inline assembly
+        let idt_ptr: u64 = IDT_STORAGE_ADDR as u64;
+        let idt_limit: u16 = (core::mem::size_of::<InterruptDescriptorTable>() - 1) as u16;
+
+        // Create IDT descriptor on stack (no relocations needed)
+        #[repr(C, packed)]
+        struct IdtDescriptor {
+            limit: u16,
+            base: u64,
+        }
+
+        let descriptor = IdtDescriptor {
+            limit: idt_limit,
+            base: idt_ptr,
+        };
+
+        crate::serial_write_byte(b'M');  // Before lidt
+        core::arch::asm!(
+            "lidt [{}]",
+            in(reg) &descriptor,
+            options(readonly, nostack, preserves_flags)
+        );
+        crate::serial_write_byte(b'X');  // After load
     }
 
-    crate::serial_write_byte(b'D');  // Debug: IDT loaded
+    crate::serial_write_byte(b'P');  // Before PICs
 
-    // Initialize and unmask PICs
+    // Initialize PICS at fixed BSS address (avoid static relocation)
     unsafe {
-        PICS.lock().initialize();
+        let pics_initialized = &mut *(PICS_INITIALIZED_ADDR as *mut bool);
+        if !*pics_initialized {
+            let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
+            // Manual initialization (Mutex::new and ChainedPics::new)
+            *pics = ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET);
+            pics.initialize();
+            *pics_initialized = true;
+        }
     }
+
+    crate::serial_write_byte(b'E');  // Before enable
 
     // Enable interrupts
     x86_64::instructions::interrupts::enable();
 
-    // println!("Interrupt handling initialized");  // Temporarily disabled
+    crate::serial_write_byte(b'D');  // Done
 }
 
 /// Page fault handler
@@ -71,33 +134,75 @@ extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
+    // CRITICAL: Use ONLY direct serial writes - no string references!
+    // String literals aren't working in Polymer format
     use x86_64::registers::control::Cr2;
-    use crate::kprint::print_str;
 
-    // Use minimal output to avoid triggering more faults during formatting
-    print_str("\n\r!!! PAGE FAULT !!!\n\r");
+    // "\n\r!!! PAGE FAULT !!!\n\r"
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'P');
+    crate::serial_write_byte(b'A');
+    crate::serial_write_byte(b'G');
+    crate::serial_write_byte(b'E');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'F');
+    crate::serial_write_byte(b'A');
+    crate::serial_write_byte(b'U');
+    crate::serial_write_byte(b'L');
+    crate::serial_write_byte(b'T');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
 
-    // Print raw addresses without formatting
+    // Print fault address
     let fault_addr = Cr2::read_raw();
     let rip = stack_frame.instruction_pointer.as_u64();
 
-    print_str("Fault addr: 0x");
+    // "Fault: 0x"
+    crate::serial_write_byte(b'F');
+    crate::serial_write_byte(b':');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'0');
+    crate::serial_write_byte(b'x');
     print_hex(fault_addr);
-    print_str("\n\rRIP: 0x");
+
+    // " RIP: 0x"
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'R');
+    crate::serial_write_byte(b'I');
+    crate::serial_write_byte(b'P');
+    crate::serial_write_byte(b':');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'0');
+    crate::serial_write_byte(b'x');
     print_hex(rip);
-    print_str("\n\rError: ");
-    print_hex(error_code.bits());
-    print_str("\n\r");
+
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
 
     panic!("Page fault - halting");
 }
 
 // Helper to print hex without formatting
+// IMPORTANT: No data access - Polymer format doesn't support relocations
 fn print_hex(value: u64) {
-    let hex_chars = b"0123456789abcdef";
     for i in (0..16).rev() {
-        let nibble = ((value >> (i * 4)) & 0xf) as usize;
-        crate::serial_write_byte(hex_chars[nibble]);
+        let nibble = ((value >> (i * 4)) & 0xf) as u8;
+        // Compute hex digit directly (no lookup table - avoid relocations)
+        let ch = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + (nibble - 10)
+        };
+        crate::serial_write_byte(ch);
     }
 }
 
@@ -120,7 +225,8 @@ extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFr
     // crate::scheduler::timer_interrupt();  // Temporarily disabled
 
     unsafe {
-        PICS.lock().notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+        let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
+        pics.notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
     }
 }
 
@@ -129,24 +235,25 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
     use pc_keyboard::{layouts, DecodedKey, HandleControl, Keyboard, ScancodeSet1};
     use x86_64::instructions::port::Port;
 
-    static mut KEYBOARD: Option<Keyboard<layouts::Us104Key, ScancodeSet1>> = None;
-
     unsafe {
-        if KEYBOARD.is_none() {
-            KEYBOARD = Some(Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore));
+        // Access keyboard at fixed BSS address (avoid static relocation)
+        let keyboard_opt = &mut *(KEYBOARD_STORAGE_ADDR as *mut Option<Keyboard<layouts::Us104Key, ScancodeSet1>>);
+
+        if keyboard_opt.is_none() {
+            *keyboard_opt = Some(Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore));
         }
 
         let mut port = Port::new(0x60);
         let scancode: u8 = port.read();
 
-        if let Some(ref mut keyboard) = KEYBOARD {
+        if let Some(ref mut keyboard) = keyboard_opt {
             if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
                 if let Some(key) = keyboard.process_keyevent(key_event) {
                     match key {
-                        DecodedKey::Unicode(character) => {
+                        DecodedKey::Unicode(_character) => {
                             // print!("{}", character);  // Temporarily disabled
                         },
-                        DecodedKey::RawKey(key) => {
+                        DecodedKey::RawKey(_key) => {
                             // print!("{:?}", key);  // Temporarily disabled
                         },
                     }
@@ -154,7 +261,8 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
             }
         }
 
-        PICS.lock().notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+        let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
+        pics.notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
     }
 }
 

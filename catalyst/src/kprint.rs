@@ -71,3 +71,69 @@ macro_rules! kprintln {
         $crate::kprint::print_str("\n\r");
     };
 }
+
+/// Print a ProcessId (e.g., "ProcessId(42)")
+pub fn print_process_id(pid: catalyst_verified::ProcessId) {
+    print_str("ProcessId(");
+    print_u64(pid.as_u64());
+    print_str(")");
+}
+
+/// Print a SchedulerDecision (e.g., "SwitchTo(ProcessId(42))")
+pub fn print_scheduler_decision(decision: catalyst_verified::SchedulerDecision) {
+    use catalyst_verified::SchedulerDecision;
+    match decision {
+        SchedulerDecision::SwitchTo(pid) => {
+            print_str("SwitchTo(");
+            print_process_id(pid);
+            print_str(")");
+        }
+        SchedulerDecision::Continue => print_str("Continue"),
+        SchedulerDecision::Idle => print_str("Idle"),
+    }
+}
+
+/// Print a PagingError without using Debug formatting
+pub fn print_paging_error(err: crate::paging::PagingError) {
+    use crate::paging::PagingError;
+    match err {
+        PagingError::NotInitialized => print_str("NotInitialized"),
+        PagingError::MapFailed => print_str("MapFailed"),
+        PagingError::TranslateFailed => print_str("TranslateFailed"),
+        PagingError::InvalidAlignment => print_str("InvalidAlignment"),
+        PagingError::FrameAllocFailed => print_str("FrameAllocFailed"),
+        PagingError::InsufficientPermissions => print_str("InsufficientPermissions"),
+        PagingError::NoCapability => print_str("NoCapability"),
+    }
+}
+
+/// Print an IpcError without using Debug formatting
+pub fn print_ipc_error(err: crate::ipc::IpcError) {
+    use crate::ipc::IpcError;
+    match err {
+        IpcError::ProcessNotFound => print_str("ProcessNotFound"),
+        IpcError::QueueFull => print_str("QueueFull"),
+        IpcError::NoCapability => print_str("NoCapability"),
+        IpcError::InvalidMessage => print_str("InvalidMessage"),
+        IpcError::OutOfMemory => print_str("OutOfMemory"),
+        IpcError::CapabilityTableFull => print_str("CapabilityTableFull"),
+        IpcError::CapabilityNotFound => print_str("CapabilityNotFound"),
+    }
+}
+
+/// Print a LoadError without using Debug formatting
+pub fn print_load_error(err: crate::loader::polymer::LoadError) {
+    use crate::loader::polymer::LoadError;
+    match err {
+        LoadError::TooSmall => print_str("TooSmall"),
+        LoadError::InvalidMagic => print_str("InvalidMagic"),
+        LoadError::UnsupportedVersion => print_str("UnsupportedVersion"),
+        LoadError::WrongArchitecture => print_str("WrongArchitecture"),
+        LoadError::InvalidSectionTable => print_str("InvalidSectionTable"),
+        LoadError::MissingRequiredSection => print_str("MissingRequiredSection"),
+        LoadError::OutOfMemory => print_str("OutOfMemory"),
+        LoadError::MappingFailed => print_str("MappingFailed"),
+        LoadError::SignatureInvalid => print_str("SignatureInvalid"),
+        LoadError::InvalidAlignment => print_str("InvalidAlignment"),
+    }
+}
