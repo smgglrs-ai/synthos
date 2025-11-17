@@ -28,4 +28,6 @@ qemu.log
 
 # OS development artifacts
 *.elf
+*.o
 *.iso
+catalyst.poly

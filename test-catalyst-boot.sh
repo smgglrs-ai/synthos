@@ -1,5 +1,6 @@
 #!/bin/bash
 # Test UEFI bootloader with full Catalyst kernel
+# Always rebuilds everything to ensure testing latest code
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,9 +11,17 @@ echo "Testing UEFI Bootloader with Catalyst"
 echo "========================================="
 echo
 
-# Rebuild catalyst if needed
+# Rebuild polymer-link (linker tool)
+echo "Building polymer-link..."
+cd tools/polymer-link
+cargo build --release 2>&1 | grep -E "Compiling polymer-link|Finished" || echo "  (cached)"
+cd ../..
+echo "✓ Polymer-link built"
+echo
+
+# Rebuild catalyst kernel
 echo "Building Catalyst kernel..."
-cargo build --package catalyst
+cargo build --package catalyst 2>&1 | grep -E "Compiling catalyst|Finished" || echo "  (cached)"
 echo "✓ Catalyst built"
 echo
 
@@ -20,13 +29,14 @@ echo
 echo "Converting Catalyst to Polymer format..."
 ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
     link target/x86_64-synthos-catalyst/debug/catalyst \
-    -o catalyst.poly | grep -E "Successfully|Entry point|Total size"
+    -o catalyst.poly 2>&1 | grep -E "Successfully|Entry point|Total size" || true
 echo "✓ Catalyst.poly created ($(ls -lh catalyst.poly | awk '{print $5}'))"
 echo
 
-# Rebuild bootloader if needed
+# Rebuild bootloader
 echo "Building UEFI bootloader..."
-cd bootloader-uefi && cargo build --release 2>&1 | grep -E "Compiling synthos|Finished" || true
+cd bootloader-uefi
+cargo build --release 2>&1 | grep -E "Compiling synthos-boot|Finished" || echo "  (cached)"
 cd ..
 echo "✓ Bootloader built"
 echo
@@ -57,34 +67,17 @@ echo "Press Ctrl+C to exit"
 echo "========================================="
 echo
 
-timeout 10 qemu-system-x86_64 \
+timeout 8 qemu-system-x86_64 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
     -drive format=raw,file="$TMPDIR/esp.img" \
-    -debugcon file:"$TMPDIR/debug.log" \
-    -global isa-debugcon.iobase=0x402 \
-    -serial file:"$TMPDIR/serial.log" \
-    -nographic \
-    -display none 2>&1 | head -10 || true
+    -serial stdio \
+    -display none \
+    -m 256M \
+    -no-reboot \
+    -no-shutdown || true
 
 echo
 echo "========================================="
-echo "UEFI Debug Output:"
+echo "Test complete"
 echo "========================================="
-if [ -f "$TMPDIR/debug.log" ]; then
-    tail -100 "$TMPDIR/debug.log" | grep -A 999 "SynthOS" || echo "(no output)"
-else
-    echo "(no debug.log)"
-fi
-
-echo
-echo "========================================="
-echo "Serial Output (Kernel):"
-echo "========================================="
-if [ -f "$TMPDIR/serial.log" ]; then
-    cat "$TMPDIR/serial.log"
-else
-    echo "(no serial.log)"
-fi
-
-echo
-echo "Test complete. Temporary files in: $TMPDIR"
+rm -rf "$TMPDIR"

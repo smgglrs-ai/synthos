@@ -136,7 +136,6 @@ impl Scheduler {
     /// Register a new process
     /// Initial state: Runnable (added to ready queue)
     pub fn register_process(&mut self, pid: ProcessId) -> Result<(), &'static str> {
-        // Find empty slot
         for entry in &mut self.processes {
             if !entry.active {
                 entry.pid = pid;
@@ -148,7 +147,6 @@ impl Scheduler {
                     .map_err(|_| "Ready queue full")?;
 
                 crate::print_str("Scheduler: Registered process\n\r");
-                // TODO: Add PID printing once kprint number formatting is stable
                 return Ok(());
             }
         }

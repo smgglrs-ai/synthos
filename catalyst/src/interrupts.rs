@@ -48,14 +48,9 @@ const KEYBOARD_STORAGE_ADDR: usize = 0x22B200;
 
 /// Initialize interrupt handling
 pub fn init() {
-    crate::serial_write_byte(b'1');  // Start
-
     unsafe {
-        crate::serial_write_byte(b'2');  // About to cast IDT
         // Cast fixed BSS address to IDT reference (BSS is zeroed by bootloader)
         let idt: &mut InterruptDescriptorTable = &mut *(IDT_STORAGE_ADDR as *mut InterruptDescriptorTable);
-
-        crate::serial_write_byte(b'3');  // About to set handlers
 
         // WORKAROUND: Polymer format doesn't relocate function pointers
         // We use the function addresses as-is since the kernel is loaded at the
@@ -64,23 +59,12 @@ pub fn init() {
 
         // Set up exception handlers (critical for post-UEFI operation)
         idt.page_fault.set_handler_fn(page_fault_handler);
-        crate::serial_write_byte(b'4');
-
         idt.breakpoint.set_handler_fn(breakpoint_handler);
-        crate::serial_write_byte(b'5');
-
         idt.double_fault.set_handler_fn(double_fault_handler);
-        crate::serial_write_byte(b'6');
-
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
-        crate::serial_write_byte(b'7');
-
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
-        crate::serial_write_byte(b'8');
 
         // Load the IDT (replaces UEFI's IDT)
-        crate::serial_write_byte(b'L');  // Before load
-
         // WORKAROUND: x86_64 crate's idt.load() uses statics that need relocation
         // Manually load IDT using inline assembly
         let idt_ptr: u64 = IDT_STORAGE_ADDR as u64;
@@ -98,16 +82,12 @@ pub fn init() {
             base: idt_ptr,
         };
 
-        crate::serial_write_byte(b'M');  // Before lidt
         core::arch::asm!(
             "lidt [{}]",
             in(reg) &descriptor,
             options(readonly, nostack, preserves_flags)
         );
-        crate::serial_write_byte(b'X');  // After load
     }
-
-    crate::serial_write_byte(b'P');  // Before PICs
 
     // Initialize PICS at fixed BSS address (avoid static relocation)
     unsafe {
@@ -121,12 +101,8 @@ pub fn init() {
         }
     }
 
-    crate::serial_write_byte(b'E');  // Before enable
-
     // Enable interrupts
     x86_64::instructions::interrupts::enable();
-
-    crate::serial_write_byte(b'D');  // Done
 }
 
 /// Page fault handler

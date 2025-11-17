@@ -203,20 +203,9 @@ static mut BOOT_INFO: *const boot::BootInfo = core::ptr::null();
 
 /// Rust entry point with BootInfo in RDI (System V convention)
 unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
-    // DEBUG: Immediate serial output to prove we reached Rust code
-    serial_write_byte(b'R');  // 'R' for Rust entry
-
-    serial_write_byte(b'1');  // About to write BOOT_INFO
-
     // Convert pointer to reference and store globally
     BOOT_INFO = boot_info_ptr as *const boot::BootInfo;
-
-    serial_write_byte(b'2');  // BOOT_INFO written, about to deref
-
     let boot_info = &*BOOT_INFO;
-
-    serial_write_byte(b'3');  // About to call kernel_main
-
     kernel_main(boot_info)
 }
 
@@ -234,13 +223,8 @@ fn print_str(s: &str) {
 
 /// The kernel's main entry point after bootloader setup
 fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
-    // DEBUG: First instruction in kernel_main
-    serial_write_byte(b'M');  // 'M' for Main
-
     // Initialize serial port (for uart_16550, though we use direct I/O after UEFI exit)
     init_serial();
-
-    serial_write_byte(b'S');  // 'S' for Serial initialized
 
     // Initialize interrupt handling (replaces UEFI's IDT with kernel's)
     // CRITICAL: Must happen early, before any code that might fault
@@ -748,32 +732,22 @@ fn run_capability_paging_test() -> bool {
     // Test 2: Attempt to map with insufficient permissions
     {
     kprint::print_str("  Test 2: Rejecting map with insufficient permissions\n\r");
-    serial_write_byte(b'A');  // Debug: before allocate_frame
 
     let frame_addr2 = match memory::allocate_frame() {
-        Ok(addr) => {
-            serial_write_byte(b'B');  // Debug: after allocate_frame
-            addr
-        },
+        Ok(addr) => addr,
         Err(_) => {
             kprint::print_str("  Error: Failed to allocate second frame\n\r");
             return false;
         }
     };
 
-    serial_write_byte(b'C');  // Debug: before MemoryRegion::new
     // Create capability with only READ permission
     let region2 = MemoryRegion::new(frame_addr2, PAGE_SIZE, Permissions::READ);
-    serial_write_byte(b'D');  // Debug: after MemoryRegion::new
     let read_only_cap = MemoryCapability::new(region2, process, Permissions::READ, 5678);
-    serial_write_byte(b'E');  // Debug: after MemoryCapability::new
 
     let virt_addr2 = VirtAddr::new(0x231000);
-    serial_write_byte(b'F');  // Debug: after VirtAddr::new
     let page2 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr2.as_usize() as u64));
-    serial_write_byte(b'G');  // Debug: after Page::containing_address
     let frame2 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr2.as_usize() as u64));
-    serial_write_byte(b'H');  // Debug: after PhysFrame::containing_address
 
     // Try to map with WRITABLE flag but only have READ permission - should fail
     let bad_map_result = unsafe {
