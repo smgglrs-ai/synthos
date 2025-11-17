@@ -57,8 +57,8 @@ impl<'a> ParsedBinary<'a> {
             return Err(LoadError::InvalidMagic);
         }
 
-        // Check version (only support 0.x for now)
-        if header.version_major != 0 {
+        // Check version (only support 1.x for now)
+        if header.version_major != 1 {
             return Err(LoadError::UnsupportedVersion);
         }
 

@@ -146,7 +146,6 @@ impl Scheduler {
                 self.ready_queue.enqueue(pid)
                     .map_err(|_| "Ready queue full")?;
 
-                crate::print_str("Scheduler: Registered process\n\r");
                 return Ok(());
             }
         }
@@ -290,6 +289,7 @@ pub fn init() {
     // Register kernel process (PID 0)
     let mut sched = SCHEDULER.lock();
     let _ = sched.register_process(ProcessId::new(0));
+    drop(sched); // Explicit drop to ensure lock is released
 
     crate::print_str("Scheduler initialized\n\r");
 }

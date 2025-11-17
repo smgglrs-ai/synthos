@@ -63,21 +63,33 @@ echo
 echo "========================================="
 echo "Booting Catalyst in QEMU (UEFI)"
 echo "Expected: Kernel initialization messages"
-echo "Press Ctrl+C to exit"
+echo "Note: QEMU should exit automatically via isa-debug-exit"
 echo "========================================="
 echo
 
-timeout 8 qemu-system-x86_64 \
+qemu-system-x86_64 \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
     -drive format=raw,file="$TMPDIR/esp.img" \
     -serial stdio \
     -display none \
     -m 256M \
-    -no-reboot \
-    -no-shutdown || true
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 || QEMU_EXIT=$?
+
+# Capture exit code (default to 1 if not set by || above)
+QEMU_EXIT=${QEMU_EXIT:-$?}
 
 echo
 echo "========================================="
 echo "Test complete"
+echo "QEMU exit code: $QEMU_EXIT (expected: 33 for success)"
 echo "========================================="
-rm -rf "$TMPDIR"
+
+if [ $QEMU_EXIT -eq 33 ]; then
+    echo "✓ ALL TESTS PASSED"
+    rm -rf "$TMPDIR"
+    exit 0
+else
+    echo "✗ TEST FAILED (wrong exit code)"
+    rm -rf "$TMPDIR"
+    exit 1
+fi

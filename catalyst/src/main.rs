@@ -144,8 +144,6 @@ pub enum ExitCode {
 
 /// Exit QEMU using isa-debug-exit device
 pub fn exit_qemu(exit_code: ExitCode) -> ! {
-    use x86_64::instructions::port::Port;
-
     kprint::print_str("Attempting QEMU exit with code ");
     kprint::print_str(match exit_code {
         ExitCode::Success => "Success",
@@ -154,8 +152,13 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
     kprint::print_str("...\n\r");
 
     unsafe {
-        let mut port = Port::new(0xf4);
-        port.write(exit_code as u32);
+        // Use inline asm to ensure the out instruction is actually executed
+        core::arch::asm!(
+            "out dx, eax",
+            in("dx") 0xf4u16,
+            in("eax") exit_code as u32,
+            options(nomem, nostack)
+        );
     }
 
     kprint::print_str("Exit port write completed, waiting for QEMU...\n\r");
