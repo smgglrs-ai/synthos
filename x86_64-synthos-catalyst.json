@@ -19,7 +19,7 @@
   "panic-strategy": "abort",
   "plt-by-default": false,
   "position-independent-executables": false,
-  "relro-level": "full",
+  "relocation-model": "static",
   "rustc-abi": "x86-softfloat",
   "stack-probes": {
     "kind": "inline"

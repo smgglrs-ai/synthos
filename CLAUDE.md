@@ -53,7 +53,12 @@ This is a **research project** with **scientific reproducibility requirements**.
 cargo build --workspace                    # Build kernel (catalyst, interfaces, monomers)
 ./build-bootloader-runner.sh               # Build bootloader tool (host binary)
 cargo test --workspace                     # Run tests
-./bootloader-runner/target/release/bootloader-runner <kernel> --run  # Boot in QEMU
+
+# UEFI Testing (CORRECT method for Phase 4D+)
+./test-catalyst-boot.sh                    # Full UEFI boot test with catalyst kernel
+
+# BIOS Testing (Legacy - NOT used since Phase 4D)
+./bootloader-runner/target/release/bootloader-runner <kernel> --run  # Old BIOS boot (deprecated)
 
 # Build System Notes
 # - Workspace uses custom target (x86_64-synthos-catalyst.json) with build-std
@@ -83,6 +88,83 @@ cd tools/polymer-link && cargo build --release
 #          polymer-link keygen --pubkey signing.pub --seckey signing.key
 #          polymer-link link app.o -o app.poly --sign signing.key
 ```
+
+## Memory Layout (CRITICAL - DO NOT MODIFY)
+
+### BSS Section: 0x22A000 - 0x22C168 (8552 bytes)
+**WARNING**: These addresses are FIXED in the Polymer binary format and cannot be changed without
+rebuilding all dependent components. Polymer format lacks relocation support by design.
+
+**Fixed BSS allocations (from Phase 4F - commit f9443e9):**
+- **0x22A000**: IDT storage (Interrupt Descriptor Table)
+- **0x22B000**: PICS storage (Programmable Interrupt Controllers)
+- **0x22B200**: Keyboard controller storage
+- **0x22C000**: IPC system storage
+- **0x22D000**: Initialization flags region
+
+### Static Variable Pattern (REQUIRED)
+All static variables MUST use const-initialized `Mutex::new()`:
+```rust
+// CORRECT - const initialization (no relocations needed)
+static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
+static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+
+// WRONG - manual initialization (breaks Polymer format)
+const IPC_ADDR: usize = 0x223080;
+unsafe { core::ptr::write_volatile(IPC_ADDR as *mut _, Mutex::new(...)); }
+```
+
+**Why**: `Mutex::new()` is `const fn`, so the entire static can be initialized at compile time
+without needing runtime relocations. Polymer format intentionally omits relocations for
+post-quantum signature compatibility.
+
+## Common Pitfalls & Debugging
+
+### No Serial Output / Silent Boot Failure
+**Symptom**: Kernel produces zero output, QEMU runs but nothing appears
+**Root Cause**: BSS address corruption or using wrong bootloader
+**Fix**:
+1. Verify using UEFI bootloader (`./test-catalyst-boot.sh`), NOT BIOS bootloader-runner
+2. Check BSS addresses match Phase 4F memory map (0x22A000-0x22D000)
+3. Run `polymer-link dump target/x86_64-synthos-catalyst/release/catalyst` to verify BSS span
+4. If BSS span is wrong, revert to Phase 4F (commit f9443e9) and investigate changes
+
+### Polymer Format Relocation Errors
+**Symptom**: `polymer-link` reports "X unrelocated addresses" or "Y relocations"
+**Root Cause**: Static variables or function pointers requiring runtime relocation
+**Fix**: Use const-initialized statics with `Mutex::new()` (which is `const fn`)
+
+### GOT (Global Offset Table) Relocations
+**Symptom**: Page fault during kernel boot, RIP pointing to low addresses (< 0x200000)
+**Root Cause**: Compiler generates GOT entries for position-independent code, but GOT contains unrelocated function pointers
+**Investigation**:
+- Check for `.got` section: `readelf -S target/x86_64-synthos-catalyst/debug/catalyst | grep got`
+- Check for indirect calls: `objdump -d catalyst | grep "call.*%rax"`
+- GOT entries will have addresses like 0x22a2d0 containing unrelocated pointers
+
+**Fix (CRITICAL - Required for Polymer format)**:
+1. Add `"relocation-model": "static"` to `x86_64-synthos-catalyst.json`
+2. Remove `"relro-level": "full"` (creates GOT entries that need relocation)
+3. Ensure polymer-link merges all `.data*` sections (including `.data.rel.ro`)
+
+**Example fix in target spec**:
+```json
+{
+  "relocation-model": "static",  // REQUIRED - forces static linking
+  // "relro-level": "full",       // REMOVE - creates GOT entries
+}
+```
+
+**Why this matters**: The Polymer binary format has NO relocation support by design (for post-quantum signature compatibility). Any GOT entries or function pointers that require runtime relocation will cause page faults when the kernel tries to call through them.
+
+### Wrong Bootloader Used
+**Phase 4D+**: Use `./test-catalyst-boot.sh` (UEFI with custom page tables)
+**Pre-Phase 4D**: Used `bootloader-runner` (BIOS, legacy)
+**Never mix**: UEFI kernel will NOT boot with BIOS bootloader
+
+### Polymer-link "BSS span" Mismatch
+**Expected**: `BSS span: 0x22a000 to 0x22c168 = 8552 bytes`
+**If different**: Code changes modified static variable addresses - check against Phase 4F
 
 ## Project Architecture
 - **Microkernel Pattern:** Catalyst (core) + Monomers (services) + Polymer (composition)
@@ -137,7 +219,7 @@ cd tools/polymer-link && cargo build --release
   - **Handoff mechanism**: Use naked asm JMP (not CALL) to trampoline after exit_boot_services ✅
   - **Verification**: 80-90% of bootloader verified with Kani + TLA+ (higher than seL4's ~40%) ✅
 
-## Build Status (as of 2025-11-06)
+## Build Status (as of 2025-11-16)
 - **Rust Toolchain:** Nightly with custom target + build-std ✅
 - **Dependencies:** All workspace dependencies resolved ✅
 - **Core Modules:** Catalyst, catalyst-verified, interfaces, memory monomer ✅

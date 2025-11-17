@@ -20,6 +20,8 @@ pub struct ExtractedSections {
     /// Read-write initialized data (.data)
     pub data: Vec<u8>,
     pub data_vaddr: u64,
+    data_min_addr: u64,  // Minimum data virtual address
+    data_max_addr: u64,  // Maximum data virtual address (end)
 
     /// Zero-initialized data size (.bss)
     pub bss_size: u64,
@@ -42,6 +44,9 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
     let mut sections = ExtractedSections::default();
     let mut section_map: HashMap<String, (u64, usize)> = HashMap::new(); // vaddr -> (base, size)
 
+    // Temporary storage for data sections (to handle gaps between non-contiguous sections)
+    let mut data_sections: Vec<(u64, Vec<u8>)> = Vec::new(); // (vaddr, data)
+
     // First pass: Extract section data and track addresses
     for section in obj_file.sections() {
         let section_name = section.name().unwrap_or("<unnamed>").to_string();
@@ -59,11 +64,15 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                 eprintln!("  [ELF] Found {} section: {} bytes at {:#x}", section.name().unwrap_or("unknown"), section_data.len(), vaddr);
             }
             SectionKind::Data => {
-                if sections.data.is_empty() {
-                    sections.data_vaddr = vaddr;
-                    section_map.insert(".data".to_string(), (vaddr, 0));
+                // Store data section info for later merging with gap handling
+                let section_end = vaddr + section_data.len() as u64;
+                if sections.data_min_addr == 0 || vaddr < sections.data_min_addr {
+                    sections.data_min_addr = vaddr;
                 }
-                sections.data.extend_from_slice(section_data);
+                if section_end > sections.data_max_addr {
+                    sections.data_max_addr = section_end;
+                }
+                data_sections.push((vaddr, section_data.to_vec()));
                 eprintln!("  [ELF] Found .data section: {} bytes at {:#x}", section_data.len(), vaddr);
             }
             SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => {
@@ -89,17 +98,40 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
             _ => {
                 // Track .data.rel.ro and similar sections that may need relocations
                 if section_name.starts_with(".data") && !section_data.is_empty() {
-                    if sections.data.is_empty() {
-                        sections.data_vaddr = vaddr;
-                        section_map.insert(".data".to_string(), (vaddr, 0));
+                    // Store data section info for later merging with gap handling
+                    let section_end = vaddr + section_data.len() as u64;
+                    if sections.data_min_addr == 0 || vaddr < sections.data_min_addr {
+                        sections.data_min_addr = vaddr;
                     }
-                    sections.data.extend_from_slice(section_data);
+                    if section_end > sections.data_max_addr {
+                        sections.data_max_addr = section_end;
+                    }
+                    data_sections.push((vaddr, section_data.to_vec()));
                     eprintln!("  [ELF] Found {} section: {} bytes at {:#x}", section_name, section_data.len(), vaddr);
                 } else if section_data.len() > 0 {
                     eprintln!("  [ELF] Ignoring section '{}': {:?}", section_name, section.kind());
                 }
             }
         }
+    }
+
+    // Merge data sections with gap handling
+    if !data_sections.is_empty() {
+        sections.data_vaddr = sections.data_min_addr;
+        let total_size = (sections.data_max_addr - sections.data_min_addr) as usize;
+
+        // Initialize with zeros to handle gaps
+        sections.data = vec![0u8; total_size];
+
+        // Copy each section at its correct offset
+        for (vaddr, data) in data_sections {
+            let offset = (vaddr - sections.data_min_addr) as usize;
+            sections.data[offset..offset + data.len()].copy_from_slice(&data);
+        }
+
+        eprintln!("  [ELF] Merged data sections: {:#x} to {:#x} = {} bytes",
+                  sections.data_min_addr, sections.data_max_addr, total_size);
+        section_map.insert(".data".to_string(), (sections.data_min_addr, 0));
     }
 
     // Calculate BSS span (page-aligned base to max address)

@@ -15,6 +15,9 @@ SECTIONS
     .text : ALIGN(4K) { *(.text .text.*) }
     .rodata : ALIGN(4K) { *(.rodata .rodata.*) }
     .data : ALIGN(4K) { *(.data .data.* .data.rel.ro .data.rel.ro.*) }
+
+    /* Force BSS at fixed address (Phase 4F manual addresses expect this) */
+    . = 0x22A000;
     .bss : ALIGN(4K) { *(.bss .bss.*) *(COMMON) }
 
     /DISCARD/ : {

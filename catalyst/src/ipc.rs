@@ -151,17 +151,15 @@ impl IpcSystem {
 
     /// Register a new process
     pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
-        // Find empty slot
         for entry in &mut self.processes {
             if !entry.active {
                 entry.pid = pid;
                 entry.state = ProcessState::Running;
-                entry.queue = MessageQueue::new();
                 entry.active = true;
                 return Ok(());
             }
         }
-        Err(IpcError::ProcessNotFound) // No free slots
+        Err(IpcError::ProcessNotFound)
     }
 
     /// Find process entry
@@ -289,72 +287,40 @@ impl IpcSystem {
     }
 }
 
-/// IPC storage location (fixed BSS address - Polymer format doesn't support static relocations)
-/// BSS section: 0x22A000-0x22D588
-/// IDT: 0x22A000, PICS: 0x22B000, KEYBOARD: 0x22B200
-const IPC_STORAGE_ADDR: usize = 0x22C000;
-const IPC_INITIALIZED_ADDR: usize = 0x22D000;
+/// Global IPC instance (const-initialized to avoid relocations)
+/// CRITICAL: Must use const initialization like SCHEDULER to avoid memcpy relocations!
+/// IpcSystem::new() generates runtime code with function pointer calls that need relocations.
+static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
 
 /// Initialize IPC subsystem
 pub fn init() {
-    crate::kprint::print_str("IPC: Initializing...\n\r");
-
-    crate::serial_write_byte(b'A');  // Before unsafe
-    unsafe {
-        crate::serial_write_byte(b'B');  // Start of unsafe
-        // Initialize IPC at fixed BSS address
-        let ipc_initialized = &mut *(IPC_INITIALIZED_ADDR as *mut bool);
-        crate::serial_write_byte(b'C');  // After ipc_initialized pointer
-
-        if !*ipc_initialized {
-            crate::serial_write_byte(b'D');  // Inside if block
-            let ipc_storage = &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>);
-            crate::serial_write_byte(b'E');  // After ipc_storage pointer
-            *ipc_storage = Mutex::new(IpcSystem::new());
-            crate::serial_write_byte(b'F');  // After Mutex::new
-            *ipc_initialized = true;
-            crate::serial_write_byte(b'G');  // After setting initialized flag
-        } else {
-            crate::serial_write_byte(b'X');  // Already initialized path
-        }
-    }
-    crate::serial_write_byte(b'H');  // After unsafe block
+    crate::print_str("IPC: Initializing...\n\r");
 
     // Register kernel process (PID 0)
-    crate::kprint::print_str("IPC: About to acquire lock...\n\r");
-    crate::serial_write_byte(b'I');  // Before lock
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    crate::serial_write_byte(b'J');  // After storage pointer
-    let mut ipc = ipc_storage.lock();
-    crate::serial_write_byte(b'K');  // After lock
-    crate::kprint::print_str("IPC: Lock acquired, registering kernel process...\n\r");
+    let mut ipc = IPC.lock();
 
-    // Manual register to avoid expect() panic
     match ipc.register_process(ProcessId::new(0)) {
-        Ok(()) => crate::kprint::print_str("IPC: Kernel process registered\n\r"),
-        Err(_) => crate::kprint::print_str("IPC: ERROR - Failed to register kernel\n\r"),
+        Ok(()) => crate::print_str("IPC: Kernel process registered\n\r"),
+        Err(_) => crate::print_str("IPC: ERROR - Failed to register kernel\n\r"),
     }
     drop(ipc);
 
-    crate::kprint::print_str("IPC: Initialized\n\r");
+    crate::print_str("IPC: Initialized\n\r");
 }
 
 /// Send a message
 pub fn send(msg: Message, cap: &Capability) -> Result<(), IpcError> {
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    ipc_storage.lock().send(msg, cap)
+    IPC.lock().send(msg, cap)
 }
 
 /// Receive a message
 pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    ipc_storage.lock().receive(pid)
+    IPC.lock().receive(pid)
 }
 
 /// Register a process
 pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    ipc_storage.lock().register_process(pid)
+    IPC.lock().register_process(pid)
 }
 
 /// Share memory between two processes
@@ -367,14 +333,12 @@ pub fn share_memory(
     sender: ProcessId,
     receiver: ProcessId,
 ) -> Result<(usize, usize, PhysAddr), IpcError> {
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    ipc_storage.lock().share_memory(sender, receiver)
+    IPC.lock().share_memory(sender, receiver)
 }
 
 /// Get a memory capability from a process's capability table
 pub fn get_capability(pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
-    let ipc_storage = unsafe { &mut *(IPC_STORAGE_ADDR as *mut Mutex<IpcSystem>) };
-    ipc_storage.lock().get_capability(pid, cap_idx)
+    IPC.lock().get_capability(pid, cap_idx)
 }
 
 #[cfg(test)]
