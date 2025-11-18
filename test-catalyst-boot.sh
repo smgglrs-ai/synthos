@@ -67,8 +67,33 @@ echo "Note: QEMU should exit automatically via isa-debug-exit"
 echo "========================================="
 echo
 
+# Find 4M OVMF firmware (Ubuntu vs Fedora paths)
+OVMF_CODE=""
+OVMF_FORMAT="raw"
+
+# Ubuntu 24.04: /usr/share/OVMF/OVMF_CODE_4M.fd (raw format)
+# Fedora: /usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2 (qcow2 format)
+if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ]; then
+    OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
+    OVMF_FORMAT="raw"
+elif [ -f "/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2" ]; then
+    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2"
+    OVMF_FORMAT="qcow2"
+elif [ -f "/usr/share/edk2/ovmf/OVMF_CODE_4M.fd" ]; then
+    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE_4M.fd"
+    OVMF_FORMAT="raw"
+else
+    echo "ERROR: 4M OVMF firmware not found. Install with:"
+    echo "  Ubuntu/Debian: sudo apt install ovmf"
+    echo "  Fedora/RHEL:   sudo dnf install edk2-ovmf"
+    exit 1
+fi
+
+echo "Using OVMF: $OVMF_CODE (format: $OVMF_FORMAT)"
+echo
+
 qemu-system-x86_64 \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd \
+    -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file="$TMPDIR/esp.img" \
     -serial stdio \
     -display none \
