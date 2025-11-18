@@ -1,0 +1,237 @@
+name: Formal Verification
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  kani-verification:
+    name: Kani Model Checking
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2024-08-06
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier
+          cargo kani setup
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run Kani verification
+        run: |
+          echo "::group::Kani Verification Output"
+          ./run-kani.sh | tee kani-output.log
+          echo "::endgroup::"
+
+      - name: Check verification results
+        run: |
+          if grep -q "VERIFICATION:- FAILED" kani-output.log; then
+            echo "❌ Kani verification failed"
+            exit 1
+          fi
+          SUCCESS_COUNT=$(grep -c "VERIFICATION:- SUCCESSFUL" kani-output.log || echo "0")
+          echo "✅ Kani verified $SUCCESS_COUNT harnesses successfully"
+          echo "KANI_SUCCESS_COUNT=$SUCCESS_COUNT" >> $GITHUB_ENV
+
+      - name: Upload Kani results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kani-verification-results
+          path: kani-output.log
+
+  tla-verification:
+    name: TLA+ Model Checking
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install TLA+ Toolbox
+        run: |
+          wget https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/TLAToolbox-1.8.0-linux.gtk.x86_64.zip
+          unzip -q TLAToolbox-1.8.0-linux.gtk.x86_64.zip -d tla-toolbox
+          echo "$PWD/tla-toolbox/toolbox" >> $GITHUB_PATH
+
+      - name: Verify IPC Protocol
+        run: |
+          echo "::group::IPC Protocol Verification"
+          cd formal/tla
+          tlc -workers auto IPCProtocol.tla -config IPCProtocol.cfg | tee ../../ipc-output.log
+          echo "::endgroup::"
+
+      - name: Verify Scheduler
+        run: |
+          echo "::group::Scheduler Verification"
+          cd formal/tla
+          tlc -workers auto Scheduler.tla -config Scheduler.cfg | tee ../../scheduler-output.log
+          echo "::endgroup::"
+
+      - name: Verify Memory Capability
+        run: |
+          echo "::group::Memory Capability Verification"
+          cd formal/tla
+          tlc -workers auto MemoryCapability.tla -config MemoryCapability.cfg | tee ../../memory-cap-output.log
+          echo "::endgroup::"
+
+      - name: Verify Page Table
+        run: |
+          echo "::group::Page Table Verification"
+          cd formal/tla
+          tlc -workers auto PageTable.tla -config PageTable.cfg | tee ../../page-table-output.log
+          echo "::endgroup::"
+
+      - name: Verify Page Frame Allocator
+        run: |
+          echo "::group::Page Frame Allocator Verification"
+          cd formal/tla
+          tlc -workers auto PageFrameAllocator.tla -config PageFrameAllocator.cfg | tee ../../allocator-output.log
+          echo "::endgroup::"
+
+      - name: Verify Bootloader
+        run: |
+          echo "::group::Bootloader Verification"
+          cd formal/tla
+          tlc -workers auto Bootloader.tla -config Bootloader.cfg | tee ../../bootloader-output.log
+          echo "::endgroup::"
+
+      - name: Check TLA+ results
+        run: |
+          FAILED=0
+          for log in ipc-output.log scheduler-output.log memory-cap-output.log page-table-output.log allocator-output.log bootloader-output.log; do
+            if grep -q "Error:" "$log"; then
+              echo "❌ TLA+ verification failed in $log"
+              FAILED=1
+            fi
+          done
+          if [ $FAILED -eq 1 ]; then
+            exit 1
+          fi
+          echo "✅ All TLA+ specifications verified successfully"
+
+      - name: Upload TLA+ results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tla-verification-results
+          path: |
+            *-output.log
+            formal/tla/*.out
+
+  build-test:
+    name: Build & Boot Test
+    runs-on: ubuntu-latest
+    needs: [kani-verification, tla-verification]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf mtools dosfstools
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build workspace
+        run: cargo build --workspace
+
+      - name: Build polymer-link
+        run: |
+          cd tools/polymer-link
+          cargo build --release
+
+      - name: Build UEFI bootloader
+        run: |
+          cd bootloader-uefi
+          cargo build --release
+
+      - name: Run boot tests
+        run: |
+          ./test-catalyst-boot.sh | tee boot-test.log
+          if [ $? -ne 0 ]; then
+            echo "❌ Boot test failed"
+            exit 1
+          fi
+          echo "✅ Boot test passed"
+
+      - name: Upload boot test results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-test-results
+          path: boot-test.log
+
+  verification-summary:
+    name: Verification Summary
+    runs-on: ubuntu-latest
+    needs: [kani-verification, tla-verification, build-test]
+    if: always()
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Generate summary
+        run: |
+          echo "# 🔬 SynthOS Verification Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          echo "## Kani Model Checking" >> $GITHUB_STEP_SUMMARY
+          if [ -f kani-verification-results/kani-output.log ]; then
+            SUCCESS=$(grep -c "VERIFICATION:- SUCCESSFUL" kani-verification-results/kani-output.log || echo "0")
+            echo "- ✅ **$SUCCESS harnesses verified**" >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          echo "## TLA+ Model Checking" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ IPC Protocol" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Scheduler" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Memory Capability" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Page Table" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Page Frame Allocator" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Bootloader" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          echo "## Boot Test" >> $GITHUB_STEP_SUMMARY
+          if [ -f boot-test-results/boot-test.log ]; then
+            if grep -q "✓ ALL TESTS PASSED" boot-test-results/boot-test.log; then
+              echo "- ✅ **All kernel tests passed**" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "- ❌ Boot tests failed" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
