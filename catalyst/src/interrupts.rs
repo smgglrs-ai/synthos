@@ -32,30 +32,20 @@ impl InterruptIndex {
 }
 
 /// IDT storage location in BSS section
-/// IMPORTANT: Polymer format doesn't support relocations, so we use a fixed address
-/// BSS section starts at 0x22A000 (from linker script), size ~19KB
-/// IDT needs 4096 bytes, placed at start of BSS (zeroed by bootloader)
-const IDT_STORAGE_ADDR: usize = 0x22A000;
+/// IDT storage using proper static (no relocations needed - const-initialized)
+static IDT: spin::Mutex<InterruptDescriptorTable> = spin::Mutex::new(InterruptDescriptorTable::new());
 
-/// PICS storage location (right after IDT)
-const PICS_STORAGE_ADDR: usize = 0x22B000;
+/// PICS storage using proper static (const-initialized, placed wherever linker chooses)
+static PICS: spin::Mutex<Option<ChainedPics>> = spin::Mutex::new(None);
 
-/// Flag to track PICS initialization (at fixed BSS address)
-const PICS_INITIALIZED_ADDR: usize = 0x22B100;
-
-/// Keyboard state storage (after PICS)
-const KEYBOARD_STORAGE_ADDR: usize = 0x22B200;
+/// Keyboard state storage (const-initialized as None, initialized on first interrupt)
+static KEYBOARD_STATE: spin::Mutex<Option<Keyboard<layouts::Us104Key, ScancodeSet1>>> = spin::Mutex::new(None);
 
 /// Initialize interrupt handling
 pub fn init() {
-    unsafe {
-        // Cast fixed BSS address to IDT reference (BSS is zeroed by bootloader)
-        let idt: &mut InterruptDescriptorTable = &mut *(IDT_STORAGE_ADDR as *mut InterruptDescriptorTable);
-
-        // WORKAROUND: Polymer format doesn't relocate function pointers
-        // We use the function addresses as-is since the kernel is loaded at the
-        // virtual addresses specified in the linker script (0x200000 base)
-        // The bootloader maps code sections correctly, so these addresses work
+    // Set up exception and interrupt handlers
+    {
+        let mut idt = IDT.lock();
 
         // Set up exception handlers (critical for post-UEFI operation)
         idt.page_fault.set_handler_fn(page_fault_handler);
@@ -64,42 +54,41 @@ pub fn init() {
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
-        // Load the IDT (replaces UEFI's IDT)
-        // WORKAROUND: x86_64 crate's idt.load() uses statics that need relocation
-        // Manually load IDT using inline assembly
-        let idt_ptr: u64 = IDT_STORAGE_ADDR as u64;
-        let idt_limit: u16 = (core::mem::size_of::<InterruptDescriptorTable>() - 1) as u16;
+        // Load the IDT
+        unsafe {
+            let idt_ptr = &*idt as *const InterruptDescriptorTable as u64;
+            let idt_limit = (core::mem::size_of::<InterruptDescriptorTable>() - 1) as u16;
 
-        // Create IDT descriptor on stack (no relocations needed)
-        #[repr(C, packed)]
-        struct IdtDescriptor {
-            limit: u16,
-            base: u64,
+            #[repr(C, packed)]
+            struct IdtDescriptor {
+                limit: u16,
+                base: u64,
+            }
+
+            let descriptor = IdtDescriptor {
+                limit: idt_limit,
+                base: idt_ptr,
+            };
+
+            core::arch::asm!(
+                "lidt [{}]",
+                in(reg) &descriptor,
+                options(readonly, nostack, preserves_flags)
+            );
         }
+    } // IDT lock released here
 
-        let descriptor = IdtDescriptor {
-            limit: idt_limit,
-            base: idt_ptr,
-        };
-
-        core::arch::asm!(
-            "lidt [{}]",
-            in(reg) &descriptor,
-            options(readonly, nostack, preserves_flags)
-        );
-    }
-
-    // Initialize PICS at fixed BSS address (avoid static relocation)
-    unsafe {
-        let pics_initialized = &mut *(PICS_INITIALIZED_ADDR as *mut bool);
-        if !*pics_initialized {
-            let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
-            // Manual initialization (Mutex::new and ChainedPics::new)
-            *pics = ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET);
-            pics.initialize();
-            *pics_initialized = true;
+    // Initialize PICS (only once)
+    {
+        let mut pics = PICS.lock();
+        if pics.is_none() {
+            unsafe {
+                let mut new_pics = ChainedPics::new(PIC_1_OFFSET, PIC_2_OFFSET);
+                new_pics.initialize();
+                *pics = Some(new_pics);
+            }
         }
-    }
+    } // PICS lock released here
 
     // Enable interrupts
     x86_64::instructions::interrupts::enable();
@@ -200,9 +189,11 @@ extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFr
     // Notify scheduler of timer tick
     // crate::scheduler::timer_interrupt();  // Temporarily disabled
 
-    unsafe {
-        let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
-        pics.notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+    // Acknowledge interrupt via PICS
+    if let Some(ref mut pics) = *PICS.lock() {
+        unsafe {
+            pics.notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+        }
     }
 }
 
@@ -211,18 +202,22 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
     use pc_keyboard::{layouts, DecodedKey, HandleControl, Keyboard, ScancodeSet1};
     use x86_64::instructions::port::Port;
 
-    unsafe {
-        // Access keyboard at fixed BSS address (avoid static relocation)
-        let keyboard_opt = &mut *(KEYBOARD_STORAGE_ADDR as *mut Option<Keyboard<layouts::Us104Key, ScancodeSet1>>);
+    // Read scancode from keyboard
+    let scancode: u8 = unsafe {
+        let mut port = Port::new(0x60);
+        port.read()
+    };
 
-        if keyboard_opt.is_none() {
-            *keyboard_opt = Some(Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore));
+    // Process keyboard input
+    {
+        let mut keyboard_state = KEYBOARD_STATE.lock();
+
+        // Lazy initialization on first interrupt
+        if keyboard_state.is_none() {
+            *keyboard_state = Some(Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore));
         }
 
-        let mut port = Port::new(0x60);
-        let scancode: u8 = port.read();
-
-        if let Some(ref mut keyboard) = keyboard_opt {
+        if let Some(ref mut keyboard) = *keyboard_state {
             if let Ok(Some(key_event)) = keyboard.add_byte(scancode) {
                 if let Some(key) = keyboard.process_keyevent(key_event) {
                     match key {
@@ -236,9 +231,13 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
                 }
             }
         }
+    }
 
-        let pics = &mut *(PICS_STORAGE_ADDR as *mut ChainedPics);
-        pics.notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+    // Acknowledge interrupt via PICS
+    if let Some(ref mut pics) = *PICS.lock() {
+        unsafe {
+            pics.notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
+        }
     }
 }
 
