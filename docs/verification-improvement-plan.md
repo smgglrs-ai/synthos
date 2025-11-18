@@ -1,0 +1,274 @@
+# Verification Coverage Improvement Plan
+
+## Executive Summary
+
+Current verification coverage: **~65-70%** of core kernel mechanisms
+Target coverage: **>90%** with stronger mathematical guarantees
+
+## Current State Analysis
+
+### ✅ Strongly Verified (High Confidence)
+- **Memory Capability System** (53 Kani harnesses)
+  - Derivation safety, permission escalation prevention
+  - Address coverage, ownership checks
+  - Delegation chain preservation
+- **IPC Protocol** (TLA+ with 5 invariants)
+  - Message delivery, integrity, queue bounds
+  - Deadlock detection, liveness properties
+- **Scheduler** (TLA+ with 10 properties)
+  - Mutual exclusion, starvation freedom
+  - Ready queue integrity, quantum enforcement
+- **Page Table Model** (TLA+ with 6+ invariants)
+  - Translation correctness, TLB coherence
+  - Frame tracking, permission enforcement
+- **Basic Types** (Kani proofs for all core types)
+  - ProcessId, ExitCode, Permissions, MemoryRegion
+
+### ⚠️ Partially Verified (Medium Confidence)
+- **Page Frame Allocator** (TLA+ spec, limited Kani)
+  - Allocation/deallocation correctness
+  - Missing: concurrent allocation proofs
+- **Bootloader** (TLA+ spec exists)
+  - Section loading, page table setup
+  - Missing: handoff protocol verification
+
+### ❌ Unverified / Critical Gaps (Needs Improvement)
+1. **Interrupt Handling** (`catalyst/src/interrupts.rs`)
+   - No Kani proofs
+   - No TLA+ specification
+   - Critical for system correctness
+2. **Paging Implementation** (`catalyst/src/paging.rs`)
+   - TLA+ model exists but no Rust-level proofs
+   - Missing Kani verification for:
+     - `translate_addr()` - virtual→physical translation
+     - `map_page_with_capability()` - security-critical
+     - `unmap_page_with_capability()` - memory safety
+3. **Syscall Interface** (Currently disabled)
+   - No verification framework
+   - Critical attack surface
+4. **Cross-Subsystem Properties**
+   - IPC + Memory Safety interactions
+   - Scheduler + Interrupt atomicity
+   - Capability propagation across subsystems
+
+## Proposed Improvements
+
+### Phase 1: Critical Path Verification (High Priority)
+
+#### 1.1 Interrupt Handling Proofs
+**Goal:** Prove interrupt handlers maintain kernel invariants
+
+**Kani Harnesses to Add:**
+```rust
+#[kani::proof]
+fn verify_idt_initialization() {
+    // Prove: All critical exception handlers are registered
+    // Prove: IDT is properly loaded before enabling interrupts
+    // Prove: No null/invalid handler entries
+}
+
+#[kani::proof]
+fn verify_timer_interrupt_atomicity() {
+    // Prove: Timer handler doesn't corrupt scheduler state
+    // Prove: PICS acknowledgment happens exactly once
+    // Prove: No race conditions with scheduler tick counter
+}
+
+#[kani::proof]
+fn verify_keyboard_interrupt_safety() {
+    // Prove: Keyboard state initialization is atomic
+    // Prove: Port I/O doesn't corrupt memory
+    // Prove: PICS acknowledgment doesn't get skipped
+}
+
+#[kani::proof]
+fn verify_page_fault_handler_safety() {
+    // Prove: Handler doesn't cause secondary faults
+    // Prove: CR2 (fault address) is correctly logged
+    // Prove: Error code is properly decoded
+}
+```
+
+**TLA+ Specification to Add:**
+`formal/tla/InterruptHandling.tla` with properties:
+- Interrupt delivery is atomic
+- Handlers preserve kernel data structures
+- No interrupt storms (unbounded interrupt chains)
+- Timer interrupts occur at bounded intervals
+- Interrupt priorities are respected
+
+#### 1.2 Paging Implementation Verification
+**Goal:** Bridge TLA+ model and Rust implementation
+
+**Kani Harnesses to Add:**
+```rust
+#[kani::proof]
+fn verify_translate_addr_correctness() {
+    // Prove: Valid mappings return correct physical address
+    // Prove: Unmapped addresses return error
+    // Prove: Translation is deterministic
+    // Prove: Page table walk doesn't overflow
+}
+
+#[kani::proof]
+fn verify_map_page_with_capability_security() {
+    // Prove: Mapping requires valid capability covering frame
+    // Prove: Permissions don't exceed capability permissions
+    // Prove: Wrong process cannot map using another's capability
+    // Prove: No double-mapping of same physical frame (unless intentional)
+}
+
+#[kani::proof]
+fn verify_unmap_page_safety() {
+    // Prove: Unmapping requires WRITE permission
+    // Prove: TLB is flushed after unmap
+    // Prove: No use-after-free of unmapped pages
+}
+
+#[kani::proof]
+fn verify_tlb_coherence() {
+    // Prove: flush_page() invalidates correct TLB entry
+    // Prove: flush_all() clears entire TLB
+    // Prove: No stale TLB entries after unmap
+}
+```
+
+#### 1.3 Frame Allocator Concurrency Proofs
+**Goal:** Prove allocator is safe under concurrent access
+
+**Kani Harnesses to Add:**
+```rust
+#[kani::proof]
+fn verify_allocator_no_double_allocation() {
+    // Prove: Two concurrent allocations never return same frame
+    // Prove: Bitmap updates are atomic
+    // Prove: Free count accurately tracks available frames
+}
+
+#[kani::proof]
+fn verify_allocator_free_idempotence() {
+    // Prove: Freeing already-free frame is safe (idempotent)
+    // Prove: Double-free doesn't corrupt allocator state
+}
+```
+
+### Phase 2: Cross-Subsystem Properties (Medium Priority)
+
+#### 2.1 IPC + Memory Safety
+**TLA+ Specification:** `formal/tla/IPC_Memory_Safety.tla`
+
+Properties to verify:
+- Shared memory IPC doesn't violate capability isolation
+- Process termination revokes all memory capabilities
+- Message buffers are properly bounds-checked
+- Zero-copy IPC preserves memory ownership
+
+#### 2.2 Scheduler + Interrupt Atomicity
+**TLA+ Specification:** `formal/tla/Scheduler_Interrupt_Atomicity.tla`
+
+Properties to verify:
+- Timer interrupts don't corrupt scheduler queue
+- Context switch is atomic (no torn reads/writes)
+- Process state transitions are serializable
+- Quantum expiration triggers exactly one context switch
+
+### Phase 3: Advanced Properties (Lower Priority)
+
+#### 3.1 Information Flow Security
+**Goal:** Prove no unauthorized information flow between processes
+
+**TLA+ Specification:** `formal/tla/InformationFlow.tla`
+
+Properties to verify:
+- Low-privilege process cannot infer high-privilege state
+- Capability derivation doesn't leak metadata
+- Timing channels are bounded
+- Side-channel resistance for critical operations
+
+#### 3.2 Liveness Properties
+**Goal:** Prove system makes progress under all conditions
+
+Existing liveness properties:
+- ✅ Scheduler starvation freedom (Scheduler.tla)
+- ✅ IPC eventual delivery (IPCProtocol.tla)
+
+**New liveness properties to add:**
+- Interrupt handlers always terminate
+- Page fault resolution eventually succeeds or panics
+- Allocator always returns frame if one exists
+
+## Implementation Roadmap
+
+### Week 1-2: Interrupt Handling Verification
+- [ ] Add 5 Kani harnesses for interrupt.rs
+- [ ] Create InterruptHandling.tla specification
+- [ ] Run TLC model checker (target: <10min verification time)
+- [ ] Document proofs in formal/proofs/interrupt-handling.md
+
+### Week 3-4: Paging Implementation Bridge
+- [ ] Add 8 Kani harnesses for paging.rs critical functions
+- [ ] Extend PageTable.tla with implementation-level details
+- [ ] Create bidirectional traceability matrix (TLA+ ↔ Rust)
+- [ ] Add refinement mapping proof (implementation refines spec)
+
+### Week 5-6: Cross-Subsystem Properties
+- [ ] Design IPC_Memory_Safety.tla specification
+- [ ] Design Scheduler_Interrupt_Atomicity.tla specification
+- [ ] Run model checking with multiple concurrent processes
+- [ ] Document interaction invariants
+
+### Week 7-8: Documentation & Integration
+- [ ] Create comprehensive verification report
+- [ ] Add "Formal Guarantees" section to CLAUDE.md
+- [ ] Integrate all proofs into CI pipeline
+- [ ] Publish verification coverage metrics
+
+## Success Metrics
+
+### Quantitative Targets
+- **Kani Coverage:** 70+ harnesses (current: 53)
+- **TLA+ Specs:** 9+ specifications (current: 6)
+- **Line Coverage:** >80% of critical code paths verified
+- **Model Checking Time:** All specs verify in <15 minutes
+- **CI Integration:** All proofs run on every PR
+
+### Qualitative Targets
+- **Proof Depth:** Move from basic type safety to deep invariants
+- **Cross-Subsystem:** Verify interactions, not just components
+- **Liveness:** Prove progress properties, not just safety
+- **Documentation:** Every proof explains "why" not just "what"
+
+## Comparison to State of Art
+
+### seL4 Microkernel (Current Gold Standard)
+- **C code verification:** ~40% of kernel verified in Isabelle/HOL
+- **Proof complexity:** 200,000 lines of proof for 10,000 lines of C
+- **Properties:** Functional correctness, absence of undefined behavior
+- **Limitations:** No liveness properties, single-core only
+
+### SynthOS Target (This Plan)
+- **Rust code verification:** >90% of kernel verified (Kani + TLA+)
+- **Proof complexity:** Aiming for 10:1 ratio (proof:code)
+- **Properties:** Safety + liveness + information flow
+- **Advantages:** Multi-core, modern hardware, post-quantum ready
+
+**SynthOS should aim to exceed seL4's verification level while being more maintainable due to Rust's type system and modern verification tools.**
+
+## References
+
+### Academic Foundation
+- [seL4 Verification](https://sel4.systems/Info/Docs/seL4-verification.pdf)
+- [Kani Model Checker](https://model-checking.github.io/kani/)
+- [TLA+ Hyperbook](https://learntla.com/)
+- [RustBelt: Securing Foundations of Rust](https://plv.mpi-sws.org/rustbelt/)
+
+### Internal Documentation
+- `docs/formal-methods.md` - Formal verification strategy
+- `formal/tla/README.md` - TLA+ specification guide
+- `catalyst-verified/README.md` - Kani verification guide
+
+---
+
+**Document Status:** Draft v1.0
+**Last Updated:** 2025-11-18
+**Next Review:** After Phase 1 completion
