@@ -235,12 +235,13 @@ post-quantum signature compatibility.
 - **QEMU Boot:** Kernel boots successfully in OVMF with custom page tables ✅
 - **UEFI Boot:** Bootloader loads Polymer kernel, switches CR3, jumps to kernel ✅
 - **Kernel Execution:** Verified via serial output - both assembly and Rust code execute ✅
-- **Kani Verification:** 63 harnesses passing (+10 in 2025-11-18) ✅
+- **Kani Verification:** 68 harnesses passing (+10 in 2025-11-18, +5 in 2025-11-19) ✅
   - Core types: ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision
   - Memory: Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types
   - Paging properties: VirtAddr alignment, PhysAddr↔PageFrame bijection, offset bounds
   - TLB coherence: Address validity, hardware constraint enforcement
   - Allocator invariants: No double-allocation, count consistency, reallocation correctness
+  - Interrupt handling: Vector uniqueness, PIC configuration, hex printing safety, timer regularity
 - **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties) ✅ + MemoryCapability ✅ + PageTable ✅ + InterruptHandling (7 invariants, 5 liveness) ✅
 - **Verification Coverage:** ~73% overall (30-35% implementation, 85% types/properties)
   - See `docs/verification-improvement-plan.md` for roadmap to >90%

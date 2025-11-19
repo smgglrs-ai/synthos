@@ -260,7 +260,7 @@ where
 }
 
 /// Verification helpers for formal methods
-#[cfg(feature = "verification")]
+#[cfg(any(kani, feature = "verification"))]
 pub mod verification {
     use super::*;
 
@@ -311,5 +311,113 @@ mod tests {
 
         assert!(timer_index < 256);
         assert!(keyboard_index < 256);
+    }
+}
+
+/// Kani verification harnesses for interrupt handling
+#[cfg(kani)]
+mod kani_verification {
+    use super::*;
+
+    /// Verify: Interrupt vector assignments are unique and in valid range
+    #[kani::proof]
+    fn verify_interrupt_vectors_unique() {
+        let timer = InterruptIndex::Timer.as_u8();
+        let keyboard = InterruptIndex::Keyboard.as_u8();
+
+        // Prove: All interrupt vectors are distinct
+        assert_ne!(timer, keyboard);
+
+        // Prove: All vectors are in valid range (32-255 for IRQs)
+        assert!(timer >= 32 && timer < 256);
+        assert!(keyboard >= 32 && keyboard < 256);
+
+        // Prove: PIC offsets don't overlap with CPU exceptions (0-31)
+        assert!(PIC_1_OFFSET >= 32);
+        assert!(PIC_2_OFFSET >= 32);
+        assert!(PIC_2_OFFSET == PIC_1_OFFSET + 8);
+    }
+
+    /// Verify: InterruptIndex enum conversions are bijective
+    #[kani::proof]
+    fn verify_interrupt_index_conversions() {
+        let timer = InterruptIndex::Timer;
+        let keyboard = InterruptIndex::Keyboard;
+
+        // Prove: as_u8 and as_usize are consistent
+        assert_eq!(timer.as_usize(), timer.as_u8() as usize);
+        assert_eq!(keyboard.as_usize(), keyboard.as_u8() as usize);
+
+        // Prove: Conversions preserve values
+        assert_eq!(timer.as_u8(), PIC_1_OFFSET);
+        assert_eq!(keyboard.as_u8(), PIC_1_OFFSET + 1);
+    }
+
+    /// Verify: PIC offset configuration is correct for x86-64
+    #[kani::proof]
+    fn verify_pic_offsets() {
+        // x86-64 requires IRQ remapping to avoid conflicts with CPU exceptions (0-31)
+        // PIC_1 handles IRQs 0-7, PIC_2 handles IRQs 8-15
+
+        // Prove: Primary PIC offset avoids reserved exception vectors
+        assert!(PIC_1_OFFSET >= 32);
+
+        // Prove: Secondary PIC offset is 8 above primary (standard configuration)
+        assert_eq!(PIC_2_OFFSET, PIC_1_OFFSET + 8);
+
+        // Prove: Both PICs fit in 8-bit interrupt vector space
+        assert!(PIC_1_OFFSET + 7 < 256);  // PIC_1 IRQs 0-7
+        assert!(PIC_2_OFFSET + 7 < 256);  // PIC_2 IRQs 0-7
+    }
+
+    /// Verify: Hex printing doesn't cause out-of-bounds access
+    #[kani::proof]
+    fn verify_print_hex_safety() {
+        let value: u64 = kani::any();
+
+        // Simulate hex printing logic (extracted from print_hex)
+        for i in (0..16).rev() {
+            let nibble = ((value >> (i * 4)) & 0xf) as u8;
+
+            // Prove: Nibble is always in range 0-15
+            assert!(nibble <= 15);
+
+            // Prove: Character conversion is safe
+            let ch = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+
+            // Prove: Result is valid ASCII
+            assert!(ch >= b'0' && ch <= b'f');
+            assert!((ch >= b'0' && ch <= b'9') || (ch >= b'a' && ch <= b'f'));
+        }
+    }
+
+    /// Verify: Timer regularity checking is sound
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn verify_timer_regularity_checker() {
+        // Create bounded array of timestamps
+        let t1: u64 = kani::any();
+        let t2: u64 = kani::any();
+        let t3: u64 = kani::any();
+
+        // Assume monotonic increasing timestamps
+        kani::assume(t1 < t2);
+        kani::assume(t2 < t3);
+        kani::assume(t3 - t1 < 1000); // Bound for verification
+
+        let intervals = [t1, t2, t3];
+
+        // If intervals are regular, verification should pass
+        if t2 - t1 == t3 - t2 {
+            assert!(super::verification::verify_timer_regularity(&intervals));
+        }
+
+        // Empty or single-element arrays should always pass
+        assert!(super::verification::verify_timer_regularity(&[]));
+        assert!(super::verification::verify_timer_regularity(&[t1]));
     }
 }

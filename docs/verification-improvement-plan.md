@@ -277,17 +277,20 @@ Existing liveness properties:
 | Overall Coverage | ~70% | **~73%** | >90% | 🟡 In progress |
 
 ### Completed This Session
-- ✅ 10 new Kani harnesses (paging properties, TLB, allocator invariants)
-- ✅ Verification improvement plan (this document)
-- ✅ Coverage analysis (honest assessment vs. optimistic claims)
-- ✅ InterruptHandling.tla specification (265 lines, 7 invariants, 5 liveness properties)
-- ✅ TLC verification passed (2,741 states, depth 92, no errors)
+- ✅ 10 new Kani harnesses (paging properties, TLB, allocator invariants) - 2025-11-18
+- ✅ Verification improvement plan (this document) - 2025-11-18
+- ✅ Coverage analysis (honest assessment vs. optimistic claims) - 2025-11-18
+- ✅ InterruptHandling.tla specification (265 lines, 7 invariants, 5 liveness properties) - 2025-11-19
+- ✅ TLC verification passed (2,741 states, depth 92, no errors) - 2025-11-19
+- ✅ 5 Kani harnesses for interrupt handling (vector config, PIC offsets, hex safety) - 2025-11-19
 - ✅ Updated CLAUDE.md with verification status
+- ✅ Kani 0.66.0 installed and all 68 harnesses passing
 
 ### Next Immediate Actions
 1. ~~Fix InterruptHandling.tla TLC errors~~ ✅ **DONE**
-2. Add 5 Kani harnesses for interrupt.rs implementation
-3. Begin paging implementation harnesses (translate_addr, map_page)
+2. ~~Add 5 Kani harnesses for interrupt.rs configuration/helpers~~ ✅ **DONE**
+3. Add 5 more Kani harnesses for interrupt.rs implementation (actual handlers)
+4. Begin paging implementation harnesses (translate_addr, map_page)
 
 ### Gaps Remaining
 **Critical (0% verified):**
