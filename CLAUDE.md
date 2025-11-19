@@ -241,7 +241,7 @@ post-quantum signature compatibility.
   - Paging properties: VirtAddr alignment, PhysAddr↔PageFrame bijection, offset bounds
   - TLB coherence: Address validity, hardware constraint enforcement
   - Allocator invariants: No double-allocation, count consistency, reallocation correctness
-- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties) ✅ + MemoryCapability ✅ + PageTable ✅ + InterruptHandling (draft) 🔄
+- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties) ✅ + MemoryCapability ✅ + PageTable ✅ + InterruptHandling (7 invariants, 5 liveness) ✅
 - **Verification Coverage:** ~73% overall (30-35% implementation, 85% types/properties)
   - See `docs/verification-improvement-plan.md` for roadmap to >90%
 - **Test Suite:** 7 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC, Polymer loader) ✅

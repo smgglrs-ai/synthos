@@ -1,51 +1,84 @@
 #!/bin/bash
 # Test UEFI bootloader with full Catalyst kernel
-# Always rebuilds everything to ensure testing latest code
+# Usage: ./test-catalyst-boot.sh [--no-build] [--headless]
+
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+# Parse arguments
+NO_BUILD=0
+HEADLESS=0
+
+for arg in "$@"; do
+    case $arg in
+        --no-build)
+            NO_BUILD=1
+            shift
+            ;; 
+        --headless)
+            HEADLESS=1
+            shift
+            ;; 
+    esac
+done
+
 echo "========================================="
 echo "Testing UEFI Bootloader with Catalyst"
+echo "Options: No-Build=$NO_BUILD, Headless=$HEADLESS"
 echo "========================================="
-echo
+echo 
 
-# Rebuild polymer-link (linker tool)
-echo "Building polymer-link..."
-cd tools/polymer-link
-cargo build --release 2>&1 | grep -E "Compiling polymer-link|Finished" || echo "  (cached)"
-cd ../..
-echo "✓ Polymer-link built"
-echo
+if [ $NO_BUILD -eq 0 ]; then
+    # Rebuild polymer-link (linker tool)
+    echo "Building polymer-link..."
+    cd tools/polymer-link
+    cargo build --release 2>&1 | grep -E "Compiling polymer-link|Finished" || echo "  (cached)"
+    cd ../..
+    echo "✓ Polymer-link built"
+    echo 
 
-# Rebuild catalyst kernel
-echo "Building Catalyst kernel..."
-cargo build --package catalyst 2>&1 | grep -E "Compiling catalyst|Finished" || echo "  (cached)"
-echo "✓ Catalyst built"
-echo
+    # Rebuild catalyst kernel
+    echo "Building Catalyst kernel..."
+    cargo build --package catalyst 2>&1 | grep -E "Compiling catalyst|Finished" || echo "  (cached)"
+    echo "✓ Catalyst built"
+    echo 
 
-# Convert to Polymer format
-echo "Converting Catalyst to Polymer format..."
-./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-    link target/x86_64-synthos-catalyst/debug/catalyst \
-    -o catalyst.poly 2>&1 | grep -E "Successfully|Entry point|Total size" || true
-echo "✓ Catalyst.poly created ($(ls -lh catalyst.poly | awk '{print $5}'))"
-echo
+    # Convert to Polymer format
+    echo "Converting Catalyst to Polymer format..."
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link target/x86_64-synthos-catalyst/debug/catalyst \
+        -o catalyst.poly 2>&1 | grep -E "Successfully|Entry point|Total size" || true
+    echo "✓ Catalyst.poly created ($(ls -lh catalyst.poly | awk '{print $5}'))"
+    echo 
 
-# Rebuild bootloader
-echo "Building UEFI bootloader..."
-cd bootloader-uefi
-cargo build --release 2>&1 | grep -E "Compiling synthos-boot|Finished" || echo "  (cached)"
-cd ..
-echo "✓ Bootloader built"
-echo
+    # Rebuild bootloader
+    echo "Building UEFI bootloader..."
+    cd bootloader-uefi
+    cargo build --release 2>&1 | grep -E "Compiling synthos-boot|Finished" || echo "  (cached)"
+    cd ..
+    echo "✓ Bootloader built"
+    echo 
+else
+    echo "Skipping build steps..."
+fi
 
-# Create test image
+# Create test image (Always needed to pack the latest binary)
 echo "Creating ESP image..."
 TMPDIR=$(mktemp -d)
 mkdir -p "$TMPDIR/esp/EFI/BOOT"
 mkdir -p "$TMPDIR/esp/EFI/SYNTHOS"
+
+# Check if files exist
+if [ ! -f bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi ]; then
+    echo "Error: bootloader binary missing. Run without --no-build first."
+    exit 1
+fi
+if [ ! -f catalyst.poly ]; then
+    echo "Error: catalyst.poly missing. Run without --no-build first."
+    exit 1
+fi
 
 cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi \
    "$TMPDIR/esp/EFI/BOOT/BOOTX64.EFI"
@@ -57,7 +90,7 @@ mkfs.fat -F 32 "$TMPDIR/esp.img" 2>&1 > /dev/null
 mcopy -i "$TMPDIR/esp.img" -s "$TMPDIR/esp/EFI" :: 2>&1 > /dev/null
 
 echo "✓ ESP image created"
-echo
+echo 
 
 # Boot in QEMU
 echo "========================================="
@@ -65,7 +98,7 @@ echo "Booting Catalyst in QEMU (UEFI)"
 echo "Expected: Kernel initialization messages"
 echo "Note: QEMU should exit automatically via isa-debug-exit"
 echo "========================================="
-echo
+echo 
 
 # Find 4M OVMF firmware (Ubuntu vs Fedora paths)
 OVMF_CODE=""
@@ -89,16 +122,24 @@ else
     exit 1
 fi
 
-echo "Using OVMF: $OVMF_CODE (format: $OVMF_FORMAT)"
-echo
+# Build QEMU args
+QEMU_ARGS=(
+    -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE"
+    -drive format=raw,file="$TMPDIR/esp.img"
+    -serial stdio
+    -m 256M
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04
+)
 
-qemu-system-x86_64 \
-    -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE" \
-    -drive format=raw,file="$TMPDIR/esp.img" \
-    -serial stdio \
-    -display none \
-    -m 256M \
-    -device isa-debug-exit,iobase=0xf4,iosize=0x04 || QEMU_EXIT=$?
+if [ $HEADLESS -eq 1 ]; then
+    QEMU_ARGS+=(-display none)
+fi
+
+echo "Using OVMF: $OVMF_CODE (format: $OVMF_FORMAT)"
+echo "Command: qemu-system-x86_64 ${QEMU_ARGS[*]}"
+echo 
+
+qemu-system-x86_64 "${QEMU_ARGS[@]}" || QEMU_EXIT=$?
 
 # Capture exit code (default to 1 if not set by || above)
 QEMU_EXIT=${QEMU_EXIT:-$?}
