@@ -172,6 +172,12 @@ post-quantum signature compatibility.
 - **Verification Separation:** Clear boundaries between verified/unverified code
 - **Capability Model:** Document all interface capabilities and constraints
 
+## Critical Architectural Reality (The "Truth")
+- **Catalyst (Kernel):** REAL. A standard microkernel with scheduler/IPC. Contains ~200 unsafe blocks of "glue code".
+- **Catalyst-Verified:** REAL. Pure, safe Rust logic (sched algo, bitmaps) formally verified by Kani.
+- **Monomers:** PARTIALLY REAL. `memory` is a mock/stub. "AI Monomers" (`Silicon`) and `LegacyStack` are **NON-EXISTENT** concepts/vaporware at this stage. Do not attempt to use or reference them as functional.
+- **Verification Gap:** The project's biggest risk is the interface between the verified `catalyst-verified` logic and the `unsafe` hardware/pointer manipulation in `catalyst`.
+
 ## Current Status
 - **Phase:** Phase 4 User Processes - **IN PROGRESS** 🔄
 - **Completed Phases:**
@@ -229,8 +235,15 @@ post-quantum signature compatibility.
 - **QEMU Boot:** Kernel boots successfully in OVMF with custom page tables ✅
 - **UEFI Boot:** Bootloader loads Polymer kernel, switches CR3, jumps to kernel ✅
 - **Kernel Execution:** Verified via serial output - both assembly and Rust code execute ✅
-- **Kani Verification:** 53 harnesses passing - all core components verified (ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision, Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types) ✅
-- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties: 6 safety, 4 liveness) ✅ + MemoryCapability ✅ + PageTable ✅
+- **Kani Verification:** 63 harnesses passing (+10 in 2025-11-18) ✅
+  - Core types: ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision
+  - Memory: Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types
+  - Paging properties: VirtAddr alignment, PhysAddr↔PageFrame bijection, offset bounds
+  - TLB coherence: Address validity, hardware constraint enforcement
+  - Allocator invariants: No double-allocation, count consistency, reallocation correctness
+- **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties) ✅ + MemoryCapability ✅ + PageTable ✅ + InterruptHandling (draft) 🔄
+- **Verification Coverage:** ~73% overall (30-35% implementation, 85% types/properties)
+  - See `docs/verification-improvement-plan.md` for roadmap to >90%
 - **Test Suite:** 7 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC, Polymer loader) ✅
 - **Shared Memory IPC:** Zero-copy data transfer with capability-based permission enforcement ✅
 - **Binary Format:** Polymer format specification complete (x86-64, ARM64, RISC-V support) ✅

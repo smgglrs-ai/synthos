@@ -199,14 +199,25 @@ Existing liveness properties:
 
 ## Implementation Roadmap
 
-### Week 1-2: Interrupt Handling Verification
-- [ ] Add 5 Kani harnesses for interrupt.rs
-- [ ] Create InterruptHandling.tla specification
-- [ ] Run TLC model checker (target: <10min verification time)
+### ✅ Completed (2025-11-18):
+- [x] Add 10 Kani harnesses for paging/TLB/allocator properties
+- [x] Create verification improvement plan document
+- [x] Analyze current coverage (honest assessment: ~73%)
+- [x] Update CLAUDE.md with verification status
+- [x] Create InterruptHandling.tla specification (draft)
+
+### 🔄 Week 1-2: Interrupt Handling Verification (IN PROGRESS)
+- [x] Create InterruptHandling.tla specification
+- [ ] Fix TLA+ syntax errors and verify with TLC
+- [ ] Add 5 Kani harnesses for interrupt.rs implementation
 - [ ] Document proofs in formal/proofs/interrupt-handling.md
 
 ### Week 3-4: Paging Implementation Bridge
 - [ ] Add 8 Kani harnesses for paging.rs critical functions
+  - [ ] verify_translate_addr_correctness
+  - [ ] verify_map_page_with_capability_security
+  - [ ] verify_unmap_page_safety
+  - [ ] verify_tlb_coherence_after_unmap
 - [ ] Extend PageTable.tla with implementation-level details
 - [ ] Create bidirectional traceability matrix (TLA+ ↔ Rust)
 - [ ] Add refinement mapping proof (implementation refines spec)
@@ -219,9 +230,9 @@ Existing liveness properties:
 
 ### Week 7-8: Documentation & Integration
 - [ ] Create comprehensive verification report
-- [ ] Add "Formal Guarantees" section to CLAUDE.md
+- [x] Add verification coverage to CLAUDE.md
 - [ ] Integrate all proofs into CI pipeline
-- [ ] Publish verification coverage metrics
+- [ ] Publish verification coverage metrics dashboard
 
 ## Success Metrics
 
@@ -254,6 +265,38 @@ Existing liveness properties:
 
 **SynthOS should aim to exceed seL4's verification level while being more maintainable due to Rust's type system and modern verification tools.**
 
+## Current Progress Summary (2025-11-18)
+
+### Verification Metrics
+| Metric | Baseline (Start) | Current | Target | Status |
+|--------|-----------------|---------|--------|--------|
+| Kani Harnesses | 53 | **63** | 70+ | 🟢 On track |
+| TLA+ Specs | 6 | **7** (1 draft) | 9+ | 🟡 In progress |
+| Implementation Coverage | ~30% | **30-35%** | >80% | 🔴 Needs work |
+| Type/Property Coverage | ~80% | **~85%** | >90% | 🟢 On track |
+| Overall Coverage | ~70% | **~73%** | >90% | 🟡 In progress |
+
+### Completed This Session
+- ✅ 10 new Kani harnesses (paging properties, TLB, allocator invariants)
+- ✅ Verification improvement plan (this document)
+- ✅ Coverage analysis (honest assessment vs. optimistic claims)
+- ✅ InterruptHandling.tla specification (draft, needs TLC verification)
+- ✅ Updated CLAUDE.md with verification status
+
+### Next Immediate Actions
+1. Fix InterruptHandling.tla TLC errors (model value issues)
+2. Add 5 Kani harnesses for interrupt.rs implementation
+3. Begin paging implementation harnesses (translate_addr, map_page)
+
+### Gaps Remaining
+**Critical (0% verified):**
+- catalyst/src/interrupts.rs (314 lines)
+- catalyst/src/paging.rs implementation functions (531 lines)
+
+**Important (partial verification):**
+- Cross-subsystem interactions (IPC + memory, scheduler + interrupts)
+- Syscall interface (currently disabled, needs design + verification)
+
 ## References
 
 ### Academic Foundation
@@ -269,6 +312,6 @@ Existing liveness properties:
 
 ---
 
-**Document Status:** Draft v1.0
+**Document Status:** v1.1 (Updated with progress)
 **Last Updated:** 2025-11-18
-**Next Review:** After Phase 1 completion
+**Next Review:** After Phase 1 completion (Interrupt verification)
