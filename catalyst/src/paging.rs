@@ -357,20 +357,13 @@ pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
 ///
 /// Maps x86-64 page table protection flags to our Permissions type
 /// for capability checking.
+///
+/// **IMPORTANT**: This is a thin wrapper around the verified function in
+/// `catalyst_verified::flags_to_permissions`. The verified version operates
+/// on raw u64 flag bits, while this wrapper adapts x86_64 crate's PageTableFlags.
 fn flags_to_permissions(flags: PageTableFlags) -> Permissions {
-    let mut perms_bits = Permissions::READ.bits(); // All pages need read
-
-    if flags.contains(PageTableFlags::WRITABLE) {
-        perms_bits |= Permissions::WRITE.bits();
-    }
-
-    // NO_EXECUTE means execute is NOT allowed
-    // So if NO_EXECUTE is clear, we need execute permission
-    if !flags.contains(PageTableFlags::NO_EXECUTE) {
-        perms_bits |= Permissions::EXECUTE.bits();
-    }
-
-    Permissions::from_bits(perms_bits)
+    // Use the verified function from catalyst-verified
+    catalyst_verified::flags_to_permissions(flags.bits())
 }
 
 /// Map a page with capability-based access control
