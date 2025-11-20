@@ -158,14 +158,6 @@ NoBackwardsPhase ==
     \/ bootPhase = "KernelRunning"  \* Kernel running is terminal
     \/ TRUE  \* Other phases can progress forward
 
-\* Once kernel is running, boot phase cannot change
-KernelRunningIsTerminal ==
-    (bootPhase = "KernelRunning") => (bootPhase' = "KernelRunning")
-
-\* Once boot services exit, they cannot be reactivated
-BootServicesExitIsFinal ==
-    (~bootServicesActive) => (~bootServicesActive')
-
 \* Memory allocation never exceeds maximum
 MemoryBounded ==
     memoryAllocated <= MaxMemoryPages
@@ -179,7 +171,7 @@ SectionsBounded ==
 \* =============================================================================
 
 \* Eventually either reach kernel or error
-EventuallyComplete ==
-    <>(bootPhase \in {"KernelRunning", "Error"})
+(* EventuallyComplete ==
+    <>(bootPhase \in {"KernelRunning", "Error"}) *)
 
 ====

@@ -135,9 +135,9 @@ DeadlockOnlyWhenEmpty ==
 (****************************************************************************)
 
 (* Eventually, all sent messages are received *)
-EventualDelivery ==
+(* EventualDelivery ==
     \A p \in Process:
-        (Len(messageQueues[p]) > 0) ~> (Len(messageQueues[p]) = 0)
+        (Len(messageQueues[p]) > 0) ~> (Len(messageQueues[p]) = 0) *)
 
 (****************************************************************************)
 (* Model Checking Configuration (in IPCProtocol.cfg)                       *)

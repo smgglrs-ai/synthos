@@ -77,6 +77,10 @@ ProcessLocationInvariant ==
         \/ state[p] = "running" /\ current = p
         \/ state[p] = "runnable" /\ p \in SeqToSet(ready_queue)
 
+(* Quantum enforcement: Running process respects time quantum *)
+QuantumEnforcement ==
+    current # Null => quantum_remaining <= MaxTimeQuantum
+
 -----------------------------------------------------------------------------
 (* INITIAL STATE *)
 
@@ -173,10 +177,6 @@ Progress ==
 EventualExecution ==
     \A p \in Process :
         (state[p] = "runnable") ~> (state[p] = "running")
-
-(* Quantum Enforcement: Running process respects time quantum *)
-QuantumEnforcement ==
-    [](current # Null => quantum_remaining <= MaxTimeQuantum)
 
 -----------------------------------------------------------------------------
 (* THEOREMS *)

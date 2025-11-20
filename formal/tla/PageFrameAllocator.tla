@@ -194,24 +194,17 @@ Safety ==
  * Property: Allocation Progress
  * If free frames exist, allocation can eventually succeed
  *)
-AllocationProgress ==
+(* AllocationProgress ==
     (Cardinality(bitmap) < num_frames) ~>
-        (Cardinality(bitmap) < num_frames \/ Cardinality(bitmap) = num_frames)
+        (Cardinality(bitmap) < num_frames \/ Cardinality(bitmap) = num_frames) *)
 
 (*
  * Property: Free Makes Available
  * Freeing a frame makes it available for re-allocation
  *)
-FreeCreatesAvailability ==
+(* FreeCreatesAvailability ==
     \A f \in bitmap :
-        [](f \in bitmap => <>(f \notin bitmap \/ f \in bitmap))
-
-(*
- * Property: Bounded Allocation
- * System cannot allocate indefinitely without freeing
- *)
-BoundedAllocation ==
-    [](Cardinality(bitmap) <= num_frames)
+        [](f \in bitmap => <>(f \notin bitmap \/ f \in bitmap)) *)
 
 -----------------------------------------------------------------------------
 

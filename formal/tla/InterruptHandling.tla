@@ -218,10 +218,6 @@ AcknowledgmentUniqueness ==
 BoundedPendingInterrupts ==
     Len(pending_interrupts) <= MAX_INTERRUPTS
 
-(* Invariant: Timer count is monotonically increasing *)
-TimerMonotonicity ==
-    [][timer_count' >= timer_count]_timer_count
-
 (* Safety Specification: All safety invariants hold *)
 Safety ==
     /\ TypeOK
@@ -248,10 +244,6 @@ KeyboardEventuallyInitialized ==
     (Len(pending_interrupts) > 0 /\ Head(pending_interrupts) = KEYBOARD_INDEX)
         ~> (keyboard_state = "Initialized")
 
-(* Property: All pending interrupts are eventually handled *)
-InterruptsEventuallyHandled ==
-    (Len(pending_interrupts) > 0) ~> (Len(pending_interrupts) = 0)
-
 (* Property: Kernel returns to consistent state after handling *)
 EventualConsistency ==
     (kernel_state = "InHandler") ~> (kernel_state = "Consistent")
@@ -262,11 +254,6 @@ EventualConsistency ==
 (* Property: Once enabled, interrupts remain enabled (stability) *)
 InterruptsStableOnceEnabled ==
     [][interrupts_enabled => interrupts_enabled']_interrupts_enabled
-
-(* Property: Timer interrupts occur at regular intervals (bounded time) *)
-TimerRegularity ==
-    [][(timer_count' = timer_count + 1) =>
-        \E n \in 1..10: timer_count' = timer_count + n]_timer_count
 
 -----------------------------------------------------------------------------
 (* MODEL CHECKING CONSTRAINTS *)

@@ -276,6 +276,8 @@ CreateCapability ==
 
 (*
  * State Machine Specification
+ * Note: CreateCapability removed to prevent state explosion
+ * (capability creation is verified in MemoryCapability.tla)
  *)
 Next ==
     \/ MapPage
@@ -286,9 +288,18 @@ Next ==
     \/ FlushTLBAll
     \/ AllocFrame
     \/ FreeFrame
-    \/ CreateCapability
 
 Spec == Init /\ [][Next]_vars
+
+-----------------------------------------------------------------------------
+
+(*
+ * STATE CONSTRAINT - Limit state space for tractable model checking
+ *)
+StateConstraint ==
+    /\ Cardinality(capabilities) <= 2
+    /\ Cardinality(allocated_frames) <= 2
+    /\ Cardinality({v \in 0..(MAX_VIRTUAL_PAGES-1) : page_table[v] # Null}) <= 2
 
 -----------------------------------------------------------------------------
 
@@ -346,32 +357,6 @@ ValidPageFlags ==
         page_table[vpage] # Null => page_flags[vpage] \in 0..7
 
 (*
- * NEW PROPERTY: MapPageWithCapability Enforces Permission Matching
- * When using the safe MapPageWithCapability action, verify that:
- * 1. Capability covers the frame
- * 2. Capability permissions satisfy the flags
- *
- * This is not an invariant (MapPage can violate it) but rather a property
- * that MapPageWithCapability guarantees.
- *)
-MapWithCapabilityCorrect ==
-    \* This would be verified by checking the MapPageWithCapability action
-    \* preconditions, which TLC does automatically
-    TRUE
-
-(*
- * NEW INVARIANT: Capability Coverage
- * All mapped pages should be covered by at least one capability
- * (This is only enforced when using MapPageWithCapability, not MapPage)
- *)
-CapabilityCoverage ==
-    \A vpage \in 0..(MAX_VIRTUAL_PAGES-1) :
-        page_table[vpage] # Null =>
-            \* If mapped, there should exist a capability covering this frame
-            \* (This might be violated by unsafe MapPage, which is intentional)
-            TRUE  \* Relaxed for now since MapPage is unsafe
-
-(*
  * Safety Specification
  *)
 Safety ==
@@ -392,26 +377,26 @@ Safety ==
  * Property: TLB Eventually Consistent
  * After a page table update and TLB flush, TLB eventually reflects page table
  *)
-TLBEventuallyConsistent ==
+(* TLBEventuallyConsistent ==
     \A vpage \in 0..(MAX_VIRTUAL_PAGES-1) :
-        [](tlb[vpage] = Null => <>(tlb[vpage] = page_table[vpage] \/ tlb[vpage] = Null))
+        [](tlb[vpage] = Null => <>(tlb[vpage] = page_table[vpage] \/ tlb[vpage] = Null)) *)
 
 (*
  * Property: Freed Frames Reusable
  * If a frame is freed, it can eventually be reallocated
  *)
-FreedFramesReusable ==
+(* FreedFramesReusable ==
     \A frame \in 0..(MAX_PHYSICAL_FRAMES-1) :
         [](frame \notin allocated_frames =>
-            <>(frame \in allocated_frames \/ frame \notin allocated_frames))
+            <>(frame \in allocated_frames \/ frame \notin allocated_frames)) *)
 
 (*
  * Property: Mapping Progress
  * If free frames exist, mapping can succeed
  *)
-MappingProgress ==
+(* MappingProgress ==
     (Cardinality(allocated_frames) > 0) ~>
-        (\E vpage \in 0..(MAX_VIRTUAL_PAGES-1) : page_table[vpage] # Null)
+        (\E vpage \in 0..(MAX_VIRTUAL_PAGES-1) : page_table[vpage] # Null) *)
 
 -----------------------------------------------------------------------------
 

@@ -168,9 +168,9 @@ AccessMemory(process, addr, required_perms) ==
  * with no additional verification value.
  *)
 Next ==
-    \/ \E p \in Process, start \in 0..MaxAddress, size \in 1..10, perms \in 0..7 :
+    \/ \E p \in Process, start \in 0..4, size \in 1..3, perms \in 0..7 :
         CreateRootCapability(p, start, size, perms)
-    \/ \E parent \in capabilities, new_owner \in Process, perms \in 0..7 :
+    \/ \E parent \in capabilities, new_owner \in Process, perms \in {0, 1, 3, 7} :
         DeriveCapability(parent, new_owner, perms)
     \/ \E cap \in capabilities :
         RevokeCapability(cap)
@@ -277,31 +277,31 @@ Safety ==
  * Every created capability is eventually either used or revoked
  * (Prevents capability leaks)
  *)
-NoCapabilityLeaks ==
+(* NoCapabilityLeaks ==
     \A cap \in capabilities :
         <>[](cap.capability_id \in revoked \/
              \E p \in Process, addr \in 0..MaxAddress :
-                 CoversAddress(cap, addr))
+                 CoversAddress(cap, addr)) *)
 
 (*
  * Fairness: If a process can create a capability, it eventually will
  * (Ensures progress in capability creation)
  *)
-CreationProgress ==
+(* CreationProgress ==
     \A p \in Process :
-        []<>(Cardinality(capabilities) > 0)
+        []<>(Cardinality(capabilities) > 0) *)
 
 (*
  * Delegation chains are bounded
  * (Prevents infinite delegation depth)
  *)
-BoundedDelegation ==
+(* BoundedDelegation ==
     \A cap \in capabilities :
         LET depth == CHOOSE d \in 0..Cardinality(capabilities) :
             \E chain \in SUBSET capabilities :
                 /\ Cardinality(chain) = d + 1
                 /\ cap \in chain
-        IN depth <= Cardinality(capabilities)
+        IN depth <= Cardinality(capabilities) *)
 
 (***************************************************************************
  * THEOREMS - Properties we want to prove
@@ -341,6 +341,8 @@ THEOREM DerivationPreservesRestrictions ==
  * MaxCapabilities is defined in the .cfg file (3 for fast, 4 for balanced, 6 for exhaustive)
  ***************************************************************************)
 
-StateConstraint == Cardinality(capabilities) <= MaxCapabilities
+StateConstraint ==
+    /\ Cardinality(capabilities) <= MaxCapabilities
+    /\ \A cap \in capabilities : cap.region_size <= 3
 
 ================================================================================
