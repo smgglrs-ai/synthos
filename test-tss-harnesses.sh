@@ -25,4 +25,11 @@ for h in verify_gdt_selector_layout verify_privilege_level_encoding; do
 done
 
 echo ""
-echo "All 6 TSS/GDT harnesses tested!"
+echo "=== USER ISOLATION VERIFICATION (3 harnesses) ==="
+for h in verify_user_kernel_privilege_separation verify_kernel_stack_isolation verify_privilege_transition_properties; do
+  echo "  Testing $h..."
+  cargo kani --harness "$h" catalyst/src/syscall/tss.rs 2>&1 | grep "VERIFICATION" || true
+done
+
+echo ""
+echo "All 9 TSS/GDT/Isolation harnesses tested!"

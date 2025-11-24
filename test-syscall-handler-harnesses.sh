@@ -18,4 +18,11 @@ for h in verify_debug_print_length_validation verify_debug_print_null_pointer ve
 done
 
 echo ""
-echo "All 8 syscall handler harnesses tested!"
+echo "=== PRIVILEGE PRESERVATION VALIDATION (4 harnesses) ==="
+for h in verify_syscall_context_preservation verify_no_kernel_pointer_leakage verify_no_privilege_escalation_via_args verify_syscall_number_bounds; do
+  echo "  Testing $h..."
+  cargo kani --harness "$h" catalyst/src/syscall/handler.rs 2>&1 | grep "VERIFICATION" || true
+done
+
+echo ""
+echo "All 12 syscall handler harnesses tested!"

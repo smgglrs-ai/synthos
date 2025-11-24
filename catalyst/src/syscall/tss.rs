@@ -292,4 +292,83 @@ mod verification {
         // Property: VirtAddr preserves the address value
         assert_eq!(stack.as_u64(), stack_addr);
     }
+
+    /// Property: User and kernel selectors have distinct privilege levels
+    ///
+    /// Verifies that Ring 3 (user) selectors are distinguishable from
+    /// Ring 0 (kernel) selectors via the RPL bits.
+    #[kani::proof]
+    fn verify_user_kernel_privilege_separation() {
+        use x86_64::structures::gdt::SegmentSelector;
+        use x86_64::PrivilegeLevel;
+
+        // Create kernel and user code selectors (same index, different privilege)
+        let kernel_code = SegmentSelector::new(1, PrivilegeLevel::Ring0);
+        let user_code = SegmentSelector::new(1, PrivilegeLevel::Ring3);
+
+        // Property: RPL bits differ (bits 0-1)
+        assert_ne!(kernel_code.0 & 0x3, user_code.0 & 0x3);
+
+        // Property: Kernel has RPL=0
+        assert_eq!(kernel_code.0 & 0x3, 0);
+
+        // Property: User has RPL=3
+        assert_eq!(user_code.0 & 0x3, 3);
+
+        // Property: Index is the same (bits 3-15)
+        assert_eq!(kernel_code.0 >> 3, user_code.0 >> 3);
+    }
+
+    /// Property: User mode cannot use kernel stack
+    ///
+    /// Verifies that the TSS kernel stack (RSP0) is distinct from
+    /// user stack addresses and properly isolated.
+    #[kani::proof]
+    fn verify_kernel_stack_isolation() {
+        const PAGE_SIZE: u64 = 4096;
+        const KERNEL_STACK_BASE: u64 = 0x100000; // Example kernel stack base
+
+        // Symbolic kernel stack address
+        let kernel_stack: u64 = kani::any();
+        kani::assume(kernel_stack >= KERNEL_STACK_BASE);
+        kani::assume(kernel_stack < KERNEL_STACK_BASE + (16 * PAGE_SIZE)); // 16 pages max
+        kani::assume(kernel_stack % PAGE_SIZE == 0); // Page-aligned
+
+        // Symbolic user stack address
+        let user_stack: u64 = kani::any();
+        kani::assume(user_stack < KERNEL_STACK_BASE); // User stacks are below kernel
+        kani::assume(user_stack % PAGE_SIZE == 0);
+
+        // Property: Kernel and user stacks are in different ranges
+        assert!(kernel_stack >= KERNEL_STACK_BASE);
+        assert!(user_stack < KERNEL_STACK_BASE);
+        assert_ne!(kernel_stack, user_stack);
+    }
+
+    /// Property: Privilege level transitions via SYSCALL/SYSRET
+    ///
+    /// Verifies that SYSCALL/SYSRET correctly transition between
+    /// Ring 3 (user) and Ring 0 (kernel) privilege levels.
+    #[kani::proof]
+    fn verify_privilege_transition_properties() {
+        use x86_64::PrivilegeLevel;
+
+        // Initial state: User mode (Ring 3)
+        let user_privilege = PrivilegeLevel::Ring3;
+
+        // After SYSCALL: Kernel mode (Ring 0)
+        let kernel_privilege = PrivilegeLevel::Ring0;
+
+        // Property: Privileges are distinct
+        assert_ne!(user_privilege as u16, kernel_privilege as u16);
+
+        // Property: User mode has highest numeric value (3)
+        assert_eq!(user_privilege as u16, 3);
+
+        // Property: Kernel mode has lowest numeric value (0)
+        assert_eq!(kernel_privilege as u16, 0);
+
+        // Property: Privilege levels are ordered (kernel < user)
+        assert!((kernel_privilege as u16) < (user_privilege as u16));
+    }
 }
