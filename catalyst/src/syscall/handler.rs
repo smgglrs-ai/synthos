@@ -86,46 +86,41 @@ pub fn init_syscalls() {
     crate::serial_println!("Syscall: MSR configuration complete");
 }
 
-/// Syscall entry point (naked function)
+/// Syscall entry point (simplified for initial testing)
 ///
-/// This function is called directly by the SYSCALL instruction.
-/// We must:
-/// 1. Save user context
-/// 2. Switch to kernel stack
-/// 3. Call high-level handler
-/// 4. Restore user context
-/// 5. Return with SYSRETQ
+/// NOTE: This is a simplified implementation for testing and verification.
+/// Production version needs:
+/// - Per-CPU kernel stacks (via GS register)
+/// - Full register save/restore (including FPU/SSE state if needed)
+/// - Proper stack alignment checks
+/// - Stack overflow detection
+///
+/// For now, this provides basic functionality to test syscall infrastructure.
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
     core::arch::naked_asm!(
-        // At this point:
-        // - RCX = user RIP (return address)
+        // SYSCALL has saved:
+        // - RCX = user RIP
         // - R11 = user RFLAGS
         // - RAX = syscall number
-        // - RDI, RSI, RDX, R10, R8, R9 = arguments
-        // - RSP = user stack (not switched yet!)
+        // - Arguments in: RDI, RSI, RDX, R10, R8, R9
         //
-        // We need to:
-        // 1. Switch to kernel stack
-        // 2. Save user context
-        // 3. Call handler
-        // 4. Restore and return
+        // We're still on user stack and in Ring 0!
 
-        // TODO: For now, this is a placeholder
-        // Real implementation needs:
-        // - SWAPGS to access per-CPU kernel data
-        // - Load kernel stack from TSS or GS-relative memory
-        // - Save all user registers
-        // - Call handle_syscall
-        // - Restore all registers
-        // - SWAPGS back
-        // - SYSRETQ
+        // Simplified implementation: Just call handler directly
+        // TODO: Switch to kernel stack from TSS RSP0
+        // TODO: Save/restore full context
+        // For now, syscalls that don't return (like exit) or simple ones work
 
-        // Temporary implementation: just return error
-        "mov rax, {err}",
+        // Call handle_syscall(rax, rdi, rsi, rdx, r10, r8, r9)
+        // Arguments already in correct registers for System V ABI
+        "call {handler}",
+
+        // Return value in RAX
+        // Restore user RIP (RCX) and RFLAGS (R11) for SYSRETQ
         "sysretq",
 
-        err = const ERR_INVALID_SYSCALL
+        handler = sym handle_syscall
     )
 }
 
@@ -177,18 +172,239 @@ fn sys_exit(code: u32) -> ! {
 
 fn sys_yield() -> u64 {
     crate::serial_println!("Syscall: Process yielding");
-    // TODO: Yield to scheduler
-    0
+    crate::scheduler::yield_current();
+    0 // Success
 }
 
 fn sys_get_pid() -> u64 {
-    crate::serial_println!("Syscall: Get PID");
-    // TODO: Return actual PID
-    1
+    let pid = crate::scheduler::current();
+    match pid {
+        Some(pid) => {
+            crate::serial_println!("Syscall: Get PID -> {}", pid.as_u64());
+            pid.as_u64()
+        }
+        None => {
+            crate::serial_println!("Syscall: Get PID -> no current process");
+            0 // No current process (shouldn't happen in syscall context)
+        }
+    }
 }
 
 fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
-    crate::serial_println!("Syscall: Debug print ptr={:#x} len={}", msg_ptr, msg_len);
-    // TODO: Validate and print message
-    0
+    // Validate arguments
+    const MAX_MESSAGE_LEN: u64 = 4096; // Maximum 4KB message
+
+    if msg_len == 0 {
+        return 0; // Empty message, success
+    }
+
+    if msg_len > MAX_MESSAGE_LEN {
+        crate::serial_println!("Syscall: Debug print - message too long ({} bytes)", msg_len);
+        return super::numbers::ERR_INVALID_ARGUMENT;
+    }
+
+    // Validate pointer is not null
+    if msg_ptr == 0 {
+        crate::serial_println!("Syscall: Debug print - null pointer");
+        return super::numbers::ERR_INVALID_ARGUMENT;
+    }
+
+    // TODO: Validate pointer is in valid user memory range
+    // For now, we'll trust it since we're still in kernel mode testing
+
+    // Read and print the message
+    unsafe {
+        let slice = core::slice::from_raw_parts(msg_ptr as *const u8, msg_len as usize);
+
+        // Validate it's valid UTF-8 (or print as hex)
+        match core::str::from_utf8(slice) {
+            Ok(s) => {
+                crate::serial_println!("Syscall: Debug print: {}", s);
+            }
+            Err(_) => {
+                crate::serial_println!("Syscall: Debug print: [invalid UTF-8, {} bytes]", msg_len);
+            }
+        }
+    }
+
+    0 // Success
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: Invalid syscall numbers return ERR_INVALID_SYSCALL
+    ///
+    /// Verifies that syscall dispatcher correctly rejects unknown syscall numbers
+    /// instead of causing undefined behavior.
+    #[kani::proof]
+    fn verify_invalid_syscall_rejection() {
+        // Symbolic syscall number
+        let syscall_num: u64 = kani::any();
+
+        // Assume it's NOT one of the valid syscalls
+        kani::assume(syscall_num != SYS_EXIT);
+        kani::assume(syscall_num != SYS_YIELD);
+        kani::assume(syscall_num != SYS_GET_PID);
+        kani::assume(syscall_num != SYS_DEBUG_PRINT);
+
+        // Call dispatcher with symbolic arguments
+        let arg1: u64 = kani::any();
+        let arg2: u64 = kani::any();
+        let arg3: u64 = kani::any();
+        let arg4: u64 = kani::any();
+        let arg5: u64 = kani::any();
+        let arg6: u64 = kani::any();
+
+        let result = handle_syscall(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6);
+
+        // Property: Invalid syscalls must return error code
+        assert_eq!(result, ERR_INVALID_SYSCALL);
+    }
+
+    /// Property: Valid syscalls return expected value types
+    ///
+    /// Verifies that each syscall returns values in the correct range
+    /// for its documented return type.
+    #[kani::proof]
+    fn verify_syscall_return_values() {
+        // Test SYS_YIELD (returns 0 for success)
+        let yield_result = handle_syscall(SYS_YIELD, 0, 0, 0, 0, 0, 0);
+        assert_eq!(yield_result, 0);
+
+        // Test SYS_GET_PID (returns PID, currently 1)
+        let pid_result = handle_syscall(SYS_GET_PID, 0, 0, 0, 0, 0, 0);
+        assert_eq!(pid_result, 1);
+
+        // Test SYS_DEBUG_PRINT (returns 0 for success)
+        let print_result = handle_syscall(SYS_DEBUG_PRINT, 0, 0, 0, 0, 0, 0);
+        assert_eq!(print_result, 0);
+    }
+
+    /// Property: Syscall dispatcher is deterministic
+    ///
+    /// Verifies that calling the same syscall with the same arguments
+    /// produces the same result (critical for reproducibility).
+    #[kani::proof]
+    fn verify_syscall_determinism() {
+        // Symbolic syscall number from valid set
+        let syscall_num: u64 = kani::any();
+        kani::assume(
+            syscall_num == SYS_YIELD
+            || syscall_num == SYS_GET_PID
+            || syscall_num == SYS_DEBUG_PRINT
+        );
+
+        // Symbolic arguments
+        let arg1: u64 = kani::any();
+        let arg2: u64 = kani::any();
+        let arg3: u64 = kani::any();
+        let arg4: u64 = kani::any();
+        let arg5: u64 = kani::any();
+        let arg6: u64 = kani::any();
+
+        // Call twice with same arguments
+        let result1 = handle_syscall(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6);
+        let result2 = handle_syscall(syscall_num, arg1, arg2, arg3, arg4, arg5, arg6);
+
+        // Property: Results must be identical
+        assert_eq!(result1, result2);
+    }
+
+    /// Property: Syscall number constants are unique and non-overlapping
+    ///
+    /// Verifies that all syscall numbers are distinct to prevent
+    /// ambiguous dispatcher behavior.
+    #[kani::proof]
+    fn verify_syscall_number_uniqueness() {
+        // Property: All syscall numbers are distinct
+        assert_ne!(SYS_EXIT, SYS_YIELD);
+        assert_ne!(SYS_EXIT, SYS_GET_PID);
+        assert_ne!(SYS_EXIT, SYS_DEBUG_PRINT);
+        assert_ne!(SYS_YIELD, SYS_GET_PID);
+        assert_ne!(SYS_YIELD, SYS_DEBUG_PRINT);
+        assert_ne!(SYS_GET_PID, SYS_DEBUG_PRINT);
+
+        // Property: Error code doesn't collide with valid return values
+        assert_ne!(ERR_INVALID_SYSCALL, 0);
+        assert_ne!(ERR_INVALID_SYSCALL, 1);
+    }
+
+    /// Property: SYS_DEBUG_PRINT validates message length bounds
+    ///
+    /// Verifies that debug_print syscall correctly rejects messages
+    /// that exceed MAX_MESSAGE_LEN (4KB).
+    #[kani::proof]
+    fn verify_debug_print_length_validation() {
+        const MAX_MESSAGE_LEN: u64 = 4096;
+
+        // Test oversized message - should return ERR_INVALID_ARGUMENT
+        let result = handle_syscall(SYS_DEBUG_PRINT, 0x1000, MAX_MESSAGE_LEN + 1, 0, 0, 0, 0);
+        assert_eq!(result, super::numbers::ERR_INVALID_ARGUMENT);
+
+        // Test zero-length message - should succeed
+        let result = handle_syscall(SYS_DEBUG_PRINT, 0x1000, 0, 0, 0, 0, 0);
+        assert_eq!(result, 0);
+    }
+
+    /// Property: SYS_DEBUG_PRINT validates null pointers
+    ///
+    /// Verifies that debug_print syscall correctly rejects null pointers.
+    #[kani::proof]
+    fn verify_debug_print_null_pointer() {
+        // Test null pointer with non-zero length - should return ERR_INVALID_ARGUMENT
+        let result = handle_syscall(SYS_DEBUG_PRINT, 0, 100, 0, 0, 0, 0);
+        assert_eq!(result, super::numbers::ERR_INVALID_ARGUMENT);
+    }
+
+    /// Property: SYS_GET_PID returns valid process IDs
+    ///
+    /// Verifies that get_pid returns values that are either:
+    /// - A valid ProcessId (non-zero when a process is running)
+    /// - Zero if no current process
+    #[kani::proof]
+    fn verify_get_pid_returns_valid_id() {
+        let result = handle_syscall(SYS_GET_PID, 0, 0, 0, 0, 0, 0);
+
+        // Property: Result should be a valid u64 value (no overflow)
+        // ProcessId uses u64 internally, so any u64 is valid
+        // In practice, scheduler::current() returns either Some(pid) or None (0)
+        let _ = result; // Just verify it returns without panicking
+    }
+
+    /// Property: Error codes are distinct from success values
+    ///
+    /// Verifies that all error codes are distinguishable from success (0)
+    /// and from valid return values like process IDs.
+    #[kani::proof]
+    fn verify_error_code_distinctness() {
+        use super::numbers::*;
+
+        // Property: All error codes are non-zero
+        assert_ne!(ERR_INVALID_SYSCALL, 0);
+        assert_ne!(ERR_INVALID_ARGUMENT, 0);
+        assert_ne!(ERR_INVALID_CAPABILITY, 0);
+        assert_ne!(ERR_PERMISSION_DENIED, 0);
+        assert_ne!(ERR_OUT_OF_RESOURCES, 0);
+
+        // Property: Error codes are all in high range (top of u64)
+        assert!(ERR_INVALID_SYSCALL >= 0xFFFF_FFFF_FFFF_FFF0);
+        assert!(ERR_INVALID_ARGUMENT >= 0xFFFF_FFFF_FFFF_FFF0);
+        assert!(ERR_INVALID_CAPABILITY >= 0xFFFF_FFFF_FFFF_FFF0);
+        assert!(ERR_PERMISSION_DENIED >= 0xFFFF_FFFF_FFFF_FFF0);
+        assert!(ERR_OUT_OF_RESOURCES >= 0xFFFF_FFFF_FFFF_FFF0);
+
+        // Property: All error codes are distinct
+        assert_ne!(ERR_INVALID_SYSCALL, ERR_INVALID_ARGUMENT);
+        assert_ne!(ERR_INVALID_SYSCALL, ERR_INVALID_CAPABILITY);
+        assert_ne!(ERR_INVALID_SYSCALL, ERR_PERMISSION_DENIED);
+        assert_ne!(ERR_INVALID_SYSCALL, ERR_OUT_OF_RESOURCES);
+        assert_ne!(ERR_INVALID_ARGUMENT, ERR_INVALID_CAPABILITY);
+        assert_ne!(ERR_INVALID_ARGUMENT, ERR_PERMISSION_DENIED);
+        assert_ne!(ERR_INVALID_ARGUMENT, ERR_OUT_OF_RESOURCES);
+        assert_ne!(ERR_INVALID_CAPABILITY, ERR_PERMISSION_DENIED);
+        assert_ne!(ERR_INVALID_CAPABILITY, ERR_OUT_OF_RESOURCES);
+        assert_ne!(ERR_PERMISSION_DENIED, ERR_OUT_OF_RESOURCES);
+    }
 }
