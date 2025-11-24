@@ -692,8 +692,9 @@ fn run_capability_paging_test() -> bool {
     );
 
     // Choose a virtual address to map to (must be in unmapped 4KB page range)
-    // Kernel uses ~0x200000-0x220000, so use 0x230000 (2MB + 192KB)
-    let virt_addr = VirtAddr::new(0x230000);
+    // Kernel sections: Code ~0x20A000, RoData ~0x200000, Data ~0x22D000, BSS ~0x230000
+    // Use 0x240000 (2MB + 256KB), well past all kernel sections
+    let virt_addr = VirtAddr::new(0x240000);
     let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr.as_usize() as u64));
     let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr.as_usize() as u64));
 
@@ -764,7 +765,7 @@ fn run_capability_paging_test() -> bool {
     let region2 = MemoryRegion::new(frame_addr2, PAGE_SIZE, Permissions::READ);
     let read_only_cap = MemoryCapability::new(region2, process, Permissions::READ, 5678);
 
-    let virt_addr2 = VirtAddr::new(0x231000);
+    let virt_addr2 = VirtAddr::new(0x241000);
     let page2 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr2.as_usize() as u64));
     let frame2 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr2.as_usize() as u64));
 
@@ -840,7 +841,7 @@ fn run_capability_paging_test() -> bool {
 
     // Try to use read_only_cap (covers frame_addr2) with frame_addr3 - should fail
     let frame3 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr3.as_usize() as u64));
-    let virt_addr3 = VirtAddr::new(0x232000);  // Use safe sequential addresses
+    let virt_addr3 = VirtAddr::new(0x242000);  // Use safe sequential addresses
     let page3 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr3.as_usize() as u64));
 
     let no_coverage_result = unsafe {
@@ -923,7 +924,7 @@ fn run_capability_paging_test() -> bool {
     let region4 = MemoryRegion::new(frame4_addr, PAGE_SIZE, Permissions::READ);
     let read_cap = MemoryCapability::new(region4, process, Permissions::READ, 9999);
 
-    let virt_addr4 = VirtAddr::new(0x233000);  // Sequential safe address
+    let virt_addr4 = VirtAddr::new(0x243000);  // Sequential safe address
     let page4 = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt_addr4.as_usize() as u64));
     let frame4 = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame4_addr.as_usize() as u64));
 
@@ -1198,7 +1199,7 @@ fn run_shared_memory_test() -> bool {
     kprint::print_str("  ✓ P1 capability has READ_WRITE permissions\n\r");
 
     // Map shared memory for P1 (use safe sequential address)
-    let p1_virt_addr = VirtAddr::new(0x234000);  // Sequential safe address
+    let p1_virt_addr = VirtAddr::new(0x244000);  // Sequential safe address
     let p1_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p1_virt_addr.as_usize() as u64));
     let shared_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(shared_frame_addr.as_usize() as u64));
 
@@ -1259,7 +1260,7 @@ fn run_shared_memory_test() -> bool {
     kprint::print_str("  ✓ P2 capability has READ-only permissions\n\r");
 
     // Map shared memory for P2 (use safe sequential address, read-only)
-    let p2_virt_addr = VirtAddr::new(0x235000);  // Sequential safe address
+    let p2_virt_addr = VirtAddr::new(0x245000);  // Sequential safe address
     let p2_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(p2_virt_addr.as_usize() as u64));
 
     unsafe {
