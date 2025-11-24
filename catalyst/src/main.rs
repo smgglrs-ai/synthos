@@ -125,7 +125,7 @@ mod ipc;
 // mod capabilities;
 mod scheduler;
 mod loader;
-// mod syscall;  // Temporarily disabled - fixing compilation errors
+mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 // mod serial;  // Temporarily disabled
 // mod getrandom_impl;
@@ -266,8 +266,24 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // Initialize scheduler
     scheduler::init();
 
-    // TODO: Initialize syscall interface (Phase 5) - temporarily disabled for testing
-    // syscall::init(kernel_stack);
+    // Initialize syscall interface (Phase 5A: TSS/GDT setup)
+    print_str("Initializing syscall interface (TSS/GDT)...\n\r");
+
+    // Allocate kernel stack for syscalls (16KB = 4 pages)
+    const KERNEL_STACK_PAGES: usize = 4;
+    let kernel_stack_bottom = memory::alloc_frame()
+        .expect("Failed to allocate kernel stack");
+
+    // Allocate remaining pages (contiguous in virtual space, may not be in physical)
+    for _ in 1..KERNEL_STACK_PAGES {
+        memory::alloc_frame().expect("Failed to allocate kernel stack pages");
+    }
+
+    // Stack grows downward, so top is bottom + size
+    let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
+
+    syscall::init(x86_64::VirtAddr::new(kernel_stack_top as u64));
+    print_str("Syscall interface initialized\n\r");
 
     kprint::print_str("\n\r");
     kprint::print_str("Running memory allocator test...\n\r");

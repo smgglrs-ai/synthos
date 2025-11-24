@@ -5,7 +5,8 @@
 use super::numbers::*;
 use x86_64::registers::model_specific::{Efer, EferFlags, LStar, SFMask, Star};
 use x86_64::registers::rflags::RFlags;
-use x86_64::VirtAddr;
+use x86_64::structures::gdt::SegmentSelector;
+use x86_64::{PrivilegeLevel, VirtAddr};
 
 /// Initialize syscall MSRs
 pub fn init_syscalls() {
@@ -60,8 +61,10 @@ pub fn init_syscalls() {
         //   star[63:48] = 0x20 (so 0x20+0x08=0x28 for user data SS, 0x20+0x10=0x30 for user code CS)
 
         Star::write(
-            SegmentSelector::new(1, x86_64::PrivilegeLevel::Ring0),  // Kernel code (index 1 = 0x08)
-            SegmentSelector::new(4, x86_64::PrivilegeLevel::Ring3),  // User base (index 4 = 0x20)
+            SegmentSelector::new(1, PrivilegeLevel::Ring0),  // Kernel code (index 1 = 0x08)
+            SegmentSelector::new(2, PrivilegeLevel::Ring0),  // Kernel data (index 2 = 0x10)
+            SegmentSelector::new(4, PrivilegeLevel::Ring3),  // User code (index 4+2 = 0x30)
+            SegmentSelector::new(5, PrivilegeLevel::Ring3),  // User data (index 5 = 0x28)
         );
         crate::serial_println!("Syscall: STAR configured (kernel=0x08, user=0x2B)");
 
@@ -94,7 +97,7 @@ pub fn init_syscalls() {
 /// 5. Return with SYSRETQ
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
-    core::arch::asm!(
+    core::arch::naked_asm!(
         // At this point:
         // - RCX = user RIP (return address)
         // - R11 = user RFLAGS
@@ -122,8 +125,7 @@ extern "C" fn syscall_entry() -> ! {
         "mov rax, {err}",
         "sysretq",
 
-        err = const ERR_INVALID_SYSCALL,
-        options(noreturn)
+        err = const ERR_INVALID_SYSCALL
     )
 }
 

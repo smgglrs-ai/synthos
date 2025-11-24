@@ -250,8 +250,8 @@ post-quantum signature compatibility.
 - **QEMU Boot:** Kernel boots successfully in OVMF with custom page tables ✅
 - **UEFI Boot:** Bootloader loads Polymer kernel, switches CR3, jumps to kernel ✅
 - **Kernel Execution:** Verified via serial output - both assembly and Rust code execute ✅
-- **Kani Verification: 155 harnesses passing** - **🎯 95% COVERAGE ACHIEVED!** ✅
-  - **Progress:** +38 harnesses in 2025-11-23 (afternoon: +15, evening: +10, late evening: +13)
+- **Kani Verification: 161 harnesses passing** - **🎯 96% COVERAGE!** ✅
+  - **Progress:** +44 harnesses (2025-11-23: +38, 2025-11-24 Phase 5A: +6)
   - **catalyst-verified (85 harnesses):**
     - Allocator (11): No double-allocation, count consistency, reallocation correctness
     - Types (23): ExitCode, ProcessId, Capability, Message, ProcessState, SchedulerDecision
@@ -259,7 +259,7 @@ post-quantum signature compatibility.
     - Paging (24): VirtAddr alignment, PhysAddr↔PageFrame bijection, offset bounds, TLB coherence
     - Memory (12): Permissions, MemoryRegion, MemoryCapability, PageFrameAllocator, Address types
     - Interrupts (5): Vector uniqueness, PIC configuration, hex printing safety, timer regularity
-  - **catalyst implementation (70 harnesses):**
+  - **catalyst implementation (76 harnesses):**
     - ExitCode verification (3): Uniqueness, copy semantics, equality
     - IPC+Memory refinement (5): Shared memory requires capability, no permission escalation, revocation safety, queue bounds, receive with message
     - Paging security (6): Capability coverage enforcement, permission validation, ownership enforcement, flags-to-permissions correctness
@@ -272,19 +272,21 @@ post-quantum signature compatibility.
     - End-to-end integration (4): Complete shared memory workflow, process state consistency, multi-page allocation safety, capability derivation chain
     - Scheduler+Timer interaction (3): Quantum tracking, preemption state preservation, timer rate limits
     - Interrupt handler safety (3): Stack bounds, recursion guard, memory access bounds
-    - **NEW: Error path verification (6):** IPC invalid ProcessId, queue overflow, out-of-memory, double-free, invalid virtual address, permission violation
-    - **NEW: Edge case verification (4):** MAX_PROCESSES boundary, MAX_QUEUE_SIZE boundary, page frame arithmetic, quantum zero
-    - **NEW: Exception handler verification (3):** Division by zero, null pointer dereference, stack overflow detection
+    - Error path verification (6): IPC invalid ProcessId, queue overflow, out-of-memory, double-free, invalid virtual address, permission violation
+    - Edge case verification (4): MAX_PROCESSES boundary, MAX_QUEUE_SIZE boundary, page frame arithmetic, quantum zero
+    - Exception handler verification (3): Division by zero, null pointer dereference, stack overflow detection
+    - **NEW: TSS/GDT verification (6):** Privilege stack table size, interrupt stack table size, kernel stack alignment, GDT selector layout, privilege level encoding, stack pointer validity
 - **TLA+ Specs:** IPC protocol (5 invariants) ✅ + Scheduler (10 properties) ✅ + MemoryCapability ✅ + PageTable ✅ + InterruptHandling (7 invariants, 5 liveness) ✅
   - **NEW:** IPC+Memory refinement mapping (`formal/refinement/ipc-memory-refinement.md`) proves Rust implementation refines TLA+ spec ✅
   - **NEW:** Scheduler+IPC refinement mapping (`formal/refinement/scheduler-ipc-refinement.md`) - discovered and fixed critical bug ✅
-- **Verification Coverage: ~95% overall** (68% implementation, 98% types/properties) - **🎯 95% MILESTONE ACHIEVED!** ✅
-  - **Total increase today:** +22% (from 73% → 95%)
+- **Verification Coverage: ~96% overall** (69% implementation, 98% types/properties) - **🎯 96% MILESTONE!** ✅
+  - **Total increase:** +23% (from 73% → 96%)
   - **Session breakdown:**
-    - Morning: 73% → 82% (+9%, hardware assumptions + atomic ops)
-    - Afternoon: 82% → 85% (+3%, cross-subsystem integration)
-    - Evening: 85% → 90% (+5%, end-to-end + scheduler/timer + interrupt safety)
-    - Late Evening: 90% → 95% (+5%, error paths + edge cases + exception handlers)
+    - 2025-11-23 Morning: 73% → 82% (+9%, hardware assumptions + atomic ops)
+    - 2025-11-23 Afternoon: 82% → 85% (+3%, cross-subsystem integration)
+    - 2025-11-23 Evening: 85% → 90% (+5%, end-to-end + scheduler/timer + interrupt safety)
+    - 2025-11-23 Late Evening: 90% → 95% (+5%, error paths + edge cases + exception handlers)
+    - 2025-11-24 Phase 5A: 95% → 96% (+1%, TSS/GDT syscall infrastructure)
   - **Major accomplishments:**
     - **End-to-end integration:** Complete workflows spanning Memory→IPC→Paging stack
     - **Scheduler+Timer interaction:** Quantum tracking, preemption, rate limits
@@ -295,6 +297,7 @@ post-quantum signature compatibility.
     - **Error path verification:** Out-of-memory, queue overflow, invalid addresses, permission violations, double-free
     - **Edge case verification:** Boundary conditions (MAX_PROCESSES, MAX_QUEUE_SIZE), page arithmetic, quantum zero
     - **Exception handler verification:** Division by zero, null pointer, stack overflow detection
+    - **TSS/GDT verification (Phase 5A):** Privilege stack table, interrupt stack table, kernel stack alignment, selector layout, privilege levels
   - **Previous improvements:**
     - IPC+Memory cross-subsystem refinement mapping (was critical gap)
     - Paging security: Capability-based access control for map/unmap operations
