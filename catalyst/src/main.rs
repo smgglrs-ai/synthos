@@ -1370,6 +1370,7 @@ fn run_polymer_loader_test() -> bool {
 
 /// Panic handler - in a real kernel this would do more sophisticated error handling
 #[panic_handler]
+#[cfg(not(kani))] // Exclude when running Kani (uses std's panic_impl)
 fn panic(_info: &PanicInfo) -> ! {
     kprint::print_str("\n\r");
     kprint::print_str("KERNEL PANIC!\n\r");
