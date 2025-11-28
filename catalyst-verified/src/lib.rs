@@ -16,6 +16,7 @@ pub mod capabilities;
 pub mod allocator;
 pub mod paging;
 pub mod interrupts;
+pub mod unsafe_patterns;
 
 // Re-export all public items for convenience
 pub use types::*;
@@ -24,3 +25,4 @@ pub use capabilities::*;
 pub use allocator::*;
 pub use paging::*;
 pub use interrupts::*;
+pub use unsafe_patterns::*;

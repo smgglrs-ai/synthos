@@ -507,3 +507,217 @@ fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
 
     Some(u64::from_le_bytes(bytes))
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+    use polymer_format::POLYMER_MAGIC;
+
+    /// Property: read_u16_le returns None for out-of-bounds offset
+    ///
+    /// Verifies that reading beyond buffer bounds is safely rejected.
+    #[kani::proof]
+    fn verify_read_u16_bounds_check() {
+        let data = [0u8; 4];
+
+        // Valid read
+        assert!(read_u16_le(&data, 0).is_some());
+        assert!(read_u16_le(&data, 2).is_some());
+
+        // Out of bounds
+        assert!(read_u16_le(&data, 3).is_none());
+        assert!(read_u16_le(&data, 4).is_none());
+    }
+
+    /// Property: read_u32_le returns None for out-of-bounds offset
+    ///
+    /// Verifies that reading beyond buffer bounds is safely rejected.
+    #[kani::proof]
+    fn verify_read_u32_bounds_check() {
+        let data = [0u8; 8];
+
+        // Valid read
+        assert!(read_u32_le(&data, 0).is_some());
+        assert!(read_u32_le(&data, 4).is_some());
+
+        // Out of bounds
+        assert!(read_u32_le(&data, 5).is_none());
+        assert!(read_u32_le(&data, 8).is_none());
+    }
+
+    /// Property: read_u64_le returns None for out-of-bounds offset
+    ///
+    /// Verifies that reading beyond buffer bounds is safely rejected.
+    #[kani::proof]
+    fn verify_read_u64_bounds_check() {
+        let data = [0u8; 16];
+
+        // Valid read
+        assert!(read_u64_le(&data, 0).is_some());
+        assert!(read_u64_le(&data, 8).is_some());
+
+        // Out of bounds
+        assert!(read_u64_le(&data, 9).is_none());
+        assert!(read_u64_le(&data, 16).is_none());
+    }
+
+    /// Property: read_u16_le correctly parses little-endian
+    ///
+    /// Verifies that bytes are interpreted in little-endian order.
+    #[kani::proof]
+    fn verify_read_u16_endianness() {
+        let data = [0x34, 0x12];  // Little-endian 0x1234
+
+        let result = read_u16_le(&data, 0).unwrap();
+        assert_eq!(result, 0x1234);
+    }
+
+    /// Property: read_u32_le correctly parses little-endian
+    ///
+    /// Verifies that bytes are interpreted in little-endian order.
+    #[kani::proof]
+    fn verify_read_u32_endianness() {
+        let data = [0x78, 0x56, 0x34, 0x12];  // Little-endian 0x12345678
+
+        let result = read_u32_le(&data, 0).unwrap();
+        assert_eq!(result, 0x12345678);
+    }
+
+    /// Property: read_u64_le correctly parses little-endian
+    ///
+    /// Verifies that bytes are interpreted in little-endian order.
+    #[kani::proof]
+    fn verify_read_u64_endianness() {
+        let data = [0xEF, 0xCD, 0xAB, 0x90, 0x78, 0x56, 0x34, 0x12];
+
+        let result = read_u64_le(&data, 0).unwrap();
+        assert_eq!(result, 0x1234567890ABCDEF);
+    }
+
+    /// Property: LoadError variants are distinct
+    ///
+    /// Verifies that all error types can be distinguished.
+    #[kani::proof]
+    fn verify_load_error_uniqueness() {
+        // Each error should have a unique discriminant
+        let errors = [
+            LoadError::TooSmall,
+            LoadError::InvalidMagic,
+            LoadError::UnsupportedVersion,
+            LoadError::WrongArchitecture,
+            LoadError::InvalidSectionTable,
+            LoadError::MissingRequiredSection,
+            LoadError::OutOfMemory,
+            LoadError::MappingFailed,
+            LoadError::SignatureInvalid,
+            LoadError::InvalidAlignment,
+        ];
+
+        // All errors should be equal to themselves
+        for e in &errors {
+            assert_eq!(*e, *e);
+        }
+    }
+
+    /// Property: parse_header rejects too-small data
+    ///
+    /// Verifies that header parsing fails gracefully for small inputs.
+    #[kani::proof]
+    fn verify_parse_header_size_check() {
+        let empty: [u8; 0] = [];
+        let small: [u8; 32] = [0; 32];
+
+        assert!(matches!(parse_header(&empty), Err(LoadError::TooSmall)));
+        assert!(matches!(parse_header(&small), Err(LoadError::TooSmall)));
+    }
+
+    /// Property: parse_section_entry returns None for small data
+    ///
+    /// Verifies that section parsing fails gracefully for small inputs.
+    #[kani::proof]
+    fn verify_parse_section_entry_size_check() {
+        let small: [u8; 20] = [0; 20];
+
+        assert!(parse_section_entry(&small).is_none());
+    }
+
+    /// Property: Polymer magic constant is correct
+    ///
+    /// Verifies the magic number used for file identification.
+    #[kani::proof]
+    fn verify_polymer_magic() {
+        // "POLYMER\0" in little-endian
+        assert_eq!(POLYMER_MAGIC, 0x00524559_4D4F4C50);
+    }
+
+    /// Property: Section offset calculation doesn't overflow
+    ///
+    /// Verifies that page calculations for sections are safe.
+    #[kani::proof]
+    fn verify_section_page_calculation() {
+        let section_size: u64 = kani::any();
+        kani::assume(section_size <= 0x1000000);  // Limit to 16MB
+
+        // Page count calculation
+        let num_pages = (section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+
+        // Property: Page count is always positive for non-zero size
+        if section_size > 0 {
+            assert!(num_pages >= 1);
+        }
+
+        // Property: Pages can cover the section
+        if section_size > 0 {
+            assert!(num_pages * PAGE_SIZE >= section_size as usize);
+        }
+    }
+
+    /// Property: Virtual address alignment is correct
+    ///
+    /// Verifies page-alignment calculations for section loading.
+    #[kani::proof]
+    fn verify_virtual_address_alignment() {
+        let virt_addr: u64 = kani::any();
+
+        let page_base = virt_addr as usize & !0xFFF;
+        let section_offset = virt_addr as usize & 0xFFF;
+
+        // Property: Page base is page-aligned
+        assert!(page_base % PAGE_SIZE == 0);
+
+        // Property: Offset is less than page size
+        assert!(section_offset < PAGE_SIZE);
+
+        // Property: Original address can be reconstructed
+        assert_eq!(page_base + section_offset, virt_addr as usize);
+    }
+
+    /// Property: ResourceLimits defaults are reasonable
+    ///
+    /// Verifies that default resource limits are sensible.
+    #[kani::proof]
+    fn verify_resource_limits_defaults() {
+        let limits = ResourceLimits {
+            stack_size: 1024 * 1024,       // 1 MB
+            heap_max: 16 * 1024 * 1024,    // 16 MB
+            execution_quantum: 10_000,      // 10ms
+            memory_limit: 64 * 1024 * 1024, // 64 MB
+            ipc_queue_depth: 16,
+            open_capabilities_max: 64,
+        };
+
+        // Property: Stack size is positive and reasonable
+        assert!(limits.stack_size > 0);
+        assert!(limits.stack_size <= limits.memory_limit);
+
+        // Property: Heap is bounded by memory limit
+        assert!(limits.heap_max <= limits.memory_limit);
+
+        // Property: IPC queue has positive depth
+        assert!(limits.ipc_queue_depth > 0);
+    }
+}

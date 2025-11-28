@@ -24,8 +24,9 @@ SECTIONS
         __init_array_end = .;
     }
 
-    /* Force BSS at fixed address (Phase 4F manual addresses expect this) */
-    . = 0x22A000;
+    /* BSS section - follows naturally after data sections
+     * Note: Phase 4F fixed addresses are no longer needed - all statics
+     * use const-initialized Mutex::new() which doesn't require relocations */
     .bss : ALIGN(4K) { *(.bss .bss.*) *(COMMON) }
 
     /DISCARD/ : {

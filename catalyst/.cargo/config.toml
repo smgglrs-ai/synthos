@@ -1,4 +1,15 @@
+# Catalyst kernel build configuration
+# Uses custom target for bare-metal kernel compilation
+
+[build]
+target = "../x86_64-synthos-catalyst.json"
+
 [target.x86_64-synthos-catalyst]
 rustflags = [
-    "-C", "link-arg=--script=/home/fabiendupont/Code/github.com/fabiendupont/synthos/catalyst/linker.ld",
+    "-C", "link-arg=--script=catalyst/linker.ld",
 ]
+
+# Enable build-std for custom target (requires nightly)
+[unstable]
+build-std = ["core", "alloc"]
+build-std-features = ["compiler-builtins-mem"]

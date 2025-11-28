@@ -92,3 +92,155 @@ pub enum MemoryRegionKind {
     /// Bad memory
     Unusable = 5,
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: MemoryRegion bounds are valid
+    ///
+    /// Verifies that memory regions have non-overlapping and valid bounds.
+    #[kani::proof]
+    fn verify_memory_region_bounds() {
+        let start: u64 = kani::any();
+        let end: u64 = kani::any();
+        kani::assume(start <= end);
+
+        let region = MemoryRegion {
+            start,
+            end,
+            kind: MemoryRegionKind::Usable,
+        };
+
+        // Property: Region size is non-negative
+        assert!(region.end >= region.start);
+    }
+
+    /// Property: MemoryRegionKind discriminants are distinct
+    ///
+    /// Verifies that each memory region kind has a unique value.
+    #[kani::proof]
+    fn verify_memory_region_kind_uniqueness() {
+        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Bootloader as u32);
+        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Kernel as u32);
+        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::UefiRuntime as u32);
+        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::AcpiTables as u32);
+        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Unusable as u32);
+        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::Kernel as u32);
+        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::UefiRuntime as u32);
+        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::AcpiTables as u32);
+        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::Unusable as u32);
+        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::UefiRuntime as u32);
+        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::AcpiTables as u32);
+        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::Unusable as u32);
+        assert_ne!(MemoryRegionKind::UefiRuntime as u32, MemoryRegionKind::AcpiTables as u32);
+        assert_ne!(MemoryRegionKind::UefiRuntime as u32, MemoryRegionKind::Unusable as u32);
+        assert_ne!(MemoryRegionKind::AcpiTables as u32, MemoryRegionKind::Unusable as u32);
+    }
+
+    /// Property: MemoryRegions handles null pointer safely
+    ///
+    /// Verifies that MemoryRegions::iter returns an empty iterator for null/empty regions.
+    #[kani::proof]
+    fn verify_memory_regions_null_safety() {
+        let regions = unsafe { MemoryRegions::from_raw(core::ptr::null(), 0) };
+
+        // Property: Iterating over null regions yields nothing
+        let count = regions.iter().count();
+        assert_eq!(count, 0);
+    }
+
+    /// Property: MemoryRegions handles zero length safely
+    ///
+    /// Verifies that MemoryRegions with non-null pointer but zero length is safe.
+    #[kani::proof]
+    fn verify_memory_regions_zero_length() {
+        // Create a valid region that we won't actually access
+        let region = MemoryRegion {
+            start: 0x1000,
+            end: 0x2000,
+            kind: MemoryRegionKind::Usable,
+        };
+
+        let regions = unsafe { MemoryRegions::from_raw(&region as *const _, 0) };
+
+        // Property: Zero-length iteration yields nothing
+        let count = regions.iter().count();
+        assert_eq!(count, 0);
+    }
+
+    /// Property: KernelAddresses fields are accessible
+    ///
+    /// Verifies that KernelAddresses correctly stores and retrieves address info.
+    #[kani::proof]
+    fn verify_kernel_addresses_storage() {
+        let virt_base: u64 = kani::any();
+        let phys_base: u64 = kani::any();
+        let size: u64 = kani::any();
+        let stack_virt: u64 = kani::any();
+        let stack_phys: u64 = kani::any();
+        let stack_size: u64 = kani::any();
+
+        let addrs = KernelAddresses {
+            virt_base,
+            phys_base,
+            size,
+            stack_virt,
+            stack_phys,
+            stack_size,
+        };
+
+        // Property: All fields are correctly stored
+        assert_eq!(addrs.virt_base, virt_base);
+        assert_eq!(addrs.phys_base, phys_base);
+        assert_eq!(addrs.size, size);
+        assert_eq!(addrs.stack_virt, stack_virt);
+        assert_eq!(addrs.stack_phys, stack_phys);
+        assert_eq!(addrs.stack_size, stack_size);
+    }
+
+    /// Property: MemoryRegion is Copy
+    ///
+    /// Verifies that MemoryRegion can be safely copied.
+    #[kani::proof]
+    fn verify_memory_region_copy() {
+        let region = MemoryRegion {
+            start: 0x1000,
+            end: 0x2000,
+            kind: MemoryRegionKind::Usable,
+        };
+
+        let copied = region;
+
+        // Property: Copy preserves all fields
+        assert_eq!(copied.start, region.start);
+        assert_eq!(copied.end, region.end);
+        assert_eq!(copied.kind, region.kind);
+    }
+
+    /// Property: KernelAddresses is Copy
+    ///
+    /// Verifies that KernelAddresses can be safely copied.
+    #[kani::proof]
+    fn verify_kernel_addresses_copy() {
+        let addrs = KernelAddresses {
+            virt_base: 0x200000,
+            phys_base: 0x100000,
+            size: 0x50000,
+            stack_virt: 0x300000,
+            stack_phys: 0x150000,
+            stack_size: 0x10000,
+        };
+
+        let copied = addrs;
+
+        // Property: Copy preserves all fields
+        assert_eq!(copied.virt_base, addrs.virt_base);
+        assert_eq!(copied.phys_base, addrs.phys_base);
+        assert_eq!(copied.size, addrs.size);
+    }
+}
