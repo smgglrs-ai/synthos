@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run Kani verification (bypasses workspace kernel target config)
+# Run Kani verification on catalyst package (bypasses workspace kernel target config)
 #
 # The issue: .cargo/config.toml with build-std=["core","alloc"] conflicts with Kani's core.
 # Solution: Temporarily move workspace config, run Kani, restore config.
@@ -16,13 +16,13 @@ if [ -f "$CONFIG_FILE" ]; then
     trap "mv '$BACKUP_FILE' '$CONFIG_FILE'" EXIT
 fi
 
-echo "Running Kani verification..."
+echo "Running Kani verification on catalyst package..."
 
 # Run Kani with provided arguments or default to all harnesses
 if [ $# -eq 0 ]; then
-    echo "Running all Kani harnesses..."
-    cargo kani -p catalyst-verified
+    echo "Running all Kani harnesses in catalyst..."
+    cargo kani -p catalyst
 else
-    echo "Running: cargo kani -p catalyst-verified $@"
-    cargo kani -p catalyst-verified "$@"
+    echo "Running: cargo kani -p catalyst $@"
+    cargo kani -p catalyst "$@"
 fi
