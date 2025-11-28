@@ -1,0 +1,20 @@
+[package]
+name = "user-programs"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+# Empty workspace to exclude from parent workspace
+
+[[bin]]
+name = "hello_user"
+path = "hello_user.rs"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = true
+codegen-units = 1

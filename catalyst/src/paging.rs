@@ -54,6 +54,10 @@ pub enum PagingError {
 pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
     PHYS_MEM_OFFSET = physical_memory_offset.as_u64();
 
+    crate::print_str("Paging: PHYS_MEM_OFFSET = ");
+    crate::kprint::print_hex(PHYS_MEM_OFFSET);
+    crate::print_str("\n\r");
+
     // Use bootloader's page tables (already configured with 4KB pages)
     let level_4_table = active_level_4_table(physical_memory_offset);
     let page_table = OffsetPageTable::new(level_4_table, physical_memory_offset);
@@ -139,6 +143,18 @@ where
                     let mut page_table = PAGE_TABLE.lock();
                     let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
 
+                    // WORKAROUND: Unmap first to avoid PageAlreadyMapped error
+                    // (There seems to be a mismatch between our manual PT edits and what mapper sees)
+                    match mapper.unmap(page) {
+                        Ok((_, flush)) => {
+                            flush.flush();
+                            print_str("  Unmapped old mapping\n\r");
+                        }
+                        Err(_) => {
+                            print_str("  No existing mapping to unmap\n\r");
+                        }
+                    }
+
                     match mapper.map_to(page, frame, flags, frame_allocator) {
                         Ok(flush) => {
                             flush.flush();
@@ -149,9 +165,15 @@ where
                             match err {
                                 MapToError::PageAlreadyMapped(old_frame) => {
                                     // After splitting, the page is already mapped with the old huge page's mapping
+                                    print_str("  Page already mapped: old=");
+                                    crate::kprint::print_hex(old_frame.start_address().as_u64());
+                                    print_str(", new=");
+                                    crate::kprint::print_hex(frame.start_address().as_u64());
+                                    print_str("\n\r");
+
                                     if old_frame == frame {
                                         // Already mapped to the correct frame! Just update flags if needed.
-                                        print_str("  Page already mapped to correct frame, updating flags...\n\r");
+                                        print_str("  Frames match, updating flags...\n\r");
                                         unsafe {
                                             let flush = mapper.update_flags(page, flags)
                                                 .map_err(|_| PagingError::MapFailed)?;
@@ -195,9 +217,46 @@ where
                     print_str("map_to error: FrameAllocFailed\n\r");
                     Err(PagingError::MapFailed)
                 }
-                MapToError::PageAlreadyMapped(_) => {
-                    print_str("map_to error: AlreadyMapped\n\r");
-                    Err(PagingError::MapFailed)
+                MapToError::PageAlreadyMapped(old_frame) => {
+                    // Page is already mapped - unmap and remap with new flags
+                    // IMPORTANT: Always remap (don't just update flags) to ensure flags are correct
+                    if old_frame == frame {
+                        // Same frame - unmap and remap to ensure correct flags
+                        print_str("  Page already mapped to same frame, remapping...\n\r");
+                        unsafe {
+                            drop(page_table);  // Release lock
+                            let mut pt = PAGE_TABLE.lock();
+                            let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
+
+                            // Unmap old mapping
+                            let (_, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            flush1.flush();
+
+                            // Remap with new flags
+                            let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
+                                .map_err(|_| PagingError::MapFailed)?;
+                            flush2.flush();
+                        }
+                        print_str("  ✓ Remapped\n\r");
+                        Ok(())
+                    } else {
+                        // Different frame - unmap old and map new
+                        print_str("  Page already mapped to different frame, remapping...\n\r");
+                        unsafe {
+                            drop(page_table);  // Release lock
+                            let mut pt = PAGE_TABLE.lock();
+                            let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
+
+                            let (_, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            flush1.flush();
+
+                            let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
+                                .map_err(|_| PagingError::MapFailed)?;
+                            flush2.flush();
+                        }
+                        print_str("  ✓ Remapped\n\r");
+                        Ok(())
+                    }
                 }
             }
         }
@@ -219,7 +278,6 @@ where
     use x86_64::PhysAddr;
     use crate::kprint::print_str;
 
-    print_str("    split: start\n\r");
 
     let virt_addr = page.start_address();
 
@@ -228,84 +286,67 @@ where
     let p3_index = virt_addr.p3_index();
     let p2_index = virt_addr.p2_index();
 
-    print_str("    split: indices calculated\n\r");
 
     // Access page tables via physical memory offset
     let offset = x86_64::VirtAddr::new(PHYS_MEM_OFFSET);
-    print_str("    split: offset = ");
     crate::kprint::print_hex(PHYS_MEM_OFFSET);
     print_str("\n\r");
 
     // Get CR3 (PML4 physical address)
     use x86_64::registers::control::Cr3;
     let (pml4_frame, _) = Cr3::read();
-    print_str("    split: CR3 read\n\r");
 
     let pml4_virt = offset + pml4_frame.start_address().as_u64();
     let pml4 = &mut *(pml4_virt.as_mut_ptr::<PageTable>());
-    print_str("    split: PML4 accessed\n\r");
 
     // Walk to PD (page directory)
     let p3_entry = &pml4[p4_index];
     if !p3_entry.flags().contains(Flags::PRESENT) {
-        print_str("    split: ERROR - P3 not present\n\r");
         return Err(PagingError::NotInitialized);
     }
     let p3_virt = offset + p3_entry.addr().as_u64();
     let p3 = &mut *(p3_virt.as_mut_ptr::<PageTable>());
-    print_str("    split: P3 accessed\n\r");
 
     let p2_entry = &mut p3[p3_index];
     if !p2_entry.flags().contains(Flags::PRESENT) {
-        print_str("    split: ERROR - P2 not present\n\r");
         return Err(PagingError::NotInitialized);
     }
     let p2_virt = offset + p2_entry.addr().as_u64();
     let p2 = &mut *(p2_virt.as_mut_ptr::<PageTable>());
-    print_str("    split: PD accessed\n\r");
 
     // Get the huge page entry in PD
     let huge_entry = &mut p2[p2_index];
     if !huge_entry.flags().contains(Flags::HUGE_PAGE) {
-        print_str("    split: Not a huge page, skipping\n\r");
         // Not a huge page, nothing to split
         return Ok(());
     }
-    print_str("    split: Huge page confirmed\n\r");
 
     // Extract the physical address of the 2MB huge page
     let huge_page_phys = huge_entry.addr();
     let huge_flags = huge_entry.flags();
-    print_str("    split: Extracted huge page info\n\r");
+    crate::kprint::print_hex(huge_page_phys.as_u64());
+    print_str("\n\r");
 
     // Allocate a new page table for 4KB pages
     let new_pt_frame = frame_allocator
         .allocate_frame()
         .ok_or(PagingError::FrameAllocFailed)?;
-    print_str("    split: Allocated new PT frame at ");
-    crate::kprint::print_hex(new_pt_frame.start_address().as_u64());
     print_str("\n\r");
 
     // Zero the new page table
-    print_str("    split: Offset = ");
-    crate::kprint::print_hex(offset.as_u64());
     print_str("\n\r");
 
     let new_pt_virt = offset + new_pt_frame.start_address().as_u64();
-    print_str("    split: new_pt_virt = ");
-    crate::kprint::print_hex(new_pt_virt.as_u64());
     print_str("\n\r");
 
     // Use identity mapping to access the new PT (offset might be 0 in Polymer format)
     // Since bootloader identity-maps 0-1GB, we can access frame directly
     let new_pt_ptr = new_pt_frame.start_address().as_u64() as *mut u8;
-    print_str("    split: About to zero PT via identity map\n\r");
 
     // Manual zeroing using pointer writes (avoid function pointers)
     for i in 0usize..4096 {
         core::ptr::write_volatile(new_pt_ptr.add(i), 0);
     }
-    print_str("    split: PT zeroed via identity map\n\r");
 
     let new_pt = &mut *(new_pt_ptr as *mut PageTable);
 
@@ -316,14 +357,22 @@ where
         flags.remove(Flags::HUGE_PAGE);  // Not a huge page anymore
 
         new_pt[i].set_addr(PhysAddr::new(page_phys), flags);
+
+        // Debug: print first entry
+        if i == 0 {
+            print_str("\n\r");
+        }
     }
-    print_str("    split: PT filled with 512 entries\n\r");
+
+    // Verify PT[0] by reading it back
+    print_str("\n\r");
 
     // Replace the huge page entry with a pointer to the new PT
     let mut pt_flags = huge_flags;
     pt_flags.remove(Flags::HUGE_PAGE);
     huge_entry.set_addr(new_pt_frame.start_address(), pt_flags);
-    print_str("    split: Replaced huge page entry\n\r");
+    print_str("] with PT at ");
+    print_str("\n\r");
 
     // Flush TLB for the entire 2MB range
     for i in 0usize..512 {

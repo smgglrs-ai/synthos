@@ -134,6 +134,117 @@ mod compiler_builtins;
 #[cfg(kani)]
 mod verification;
 
+// ============================================================================
+// Coverage Module (minicov integration)
+// ============================================================================
+// Enable with: cargo build --features coverage
+// Build with: RUSTFLAGS="-Cinstrument-coverage -Zno-profiler-runtime" cargo build --features coverage
+
+#[cfg(feature = "coverage")]
+mod coverage {
+    use super::serial_write_byte;
+    use minicov::{CoverageWriter, CoverageWriteError};
+
+    /// Maximum coverage buffer size (128 KB)
+    const COVERAGE_BUF_SIZE: usize = 128 * 1024;
+
+    /// Static buffer for coverage data (no_std, no heap)
+    static mut COVERAGE_BUF: [u8; COVERAGE_BUF_SIZE] = [0; COVERAGE_BUF_SIZE];
+    static mut COVERAGE_LEN: usize = 0;
+
+    /// Buffer wrapper that implements CoverageWriter for a static array
+    struct StaticBuffer {
+        pos: usize,
+    }
+
+    impl StaticBuffer {
+        fn new() -> Self {
+            Self { pos: 0 }
+        }
+
+        fn len(&self) -> usize {
+            self.pos
+        }
+    }
+
+    impl CoverageWriter for StaticBuffer {
+        fn write(&mut self, data: &[u8]) -> Result<(), CoverageWriteError> {
+            unsafe {
+                if self.pos + data.len() > COVERAGE_BUF_SIZE {
+                    return Err(CoverageWriteError);
+                }
+                for (i, &byte) in data.iter().enumerate() {
+                    COVERAGE_BUF[self.pos + i] = byte;
+                }
+                self.pos += data.len();
+            }
+            Ok(())
+        }
+    }
+
+    /// Capture and emit coverage data to serial port
+    ///
+    /// This function captures the LLVM coverage data accumulated during kernel
+    /// execution and writes it to the serial port. QEMU can capture this with:
+    ///   -serial file:coverage.profraw
+    ///
+    /// # Safety
+    /// This function accesses a static mutable buffer and should only be called
+    /// once, typically just before the kernel transitions to user mode or exits.
+    pub fn capture_and_emit() {
+        super::kprint::print_str("\n\r");
+        super::kprint::print_str("=== COVERAGE DATA START ===\n\r");
+
+        let mut buffer = StaticBuffer::new();
+
+        unsafe {
+            match minicov::capture_coverage(&mut buffer) {
+                Ok(()) => {
+                    let len = buffer.len();
+                    COVERAGE_LEN = len;
+
+                    super::kprint::print_str("Coverage data size: ");
+                    super::kprint::print_hex(len as u64);
+                    super::kprint::print_str(" bytes\n\r");
+
+                    // Write magic marker for detection
+                    for &b in b"PROFRAW:" {
+                        serial_write_byte(b);
+                    }
+
+                    // Write raw coverage data to serial
+                    for i in 0..len {
+                        serial_write_byte(COVERAGE_BUF[i]);
+                    }
+
+                    // Write end marker
+                    for &b in b":WARFORP" {
+                        serial_write_byte(b);
+                    }
+
+                    super::kprint::print_str("\n\rCoverage data emitted\n\r");
+                }
+                Err(_) => {
+                    super::kprint::print_str("Failed to capture coverage\n\r");
+                }
+            }
+        }
+
+        super::kprint::print_str("=== COVERAGE DATA END ===\n\r");
+    }
+}
+
+/// Capture coverage if the feature is enabled (no-op otherwise)
+#[cfg(feature = "coverage")]
+fn emit_coverage() {
+    coverage::capture_and_emit();
+}
+
+#[cfg(not(feature = "coverage"))]
+fn emit_coverage() {
+    // Coverage feature not enabled - no-op
+}
+
 /// Exit codes for QEMU
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -282,6 +393,9 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // Stack grows downward, so top is bottom + size
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
 
+    // Allocate separate stack for SYSCALL handler (256 KB)
+    syscall::init_syscall_stack();
+
     syscall::init(x86_64::VirtAddr::new(kernel_stack_top as u64));
     print_str("Syscall interface initialized\n\r");
 
@@ -349,10 +463,14 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     }
 
     kprint::print_str("\n\r");
-    kprint::print_str("All tests passed. Shutting down...\n\r");
 
-    // Clean exit
-    exit_qemu(ExitCode::Success);
+    // Emit coverage data before transitioning to user mode
+    // (user mode transition is a no-return path)
+    emit_coverage();
+
+    kprint::print_str("Running Phase 5G: User process from Polymer file...\n\r");
+    // This function never returns - user code calls SYS_EXIT which halts
+    run_user_mode_test_simple();
 }
 
 /// Simple IPC ping-pong test
@@ -1384,6 +1502,335 @@ fn run_polymer_loader_test() -> bool {
     kprint::print_str("  ✓ Polymer loader test passed\n\r");
     true
 }
+
+/// Test user mode execution with syscall
+/// Loads hello_user.poly and executes it in Ring 3
+/// NOTE: This function never returns - user code calls SYS_EXIT which halts forever
+/// Test user mode execution (Phase 5G) - Load from Polymer file
+/// Loads hello_user.poly and executes it at Ring 3
+fn run_user_mode_test_simple() -> ! {
+    use x86_64::structures::paging::{Page, PhysFrame, Size4KiB, PageTableFlags};
+    use x86_64::{VirtAddr as X86VirtAddr, PhysAddr as X86PhysAddr};
+    use x86_64::structures::gdt::{SegmentSelector};
+    use x86_64::PrivilegeLevel;
+    use catalyst_verified::{VirtAddr, ProcessId};
+
+    kprint::print_str("Running user mode (Polymer loader) test...\n\r");
+
+    // Embed the hello_user.poly binary
+    const HELLO_USER_POLY: &[u8] = include_bytes!("../../examples/hello_user.poly");
+
+    kprint::print_str("  Polymer binary size: ");
+    kprint::print_usize(HELLO_USER_POLY.len());
+    kprint::print_str(" bytes\n\r");
+
+    // Create a test process ID for this user program
+    let test_pid = ProcessId::new(100);
+
+    // Load the Polymer binary (this will allocate pages, map sections, etc.)
+    let entry_addr = match loader::load_binary(HELLO_USER_POLY, test_pid) {
+        Ok(addr) => {
+            kprint::print_str("  ✓ Binary loaded successfully\n\r");
+            kprint::print_str("    Entry point: ");
+            kprint::print_hex(addr.as_usize() as u64);
+            kprint::print_str("\n\r");
+            addr
+        }
+        Err(e) => {
+            kprint::print_str("  ✗ Load failed: ");
+            kprint::print_load_error(e);
+            kprint::print_str("\n\r");
+            exit_qemu(ExitCode::Failed);
+        }
+    };
+
+    // Allocate user stack (4KB)
+    // Place it far from the loaded binary to avoid conflicts
+    // Binary is at ~0x1000000 (16MB), put stack at 0x7FFFF000 (just below 2GB)
+    const USER_STACK_TOP: u64 = 0x7FFFF000 + 4096;
+    let stack_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(USER_STACK_TOP - 4096));
+
+    let stack_frame = memory::allocate_frame().expect("Failed to allocate user stack frame");
+    let stack_phys_frame = PhysFrame::containing_address(X86PhysAddr::new(stack_frame.as_usize() as u64));
+
+    let mut allocator = paging::CatalystFrameAllocator;
+    unsafe {
+        paging::map_page(
+            stack_page,
+            stack_phys_frame,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE | PageTableFlags::USER_ACCESSIBLE,
+            &mut allocator
+        ).expect("Failed to map user stack page");
+    }
+
+    kprint::print_str("  ✓ User stack mapped at ");
+    kprint::print_hex(USER_STACK_TOP);
+    kprint::print_str("\n\r");
+
+    // IRET to Ring 3
+    let user_cs = SegmentSelector::new(6, PrivilegeLevel::Ring3);
+    let user_ss = SegmentSelector::new(5, PrivilegeLevel::Ring3);
+
+    kprint::print_str("  ✓ All tests complete! Transitioning to Ring 3...\n\r");
+    kprint::print_str("  Entry: ");
+    kprint::print_hex(entry_addr.as_usize() as u64);
+    kprint::print_str(", Stack: ");
+    kprint::print_hex(USER_STACK_TOP);
+    kprint::print_str("\n\r");
+    kprint::print_str("  CS: ");
+    kprint::print_hex(user_cs.0 as u64);
+    kprint::print_str(", SS: ");
+    kprint::print_hex(user_ss.0 as u64);
+    kprint::print_str("\n\r");
+    kprint::print_str("  About to execute IRETQ...\n\r");
+
+    // CRITICAL: Flush entire TLB to ensure all page table updates are visible
+    paging::tlb::flush_all();
+
+    unsafe {
+        core::arch::asm!(
+            "push {user_ss:r}",
+            "push {user_rsp:r}",
+            // Create proper RFLAGS for user mode:
+            // Bit 1 (reserved, must be 1) | Bit 9 (IF, interrupts enabled)
+            "mov rax, 0x202",           // 0x200 (IF) | 0x002 (reserved bit 1)
+            "push rax",
+            "push {user_cs:r}",
+            "push {entry:r}",
+            "iretq",
+            user_ss = in(reg) user_ss.0 as u64,
+            user_rsp = in(reg) USER_STACK_TOP,
+            user_cs = in(reg) user_cs.0 as u64,
+            entry = in(reg) entry_addr.as_usize() as u64,
+            options(noreturn)
+        );
+    }
+}
+
+// NOTE: This function is not used - we use run_user_mode_test_simple() instead
+// Kept for reference but commented out due to missing paging functions
+/*
+#[allow(dead_code, unused_variables)]
+fn run_user_mode_test() -> ! {
+    use catalyst_verified::ProcessId;
+    use x86_64::structures::gdt::SegmentSelector;
+    use x86_64::PrivilegeLevel;
+
+    use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+    use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
+
+    kprint::print_str("  Test: Running user program in Ring 3\n\r");
+
+    // Embed the hello_user.poly binary
+    const HELLO_USER: &[u8] = include_bytes!("../../examples/hello_user.poly");
+
+    kprint::print_str("  Binary size: ");
+    kprint::print_usize(HELLO_USER.len());
+    kprint::print_str(" bytes\n\r");
+
+    // Parse the binary to get section info
+    let binary = match loader::ParsedBinary::parse(HELLO_USER) {
+        Ok(b) => b,
+        Err(e) => {
+            kprint::print_str("  ✗ Parse failed: ");
+            kprint::print_load_error(e);
+            kprint::print_str("\n\r");
+            exit_qemu(ExitCode::Failed);
+        }
+    };
+
+    kprint::print_str("  ✓ Binary parsed\n\r");
+
+    // Create user page table (copies kernel mappings)
+    let mut allocator = paging::CatalystFrameAllocator;
+    let (user_pml4_frame, mut user_page_table) = unsafe {
+        match paging::create_user_page_table(&mut allocator) {
+            Ok(pt) => pt,
+            Err(_) => {
+                kprint::print_str("  ✗ Failed to create user page table\n\r");
+                exit_qemu(ExitCode::Failed);
+            }
+        }
+    };
+
+    kprint::print_str("  ✓ User page table created at phys ");
+    kprint::print_hex(user_pml4_frame.start_address().as_u64());
+    kprint::print_str("\n\r");
+
+    // Get entry point
+    let (entry_section, entry_offset) = binary.entry_point();
+    let mut entry_addr = None;
+
+    // User code base address (relocate to avoid kernel conflicts and huge pages)
+    // TODO Phase 6: Use proper higher-half kernel so user gets clean 0x0 start
+    const USER_BASE: usize = 0x100000000;  // 4GB
+
+    // Map each section into user page table
+    for i in 0..binary.section_count() {
+        let section = binary.section(i).unwrap();
+        let section_type = section.section_type;
+
+        // Skip metadata sections (Resource=0x20, DebugSymbols=0x30, etc.)
+        // Code/RoData/Data/BSS are 0x10-0x13
+        if section_type >= 0x20 {
+            continue;
+        }
+
+        // Allocate physical frames for section
+        let section_size = section.section_size;
+        let num_pages = (section_size + 4095) / 4096;  // Round up
+
+        // Apply user base offset to avoid kernel conflicts
+        let virt_addr = USER_BASE + (section.virtual_addr as usize);
+        kprint::print_str("  Mapping section ");
+        kprint::print_usize(i);
+        kprint::print_str(": ");
+        kprint::print_usize(num_pages as usize);
+        kprint::print_str(" pages at virt ");
+        kprint::print_hex(virt_addr as u64);
+        kprint::print_str("\n\r");
+
+        // Map each page
+        for page_idx in 0..num_pages {
+            let page_virt = virt_addr + (page_idx as usize * 4096);
+            let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(page_virt as u64));
+
+            // Allocate physical frame
+            let frame_addr = match memory::alloc_frame() {
+                Some(addr) => addr,
+                None => {
+                    kprint::print_str("  ✗ Failed to allocate frame\n\r");
+                    exit_qemu(ExitCode::Failed);
+                }
+            };
+            let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(frame_addr.as_usize() as u64));
+
+            // Determine flags based on section type
+            let flags = match section_type {
+                1 => PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE,  // Code (RX)
+                2 => PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE | PageTableFlags::USER_ACCESSIBLE,  // RoData (R)
+                3 | 4 => PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE | PageTableFlags::USER_ACCESSIBLE,  // Data/BSS (RW)
+                _ => PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE,
+            };
+
+            // Map into kernel page table (Phase 5F: no separate user PT)
+            // TODO Phase 6: Use per-process page tables
+            // Note: Ignore AlreadyMapped errors - bootloader may have huge pages here
+            unsafe {
+                let _result = paging::map_page(page, frame, flags, &mut allocator);
+                // Continue even if already mapped - we'll write data anyway
+            }
+
+            // Copy section data to the frame
+            if let Some(data) = binary.section_data(&section) {
+                // Calculate offset within the first page
+                let offset_in_first_page = if page_idx == 0 {
+                    virt_addr % 4096
+                } else {
+                    0
+                };
+
+                let page_offset = (page_idx * 4096) as usize;
+                let copy_size = core::cmp::min(4096 - offset_in_first_page, section_size.saturating_sub(page_offset as u64) as usize);
+
+                if copy_size > 0 && page_offset < data.len() {
+                    let src = &data[page_offset..core::cmp::min(data.len(), page_offset + copy_size)];
+                    unsafe {
+                        let dst_ptr = (frame_addr.as_usize() + offset_in_first_page) as *mut u8;
+                        core::ptr::copy_nonoverlapping(src.as_ptr(), dst_ptr, src.len());
+                    }
+                }
+            }
+        }
+
+        // Track entry point
+        if i == entry_section as usize {
+            entry_addr = Some(virt_addr + entry_offset as usize);
+        }
+    }
+
+    let entry_addr = entry_addr.unwrap();
+    kprint::print_str("  ✓ All sections mapped, entry at ");
+    kprint::print_hex(entry_addr as u64);
+    kprint::print_str("\n\r");
+
+    // Allocate and map user stack (4KB) into user page table
+    let user_stack_frame = match memory::alloc_frame() {
+        Some(frame) => frame,
+        None => {
+            kprint::print_str("  ✗ Failed to allocate user stack\n\r");
+            exit_qemu(ExitCode::Failed);
+        }
+    };
+    let user_stack_virt = 0x7FFFF000;  // Top of user stack (just below 2GB)
+    let user_stack_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(user_stack_virt));
+    let user_stack_phys_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(user_stack_frame.as_usize() as u64));
+
+    unsafe {
+        if let Err(_) = paging::map_page_in_table(
+            &mut user_page_table,
+            user_stack_page,
+            user_stack_phys_frame,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE | PageTableFlags::USER_ACCESSIBLE,
+            &mut allocator
+        ) {
+            kprint::print_str("  ✗ Failed to map user stack\n\r");
+            exit_qemu(ExitCode::Failed);
+        }
+    }
+
+    let user_stack_top = user_stack_virt + 4096;
+
+    kprint::print_str("  ✓ User stack mapped at virt ");
+    kprint::print_hex(user_stack_top);
+    kprint::print_str("\n\r");
+
+    // Get user segment selectors from TSS
+    // User code: index 6, Ring 3 (0x30 + 3 = 0x33)
+    // User data: index 5, Ring 3 (0x28 + 3 = 0x2B)
+    let user_cs = SegmentSelector::new(6, PrivilegeLevel::Ring3);
+    let user_ss = SegmentSelector::new(5, PrivilegeLevel::Ring3);
+
+    kprint::print_str("  User CS: ");
+    kprint::print_hex(user_cs.0 as u64);
+    kprint::print_str(", User SS: ");
+    kprint::print_hex(user_ss.0 as u64);
+    kprint::print_str("\n\r");
+
+    kprint::print_str("  Transitioning to Ring 3 (no CR3 switch for Phase 5F)...\n\r");
+
+    // Transition to user mode via IRET (keeping kernel page table for Phase 5F)
+    // TODO Phase 6: Add per-process page tables with proper CR3 switching
+    // IRET expects stack frame:
+    //   [RSP+0]  = RIP (entry point)
+    //   [RSP+8]  = CS (user code selector)
+    //   [RSP+16] = RFLAGS (with IF=1)
+    //   [RSP+24] = RSP (user stack pointer)
+    //   [RSP+32] = SS (user data selector)
+    unsafe {
+        core::arch::asm!(
+            // Build IRET frame on kernel stack (no CR3 switch - same page table)
+            "push {user_ss:r}",      // SS
+            "push {user_rsp:r}",     // RSP
+            "pushfq",                // RFLAGS
+            "pop rax",
+            "or rax, 0x200",         // Set IF (interrupt flag)
+            "push rax",
+            "push {user_cs:r}",      // CS
+            "push {entry_addr:r}",   // RIP
+
+            // Execute IRET to drop to Ring 3
+            "iretq",
+
+            user_ss = in(reg) user_ss.0 as u64,
+            user_rsp = in(reg) user_stack_top as u64,
+            user_cs = in(reg) user_cs.0 as u64,
+            entry_addr = in(reg) entry_addr as u64,
+            options(noreturn)
+        );
+    }
+}
+*/
 
 /// Panic handler - in a real kernel this would do more sophisticated error handling
 #[panic_handler]

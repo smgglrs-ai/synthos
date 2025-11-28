@@ -24,9 +24,16 @@ polymer-format = { path = "../polymer-format", default-features = false, feature
 
 # kani-verifier is installed separately, not as a dependency
 
+# Optional: Runtime coverage for no_std (requires nightly + special RUSTFLAGS)
+# Build with: RUSTFLAGS="-Cinstrument-coverage -Zno-profiler-runtime" cargo build --features coverage
+[dependencies.minicov]
+version = "0.3"
+optional = true
+
 [features]
 default = []
 verification = []
+coverage = ["minicov"]  # Enable runtime code coverage
 
 # Bootloader features
 bios_bin = []

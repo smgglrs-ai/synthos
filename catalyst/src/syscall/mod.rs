@@ -15,7 +15,7 @@ pub mod handler;
 pub mod tss;
 
 pub use numbers::*;
-pub use handler::init_syscalls;
+pub use handler::{init_syscalls, init_syscall_stack};
 
 use x86_64::VirtAddr;
 

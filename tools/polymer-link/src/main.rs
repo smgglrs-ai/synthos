@@ -71,6 +71,12 @@ enum Commands {
         #[arg(short, long)]
         pubkey: PathBuf,
     },
+
+    /// Dump the structure of a Polymer binary
+    Dump {
+        /// Polymer binary to dump
+        binary: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -92,6 +98,9 @@ fn main() -> Result<()> {
         }
         Commands::Verify { binary, pubkey } => {
             verify_command(binary, pubkey)?;
+        }
+        Commands::Dump { binary } => {
+            dump_command(binary)?;
         }
     }
 
@@ -206,6 +215,114 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
     eprintln!();
     eprintln!("Note: Full verification not yet implemented.");
     eprintln!("This requires extracting the signature section from the Polymer binary.");
+
+    Ok(())
+}
+
+fn dump_command(binary_path: PathBuf) -> Result<()> {
+    use format::{Architecture, SectionType, HEADER_SIZE};
+
+    println!("Dumping Polymer binary: {}", binary_path.display());
+    println!();
+
+    // Read binary
+    let binary_data = fs::read(&binary_path)
+        .with_context(|| format!("Failed to read {}", binary_path.display()))?;
+
+    if binary_data.len() < HEADER_SIZE {
+        anyhow::bail!("File too small to contain valid Polymer header ({} bytes)", binary_data.len());
+    }
+
+    // Parse header (little-endian)
+    let mut offset = 0;
+    let magic = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+    let version_major = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    let version_minor = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    let format_flags = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
+    let arch_target = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    let section_count = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    let section_table_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+    let signature_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+    let entry_point_section = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    offset += 6; // padding
+    let entry_point_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+    let required_capabilities = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
+
+    if magic != format::POLYMER_MAGIC {
+        anyhow::bail!("Invalid magic number: 0x{:016x} (expected 0x{:016x})",
+            magic, format::POLYMER_MAGIC);
+    }
+
+    println!("=== HEADER ===");
+    println!("Magic:                 0x{:016x} (\"POLYMER!\")", magic);
+    println!("Version:               {}.{}", version_major, version_minor);
+    println!("Format flags:          0x{:08x}", format_flags);
+
+    let arch = Architecture::from_u16(arch_target)
+        .unwrap_or(Architecture::Agnostic);
+    println!("Architecture:          {:?} (0x{:04x})", arch, arch_target);
+
+    println!("Section count:         {}", section_count);
+    println!("Section table offset:  0x{:x}", section_table_offset);
+    println!("Signature offset:      0x{:x}", signature_offset);
+    println!("Entry point:           section {}, offset 0x{:x}",
+        entry_point_section, entry_point_offset);
+    println!("Required capabilities: 0x{:08x}", required_capabilities);
+    println!();
+
+    // Parse section table
+    let section_table_start = section_table_offset as usize;
+    const SECTION_ENTRY_SIZE: usize = 40; // SectionTableEntry size
+
+    println!("=== SECTIONS ===");
+    for i in 0..section_count {
+        let entry_offset = section_table_start + (i as usize * SECTION_ENTRY_SIZE);
+
+        if entry_offset + SECTION_ENTRY_SIZE > binary_data.len() {
+            println!("Warning: Section {} table entry beyond file bounds", i);
+            break;
+        }
+
+        // Parse section entry (little-endian)
+        let mut offset = entry_offset;
+        let section_type = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
+        let section_flags = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
+        let section_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+        let section_size = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+        let virtual_addr = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
+        let section_align = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
+        let section_name_offset = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
+
+        let section_type_str = SectionType::from_u32(section_type)
+            .map(|st| format!("{:?}", st))
+            .unwrap_or_else(|| format!("Unknown(0x{:x})", section_type));
+
+        println!("Section {}:", i);
+        println!("  Type:         {}", section_type_str);
+        println!("  Flags:        0x{:08x}", section_flags);
+        println!("  Offset:       0x{:x}", section_offset);
+        println!("  Size:         {} bytes", section_size);
+        println!("  Virtual addr: 0x{:x}", virtual_addr);
+        println!("  Alignment:    {} bytes", section_align);
+
+        // Show first few bytes of section data if available
+        let data_offset = section_offset as usize;
+        let data_size = section_size as usize;
+        if data_offset + data_size <= binary_data.len() && data_size > 0 {
+            let preview_len = std::cmp::min(16, data_size);
+            print!("  Data preview: ");
+            for b in &binary_data[data_offset..data_offset + preview_len] {
+                print!("{:02x} ", b);
+            }
+            if data_size > preview_len {
+                print!("...");
+            }
+            println!();
+        }
+        println!();
+    }
+
+    println!("Total file size: {} bytes", binary_data.len());
 
     Ok(())
 }

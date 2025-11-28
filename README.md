@@ -1,9 +1,10 @@
 # SynthOS
 
 [![Verification](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml)
-[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-53-blue)](./catalyst-verified/)
-[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-6-green)](./formal/tla/)
-[![Verified LOC](https://img.shields.io/badge/Verified_LOC-34%25-yellow)](./generate-coverage-report.sh)
+[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-217-blue)](./catalyst-verified/)
+[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-54-green)](./formal/tla/)
+[![Unsafe Coverage](https://img.shields.io/badge/Unsafe_Coverage-48%25-yellow)](./analyze-coverage.sh)
+[![Phase](https://img.shields.io/badge/Phase-5G_Complete-brightgreen)](./docs/)
 
 A formally verified microkernel operating system built from first principles, combining capability-based security with compositional verification.
 
@@ -11,24 +12,27 @@ A formally verified microkernel operating system built from first principles, co
 
 SynthOS uses a hybrid verification approach combining:
 
-- **[Kani](https://model-checking.github.io/kani/)** - 53 harnesses verifying core data structures (bounded model checking)
-- **[TLA+](https://lamport.azurewebsites.net/tla/tla.html)** - 6 protocol specifications with 109 total properties
+- **[Kani](https://model-checking.github.io/kani/)** - 217 harnesses verifying core data structures (bounded model checking)
+- **[TLA+](https://lamport.azurewebsites.net/tla/tla.html)** - 54 specifications with 62+ invariants and properties
 - **Automated CI** - All proofs check on every commit
 
 ### Verification Coverage
 
-| Component | LOC | Kani | TLA+ | Status |
-|-----------|-----|------|------|--------|
-| IPC System | 257 | 16 | ✓ | ✅ Verified |
-| Scheduler | 283 | 6 | ✓ | ✅ Verified |
-| Memory Allocator | 123 | 11 | ✓ | ✅ Verified |
-| Page Tables | 314 | 3 | ✓ | ✅ Verified |
-| Capabilities | 268 | 17 | ✓ | ✅ Verified |
-| Bootloader | 179 | — | ✓ | ✅ Verified |
+| Component | Harnesses | TLA+ | Status |
+|-----------|-----------|------|--------|
+| Types & Properties (catalyst-verified) | 85 | — | ✅ Verified |
+| Catalyst Implementation | 91 | ✓ | ✅ Verified |
+| Bootloader (UEFI) | 19 | ✓ | ✅ Verified |
+| Polymer Format | 12 | — | ✅ Verified |
+| Memory Management | 10 | ✓ | ✅ Verified |
 
-**Total Verified LOC:** 1,223 / 3,580 (34%)
+**Coverage Metrics:**
+- **217 Kani harnesses** across all crates
+- **48% unsafe block coverage** (38/79 unsafe blocks in verified files)
+- **54 TLA+ specifications** with invariants and liveness properties
+- **2 refinement mappings** (IPC-Memory, Scheduler-IPC)
 
-Run `./generate-coverage-report.sh` for detailed coverage analysis.
+Run `./analyze-coverage.sh` for quick analysis or `./analyze-coverage.sh --kani` for full Kani source coverage.
 
 ## ✨ Key Features
 
@@ -63,12 +67,19 @@ sudo apt install qemu-system-x86 ovmf mtools dosfstools
 # Build the kernel
 cargo build --workspace
 
-# Run all tests
+# Run all tests (UEFI boot in QEMU)
 ./test-catalyst-boot.sh
 
 # Run verification
-./run-kani.sh                                    # Kani verification
-tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg  # TLA+ verification
+./run-kani.sh                                    # Kani verification (all harnesses)
+./analyze-coverage.sh                            # Quick coverage analysis
+./analyze-coverage.sh --kani                     # Full Kani source coverage
+
+# TLA+ verification
+tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg
+
+# Runtime coverage (experimental)
+./run-coverage.sh                                # Build with minicov + run in QEMU
 ```
 
 ## 📖 Documentation
@@ -77,6 +88,8 @@ tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg  # TLA+
 - **[SPEC.md](./SPEC.md)** - System specification
 - **[formal/](./formal/)** - TLA+ specifications and proofs
 - **[docs/](./docs/)** - Research papers and design documents
+- **[docs/COVERAGE_TOOLS.md](./docs/COVERAGE_TOOLS.md)** - Coverage analysis tools guide
+- **[docs/COVERAGE_IMPROVEMENT_PLAN.md](./docs/COVERAGE_IMPROVEMENT_PLAN.md)** - Coverage improvement roadmap
 
 ## 🔬 Research & Publication
 
@@ -86,9 +99,9 @@ SynthOS is a research project exploring:
 - Post-quantum secure executable formats
 - Capability-native operating systems
 
-**Current Status:** Phase 4F - User Process Support (Polymer Binary Format)
+**Current Status:** Phase 5G Complete - User/Kernel Separation with Polymer Binary Loading
 
-See [verification coverage report](./verification-coverage.json) for detailed metrics.
+Run `./analyze-coverage.sh` for current verification metrics.
 
 ## 📊 Comparison
 

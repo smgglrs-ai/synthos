@@ -97,28 +97,13 @@ impl<'a> ParsedBinary<'a> {
 
     /// Get section at index
     pub fn section(&self, index: usize) -> Option<SectionTableEntry> {
-        crate::kprint::print_str("    section(): index=");
-        crate::kprint::print_usize(index);
-        crate::kprint::print_str(", section_count=");
-        crate::kprint::print_usize(self.section_count());
-        crate::kprint::print_str(", sections.len=");
-        crate::kprint::print_usize(self.sections.len());
-        crate::kprint::print_str("\n\r");
-
         if index >= self.section_count() {
-            crate::kprint::print_str("    section(): index >= section_count\n\r");
             return None;
         }
 
         let offset = index * SECTION_ENTRY_SIZE;
-        crate::kprint::print_str("    section(): offset=");
-        crate::kprint::print_usize(offset);
-        crate::kprint::print_str(", SECTION_ENTRY_SIZE=");
-        crate::kprint::print_usize(SECTION_ENTRY_SIZE);
-        crate::kprint::print_str("\n\r");
 
         if offset + SECTION_ENTRY_SIZE > self.sections.len() {
-            crate::kprint::print_str("    section(): offset + SECTION_ENTRY_SIZE > sections.len\n\r");
             return None;
         }
 
@@ -258,13 +243,21 @@ fn load_code_section(
 
     // Allocate physical frames
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
-    let base_addr = allocate_and_map_section(
+
+    // Use the virtual address from the Polymer file (page-aligned for mapping)
+    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
+    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+
+    allocate_and_map_section_at(
         data,
         num_pages,
+        page_base,
+        section_offset,
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE,  // READ + EXECUTE (no WRITABLE)
     )?;
 
-    Ok(VirtAddr::new(base_addr))
+    // Return the actual section virtual address (including offset)
+    Ok(VirtAddr::new(section.virtual_addr as usize))
 }
 
 /// Load read-only data section
@@ -276,13 +269,21 @@ fn load_rodata_section(
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
-    let base_addr = allocate_and_map_section(
+
+    // Use the virtual address from the Polymer file (page-aligned for mapping)
+    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
+    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+
+    allocate_and_map_section_at(
         data,
         num_pages,
+        page_base,
+        section_offset,
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
     )?;
 
-    Ok(VirtAddr::new(base_addr))
+    // Return the actual section virtual address (including offset)
+    Ok(VirtAddr::new(section.virtual_addr as usize))
 }
 
 /// Load read-write data section
@@ -294,43 +295,58 @@ fn load_data_section(
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
-    let base_addr = allocate_and_map_section(
+
+    // Use the virtual address from the Polymer file (page-aligned for mapping)
+    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
+    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+
+    allocate_and_map_section_at(
         data,
         num_pages,
+        page_base,
+        section_offset,
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
     )?;
 
-    Ok(VirtAddr::new(base_addr))
+    // Return the actual section virtual address (including offset)
+    Ok(VirtAddr::new(section.virtual_addr as usize))
 }
 
-/// Allocate frames and map section (simplified for now)
-fn allocate_and_map_section(
+/// Allocate frames and map section at a specific virtual address
+fn allocate_and_map_section_at(
     data: &[u8],
     num_pages: usize,
+    virt_base: usize,
+    section_offset: usize,  // Offset within first page where section data starts
     flags: PageTableFlags,
 ) -> Result<usize, LoadError> {
-    // For now, use a simple virtual address allocation scheme
-    // TODO: Implement proper virtual memory management per-process
-    // Start at 2GB to avoid bootloader's 0-1GB identity mapping (2MB huge pages)
-    // NOTE: Static initializers don't work reliably in Polymer format, so we check and initialize at runtime
-    static mut NEXT_VIRT_ADDR: usize = 0;
-
     unsafe {
-        // Initialize on first use (static initializers aren't preserved in Polymer format)
-        if NEXT_VIRT_ADDR == 0 {
-            // Use 16MB - simple address above bootloader identity map but still reasonable
-            // This is likely unmapped by UEFI, avoiding huge page splitting complications
-            NEXT_VIRT_ADDR = 0x1000000;  // Start at 16MB
-        }
-
-        let virt_base = NEXT_VIRT_ADDR;
-        NEXT_VIRT_ADDR += num_pages * PAGE_SIZE;
 
         // Allocate and map each page
         for page_i in 0..num_pages {
             let virt_addr = virt_base + page_i * PAGE_SIZE;
-            let page_offset = page_i * PAGE_SIZE;
-            let page_data_size = core::cmp::min(PAGE_SIZE, data.len() - page_offset);
+
+            // Calculate where in the source data to copy from
+            // Page 0: Skip section_offset bytes in dest, copy from data[0..]
+            // Page 1+: Continue copying from where we left off
+            let data_offset_in_source = if page_i == 0 {
+                0
+            } else {
+                (PAGE_SIZE - section_offset) + (page_i - 1) * PAGE_SIZE
+            };
+
+            // How much space is available in this page after accounting for section offset
+            let available_in_page = if page_i == 0 {
+                PAGE_SIZE - section_offset
+            } else {
+                PAGE_SIZE
+            };
+
+            // How much data to copy (min of available space and remaining data)
+            let bytes_to_copy = core::cmp::min(
+                available_in_page,
+                data.len().saturating_sub(data_offset_in_source)
+            );
 
             // Allocate physical frame
             let phys_addr = memory::alloc_frame()
@@ -354,24 +370,22 @@ fn allocate_and_map_section(
             paging::map_page(page, frame, flags, &mut frame_alloc)
                 .map_err(|_| LoadError::MappingFailed)?;
 
-            crate::kprint::print_str("  Returned from map_page\n\r");
+            // Zero the entire page first
+            let dest = phys_addr.as_usize() as *mut u8;
+            for i in 0..PAGE_SIZE {
+                core::ptr::write_volatile(dest.add(i), 0);
+            }
 
-            // Copy data to physical frame using identity mapping (phys_offset is 0 in Polymer format)
-            // Use bootloader's identity mapping to access frame directly
-            if page_data_size > 0 {
-                let dest = phys_addr.as_usize() as *mut u8;
-                let src = &data[page_offset..page_offset + page_data_size];
+            // Copy data to physical frame using identity mapping
+            // For first page: copy to offset section_offset
+            // For other pages: copy to offset 0
+            if bytes_to_copy > 0 {
+                let dest_offset = if page_i == 0 { section_offset } else { 0 };
+                let src = &data[data_offset_in_source..data_offset_in_source + bytes_to_copy];
 
                 // Manual copy to avoid function pointers in Polymer format
                 for i in 0..src.len() {
-                    core::ptr::write_volatile(dest.add(i), src[i]);
-                }
-
-                // Zero rest of page if partial (avoid write_bytes - uses function pointers)
-                if page_data_size < PAGE_SIZE {
-                    for i in page_data_size..PAGE_SIZE {
-                        core::ptr::write_volatile(dest.add(i), 0);
-                    }
+                    core::ptr::write_volatile(dest.add(dest_offset + i), src[i]);
                 }
             }
         }
@@ -408,48 +422,13 @@ fn parse_header(data: &[u8]) -> Result<PolymerHeader, LoadError> {
 
 /// Parse section table entry
 fn parse_section_entry(data: &[u8]) -> Option<SectionTableEntry> {
-    crate::kprint::print_str("    parse_section_entry: CALLED with data.len=");
-    crate::kprint::print_usize(data.len());
-    crate::kprint::print_str("\n\r");
-
     if data.len() < SECTION_ENTRY_SIZE {
-        crate::kprint::print_str("    parse_section_entry: data.len=");
-        crate::kprint::print_usize(data.len());
-        crate::kprint::print_str(" < SECTION_ENTRY_SIZE=");
-        crate::kprint::print_usize(SECTION_ENTRY_SIZE);
-        crate::kprint::print_str("\n\r");
         return None;
     }
 
-    crate::kprint::print_str("    About to read section_type\n\r");
-    let section_type = match read_u32_le(data, 0) {
-        Some(v) => {
-            crate::kprint::print_str("    Read section_type OK\n\r");
-            v
-        }
-        None => {
-            crate::kprint::print_str("    Failed to read section_type\n\r");
-            return None;
-        }
-    };
-
-    crate::kprint::print_str("    About to read section_flags\n\r");
-    let section_flags = match read_u32_le(data, 4) {
-        Some(v) => v,
-        None => {
-            crate::kprint::print_str("    Failed to read section_flags\n\r");
-            return None;
-        }
-    };
-
-    crate::kprint::print_str("    About to read section_offset\n\r");
-    let section_offset = match read_u64_le(data, 8) {
-        Some(v) => v,
-        None => {
-            crate::kprint::print_str("    Failed to read section_offset\n\r");
-            return None;
-        }
-    };
+    let section_type = read_u32_le(data, 0)?;
+    let section_flags = read_u32_le(data, 4)?;
+    let section_offset = read_u64_le(data, 8)?;
 
     let section_size = read_u64_le(data, 16)?;
     let virtual_addr = read_u64_le(data, 24)?;
@@ -516,28 +495,15 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
 
 /// Helper: Parse u64 from little-endian bytes
 fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
-    crate::kprint::print_str("      read_u64_le: offset=");
-    crate::kprint::print_usize(offset);
-    crate::kprint::print_str(", data.len=");
-    crate::kprint::print_usize(data.len());
-    crate::kprint::print_str("\n\r");
-
     if offset + 8 > data.len() {
-        crate::kprint::print_str("      read_u64_le: FAILED length check\n\r");
         return None;
     }
 
-    crate::kprint::print_str("      read_u64_le: copying bytes...\n\r");
     // Manual array conversion to avoid function pointers in Polymer format
     let mut bytes = [0u8; 8];
     for i in 0..8 {
         bytes[i] = data[offset + i];
     }
 
-    crate::kprint::print_str("      read_u64_le: calling from_le_bytes...\n\r");
-    let result = u64::from_le_bytes(bytes);
-    crate::kprint::print_str("      read_u64_le: SUCCESS, result=");
-    crate::kprint::print_u64(result);
-    crate::kprint::print_str("\n\r");
-    Some(result)
+    Some(u64::from_le_bytes(bytes))
 }

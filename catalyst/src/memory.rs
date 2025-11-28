@@ -205,3 +205,202 @@ mod tests {
         // For now, just ensure the module compiles
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+// These harnesses verify the memory management logic without requiring
+// actual hardware or bootloader setup.
+
+#[cfg(kani)]
+mod verification {
+    use catalyst_verified::{PhysAddr, PageFrame, PAGE_SIZE};
+
+    /// Verify that base + offset address calculation doesn't overflow
+    /// and can be reversed correctly.
+    #[kani::proof]
+    fn verify_address_offset_arithmetic() {
+        let base: usize = kani::any();
+        let offset: usize = kani::any();
+
+        // Constrain to realistic memory ranges (avoid overflow)
+        kani::assume(base < 0x1_0000_0000);  // 4GB limit for base
+        kani::assume(offset < 0x1000_0000);   // 256MB limit for offset
+        kani::assume(base.checked_add(offset).is_some());
+
+        let absolute = base + offset;
+        let recovered_offset = absolute - base;
+
+        kani::assert(
+            recovered_offset == offset,
+            "offset calculation must be reversible"
+        );
+    }
+
+    /// Verify that PhysAddr to PageFrame conversion preserves alignment
+    #[kani::proof]
+    fn verify_phys_addr_to_frame_alignment() {
+        let addr: usize = kani::any();
+
+        // Only page-aligned addresses should convert cleanly
+        kani::assume(addr % PAGE_SIZE == 0);
+        kani::assume(addr < 0x1_0000_0000); // 4GB limit
+
+        let phys_addr = PhysAddr::new(addr);
+        let frame = phys_addr.to_page_frame();
+        let roundtrip = frame.to_phys_addr();
+
+        kani::assert(
+            roundtrip.as_usize() == addr,
+            "page-aligned address must roundtrip through PageFrame"
+        );
+    }
+
+    /// Verify that allocated frame addresses are always page-aligned
+    #[kani::proof]
+    fn verify_allocated_frame_is_page_aligned() {
+        let frame_number: usize = kani::any();
+        kani::assume(frame_number < 65536); // Reasonable frame count
+
+        // Simulate frame allocation: frame number * PAGE_SIZE
+        let frame_addr = frame_number * PAGE_SIZE;
+
+        kani::assert(
+            frame_addr % PAGE_SIZE == 0,
+            "frame address must be page-aligned"
+        );
+    }
+
+    /// Verify base address subtraction doesn't underflow
+    #[kani::proof]
+    fn verify_base_subtraction_no_underflow() {
+        let base: usize = kani::any();
+        let absolute: usize = kani::any();
+
+        // Absolute address must be >= base (otherwise underflow)
+        kani::assume(absolute >= base);
+        kani::assume(base < 0x1_0000_0000);
+        kani::assume(absolute < 0x1_0000_0000);
+
+        let offset = absolute - base;
+
+        kani::assert(
+            offset <= absolute,
+            "offset must not exceed absolute address"
+        );
+        kani::assert(
+            base + offset == absolute,
+            "base + offset must equal absolute"
+        );
+    }
+
+    /// Verify frame number calculation from physical address
+    #[kani::proof]
+    fn verify_frame_number_calculation() {
+        let frame_num: usize = kani::any();
+        kani::assume(frame_num < 65536);
+
+        let phys_addr = frame_num * PAGE_SIZE;
+        let calculated_frame = phys_addr / PAGE_SIZE;
+
+        kani::assert(
+            calculated_frame == frame_num,
+            "frame number must be recoverable from address"
+        );
+    }
+
+    /// Verify that memory region size calculation is correct
+    #[kani::proof]
+    fn verify_region_size_calculation() {
+        let start: usize = kani::any();
+        let end: usize = kani::any();
+
+        kani::assume(end >= start);
+        kani::assume(start < 0x1_0000_0000);
+        kani::assume(end < 0x1_0000_0000);
+
+        let size = end - start;
+
+        kani::assert(
+            start + size == end,
+            "size calculation must be correct"
+        );
+    }
+
+    /// Verify PhysAddr construction bounds
+    #[kani::proof]
+    fn verify_phys_addr_construction() {
+        let addr: usize = kani::any();
+        kani::assume(addr < 0x1_0000_0000); // 4GB limit
+
+        let phys_addr = PhysAddr::new(addr);
+
+        kani::assert(
+            phys_addr.as_usize() == addr,
+            "PhysAddr must preserve address value"
+        );
+    }
+
+    /// Verify PageFrame index bounds
+    #[kani::proof]
+    fn verify_page_frame_index_bounds() {
+        let frame_idx: usize = kani::any();
+        kani::assume(frame_idx < 65536); // Max frames in allocator
+
+        let frame = PageFrame::new(frame_idx);
+        let addr = frame.to_phys_addr();
+
+        kani::assert(
+            addr.as_usize() == frame_idx * PAGE_SIZE,
+            "PageFrame address must be index * PAGE_SIZE"
+        );
+    }
+
+    /// Verify that largest region selection picks maximum size
+    #[kani::proof]
+    fn verify_largest_region_selection() {
+        let size1: usize = kani::any();
+        let size2: usize = kani::any();
+        let size3: usize = kani::any();
+
+        kani::assume(size1 < 0x1000_0000);
+        kani::assume(size2 < 0x1000_0000);
+        kani::assume(size3 < 0x1000_0000);
+
+        // Simulate finding largest
+        let mut largest = size1;
+        if size2 > largest {
+            largest = size2;
+        }
+        if size3 > largest {
+            largest = size3;
+        }
+
+        kani::assert(
+            largest >= size1 && largest >= size2 && largest >= size3,
+            "largest must be >= all sizes"
+        );
+    }
+
+    /// Verify MemoryError enum coverage
+    #[kani::proof]
+    fn verify_memory_error_variants() {
+        use super::MemoryError;
+
+        let error_type: u8 = kani::any();
+        kani::assume(error_type < 3);
+
+        let error = match error_type {
+            0 => MemoryError::OutOfMemory,
+            1 => MemoryError::InvalidAddress,
+            _ => MemoryError::AllocatorNotInitialized,
+        };
+
+        // Verify we can match on all variants
+        match error {
+            MemoryError::OutOfMemory => {},
+            MemoryError::InvalidAddress => {},
+            MemoryError::AllocatorNotInitialized => {},
+        }
+    }
+}

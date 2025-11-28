@@ -16,6 +16,14 @@ SECTIONS
     .rodata : ALIGN(4K) { *(.rodata .rodata.*) }
     .data : ALIGN(4K) { *(.data .data.* .data.rel.ro .data.rel.ro.*) }
 
+    /* Init array for coverage instrumentation (minicov) */
+    .init_array : ALIGN(8) {
+        __init_array_start = .;
+        KEEP(*(.init_array))
+        KEEP(*(SORT(.init_array.*)))
+        __init_array_end = .;
+    }
+
     /* Force BSS at fixed address (Phase 4F manual addresses expect this) */
     . = 0x22A000;
     .bss : ALIGN(4K) { *(.bss .bss.*) *(COMMON) }

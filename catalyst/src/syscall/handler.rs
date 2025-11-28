@@ -96,32 +96,178 @@ pub fn init_syscalls() {
 /// - Stack overflow detection
 ///
 /// For now, this provides basic functionality to test syscall infrastructure.
+// Dynamically-allocated syscall stack (256 KB, separate from boot stack)
+// This prevents corruption of kernel state during syscalls
+// NOTE: Must call init_syscall_stack() after memory allocator is initialized
+static mut SYSCALL_STACK_TOP: u64 = 0;
+
+// Temporary storage for user RSP during syscall (until we have per-CPU data)
+// NOTE: NOT thread-safe! This is a temporary solution for single-CPU testing.
+// TODO: Use per-CPU data or proper TSS.sp2 scratch space
+static mut USER_RSP: u64 = 0;
+
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
     core::arch::naked_asm!(
         // SYSCALL has saved:
-        // - RCX = user RIP
-        // - R11 = user RFLAGS
+        // - RCX = user RIP (return address)
+        // - R11 = user RFLAGS (with IF cleared by SFMASK)
         // - RAX = syscall number
         // - Arguments in: RDI, RSI, RDX, R10, R8, R9
         //
-        // We're still on user stack and in Ring 0!
+        // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
-        // Simplified implementation: Just call handler directly
-        // TODO: Switch to kernel stack from TSS RSP0
-        // TODO: Save/restore full context
-        // For now, syscalls that don't return (like exit) or simple ones work
+        // DEBUG: Write 'S' to serial port to mark syscall entry
+        "push rax",
+        "mov dx, 0x3f8",
+        "mov al, 'S'",
+        "out dx, al",
+        "pop rax",
 
-        // Call handle_syscall(rax, rdi, rsi, rdx, r10, r8, r9)
-        // Arguments already in correct registers for System V ABI
-        "call {handler}",
+        // Step 1: Save user RSP to temporary storage
+        "mov qword ptr [{user_rsp}], rsp",
 
-        // Return value in RAX
-        // Restore user RIP (RCX) and RFLAGS (R11) for SYSRETQ
+        // Step 2: Switch to dedicated kernel stack
+        "mov rsp, qword ptr [{syscall_stack_top}]",
+
+        // Step 3: Save all caller-saved registers we need to preserve
+        "push r11",      // RFLAGS
+
+        // DEBUG: Print RCX (user return address) to see where we came from
+        "push rax",
+        "push rcx",
+        "mov al, 'R'",
+        "mov dx, 0x3f8",
+        "out dx, al",
+        "pop rcx",
+        "pop rax",
+
+        "push rcx",      // User RIP
+        "push rdi",      // Arg 1
+        "push rsi",      // Arg 2
+        "push rdx",      // Arg 3
+        "push r10",      // Arg 4 (syscall uses R10 instead of RCX)
+        "push r8",       // Arg 5
+        "push r9",       // Arg 6
+
+        // DEBUG: Print 'A' marker
+        "push rax",
+        "mov al, 'A'",
+        "mov dx, 0x3f8",
+        "out dx, al",
+        "pop rax",
+
+        // Step 4: Rearrange registers for System V calling convention
+        // Syscall convention:  RAX=num, RDI=arg1, RSI=arg2, RDX=arg3, R10=arg4, R8=arg5, R9=arg6
+        // System V convention: RDI=arg1, RSI=arg2, RDX=arg3, RCX=arg4, R8=arg5, R9=arg6
+        // So we need: RAX→RDI, RDI→RSI, RSI→RDX, RDX→RCX, R10→R8, R8→R9
+        // But that would overwrite! Do it carefully:
+        "mov rcx, rdx",      // Save arg3 to RCX (4th param position)
+        "mov rdx, rsi",      // Move arg2 to RDX (3rd param position)
+        "mov rsi, rdi",      // Move arg1 to RSI (2nd param position)
+        "mov rdi, rax",      // Move syscall# to RDI (1st param position)
+        // Note: R10→R8, R8→R9 moves would require more care, but we're not using those args yet
+
+        // Call Rust syscall dispatcher
+        "call {syscall_dispatcher}",
+        // RAX now contains return value
+
+        // Step 5: Restore registers
+        "pop r9",
+        "pop r8",
+        "pop r10",
+        "pop rdx",
+        "pop rsi",
+        "pop rdi",
+        "pop rcx",       // User RIP
+        "pop r11",       // RFLAGS
+
+        // Step 6: Restore user stack pointer
+        "mov rsp, qword ptr [{user_rsp}]",
+
+        // Step 7: Return to user mode
         "sysretq",
 
-        handler = sym handle_syscall
+        user_rsp = sym USER_RSP,
+        syscall_stack_top = sym SYSCALL_STACK_TOP,
+        syscall_dispatcher = sym syscall_dispatcher,
     )
+}
+
+/// Syscall dispatcher - routes syscall number to appropriate handler
+///
+/// Arguments (System V calling convention):
+/// - RAX: syscall number
+/// - RDI: arg1
+/// - RSI: arg2
+/// - RDX: arg3
+/// - R10: arg4 (note: SYSCALL uses R10 instead of RCX)
+/// - R8: arg5
+/// - R9: arg6
+///
+/// Returns: RAX = return value
+#[no_mangle]
+extern "C" fn syscall_dispatcher(
+    syscall_num: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    _arg4: u64,
+    _arg5: u64,
+    _arg6: u64,
+) -> u64 {
+    // DEBUG: Print all arguments to trace the issue
+    // Note: syscall_num comes from RAX, arg1 from RDI, arg2 from RSI, arg3 from RDX
+    crate::kprint::print_str("Dispatcher called:\n\r");
+    crate::kprint::print_str("  RAX (syscall#) = ");
+    crate::kprint::print_hex(syscall_num);
+    crate::kprint::print_str("\n\r  RDI (arg1)     = ");
+    crate::kprint::print_hex(arg1);
+    crate::kprint::print_str("\n\r  RSI (arg2)     = ");
+    crate::kprint::print_hex(arg2);
+    crate::kprint::print_str("\n\r  RDX (arg3)     = ");
+    crate::kprint::print_hex(arg3);
+    crate::kprint::print_str("\n\r");
+
+    match syscall_num {
+        0 => {
+            // SYS_EXIT - exit with code
+            crate::kprint::print_str("Syscall: SYS_EXIT called with code ");
+            crate::kprint::print_hex(arg1);
+            crate::kprint::print_str("\n\r");
+
+            let exit_code = if arg1 == 0 {
+                crate::ExitCode::Success
+            } else {
+                crate::ExitCode::Failed
+            };
+            crate::exit_qemu(exit_code);
+        }
+        0xF0 => {
+            // SYS_DEBUG_PRINT - print string to serial (for testing)
+            crate::kprint::print_str("Syscall: SYS_DEBUG_PRINT (ptr=");
+            crate::kprint::print_hex(arg1);
+            crate::kprint::print_str(", len=");
+            crate::kprint::print_hex(arg2);
+            crate::kprint::print_str(")\n\r");
+
+            // Read string from user memory and print it
+            unsafe {
+                let ptr = arg1 as *const u8;
+                let len = arg2 as usize;
+                for i in 0..len {
+                    crate::serial_write_byte(*ptr.add(i));
+                }
+            }
+            0  // Success
+        }
+        _ => {
+            crate::kprint::print_str("Syscall: Unknown syscall number ");
+            crate::kprint::print_hex(syscall_num);
+            crate::kprint::print_str("\n\r");
+            u64::MAX  // Error
+        }
+    }
 }
 
 /// High-level syscall dispatcher
@@ -160,13 +306,42 @@ extern "C" fn handle_syscall(
     }
 }
 
+/// Initialize syscall stack (must be called after memory allocator is ready)
+///
+/// Allocates 4 KB (1 page) for the kernel stack used during syscalls.
+/// This prevents corruption of the boot stack or kernel data structures.
+///
+/// NOTE: 4KB is sufficient for Phase 5F testing. Phase 6 should use per-CPU stacks
+/// with proper guard pages and larger size.
+pub fn init_syscall_stack() {
+    crate::serial_println!("Syscall: Allocating 4 KB syscall stack...");
+
+    // Allocate 1 page (4 KB) for syscall stack
+    // This is sufficient since we only save 2 registers + call one handler
+    let stack_frame = crate::memory::allocate_frame()
+        .expect("Failed to allocate syscall stack");
+
+    // Stack grows downward, so top is bottom + 4KB
+    let stack_top = stack_frame.as_usize() + 4096;
+
+    unsafe {
+        SYSCALL_STACK_TOP = stack_top as u64;
+    }
+
+    crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
+}
+
 /// Syscall implementations
 
 fn sys_exit(code: u32) -> ! {
     crate::serial_println!("Syscall: Process exiting with code {}", code);
-    // TODO: Actually terminate the process
-    loop {
-        x86_64::instructions::hlt();
+
+    // For Phase 5F testing: exit QEMU cleanly
+    // TODO Phase 6: Actually terminate the process and return to scheduler
+    if code == 0 {
+        crate::exit_qemu(crate::ExitCode::Success);
+    } else {
+        crate::exit_qemu(crate::ExitCode::Failed);
     }
 }
 
