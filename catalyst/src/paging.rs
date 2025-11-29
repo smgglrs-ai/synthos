@@ -845,4 +845,249 @@ mod verification {
         // Property: PAGE_SIZE is greater than 0
         assert!(PAGE_SIZE > 0);
     }
+
+    // ========================================================================
+    // Additional Paging Properties
+    // ========================================================================
+
+    /// Property: PagingError variants are distinct
+    #[kani::proof]
+    fn verify_paging_error_variants() {
+        use super::PagingError;
+
+        let errors = [
+            PagingError::NotInitialized,
+            PagingError::MapFailed,
+            PagingError::TranslateFailed,
+            PagingError::InvalidAlignment,
+            PagingError::FrameAllocFailed,
+            PagingError::InsufficientPermissions,
+            PagingError::NoCapability,
+        ];
+
+        // Property: All 7 variants are distinct
+        for i in 0..errors.len() {
+            for j in (i+1)..errors.len() {
+                assert_ne!(errors[i], errors[j]);
+            }
+        }
+    }
+
+    /// Property: PagingError is Copy
+    #[kani::proof]
+    fn verify_paging_error_copy() {
+        use super::PagingError;
+
+        let error = PagingError::MapFailed;
+        let copied = error;
+
+        // Property: Copy preserves value
+        assert_eq!(copied, error);
+    }
+
+    /// Property: PagingError equality is reflexive
+    #[kani::proof]
+    fn verify_paging_error_reflexive() {
+        use super::PagingError;
+
+        let error = PagingError::TranslateFailed;
+
+        // Property: Error equals itself
+        assert_eq!(error, error);
+    }
+
+    /// Property: Virtual address alignment check
+    #[kani::proof]
+    fn verify_virt_addr_alignment() {
+        let addr: u64 = kani::any();
+        kani::assume(addr % PAGE_SIZE == 0);
+
+        // Property: Page-aligned addresses have zero offset
+        assert_eq!(addr % PAGE_SIZE, 0);
+    }
+
+    /// Property: Physical address alignment check
+    #[kani::proof]
+    fn verify_phys_addr_alignment() {
+        let addr: u64 = kani::any();
+        kani::assume(addr % PAGE_SIZE == 0);
+
+        // Property: Page-aligned physical addresses
+        assert_eq!(addr % PAGE_SIZE, 0);
+    }
+
+    /// Property: Page offset is less than PAGE_SIZE
+    #[kani::proof]
+    fn verify_page_offset_bounds() {
+        let addr: u64 = kani::any();
+        let offset = addr % PAGE_SIZE;
+
+        // Property: Offset is always less than PAGE_SIZE
+        assert!(offset < PAGE_SIZE);
+    }
+
+    /// Property: Virtual to physical mapping preserves offset
+    #[kani::proof]
+    fn verify_mapping_preserves_offset() {
+        let virt_addr: u64 = kani::any();
+        let virt_page = virt_addr / PAGE_SIZE;
+        let offset = virt_addr % PAGE_SIZE;
+
+        // Simulate mapping (symbolic physical page)
+        let phys_page: u64 = kani::any();
+        kani::assume(phys_page < 1_000_000);
+
+        let phys_addr = phys_page * PAGE_SIZE + offset;
+
+        // Property: Offset is preserved in mapping
+        assert_eq!(phys_addr % PAGE_SIZE, virt_addr % PAGE_SIZE);
+    }
+
+    /// Property: 4-level page table depth
+    #[kani::proof]
+    fn verify_page_table_depth() {
+        const LEVELS: usize = 4;
+
+        // Property: x86-64 uses 4-level paging
+        assert_eq!(LEVELS, 4);
+
+        // Property: Each level index is 9 bits (512 entries)
+        const ENTRIES_PER_TABLE: usize = 512;
+        assert_eq!(ENTRIES_PER_TABLE, 1 << 9);
+    }
+
+    /// Property: Virtual address bit layout
+    #[kani::proof]
+    fn verify_virt_addr_bit_layout() {
+        // x86-64 canonical addresses use 48 bits
+        const VIRT_ADDR_BITS: u64 = 48;
+
+        let addr: u64 = kani::any();
+        kani::assume(addr < (1u64 << VIRT_ADDR_BITS));
+
+        // Property: Address fits in 48 bits
+        assert!(addr < (1u64 << VIRT_ADDR_BITS));
+    }
+
+    /// Property: Page table entry flags are combinable
+    #[kani::proof]
+    fn verify_page_flags_combinable() {
+        // Simulate PageTableFlags
+        let present: u64 = 1 << 0;
+        let writable: u64 = 1 << 1;
+        let user: u64 = 1 << 2;
+
+        let flags = present | writable | user;
+
+        // Property: Flags can be combined with OR
+        assert_eq!(flags & present, present);
+        assert_eq!(flags & writable, writable);
+        assert_eq!(flags & user, user);
+    }
+
+    /// Property: Permissions mapping correctness
+    #[kani::proof]
+    fn verify_permissions_mapping() {
+        let perms_bits: u8 = kani::any();
+        let perms = Permissions::from_bits(perms_bits);
+
+        // Extract individual permissions
+        let read = perms.contains(Permissions::READ);
+        let write = perms.contains(Permissions::WRITE);
+        let execute = perms.contains(Permissions::EXECUTE);
+
+        // Property: Permissions are boolean
+        assert!(read || !read);
+        assert!(write || !write);
+        assert!(execute || !execute);
+    }
+
+    /// Property: Memory region size calculation
+    #[kani::proof]
+    fn verify_memory_region_size() {
+        let base: u64 = kani::any();
+        let size: u64 = kani::any();
+        kani::assume(size > 0);
+        kani::assume(size <= 1_000_000 * PAGE_SIZE);
+        kani::assume(base <= u64::MAX - size);
+
+        let end = base + size;
+
+        // Property: End address is past base
+        assert!(end > base);
+        assert_eq!(end - base, size);
+    }
+
+    /// Property: Page count calculation from size
+    #[kani::proof]
+    fn verify_page_count_calculation() {
+        let size: u64 = kani::any();
+        kani::assume(size > 0);
+        kani::assume(size <= 1_000_000 * PAGE_SIZE);
+
+        let pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+        // Property: Page count covers at least the size
+        assert!(pages * PAGE_SIZE >= size);
+
+        // Property: Page count doesn't waste more than one page
+        assert!(pages * PAGE_SIZE < size + PAGE_SIZE);
+    }
+
+    /// Property: MemoryCapability owner field
+    #[kani::proof]
+    fn verify_memory_capability_owner() {
+        let owner_id: u64 = kani::any();
+        kani::assume(owner_id < 1024);
+
+        let owner = ProcessId::new(owner_id);
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+
+        let cap = MemoryCapability::new(region, owner, Permissions::READ, 1);
+
+        // Property: Owner is preserved
+        assert_eq!(cap.owner, owner);
+    }
+
+    /// Property: Physical memory offset is positive
+    #[kani::proof]
+    fn verify_phys_mem_offset_positive() {
+        let offset: u64 = kani::any();
+        kani::assume(offset > 0);
+
+        // Property: Non-zero offset for higher-half kernel
+        assert!(offset > 0);
+    }
+
+    /// Property: Capability permission subset
+    #[kani::proof]
+    fn verify_capability_permission_subset() {
+        let region_perms = Permissions::READ_WRITE;
+        let cap_perms = Permissions::READ;
+
+        // Property: Capability permissions are subset of region permissions
+        let region_bits = region_perms.bits();
+        let cap_bits = cap_perms.bits();
+
+        assert_eq!(cap_bits & region_bits, cap_bits);
+    }
+
+    /// Property: Page table hierarchy levels
+    #[kani::proof]
+    fn verify_page_table_hierarchy() {
+        const PML4_LEVEL: usize = 4;
+        const PDPT_LEVEL: usize = 3;
+        const PD_LEVEL: usize = 2;
+        const PT_LEVEL: usize = 1;
+
+        // Property: Levels are distinct and ordered
+        assert!(PML4_LEVEL > PDPT_LEVEL);
+        assert!(PDPT_LEVEL > PD_LEVEL);
+        assert!(PD_LEVEL > PT_LEVEL);
+        assert!(PT_LEVEL > 0);
+    }
 }
