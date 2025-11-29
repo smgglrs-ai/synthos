@@ -850,4 +850,332 @@ mod verification {
         assert!(receiver_entry.state == ProcessState::Runnable);
         assert!(receiver_entry.state != ProcessState::Blocked);
     }
+
+    // ========================================================================
+    // MessageQueue Core Properties
+    // ========================================================================
+
+    /// Property: MessageQueue starts empty
+    #[kani::proof]
+    fn verify_message_queue_initial_empty() {
+        let queue = MessageQueue::new();
+
+        // Property: New queue is empty
+        assert!(queue.is_empty());
+        assert!(!queue.is_full());
+        assert_eq!(queue.count, 0);
+        assert_eq!(queue.len(), 0);
+        assert_eq!(queue.head, 0);
+        assert_eq!(queue.tail, 0);
+    }
+
+    /// Property: MessageQueue maintains FIFO order
+    #[kani::proof]
+    fn verify_message_queue_fifo() {
+        let mut queue = MessageQueue::new();
+
+        let sender1 = ProcessId::new(1);
+        let sender2 = ProcessId::new(2);
+        let receiver = ProcessId::new(3);
+
+        let msg1 = Message::new(sender1, receiver);
+        let msg2 = Message::new(sender2, receiver);
+
+        // Enqueue two messages
+        assert!(queue.enqueue(msg1).is_ok());
+        assert!(queue.enqueue(msg2).is_ok());
+
+        // Property: Dequeue returns FIFO order
+        let dequeued1 = queue.dequeue();
+        assert!(dequeued1.is_some());
+        assert_eq!(dequeued1.unwrap().sender, sender1);
+
+        let dequeued2 = queue.dequeue();
+        assert!(dequeued2.is_some());
+        assert_eq!(dequeued2.unwrap().sender, sender2);
+
+        // Property: Queue is now empty
+        assert!(queue.is_empty());
+    }
+
+    /// Property: MessageQueue respects MAX_QUEUE_SIZE
+    #[kani::proof]
+    fn verify_message_queue_max_size() {
+        let mut queue = MessageQueue::new();
+        let sender = ProcessId::new(1);
+        let receiver = ProcessId::new(2);
+
+        // Fill queue to capacity
+        for _ in 0..MAX_QUEUE_SIZE {
+            let msg = Message::new(sender, receiver);
+            assert!(queue.enqueue(msg).is_ok());
+        }
+
+        // Property: Queue is now full
+        assert!(queue.is_full());
+        assert_eq!(queue.len(), MAX_QUEUE_SIZE);
+
+        // Property: Cannot enqueue when full
+        let overflow_msg = Message::new(sender, receiver);
+        assert!(queue.enqueue(overflow_msg).is_err());
+    }
+
+    /// Property: MessageQueue count decrements on dequeue
+    #[kani::proof]
+    fn verify_message_queue_count_decrement() {
+        let mut queue = MessageQueue::new();
+        let sender = ProcessId::new(1);
+        let receiver = ProcessId::new(2);
+
+        let msg1 = Message::new(sender, receiver);
+        let msg2 = Message::new(sender, receiver);
+
+        queue.enqueue(msg1).unwrap();
+        queue.enqueue(msg2).unwrap();
+
+        assert_eq!(queue.len(), 2);
+
+        queue.dequeue();
+        assert_eq!(queue.len(), 1);
+
+        queue.dequeue();
+        assert_eq!(queue.len(), 0);
+        assert!(queue.is_empty());
+    }
+
+    /// Property: MessageQueue wraparound works correctly
+    #[kani::proof]
+    fn verify_message_queue_wraparound() {
+        let mut queue = MessageQueue::new();
+        let sender = ProcessId::new(1);
+        let receiver = ProcessId::new(2);
+
+        // Fill queue
+        for _ in 0..MAX_QUEUE_SIZE {
+            assert!(queue.enqueue(Message::new(sender, receiver)).is_ok());
+        }
+
+        // Remove half
+        for _ in 0..MAX_QUEUE_SIZE/2 {
+            assert!(queue.dequeue().is_some());
+        }
+
+        // Add more to force wraparound
+        for _ in 0..MAX_QUEUE_SIZE/2 {
+            assert!(queue.enqueue(Message::new(sender, receiver)).is_ok());
+        }
+
+        // Property: Queue is full again
+        assert!(queue.is_full());
+        assert_eq!(queue.len(), MAX_QUEUE_SIZE);
+    }
+
+    // ========================================================================
+    // ProcessState Properties
+    // ========================================================================
+
+    /// Property: ProcessState variants are distinct
+    #[kani::proof]
+    fn verify_process_state_variants() {
+        assert_ne!(ProcessState::Runnable, ProcessState::Running);
+        assert_ne!(ProcessState::Runnable, ProcessState::Blocked);
+        assert_ne!(ProcessState::Runnable, ProcessState::Dead);
+        assert_ne!(ProcessState::Running, ProcessState::Blocked);
+        assert_ne!(ProcessState::Running, ProcessState::Dead);
+        assert_ne!(ProcessState::Blocked, ProcessState::Dead);
+    }
+
+    /// Property: is_blocked() correctly identifies blocked state
+    #[kani::proof]
+    fn verify_is_blocked() {
+        assert!(ProcessState::Blocked.is_blocked());
+        assert!(!ProcessState::Runnable.is_blocked());
+        assert!(!ProcessState::Running.is_blocked());
+        assert!(!ProcessState::Dead.is_blocked());
+    }
+
+    /// Property: is_running() correctly identifies running state
+    #[kani::proof]
+    fn verify_is_running() {
+        assert!(ProcessState::Running.is_running());
+        assert!(!ProcessState::Runnable.is_running());
+        assert!(!ProcessState::Blocked.is_running());
+        assert!(!ProcessState::Dead.is_running());
+    }
+
+    // ========================================================================
+    // IpcError Properties
+    // ========================================================================
+
+    /// Property: IpcError variants are distinct
+    #[kani::proof]
+    fn verify_ipc_error_variants() {
+        let errors = [
+            IpcError::ProcessNotFound,
+            IpcError::QueueFull,
+            IpcError::NoCapability,
+            IpcError::InvalidMessage,
+            IpcError::OutOfMemory,
+            IpcError::CapabilityTableFull,
+            IpcError::CapabilityNotFound,
+        ];
+
+        // Property: All errors are distinct
+        for i in 0..errors.len() {
+            for j in (i+1)..errors.len() {
+                assert_ne!(errors[i], errors[j]);
+            }
+        }
+    }
+
+    /// Property: IpcError is Copy
+    #[kani::proof]
+    fn verify_ipc_error_copy() {
+        let error = IpcError::ProcessNotFound;
+        let copied = error;
+
+        // Property: Copy preserves value
+        assert_eq!(copied, error);
+    }
+
+    /// Property: IpcError equality is reflexive
+    #[kani::proof]
+    fn verify_ipc_error_reflexive() {
+        let error = IpcError::QueueFull;
+
+        // Property: Error equals itself
+        assert_eq!(error, error);
+    }
+
+    // ========================================================================
+    // IPC System Initialization
+    // ========================================================================
+
+    /// Property: IpcSystem starts with no processes
+    #[kani::proof]
+    fn verify_ipc_system_initial_empty() {
+        let ipc = IpcSystem::new();
+
+        // Property: No processes initially
+        let p1 = ProcessId::new(1);
+        assert!(ipc.find_process(p1).is_none());
+    }
+
+    /// Property: Process registration adds to system
+    #[kani::proof]
+    fn verify_process_registration_adds() {
+        let mut ipc = IpcSystem::new();
+        let pid = ProcessId::new(1);
+
+        let result = ipc.register_process(pid);
+
+        // Property: Registration succeeds
+        assert!(result.is_ok());
+
+        // Property: Process now exists
+        assert!(ipc.find_process(pid).is_some());
+    }
+
+    /// Property: Registered process starts in Runnable state
+    #[kani::proof]
+    fn verify_registered_process_initial_state() {
+        let mut ipc = IpcSystem::new();
+        let pid = ProcessId::new(1);
+
+        ipc.register_process(pid).unwrap();
+        let entry = ipc.find_process(pid).unwrap();
+
+        // Property: New process is Runnable
+        assert_eq!(entry.state, ProcessState::Runnable);
+
+        // Property: Queue is empty
+        assert!(entry.queue.is_empty());
+    }
+
+    // ========================================================================
+    // Send/Receive Boundary Conditions
+    // ========================================================================
+
+    /// Property: Send to non-existent process fails
+    #[kani::proof]
+    fn verify_send_to_nonexistent() {
+        let mut ipc = IpcSystem::new();
+        let sender = ProcessId::new(1);
+        let fake_receiver = ProcessId::new(999);
+
+        ipc.register_process(sender).unwrap();
+
+        let msg = Message::new(sender, fake_receiver);
+        let result = ipc.send(sender, msg);
+
+        // Property: Send fails with ProcessNotFound
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), IpcError::ProcessNotFound);
+    }
+
+    /// Property: Receive on empty queue blocks process
+    #[kani::proof]
+    fn verify_receive_empty_blocks() {
+        let mut ipc = IpcSystem::new();
+        let receiver = ProcessId::new(1);
+
+        ipc.register_process(receiver).unwrap();
+
+        // Set to Running (can only block from Running)
+        {
+            let entry = ipc.find_process(receiver).unwrap();
+            entry.state = ProcessState::Running;
+        }
+
+        let result = ipc.receive(receiver);
+
+        // Property: Receive returns Ok(None) when blocking
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_none());
+
+        // Property: Process is now Blocked
+        let entry = ipc.find_process(receiver).unwrap();
+        assert_eq!(entry.state, ProcessState::Blocked);
+    }
+
+    /// Property: Capability table capacity
+    #[kani::proof]
+    fn verify_capability_table_capacity() {
+        const MAX_CAPABILITIES: usize = 16;
+
+        let mut ipc = IpcSystem::new();
+        let owner = ProcessId::new(1);
+
+        ipc.register_process(owner).unwrap();
+
+        // Grant capabilities up to capacity
+        for i in 0..MAX_CAPABILITIES {
+            let region = MemoryRegion::new(
+                PhysAddr::new(0x1000 + (i as u64 * PAGE_SIZE)),
+                PAGE_SIZE,
+                Permissions::READ_WRITE,
+            );
+            let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, i as u64 + 1);
+
+            let result = ipc.grant_capability(owner, cap);
+            assert!(result.is_ok());
+        }
+
+        // Property: Next grant fails with table full
+        let overflow_region = MemoryRegion::new(
+            PhysAddr::new(0x20000),
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+        let overflow_cap = MemoryCapability::new(
+            overflow_region,
+            owner,
+            Permissions::READ_WRITE,
+            999,
+        );
+
+        let result = ipc.grant_capability(owner, overflow_cap);
+        assert!(result.is_err());
+        assert_eq!(result.unwrap_err(), IpcError::CapabilityTableFull);
+    }
 }
