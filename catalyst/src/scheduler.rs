@@ -418,3 +418,356 @@ mod tests {
         assert_eq!(sched.current(), Some(p2));
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: ReadyQueue starts empty
+    #[kani::proof]
+    fn verify_ready_queue_initial_empty() {
+        let queue = ReadyQueue::new();
+
+        // Property: New queue is empty
+        assert!(queue.is_empty());
+        assert!(!queue.is_full());
+        assert_eq!(queue.count, 0);
+        assert_eq!(queue.head, 0);
+        assert_eq!(queue.tail, 0);
+    }
+
+    /// Property: ReadyQueue enqueue/dequeue maintains FIFO order
+    #[kani::proof]
+    fn verify_ready_queue_fifo() {
+        let mut queue = ReadyQueue::new();
+
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        // Enqueue p1, then p2
+        assert!(queue.enqueue(p1).is_ok());
+        assert!(queue.enqueue(p2).is_ok());
+
+        // Property: Dequeue returns FIFO order
+        assert_eq!(queue.dequeue(), Some(p1));
+        assert_eq!(queue.dequeue(), Some(p2));
+        assert_eq!(queue.dequeue(), None);
+    }
+
+    /// Property: ReadyQueue full detection
+    #[kani::proof]
+    fn verify_ready_queue_full() {
+        let mut queue = ReadyQueue::new();
+
+        // Fill queue to capacity
+        for i in 0..MAX_PROCESSES {
+            let pid = ProcessId::from_u64(i as u64);
+            assert!(queue.enqueue(pid).is_ok());
+        }
+
+        // Property: Queue is now full
+        assert!(queue.is_full());
+        assert_eq!(queue.count, MAX_PROCESSES);
+
+        // Property: Cannot enqueue when full
+        let overflow = ProcessId::from_u64(999);
+        assert!(queue.enqueue(overflow).is_err());
+    }
+
+    /// Property: ReadyQueue wrap-around works correctly
+    #[kani::proof]
+    fn verify_ready_queue_wraparound() {
+        let mut queue = ReadyQueue::new();
+
+        // Add MAX_PROCESSES items
+        for i in 0..MAX_PROCESSES {
+            assert!(queue.enqueue(ProcessId::from_u64(i as u64)).is_ok());
+        }
+
+        // Remove half
+        for _ in 0..MAX_PROCESSES/2 {
+            assert!(queue.dequeue().is_some());
+        }
+
+        // Add more to force wraparound
+        for i in 0..MAX_PROCESSES/2 {
+            assert!(queue.enqueue(ProcessId::from_u64(100 + i as u64)).is_ok());
+        }
+
+        // Property: Queue is full again
+        assert!(queue.is_full());
+        assert_eq!(queue.count, MAX_PROCESSES);
+    }
+
+    /// Property: ReadyQueue contains() detects membership
+    #[kani::proof]
+    fn verify_ready_queue_contains() {
+        let mut queue = ReadyQueue::new();
+
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+        let p3 = ProcessId::from_u64(3);
+
+        // Add p1 and p2
+        assert!(queue.enqueue(p1).is_ok());
+        assert!(queue.enqueue(p2).is_ok());
+
+        // Property: Contains returns true for enqueued processes
+        assert!(queue.contains(p1));
+        assert!(queue.contains(p2));
+
+        // Property: Contains returns false for not-enqueued process
+        assert!(!queue.contains(p3));
+    }
+
+    /// Property: Scheduler starts with no current process
+    #[kani::proof]
+    fn verify_scheduler_initial_state() {
+        let sched = Scheduler::new();
+
+        // Property: No process is running initially
+        assert_eq!(sched.current, None);
+
+        // Property: Quantum is at default
+        assert_eq!(sched.quantum, DEFAULT_QUANTUM);
+
+        // Property: Ready queue is empty
+        assert!(sched.ready_queue.is_empty());
+    }
+
+    /// Property: Process registration adds to ready queue
+    #[kani::proof]
+    fn verify_process_registration() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        let result = sched.register_process(pid);
+
+        // Property: Registration succeeds
+        assert!(result.is_ok());
+
+        // Property: Process is in ready queue
+        assert!(!sched.ready_queue.is_empty());
+    }
+
+    /// Property: Cannot register more than MAX_PROCESSES
+    #[kani::proof]
+    fn verify_max_processes_limit() {
+        let mut sched = Scheduler::new();
+
+        // Register MAX_PROCESSES processes
+        for i in 0..MAX_PROCESSES {
+            let pid = ProcessId::from_u64(i as u64 + 1);
+            assert!(sched.register_process(pid).is_ok());
+        }
+
+        // Property: Registering one more fails
+        let overflow = ProcessId::from_u64(999);
+        assert!(sched.register_process(overflow).is_err());
+    }
+
+    /// Property: Schedule with empty queue returns Idle
+    #[kani::proof]
+    fn verify_schedule_empty_queue() {
+        let mut sched = Scheduler::new();
+
+        let decision = sched.schedule();
+
+        // Property: Empty queue results in Idle
+        assert_eq!(decision, SchedulerDecision::Idle);
+        assert_eq!(sched.current, None);
+    }
+
+    /// Property: Schedule switches to ready process
+    #[kani::proof]
+    fn verify_schedule_switches() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        let decision = sched.schedule();
+
+        // Property: Scheduler switches to registered process
+        assert_eq!(decision, SchedulerDecision::SwitchTo(pid));
+        assert_eq!(sched.current, Some(pid));
+
+        // Property: Quantum is reset
+        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+    }
+
+    /// Property: Tick decrements quantum
+    #[kani::proof]
+    fn verify_tick_decrements_quantum() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        let initial_quantum = sched.quantum_remaining;
+        sched.tick();
+
+        // Property: Quantum decremented by 1
+        assert_eq!(sched.quantum_remaining, initial_quantum - 1);
+    }
+
+    /// Property: Tick stops at zero
+    #[kani::proof]
+    fn verify_tick_stops_at_zero() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        // Exhaust quantum
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+
+        // Property: Quantum is now zero
+        assert_eq!(sched.quantum_remaining, 0);
+
+        // Additional tick doesn't go negative
+        sched.tick();
+        assert_eq!(sched.quantum_remaining, 0);
+    }
+
+    /// Property: should_yield detects exhausted quantum
+    #[kani::proof]
+    fn verify_should_yield() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        // Property: Should not yield with quantum remaining
+        assert!(!sched.should_yield());
+
+        // Exhaust quantum
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+
+        // Property: Should yield when quantum exhausted
+        assert!(sched.should_yield());
+    }
+
+    /// Property: Yield moves process back to ready queue
+    #[kani::proof]
+    fn verify_yield_requeues() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        // Exhaust quantum
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+
+        let before_count = sched.ready_queue.count;
+        sched.yield_current();
+
+        // Property: Process moved back to ready queue
+        assert_eq!(sched.ready_queue.count, before_count + 1);
+
+        // Property: No current process
+        assert_eq!(sched.current, None);
+    }
+
+    /// Property: Block removes current process
+    #[kani::proof]
+    fn verify_block_removes_current() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        let result = sched.block(pid);
+
+        // Property: Block succeeds
+        assert!(result.is_ok());
+
+        // Property: No current process
+        assert_eq!(sched.current, None);
+
+        // Property: Quantum reset
+        assert_eq!(sched.quantum_remaining, 0);
+    }
+
+    /// Property: Cannot block non-current process
+    #[kani::proof]
+    fn verify_block_requires_current() {
+        let mut sched = Scheduler::new();
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        sched.register_process(p1).unwrap();
+        sched.register_process(p2).unwrap();
+        sched.schedule(); // Schedules p1
+
+        // Property: Cannot block p2 when p1 is current
+        let result = sched.block(p2);
+        assert!(result.is_err());
+    }
+
+    /// Property: Unblock adds process to ready queue
+    #[kani::proof]
+    fn verify_unblock_adds_to_queue() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+        sched.block(pid).unwrap();
+
+        let before_count = sched.ready_queue.count;
+        let result = sched.unblock(pid);
+
+        // Property: Unblock succeeds
+        assert!(result.is_ok());
+
+        // Property: Process added to ready queue
+        assert_eq!(sched.ready_queue.count, before_count + 1);
+    }
+
+    /// Property: Round-robin fairness
+    #[kani::proof]
+    fn verify_round_robin_fairness() {
+        let mut sched = Scheduler::new();
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        sched.register_process(p1).unwrap();
+        sched.register_process(p2).unwrap();
+
+        // Schedule p1
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
+
+        // Exhaust quantum and yield
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+        sched.yield_current();
+
+        // Schedule p2
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p2));
+
+        // Exhaust quantum and yield
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+        sched.yield_current();
+
+        // Property: p1 should be scheduled again (round-robin)
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
+    }
+}

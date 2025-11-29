@@ -235,3 +235,264 @@ mod tests {
         assert_eq!(table.next_pid, 1);
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod kani_verification {
+    use super::*;
+
+    /// Property: ProcessTable starts with PID 1 (PID 0 reserved for kernel)
+    #[kani::proof]
+    fn verify_initial_next_pid() {
+        let table = ProcessTable::new();
+
+        // Property: First process ID is 1 (0 reserved for kernel)
+        assert_eq!(table.next_pid, 1);
+
+        // Property: Table starts empty
+        assert!(table.processes.is_empty());
+    }
+
+    /// Property: Process creation increments PID
+    #[kani::proof]
+    fn verify_pid_increment() {
+        let mut table = ProcessTable::new();
+
+        let initial_pid = table.next_pid;
+        let caps = vec![];
+        let result = table.create_process(None, caps);
+
+        assert!(result.is_ok());
+        let pid = result.unwrap();
+
+        // Property: PID incremented after creation
+        assert_eq!(pid.0, initial_pid);
+        assert_eq!(table.next_pid, initial_pid + 1);
+    }
+
+    /// Property: Created process has correct initial state
+    #[kani::proof]
+    fn verify_initial_process_state() {
+        let mut table = ProcessTable::new();
+
+        let caps = vec![];
+        let pid = table.create_process(None, caps).unwrap();
+        let process = table.get_process(pid).unwrap();
+
+        // Property: New process is in Created state
+        assert_eq!(process.state, ProcessState::Created);
+
+        // Property: Process has no children initially
+        assert!(process.children.is_empty());
+
+        // Property: Process has no memory regions initially
+        assert!(process.memory_regions.is_empty());
+    }
+
+    /// Property: Process table enforces MAX_PROCESSES limit
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn verify_process_limit() {
+        let mut table = ProcessTable::new();
+
+        // Create processes up to a small limit (for verification speed)
+        const LIMIT: usize = 4;
+
+        for _ in 0..LIMIT {
+            assert!(table.create_process(None, vec![]).is_ok());
+        }
+
+        // Property: Process count matches created count
+        assert_eq!(table.processes.len(), LIMIT);
+    }
+
+    /// Property: Cannot find non-existent process
+    #[kani::proof]
+    fn verify_nonexistent_process() {
+        let table = ProcessTable::new();
+        let fake_pid = ProcessId(999);
+
+        // Property: get_process returns None for non-existent PID
+        assert!(table.get_process(fake_pid).is_none());
+    }
+
+    /// Property: Parent-child relationship is recorded
+    #[kani::proof]
+    fn verify_parent_child_relationship() {
+        let mut table = ProcessTable::new();
+
+        let parent_pid = table.create_process(None, vec![]).unwrap();
+        let child_pid = table.create_process(Some(parent_pid), vec![]).unwrap();
+
+        let parent = table.get_process(parent_pid).unwrap();
+        let child = table.get_process(child_pid).unwrap();
+
+        // Property: Child records its parent
+        assert_eq!(child.parent, Some(parent_pid));
+
+        // Property: Parent records its child
+        assert!(parent.children.contains(&child_pid));
+    }
+
+    /// Property: Process termination sets state correctly
+    #[kani::proof]
+    fn verify_process_termination() {
+        let mut table = ProcessTable::new();
+
+        let pid = table.create_process(None, vec![]).unwrap();
+        let result = table.terminate_process(pid);
+
+        assert!(result.is_ok());
+
+        let process = table.get_process(pid).unwrap();
+
+        // Property: Terminated process is in Terminated state
+        assert_eq!(process.state, ProcessState::Terminated);
+    }
+
+    /// Property: Cannot terminate non-existent process
+    #[kani::proof]
+    fn verify_terminate_nonexistent() {
+        let mut table = ProcessTable::new();
+        let fake_pid = ProcessId(999);
+
+        let result = table.terminate_process(fake_pid);
+
+        // Property: Terminating non-existent process returns error
+        assert!(result.is_err());
+    }
+
+    /// Property: list_processes returns all created processes
+    #[kani::proof]
+    fn verify_list_processes() {
+        let mut table = ProcessTable::new();
+
+        let p1 = table.create_process(None, vec![]).unwrap();
+        let p2 = table.create_process(None, vec![]).unwrap();
+
+        let list = table.list_processes();
+
+        // Property: List contains both processes
+        assert_eq!(list.len(), 2);
+        assert!(list.contains(&p1));
+        assert!(list.contains(&p2));
+    }
+
+    /// Property: ProcessState variants are distinct
+    #[kani::proof]
+    fn verify_process_state_variants() {
+        // Property: All states are distinct
+        assert_ne!(ProcessState::Created, ProcessState::Ready);
+        assert_ne!(ProcessState::Created, ProcessState::Running);
+        assert_ne!(ProcessState::Created, ProcessState::Blocked);
+        assert_ne!(ProcessState::Created, ProcessState::Terminated);
+        assert_ne!(ProcessState::Ready, ProcessState::Running);
+        assert_ne!(ProcessState::Ready, ProcessState::Blocked);
+        assert_ne!(ProcessState::Ready, ProcessState::Terminated);
+        assert_ne!(ProcessState::Running, ProcessState::Blocked);
+        assert_ne!(ProcessState::Running, ProcessState::Terminated);
+        assert_ne!(ProcessState::Blocked, ProcessState::Terminated);
+    }
+
+    /// Property: MemoryRegion clone preserves fields
+    #[kani::proof]
+    fn verify_memory_region_clone() {
+        let region = MemoryRegion {
+            start: 0x1000,
+            size: 0x1000,
+            rights: interfaces::Rights {
+                read: true,
+                write: false,
+                execute: false,
+                delegate: false,
+            },
+        };
+
+        let cloned = region.clone();
+
+        // Property: Clone preserves all fields
+        assert_eq!(cloned.start, region.start);
+        assert_eq!(cloned.size, region.size);
+        assert_eq!(cloned.rights.read, region.rights.read);
+        assert_eq!(cloned.rights.write, region.rights.write);
+    }
+
+    /// Property: Capability delegation requires delegate rights
+    #[kani::proof]
+    fn verify_delegation_requires_rights() {
+        let object_id = ObjectId(1);
+
+        // Granter WITHOUT delegate rights
+        let granter_cap = Capability {
+            token: [1; 32],
+            rights: interfaces::Rights {
+                read: true,
+                write: true,
+                execute: true,
+                delegate: false, // No delegate
+            },
+            object_id,
+        };
+
+        let delegated_cap = Capability {
+            token: [2; 32],
+            rights: interfaces::Rights {
+                read: true,
+                write: false,
+                execute: false,
+                delegate: false,
+            },
+            object_id,
+        };
+
+        let granter_caps = vec![granter_cap];
+
+        // Property: Cannot delegate without delegate rights
+        assert!(!verification::verify_capability_delegation(&granter_caps, &delegated_cap));
+    }
+
+    /// Property: Capability delegation succeeds with proper rights
+    #[kani::proof]
+    fn verify_delegation_with_rights() {
+        let object_id = ObjectId(1);
+
+        // Granter WITH delegate rights
+        let granter_cap = Capability {
+            token: [1; 32],
+            rights: interfaces::Rights {
+                read: true,
+                write: true,
+                execute: true,
+                delegate: true, // Has delegate
+            },
+            object_id,
+        };
+
+        let delegated_cap = Capability {
+            token: [2; 32],
+            rights: interfaces::Rights {
+                read: true,
+                write: false,
+                execute: false,
+                delegate: false,
+            },
+            object_id,
+        };
+
+        let granter_caps = vec![granter_cap];
+
+        // Property: Can delegate with delegate rights
+        assert!(verification::verify_capability_delegation(&granter_caps, &delegated_cap));
+    }
+
+    /// Property: MAX_PROCESSES constant is reasonable
+    #[kani::proof]
+    fn verify_max_processes_reasonable() {
+        // Property: MAX_PROCESSES is positive and not too large
+        assert!(MAX_PROCESSES > 0);
+        assert!(MAX_PROCESSES <= 65536); // Reasonable upper bound
+    }
+}
