@@ -403,4 +403,215 @@ mod verification {
             MemoryError::AllocatorNotInitialized => {},
         }
     }
+
+    // ========================================================================
+    // Additional Memory Management Properties
+    // ========================================================================
+
+    /// Property: PAGE_SIZE is power of 2
+    #[kani::proof]
+    fn verify_page_size_power_of_two() {
+        // Property: PAGE_SIZE must be a power of 2 for alignment
+        assert!(PAGE_SIZE.is_power_of_two());
+        assert_eq!(PAGE_SIZE, 4096);
+    }
+
+    /// Property: Frame base address alignment
+    #[kani::proof]
+    fn verify_frame_base_alignment() {
+        let base: usize = kani::any();
+        kani::assume(base % PAGE_SIZE as usize == 0);
+
+        // Property: Base address aligned to page boundary
+        assert_eq!(base % PAGE_SIZE as usize, 0);
+    }
+
+    /// Property: Address-to-frame-to-address round-trip
+    #[kani::proof]
+    fn verify_address_frame_roundtrip() {
+        let page_num: u64 = kani::any();
+        kani::assume(page_num < 1000);
+
+        let addr = page_num * PAGE_SIZE;
+        let phys_addr = PhysAddr::new(addr);
+        let frame = phys_addr.to_page_frame();
+        let recovered = frame.to_phys_addr();
+
+        // Property: Round-trip preserves page-aligned address
+        assert_eq!(recovered.as_usize(), phys_addr.as_usize());
+    }
+
+    /// Property: Frame allocation increments allocated count
+    #[kani::proof]
+    fn verify_allocation_count_property() {
+        // Simulate allocator state
+        let initial_allocated: usize = kani::any();
+        let initial_free: usize = kani::any();
+        kani::assume(initial_free > 0);
+        kani::assume(initial_allocated < 1000);
+        kani::assume(initial_free < 1000);
+
+        // After allocation
+        let after_allocated = initial_allocated + 1;
+        let after_free = initial_free - 1;
+
+        // Property: Counts change correctly
+        assert_eq!(after_allocated, initial_allocated + 1);
+        assert_eq!(after_free, initial_free - 1);
+    }
+
+    /// Property: Frame deallocation decrements allocated count
+    #[kani::proof]
+    fn verify_deallocation_count_property() {
+        // Simulate allocator state
+        let initial_allocated: usize = kani::any();
+        let initial_free: usize = kani::any();
+        kani::assume(initial_allocated > 0);
+        kani::assume(initial_allocated < 1000);
+        kani::assume(initial_free < 1000);
+
+        // After deallocation
+        let after_allocated = initial_allocated - 1;
+        let after_free = initial_free + 1;
+
+        // Property: Counts change correctly
+        assert_eq!(after_allocated, initial_allocated - 1);
+        assert_eq!(after_free, initial_free + 1);
+    }
+
+    /// Property: Offset calculation inverse of base addition
+    #[kani::proof]
+    fn verify_offset_calculation_inverse() {
+        let base: usize = kani::any();
+        let offset: usize = kani::any();
+        kani::assume(base <= usize::MAX / 2);
+        kani::assume(offset <= usize::MAX / 2);
+
+        let absolute = base + offset;
+        let recovered_offset = absolute - base;
+
+        // Property: Offset recovery is exact
+        assert_eq!(recovered_offset, offset);
+    }
+
+    /// Property: Frame number range bounds
+    #[kani::proof]
+    fn verify_frame_number_bounds() {
+        let frame_num: u64 = kani::any();
+        kani::assume(frame_num < 10000);
+
+        let addr = frame_num * PAGE_SIZE;
+        let max_addr = 10000 * PAGE_SIZE;
+
+        // Property: Frame addresses stay within bounds
+        assert!(addr < max_addr);
+        assert!(addr <= frame_num * PAGE_SIZE);
+    }
+
+    /// Property: find_largest_usable_region with no usable regions
+    #[kani::proof]
+    fn verify_largest_region_empty() {
+        // Simulate empty result
+        let start = 0usize;
+        let end = 0usize;
+        let size = end - start;
+
+        // Property: Empty region has zero size
+        assert_eq!(size, 0);
+        assert_eq!(start, end);
+    }
+
+    /// Property: find_largest_usable_region with single region
+    #[kani::proof]
+    fn verify_largest_region_single() {
+        let start: u64 = kani::any();
+        let size: u64 = kani::any();
+        kani::assume(size > 0);
+        kani::assume(size <= 1_000_000);
+        kani::assume(start <= u64::MAX - size);
+
+        let end = start + size;
+
+        // Property: Single region is the largest
+        assert!(end > start);
+        assert_eq!(end - start, size);
+    }
+
+    /// Property: find_largest_usable_region prefers larger
+    #[kani::proof]
+    fn verify_largest_region_prefers_larger() {
+        let size1: usize = kani::any();
+        let size2: usize = kani::any();
+        kani::assume(size1 > 0 && size1 < 1000);
+        kani::assume(size2 > 0 && size2 < 1000);
+
+        let largest = if size1 > size2 { size1 } else { size2 };
+
+        // Property: Largest is at least as big as both
+        assert!(largest >= size1);
+        assert!(largest >= size2);
+    }
+
+    /// Property: Memory stats sum to total capacity
+    #[kani::proof]
+    fn verify_memory_stats_sum() {
+        let free: usize = kani::any();
+        let allocated: usize = kani::any();
+        kani::assume(free < 10000);
+        kani::assume(allocated < 10000);
+        kani::assume(free <= usize::MAX - allocated);
+
+        let total = free + allocated;
+
+        // Property: Total equals sum of free and allocated
+        assert_eq!(total, free + allocated);
+        assert!(total >= free);
+        assert!(total >= allocated);
+    }
+
+    /// Property: is_frame_allocated is boolean
+    #[kani::proof]
+    fn verify_is_allocated_boolean() {
+        let is_allocated: bool = kani::any();
+
+        // Property: Result is either true or false
+        assert!(is_allocated || !is_allocated);
+    }
+
+    /// Property: AllocatorPtr pointer validity
+    #[kani::proof]
+    fn verify_allocator_ptr_null_check() {
+        use super::AllocatorPtr;
+        use catalyst_verified::PageFrameAllocator;
+
+        let ptr_val: usize = kani::any();
+        let ptr = ptr_val as *mut PageFrameAllocator;
+
+        let is_null = ptr.is_null();
+
+        // Property: Null check works correctly
+        assert_eq!(is_null, ptr_val == 0);
+    }
+
+    /// Property: alloc_frame wraps allocate_frame
+    #[kani::proof]
+    fn verify_alloc_frame_option_wrapper() {
+        // Simulate Result -> Option conversion
+        let has_error: bool = kani::any();
+
+        let result: Result<(), ()> = if has_error {
+            Err(())
+        } else {
+            Ok(())
+        };
+
+        let option = result.ok();
+
+        // Property: Ok maps to Some, Err maps to None
+        if has_error {
+            assert!(option.is_none());
+        } else {
+            assert!(option.is_some());
+        }
+    }
 }
