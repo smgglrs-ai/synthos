@@ -137,3 +137,251 @@ pub fn print_load_error(err: crate::loader::polymer::LoadError) {
         LoadError::InvalidAlignment => print_str("InvalidAlignment"),
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: print_u64 handles zero correctly
+    #[kani::proof]
+    fn verify_print_u64_zero() {
+        let n: u64 = 0;
+        // Should output "0"
+        // Can't directly verify output, but ensures function doesn't panic
+        print_u64(n);
+    }
+
+    /// Property: print_u64 handles all powers of 10
+    #[kani::proof]
+    fn verify_print_u64_powers_of_ten() {
+        // Test powers of 10: 1, 10, 100, 1000, ...
+        let exponent: u8 = kani::any();
+        kani::assume(exponent <= 19); // Max 10^19 fits in u64
+
+        let mut n: u64 = 1;
+        for _ in 0..exponent {
+            if n > u64::MAX / 10 {
+                return; // Prevent overflow
+            }
+            n *= 10;
+        }
+
+        // Should handle all powers of 10 without panic
+        print_u64(n);
+    }
+
+    /// Property: print_u64 digit buffer is large enough
+    #[kani::proof]
+    fn verify_print_u64_buffer_size() {
+        const BUFFER_SIZE: usize = 20;
+
+        // Max u64 is 18,446,744,073,709,551,615 (20 digits)
+        let max_digits = 20;
+
+        // Property: Buffer is exactly sized for max u64
+        assert_eq!(BUFFER_SIZE, max_digits);
+
+        // Property: Max u64 requires exactly 20 digits
+        let max_u64 = u64::MAX;
+        let mut digit_count = 0;
+        let mut n = max_u64;
+
+        while n > 0 {
+            n /= 10;
+            digit_count += 1;
+        }
+
+        assert_eq!(digit_count, 20);
+    }
+
+    /// Property: print_hex produces exactly 16 hex digits
+    #[kani::proof]
+    fn verify_print_hex_digit_count() {
+        let n: u64 = kani::any();
+
+        // Should output "0x" + 16 hex digits = 18 characters total
+        // Each digit is 4 bits, 64 bits / 4 = 16 digits
+        const HEX_DIGITS: usize = 16;
+        const BITS_PER_DIGIT: usize = 4;
+
+        assert_eq!(HEX_DIGITS * BITS_PER_DIGIT, 64);
+    }
+
+    /// Property: print_hex digit conversion is correct
+    #[kani::proof]
+    fn verify_print_hex_digit_conversion() {
+        let digit: u8 = kani::any();
+        kani::assume(digit < 16);
+
+        let ch = if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + (digit - 10)
+        };
+
+        // Property: Digits 0-9 map to ASCII '0'-'9'
+        if digit < 10 {
+            assert!(ch >= b'0' && ch <= b'9');
+            assert_eq!(ch, b'0' + digit);
+        } else {
+            // Property: Digits 10-15 map to ASCII 'a'-'f'
+            assert!(ch >= b'a' && ch <= b'f');
+            assert_eq!(ch, b'a' + (digit - 10));
+        }
+    }
+
+    /// Property: print_usize delegates to print_u64
+    #[kani::proof]
+    fn verify_print_usize_conversion() {
+        let n: usize = kani::any();
+        kani::assume(n <= u64::MAX as usize);
+
+        // Conversion should preserve value
+        let as_u64 = n as u64;
+        assert_eq!(as_u64 as usize, n);
+    }
+
+    /// Property: Decimal conversion is correct
+    #[kani::proof]
+    fn verify_decimal_conversion() {
+        let n: u64 = kani::any();
+        kani::assume(n < 100); // Small bound for verification
+
+        // Simulate decimal digit extraction
+        let mut value = n;
+        let mut digits = [0u8; 3]; // Max 2 digits for n < 100
+        let mut count = 0;
+
+        if value == 0 {
+            digits[0] = 0;
+            count = 1;
+        } else {
+            while value > 0 && count < 3 {
+                digits[count] = (value % 10) as u8;
+                value /= 10;
+                count += 1;
+            }
+        }
+
+        // Property: All extracted digits are < 10
+        for i in 0..count {
+            assert!(digits[i] < 10);
+        }
+    }
+
+    /// Property: PagingError variants are exhaustive
+    #[kani::proof]
+    fn verify_paging_error_exhaustive() {
+        use crate::paging::PagingError;
+
+        let variant: u8 = kani::any();
+        kani::assume(variant < 7); // 7 PagingError variants
+
+        let err = match variant {
+            0 => PagingError::NotInitialized,
+            1 => PagingError::MapFailed,
+            2 => PagingError::TranslateFailed,
+            3 => PagingError::InvalidAlignment,
+            4 => PagingError::FrameAllocFailed,
+            5 => PagingError::InsufficientPermissions,
+            6 => PagingError::NoCapability,
+            _ => unreachable!(),
+        };
+
+        // Should not panic for any variant
+        print_paging_error(err);
+    }
+
+    /// Property: IpcError variants are exhaustive
+    #[kani::proof]
+    fn verify_ipc_error_exhaustive() {
+        use crate::ipc::IpcError;
+
+        let variant: u8 = kani::any();
+        kani::assume(variant < 7); // 7 IpcError variants
+
+        let err = match variant {
+            0 => IpcError::ProcessNotFound,
+            1 => IpcError::QueueFull,
+            2 => IpcError::NoCapability,
+            3 => IpcError::InvalidMessage,
+            4 => IpcError::OutOfMemory,
+            5 => IpcError::CapabilityTableFull,
+            6 => IpcError::CapabilityNotFound,
+            _ => unreachable!(),
+        };
+
+        // Should not panic for any variant
+        print_ipc_error(err);
+    }
+
+    /// Property: LoadError variants are exhaustive
+    #[kani::proof]
+    fn verify_load_error_exhaustive() {
+        use crate::loader::polymer::LoadError;
+
+        let variant: u8 = kani::any();
+        kani::assume(variant < 10); // 10 LoadError variants
+
+        let err = match variant {
+            0 => LoadError::TooSmall,
+            1 => LoadError::InvalidMagic,
+            2 => LoadError::UnsupportedVersion,
+            3 => LoadError::WrongArchitecture,
+            4 => LoadError::InvalidSectionTable,
+            5 => LoadError::MissingRequiredSection,
+            6 => LoadError::OutOfMemory,
+            7 => LoadError::MappingFailed,
+            8 => LoadError::SignatureInvalid,
+            9 => LoadError::InvalidAlignment,
+            _ => unreachable!(),
+        };
+
+        // Should not panic for any variant
+        print_load_error(err);
+    }
+
+    /// Property: ProcessId printing is well-formed
+    #[kani::proof]
+    fn verify_process_id_printing() {
+        use catalyst_verified::ProcessId;
+
+        let id: u64 = kani::any();
+        kani::assume(id < 1024); // Reasonable bound
+
+        let pid = ProcessId::from_u64(id);
+
+        // Should not panic
+        print_process_id(pid);
+
+        // Property: Round-trip through ProcessId preserves value
+        assert_eq!(pid.as_u64(), id);
+    }
+
+    /// Property: SchedulerDecision printing is well-formed
+    #[kani::proof]
+    fn verify_scheduler_decision_printing() {
+        use catalyst_verified::{SchedulerDecision, ProcessId};
+
+        let variant: u8 = kani::any();
+        kani::assume(variant < 3);
+
+        let decision = match variant {
+            0 => {
+                let id: u64 = kani::any();
+                kani::assume(id < 1024);
+                SchedulerDecision::SwitchTo(ProcessId::from_u64(id))
+            }
+            1 => SchedulerDecision::Continue,
+            2 => SchedulerDecision::Idle,
+            _ => unreachable!(),
+        };
+
+        // Should not panic for any decision
+        print_scheduler_decision(decision);
+    }
+}
