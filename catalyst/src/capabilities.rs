@@ -383,3 +383,451 @@ mod tests {
         assert!(!has_sufficient_rights(available, required_fail));
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses
+// ============================================================================
+
+#[cfg(kani)]
+mod kani_verification {
+    use super::*;
+
+    /// Property: CapabilityAuthority initializes with object ID 1
+    #[kani::proof]
+    fn verify_authority_initialization() {
+        let authority = CapabilityAuthority::new();
+
+        // Property: First object ID is 1 (0 reserved)
+        assert_eq!(authority.next_object_id, 1);
+
+        // Property: All registries start empty
+        assert!(authority.object_owners.is_empty());
+        assert!(authority.process_capabilities.is_empty());
+        assert!(authority.object_registry.is_empty());
+    }
+
+    /// Property: Object creation increments ID
+    #[kani::proof]
+    fn verify_object_id_increment() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let initial_id = authority.next_object_id;
+        let result = authority.create_object(owner, ObjectType::Memory);
+
+        assert!(result.is_ok());
+        let (object_id, _) = result.unwrap();
+
+        // Property: Object ID matches initial next_object_id
+        assert_eq!(object_id.0, initial_id);
+
+        // Property: next_object_id incremented
+        assert_eq!(authority.next_object_id, initial_id + 1);
+    }
+
+    /// Property: Created object has full rights initially
+    #[kani::proof]
+    fn verify_initial_object_rights() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let result = authority.create_object(owner, ObjectType::Memory);
+        assert!(result.is_ok());
+
+        let (_, capability) = result.unwrap();
+
+        // Property: Initial capability has all rights
+        assert!(capability.rights.read);
+        assert!(capability.rights.write);
+        assert!(capability.rights.execute);
+        assert!(capability.rights.delegate);
+    }
+
+    /// Property: Created object is registered with owner
+    #[kani::proof]
+    fn verify_object_registration() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (object_id, _) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        // Property: Object is registered
+        assert!(authority.object_registry.contains_key(&object_id));
+
+        // Property: Owner is recorded
+        assert_eq!(authority.object_owners.get(&object_id), Some(&owner));
+    }
+
+    /// Property: Capability granted to owner process
+    #[kani::proof]
+    fn verify_capability_grant_to_owner() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (_, capability) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        // Property: Owner has the capability
+        assert!(authority.process_has_capability(owner, &capability));
+    }
+
+    /// Property: Cannot mint capability for non-existent object
+    #[kani::proof]
+    fn verify_mint_nonexistent_object() {
+        let authority = CapabilityAuthority::new();
+        let fake_object = ObjectId(999);
+        let rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        let result = authority.mint_capability(fake_object, rights);
+
+        // Property: Minting fails for non-existent object
+        assert!(result.is_err());
+    }
+
+    /// Property: has_sufficient_rights is reflexive
+    #[kani::proof]
+    fn verify_rights_reflexive() {
+        let rights = Rights {
+            read: true,
+            write: true,
+            execute: false,
+            delegate: false,
+        };
+
+        // Property: Rights are sufficient for themselves
+        assert!(has_sufficient_rights(rights, rights));
+    }
+
+    /// Property: has_sufficient_rights respects read permission
+    #[kani::proof]
+    fn verify_rights_read_check() {
+        let available = Rights {
+            read: false,
+            write: true,
+            execute: true,
+            delegate: true,
+        };
+
+        let required = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        // Property: Insufficient read permission is detected
+        assert!(!has_sufficient_rights(available, required));
+    }
+
+    /// Property: has_sufficient_rights respects write permission
+    #[kani::proof]
+    fn verify_rights_write_check() {
+        let available = Rights {
+            read: true,
+            write: false,
+            execute: true,
+            delegate: true,
+        };
+
+        let required = Rights {
+            read: false,
+            write: true,
+            execute: false,
+            delegate: false,
+        };
+
+        // Property: Insufficient write permission is detected
+        assert!(!has_sufficient_rights(available, required));
+    }
+
+    /// Property: has_sufficient_rights respects execute permission
+    #[kani::proof]
+    fn verify_rights_execute_check() {
+        let available = Rights {
+            read: true,
+            write: true,
+            execute: false,
+            delegate: true,
+        };
+
+        let required = Rights {
+            read: false,
+            write: false,
+            execute: true,
+            delegate: false,
+        };
+
+        // Property: Insufficient execute permission is detected
+        assert!(!has_sufficient_rights(available, required));
+    }
+
+    /// Property: has_sufficient_rights respects delegate permission
+    #[kani::proof]
+    fn verify_rights_delegate_check() {
+        let available = Rights {
+            read: true,
+            write: true,
+            execute: true,
+            delegate: false,
+        };
+
+        let required = Rights {
+            read: false,
+            write: false,
+            execute: false,
+            delegate: true,
+        };
+
+        // Property: Insufficient delegate permission is detected
+        assert!(!has_sufficient_rights(available, required));
+    }
+
+    /// Property: ObjectType variants are distinct
+    #[kani::proof]
+    fn verify_object_type_variants() {
+        // Property: All ObjectType variants are distinct
+        assert_ne!(ObjectType::Memory, ObjectType::File);
+        assert_ne!(ObjectType::Memory, ObjectType::Network);
+        assert_ne!(ObjectType::Memory, ObjectType::Device);
+        assert_ne!(ObjectType::Memory, ObjectType::Process);
+        assert_ne!(ObjectType::Memory, ObjectType::Service);
+        assert_ne!(ObjectType::File, ObjectType::Network);
+        assert_ne!(ObjectType::File, ObjectType::Device);
+        assert_ne!(ObjectType::File, ObjectType::Process);
+        assert_ne!(ObjectType::File, ObjectType::Service);
+        assert_ne!(ObjectType::Network, ObjectType::Device);
+        assert_ne!(ObjectType::Network, ObjectType::Process);
+        assert_ne!(ObjectType::Network, ObjectType::Service);
+        assert_ne!(ObjectType::Device, ObjectType::Process);
+        assert_ne!(ObjectType::Device, ObjectType::Service);
+        assert_ne!(ObjectType::Process, ObjectType::Service);
+    }
+
+    /// Property: ObjectMetadata clone preserves fields
+    #[kani::proof]
+    fn verify_object_metadata_clone() {
+        let metadata = ObjectMetadata {
+            id: ObjectId(42),
+            owner: ProcessId(7),
+            object_type: ObjectType::Memory,
+            creation_time: 1234567890,
+        };
+
+        let cloned = metadata.clone();
+
+        // Property: Clone preserves all fields
+        assert_eq!(cloned.id, metadata.id);
+        assert_eq!(cloned.owner, metadata.owner);
+        assert_eq!(cloned.object_type, metadata.object_type);
+        assert_eq!(cloned.creation_time, metadata.creation_time);
+    }
+
+    /// Property: Capability tokens are deterministic
+    #[kani::proof]
+    fn verify_token_determinism() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (object_id, _) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        let rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        // Generate token twice
+        let token1 = authority.generate_capability_token(object_id, rights).unwrap();
+        let token2 = authority.generate_capability_token(object_id, rights).unwrap();
+
+        // Property: Same inputs produce same token
+        assert_eq!(token1, token2);
+    }
+
+    /// Property: Different rights produce different tokens
+    #[kani::proof]
+    fn verify_token_uniqueness_by_rights() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (object_id, _) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        let rights1 = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        let rights2 = Rights {
+            read: false,
+            write: true,
+            execute: false,
+            delegate: false,
+        };
+
+        let token1 = authority.generate_capability_token(object_id, rights1).unwrap();
+        let token2 = authority.generate_capability_token(object_id, rights2).unwrap();
+
+        // Property: Different rights produce different tokens
+        assert_ne!(token1, token2);
+    }
+
+    /// Property: Different objects produce different tokens
+    #[kani::proof]
+    fn verify_token_uniqueness_by_object() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (object_id1, _) = authority.create_object(owner, ObjectType::Memory).unwrap();
+        let (object_id2, _) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        let rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        let token1 = authority.generate_capability_token(object_id1, rights).unwrap();
+        let token2 = authority.generate_capability_token(object_id2, rights).unwrap();
+
+        // Property: Different objects produce different tokens
+        assert_ne!(token1, token2);
+    }
+
+    /// Property: Capability verification detects invalid tokens
+    #[kani::proof]
+    fn verify_invalid_token_detection() {
+        let mut authority = CapabilityAuthority::new();
+        let owner = ProcessId(1);
+
+        let (object_id, valid_cap) = authority.create_object(owner, ObjectType::Memory).unwrap();
+
+        // Create capability with invalid token
+        let mut invalid_cap = valid_cap.clone();
+        invalid_cap.token[0] ^= 0xFF; // Flip bits to corrupt token
+
+        let result = authority.verify_capability_token(&invalid_cap);
+
+        // Property: Invalid token is detected
+        assert!(result.is_ok());
+        assert!(!result.unwrap());
+    }
+
+    /// Property: Delegation requires delegate rights
+    #[kani::proof]
+    fn verify_delegation_requires_delegate_right() {
+        let mut authority = CapabilityAuthority::new();
+        let granter = ProcessId(1);
+        let grantee = ProcessId(2);
+
+        // Create object with capability that has no delegate rights
+        let (object_id, _) = authority.create_object(granter, ObjectType::Memory).unwrap();
+
+        let no_delegate_rights = Rights {
+            read: true,
+            write: true,
+            execute: true,
+            delegate: false, // No delegate
+        };
+
+        let source_cap = authority.mint_capability(object_id, no_delegate_rights).unwrap();
+        authority.grant_capability_to_process(granter, source_cap.clone()).unwrap();
+
+        let delegated_rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        let result = authority.delegate_capability(granter, grantee, &source_cap, delegated_rights);
+
+        // Property: Delegation fails without delegate rights
+        assert!(result.is_err());
+    }
+
+    /// Property: Delegated rights cannot exceed source rights
+    #[kani::proof]
+    fn verify_delegation_rights_attenuation() {
+        let source_rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: true,
+        };
+
+        let excessive_rights = Rights {
+            read: true,
+            write: true, // Source doesn't have write
+            execute: false,
+            delegate: false,
+        };
+
+        // Property: Delegated rights exceeding source is not sufficient
+        assert!(!has_sufficient_rights(source_rights, excessive_rights));
+    }
+
+    /// Property: Successful delegation with proper rights
+    #[kani::proof]
+    fn verify_successful_delegation() {
+        let mut authority = CapabilityAuthority::new();
+        let granter = ProcessId(1);
+        let grantee = ProcessId(2);
+
+        let (object_id, initial_cap) = authority.create_object(granter, ObjectType::Memory).unwrap();
+
+        // Delegate with reduced rights
+        let delegated_rights = Rights {
+            read: true,
+            write: false,
+            execute: false,
+            delegate: false,
+        };
+
+        let result = authority.delegate_capability(granter, grantee, &initial_cap, delegated_rights);
+
+        // Property: Delegation succeeds with proper rights
+        assert!(result.is_ok());
+
+        let delegated_cap = result.unwrap();
+
+        // Property: Delegated capability has correct object
+        assert_eq!(delegated_cap.object_id, object_id);
+
+        // Property: Delegated capability has reduced rights
+        assert_eq!(delegated_cap.rights.read, true);
+        assert_eq!(delegated_cap.rights.write, false);
+    }
+
+    /// Property: process_has_capability detects presence
+    #[kani::proof]
+    fn verify_process_capability_detection() {
+        let mut authority = CapabilityAuthority::new();
+        let process = ProcessId(1);
+
+        let (_, capability) = authority.create_object(process, ObjectType::Memory).unwrap();
+
+        // Property: Process has the capability
+        assert!(authority.process_has_capability(process, &capability));
+    }
+
+    /// Property: process_has_capability detects absence
+    #[kani::proof]
+    fn verify_process_capability_absence() {
+        let mut authority = CapabilityAuthority::new();
+        let process1 = ProcessId(1);
+        let process2 = ProcessId(2);
+
+        let (_, cap1) = authority.create_object(process1, ObjectType::Memory).unwrap();
+
+        // Property: Process2 doesn't have process1's capability
+        assert!(!authority.process_has_capability(process2, &cap1));
+    }
+}
