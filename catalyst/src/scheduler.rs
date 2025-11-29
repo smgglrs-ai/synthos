@@ -770,4 +770,378 @@ mod verification {
         // Property: p1 should be scheduled again (round-robin)
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
     }
+
+    // ========================================================================
+    // ProcessEntry Properties
+    // ========================================================================
+
+    /// Property: ProcessEntry is Copy
+    #[kani::proof]
+    fn verify_process_entry_copy() {
+        let entry = ProcessEntry {
+            pid: ProcessId::from_u64(42),
+            state: ProcessState::Running,
+            active: true,
+        };
+
+        let copied = entry;
+
+        // Property: Copy preserves all fields
+        assert_eq!(copied.pid, entry.pid);
+        assert_eq!(copied.state, entry.state);
+        assert_eq!(copied.active, entry.active);
+    }
+
+    /// Property: ProcessEntry::new() creates inactive entry
+    #[kani::proof]
+    fn verify_process_entry_new() {
+        let entry = ProcessEntry::new();
+
+        // Property: New entry is inactive
+        assert!(!entry.active);
+
+        // Property: PID is 0 (sentinel)
+        assert_eq!(entry.pid, ProcessId::from_u64(0));
+
+        // Property: State is Blocked
+        assert_eq!(entry.state, ProcessState::Blocked);
+    }
+
+    /// Property: ProcessEntry Clone correctness
+    #[kani::proof]
+    fn verify_process_entry_clone() {
+        let entry = ProcessEntry {
+            pid: ProcessId::from_u64(5),
+            state: ProcessState::Runnable,
+            active: true,
+        };
+
+        let cloned = entry.clone();
+
+        // Property: Clone equals original
+        assert_eq!(cloned.pid, entry.pid);
+        assert_eq!(cloned.state, entry.state);
+        assert_eq!(cloned.active, entry.active);
+    }
+
+    // ========================================================================
+    // ReadyQueue Additional Properties
+    // ========================================================================
+
+    /// Property: Dequeue from empty returns None
+    #[kani::proof]
+    fn verify_ready_queue_dequeue_empty() {
+        let mut queue = ReadyQueue::new();
+
+        // Property: Dequeue from empty queue returns None
+        assert_eq!(queue.dequeue(), None);
+
+        // Property: Count stays at zero
+        assert_eq!(queue.count, 0);
+        assert!(queue.is_empty());
+    }
+
+    /// Property: Enqueue-dequeue maintains count
+    #[kani::proof]
+    fn verify_ready_queue_count_consistency() {
+        let mut queue = ReadyQueue::new();
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        // Enqueue two
+        assert!(queue.enqueue(p1).is_ok());
+        assert_eq!(queue.count, 1);
+
+        assert!(queue.enqueue(p2).is_ok());
+        assert_eq!(queue.count, 2);
+
+        // Dequeue one
+        let result = queue.dequeue();
+        assert!(result.is_some());
+        assert_eq!(queue.count, 1);
+
+        // Dequeue another
+        let result = queue.dequeue();
+        assert!(result.is_some());
+        assert_eq!(queue.count, 0);
+
+        // Property: Queue is empty again
+        assert!(queue.is_empty());
+    }
+
+    /// Property: ReadyQueue head/tail indices stay bounded
+    #[kani::proof]
+    fn verify_ready_queue_index_bounds() {
+        let mut queue = ReadyQueue::new();
+
+        // Fill and drain multiple times
+        for _ in 0..3 {
+            for i in 0..MAX_PROCESSES {
+                let pid = ProcessId::from_u64(i as u64 + 1);
+                assert!(queue.enqueue(pid).is_ok());
+            }
+
+            for _ in 0..MAX_PROCESSES {
+                assert!(queue.dequeue().is_some());
+            }
+        }
+
+        // Property: Indices are always < MAX_PROCESSES
+        assert!(queue.head < MAX_PROCESSES);
+        assert!(queue.tail < MAX_PROCESSES);
+    }
+
+    /// Property: contains() doesn't find dequeued process
+    #[kani::proof]
+    fn verify_ready_queue_contains_after_dequeue() {
+        let mut queue = ReadyQueue::new();
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        queue.enqueue(p1).unwrap();
+        queue.enqueue(p2).unwrap();
+
+        // Dequeue p1
+        let dequeued = queue.dequeue();
+        assert_eq!(dequeued, Some(p1));
+
+        // Property: p1 no longer in queue
+        assert!(!queue.contains(p1));
+
+        // Property: p2 still in queue
+        assert!(queue.contains(p2));
+    }
+
+    // ========================================================================
+    // Scheduler Constants
+    // ========================================================================
+
+    /// Property: DEFAULT_QUANTUM has expected value
+    #[kani::proof]
+    fn verify_default_quantum_value() {
+        // Property: DEFAULT_QUANTUM is 10 ticks
+        assert_eq!(DEFAULT_QUANTUM, 10);
+
+        // Property: Quantum is positive
+        assert!(DEFAULT_QUANTUM > 0);
+    }
+
+    /// Property: MAX_PROCESSES has expected value
+    #[kani::proof]
+    fn verify_max_processes_value() {
+        // Property: MAX_PROCESSES is 16
+        assert_eq!(MAX_PROCESSES, 16);
+
+        // Property: MAX_PROCESSES is power of 2 (efficient modulo)
+        assert_eq!(MAX_PROCESSES & (MAX_PROCESSES - 1), 0);
+    }
+
+    // ========================================================================
+    // Scheduler State Transitions
+    // ========================================================================
+
+    /// Property: Schedule with current process continues it
+    #[kani::proof]
+    fn verify_schedule_continues_current() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule(); // Sets current to pid
+
+        // Call schedule again without yielding
+        let decision = sched.schedule();
+
+        // Property: Current process continues (no switch)
+        assert_eq!(decision, SchedulerDecision::Continue);
+        assert_eq!(sched.current, Some(pid));
+    }
+
+    /// Property: find_process returns None for non-existent PID
+    #[kani::proof]
+    fn verify_find_process_nonexistent() {
+        let mut sched = Scheduler::new();
+        let fake_pid = ProcessId::from_u64(999);
+
+        // Property: find_process returns None for unregistered PID
+        assert!(sched.find_process(fake_pid).is_none());
+    }
+
+    /// Property: Quantum remaining resets on schedule
+    #[kani::proof]
+    fn verify_quantum_reset_on_schedule() {
+        let mut sched = Scheduler::new();
+        let p1 = ProcessId::from_u64(1);
+        let p2 = ProcessId::from_u64(2);
+
+        sched.register_process(p1).unwrap();
+        sched.register_process(p2).unwrap();
+
+        // Schedule p1
+        sched.schedule();
+        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+
+        // Tick a few times
+        sched.tick();
+        sched.tick();
+        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM - 2);
+
+        // Yield and schedule p2
+        sched.yield_current();
+        sched.schedule();
+
+        // Property: Quantum reset for new process
+        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+    }
+
+    /// Property: Block clears current process
+    #[kani::proof]
+    fn verify_block_clears_current() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        assert_eq!(sched.current, Some(pid));
+
+        sched.block(pid).unwrap();
+
+        // Property: current is None after block
+        assert_eq!(sched.current, None);
+    }
+
+    /// Property: Block sets process state to Blocked
+    #[kani::proof]
+    fn verify_block_sets_state() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        sched.block(pid).unwrap();
+
+        // Property: Process state is Blocked
+        let entry = sched.find_process(pid).unwrap();
+        assert_eq!(entry.state, ProcessState::Blocked);
+    }
+
+    /// Property: Unblock sets process state to Runnable
+    #[kani::proof]
+    fn verify_unblock_sets_state() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+        sched.block(pid).unwrap();
+
+        sched.unblock(pid).unwrap();
+
+        // Property: Process state is Runnable
+        let entry = sched.find_process(pid).unwrap();
+        assert_eq!(entry.state, ProcessState::Runnable);
+    }
+
+    // ========================================================================
+    // Error Conditions
+    // ========================================================================
+
+    /// Property: Cannot yield when no current process
+    #[kani::proof]
+    fn verify_yield_requires_current() {
+        let mut sched = Scheduler::new();
+
+        // Call yield_current with no current process
+        sched.yield_current();
+
+        // Property: No crash (graceful handling)
+        // (Implementation should handle this safely)
+    }
+
+    /// Property: Cannot unblock non-blocked process
+    #[kani::proof]
+    fn verify_unblock_requires_blocked() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        // Process is Runnable, not Blocked
+
+        let result = sched.unblock(pid);
+
+        // Property: Unblock fails for non-blocked process
+        assert!(result.is_err());
+    }
+
+    /// Property: Cannot unblock non-existent process
+    #[kani::proof]
+    fn verify_unblock_nonexistent() {
+        let mut sched = Scheduler::new();
+        let fake_pid = ProcessId::from_u64(999);
+
+        let result = sched.unblock(fake_pid);
+
+        // Property: Unblock fails for non-existent process
+        assert!(result.is_err());
+    }
+
+    // ========================================================================
+    // Quantum Edge Cases
+    // ========================================================================
+
+    /// Property: Quantum == 1 works correctly
+    #[kani::proof]
+    fn verify_quantum_one() {
+        let mut sched = Scheduler::new();
+        sched.quantum = 1;
+
+        let pid = ProcessId::from_u64(1);
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        // Property: Quantum set to 1
+        assert_eq!(sched.quantum_remaining, 1);
+
+        // One tick exhausts quantum
+        sched.tick();
+
+        // Property: Quantum is now zero
+        assert_eq!(sched.quantum_remaining, 0);
+        assert!(sched.should_yield());
+    }
+
+    /// Property: Tick doesn't underflow
+    #[kani::proof]
+    fn verify_tick_no_underflow() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::from_u64(1);
+
+        sched.register_process(pid).unwrap();
+        sched.schedule();
+
+        // Exhaust quantum plus extra ticks
+        for _ in 0..(DEFAULT_QUANTUM + 5) {
+            sched.tick();
+        }
+
+        // Property: Quantum stays at zero (doesn't underflow)
+        assert_eq!(sched.quantum_remaining, 0);
+    }
+
+    /// Property: Multiple processes can be registered
+    #[kani::proof]
+    fn verify_multiple_process_registration() {
+        let mut sched = Scheduler::new();
+
+        for i in 0..8 {
+            let pid = ProcessId::from_u64(i + 1);
+            let result = sched.register_process(pid);
+            assert!(result.is_ok());
+        }
+
+        // Property: 8 processes in ready queue
+        assert_eq!(sched.ready_queue.count, 8);
+    }
 }
