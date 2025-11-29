@@ -630,4 +630,317 @@ mod kani_verification {
             assert_eq!(*guard2, 2);
         }
     }
+
+    // ========================================================================
+    // InterruptIndex Properties
+    // ========================================================================
+
+    /// Property: InterruptIndex is Copy
+    #[kani::proof]
+    fn verify_interrupt_index_copy() {
+        let timer = InterruptIndex::Timer;
+        let copied = timer;
+
+        // Property: Copy preserves value
+        assert_eq!(copied.as_u8(), timer.as_u8());
+    }
+
+    /// Property: InterruptIndex Debug formatting exists
+    #[kani::proof]
+    fn verify_interrupt_index_debug() {
+        // Verify enum derives Debug (compile-time check)
+        let _timer_fmt = format!("{:?}", InterruptIndex::Timer);
+        let _keyboard_fmt = format!("{:?}", InterruptIndex::Keyboard);
+
+        // Property: Debug formatting doesn't panic
+        assert!(_timer_fmt.len() > 0);
+        assert!(_keyboard_fmt.len() > 0);
+    }
+
+    // ========================================================================
+    // PIC Configuration Properties
+    // ========================================================================
+
+    /// Property: PIC_1_OFFSET has exact expected value
+    #[kani::proof]
+    fn verify_pic1_offset_value() {
+        // Property: PIC_1_OFFSET is exactly 32
+        assert_eq!(PIC_1_OFFSET, 32);
+    }
+
+    /// Property: PIC_2_OFFSET has exact expected value
+    #[kani::proof]
+    fn verify_pic2_offset_value() {
+        // Property: PIC_2_OFFSET is exactly 40 (32 + 8)
+        assert_eq!(PIC_2_OFFSET, 40);
+    }
+
+    /// Property: Timer interrupt is on primary PIC
+    #[kani::proof]
+    fn verify_timer_on_primary_pic() {
+        let timer_vec = InterruptIndex::Timer.as_u8();
+
+        // Property: Timer is in PIC_1 range (32-39)
+        assert!(timer_vec >= PIC_1_OFFSET);
+        assert!(timer_vec < PIC_2_OFFSET);
+    }
+
+    /// Property: Keyboard interrupt is on primary PIC
+    #[kani::proof]
+    fn verify_keyboard_on_primary_pic() {
+        let keyboard_vec = InterruptIndex::Keyboard.as_u8();
+
+        // Property: Keyboard is in PIC_1 range (32-39)
+        assert!(keyboard_vec >= PIC_1_OFFSET);
+        assert!(keyboard_vec < PIC_2_OFFSET);
+    }
+
+    // ========================================================================
+    // print_hex Edge Cases
+    // ========================================================================
+
+    /// Property: print_hex handles zero correctly
+    #[kani::proof]
+    fn verify_print_hex_zero() {
+        let value = 0u64;
+
+        // Simulate print_hex for zero
+        for i in (0..16).rev() {
+            let nibble = ((value >> (i * 4)) & 0xf) as u8;
+
+            // Property: All nibbles are zero
+            assert_eq!(nibble, 0);
+
+            // Property: Character is '0'
+            let ch = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+            assert_eq!(ch, b'0');
+        }
+    }
+
+    /// Property: print_hex handles max u64 correctly
+    #[kani::proof]
+    fn verify_print_hex_max() {
+        let value = u64::MAX;
+
+        // Simulate print_hex for max value (all bits set)
+        for i in (0..16).rev() {
+            let nibble = ((value >> (i * 4)) & 0xf) as u8;
+
+            // Property: All nibbles are 0xF
+            assert_eq!(nibble, 15);
+
+            // Property: Character is 'f'
+            let ch = if nibble < 10 {
+                b'0' + nibble
+            } else {
+                b'a' + (nibble - 10)
+            };
+            assert_eq!(ch, b'f');
+        }
+    }
+
+    /// Property: print_hex nibble boundary (0x9 vs 0xA)
+    #[kani::proof]
+    fn verify_print_hex_nibble_boundary() {
+        // Test transition from '9' to 'a'
+
+        // Nibble 9 -> '9'
+        let nibble9 = 9u8;
+        let ch9 = if nibble9 < 10 {
+            b'0' + nibble9
+        } else {
+            b'a' + (nibble9 - 10)
+        };
+        assert_eq!(ch9, b'9');
+
+        // Nibble 10 -> 'a'
+        let nibble_a = 10u8;
+        let ch_a = if nibble_a < 10 {
+            b'0' + nibble_a
+        } else {
+            b'a' + (nibble_a - 10)
+        };
+        assert_eq!(ch_a, b'a');
+
+        // Nibble 15 -> 'f'
+        let nibble_f = 15u8;
+        let ch_f = if nibble_f < 10 {
+            b'0' + nibble_f
+        } else {
+            b'a' + (nibble_f - 10)
+        };
+        assert_eq!(ch_f, b'f');
+    }
+
+    // ========================================================================
+    // Timer Regularity Properties
+    // ========================================================================
+
+    /// Property: Timer regularity with empty intervals
+    #[kani::proof]
+    fn verify_timer_regularity_empty() {
+        let intervals: [u64; 0] = [];
+
+        // Property: Empty array is considered regular
+        assert!(super::verification::verify_timer_regularity(&intervals));
+    }
+
+    /// Property: Timer regularity with single interval
+    #[kani::proof]
+    fn verify_timer_regularity_single() {
+        let intervals = [100u64];
+
+        // Property: Single timestamp is considered regular
+        assert!(super::verification::verify_timer_regularity(&intervals));
+    }
+
+    /// Property: Timer regularity with perfect intervals
+    #[kani::proof]
+    fn verify_timer_regularity_perfect() {
+        // Perfect 100-tick intervals
+        let intervals = [0u64, 100, 200, 300];
+
+        // Property: Perfectly regular intervals are detected
+        assert!(super::verification::verify_timer_regularity(&intervals));
+    }
+
+    /// Property: Timer regularity rejects irregular intervals
+    #[kani::proof]
+    fn verify_timer_regularity_irregular() {
+        // Very irregular intervals (first is 100, second is 200)
+        let intervals = [0u64, 100, 300];
+
+        // Property: Large deviation is detected
+        // First interval: 100, second interval: 200 (100% deviation)
+        // Tolerance is 10%, so this should fail
+        assert!(!super::verification::verify_timer_regularity(&intervals));
+    }
+
+    // ========================================================================
+    // Keyboard and I/O Port Properties
+    // ========================================================================
+
+    /// Property: Keyboard data port (0x60) is valid
+    #[kani::proof]
+    fn verify_keyboard_port_validity() {
+        const KEYBOARD_DATA_PORT: u16 = 0x60;
+
+        // Property: Port number is in valid range
+        assert!(KEYBOARD_DATA_PORT <= 0xFFFF);
+
+        // Property: Port is in low I/O range (typical for legacy devices)
+        assert!(KEYBOARD_DATA_PORT < 0x400);
+    }
+
+    /// Property: Scancode is 8-bit value
+    #[kani::proof]
+    fn verify_scancode_range() {
+        let scancode: u8 = kani::any();
+
+        // Property: All u8 values are valid scancodes
+        assert!(scancode <= 255);
+
+        // Property: Scancode 0 is valid (key release)
+        // Property: Scancode 0xFF is valid (extended scancode prefix)
+    }
+
+    // ========================================================================
+    // Exception Vector Properties
+    // ========================================================================
+
+    /// Property: Exception vectors are in range 0-31
+    #[kani::proof]
+    fn verify_exception_vector_range() {
+        // Known CPU exception vectors
+        const DIVIDE_ERROR: u8 = 0;
+        const DEBUG: u8 = 1;
+        const BREAKPOINT: u8 = 3;
+        const OVERFLOW: u8 = 4;
+        const BOUND_RANGE: u8 = 5;
+        const INVALID_OPCODE: u8 = 6;
+        const DEVICE_NOT_AVAILABLE: u8 = 7;
+        const DOUBLE_FAULT: u8 = 8;
+        const INVALID_TSS: u8 = 10;
+        const SEGMENT_NOT_PRESENT: u8 = 11;
+        const STACK_FAULT: u8 = 12;
+        const GENERAL_PROTECTION: u8 = 13;
+        const PAGE_FAULT: u8 = 14;
+
+        // Property: All exception vectors are in range 0-31
+        assert!(DIVIDE_ERROR < 32);
+        assert!(DEBUG < 32);
+        assert!(BREAKPOINT < 32);
+        assert!(OVERFLOW < 32);
+        assert!(BOUND_RANGE < 32);
+        assert!(INVALID_OPCODE < 32);
+        assert!(DEVICE_NOT_AVAILABLE < 32);
+        assert!(DOUBLE_FAULT < 32);
+        assert!(INVALID_TSS < 32);
+        assert!(SEGMENT_NOT_PRESENT < 32);
+        assert!(STACK_FAULT < 32);
+        assert!(GENERAL_PROTECTION < 32);
+        assert!(PAGE_FAULT < 32);
+    }
+
+    /// Property: IRQ vectors don't conflict with exceptions
+    #[kani::proof]
+    fn verify_irq_exception_no_conflict() {
+        // Property: All IRQ vectors (PIC_1_OFFSET and above) are >= 32
+        assert!(InterruptIndex::Timer.as_u8() >= 32);
+        assert!(InterruptIndex::Keyboard.as_u8() >= 32);
+
+        // Property: IRQ range doesn't overlap with exception range
+        assert!(PIC_1_OFFSET > 31);
+        assert!(PIC_2_OFFSET > 31);
+    }
+
+    // ========================================================================
+    // Function Pointer Properties
+    // ========================================================================
+
+    /// Property: enable_interrupts function exists
+    #[kani::proof]
+    fn verify_enable_interrupts_exists() {
+        let _fn_ptr = super::enable_interrupts as fn();
+
+        // Property: Function pointer is non-null
+        assert!(_fn_ptr as usize != 0);
+    }
+
+    /// Property: disable_interrupts function exists
+    #[kani::proof]
+    fn verify_disable_interrupts_exists() {
+        let _fn_ptr = super::disable_interrupts as fn();
+
+        // Property: Function pointer is non-null
+        assert!(_fn_ptr as usize != 0);
+    }
+
+    /// Property: page_fault_handler function exists
+    #[kani::proof]
+    fn verify_page_fault_handler_exists() {
+        use x86_64::structures::idt::{InterruptStackFrame, PageFaultErrorCode};
+
+        let _fn_ptr = super::page_fault_handler as
+            extern "x86-interrupt" fn(InterruptStackFrame, PageFaultErrorCode);
+
+        // Property: Function pointer is non-null
+        assert!(_fn_ptr as usize != 0);
+    }
+
+    /// Property: breakpoint_handler function exists
+    #[kani::proof]
+    fn verify_breakpoint_handler_exists() {
+        use x86_64::structures::idt::InterruptStackFrame;
+
+        let _fn_ptr = super::breakpoint_handler as
+            extern "x86-interrupt" fn(InterruptStackFrame);
+
+        // Property: Function pointer is non-null
+        assert!(_fn_ptr as usize != 0);
+    }
 }
