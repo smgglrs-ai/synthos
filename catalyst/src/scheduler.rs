@@ -445,8 +445,8 @@ mod verification {
     fn verify_ready_queue_fifo() {
         let mut queue = ReadyQueue::new();
 
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         // Enqueue p1, then p2
         assert!(queue.enqueue(p1).is_ok());
@@ -465,7 +465,7 @@ mod verification {
 
         // Fill queue to capacity
         for i in 0..MAX_PROCESSES {
-            let pid = ProcessId::from_u64(i as u64);
+            let pid = ProcessId::new(i as u64);
             assert!(queue.enqueue(pid).is_ok());
         }
 
@@ -474,7 +474,7 @@ mod verification {
         assert_eq!(queue.count, MAX_PROCESSES);
 
         // Property: Cannot enqueue when full
-        let overflow = ProcessId::from_u64(999);
+        let overflow = ProcessId::new(999);
         assert!(queue.enqueue(overflow).is_err());
     }
 
@@ -485,7 +485,7 @@ mod verification {
 
         // Add MAX_PROCESSES items
         for i in 0..MAX_PROCESSES {
-            assert!(queue.enqueue(ProcessId::from_u64(i as u64)).is_ok());
+            assert!(queue.enqueue(ProcessId::new(i as u64)).is_ok());
         }
 
         // Remove half
@@ -495,7 +495,7 @@ mod verification {
 
         // Add more to force wraparound
         for i in 0..MAX_PROCESSES/2 {
-            assert!(queue.enqueue(ProcessId::from_u64(100 + i as u64)).is_ok());
+            assert!(queue.enqueue(ProcessId::new(100 + i as u64)).is_ok());
         }
 
         // Property: Queue is full again
@@ -508,9 +508,9 @@ mod verification {
     fn verify_ready_queue_contains() {
         let mut queue = ReadyQueue::new();
 
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
-        let p3 = ProcessId::from_u64(3);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+        let p3 = ProcessId::new(3);
 
         // Add p1 and p2
         assert!(queue.enqueue(p1).is_ok());
@@ -543,7 +543,7 @@ mod verification {
     #[kani::proof]
     fn verify_process_registration() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         let result = sched.register_process(pid);
 
@@ -561,12 +561,12 @@ mod verification {
 
         // Register MAX_PROCESSES processes
         for i in 0..MAX_PROCESSES {
-            let pid = ProcessId::from_u64(i as u64 + 1);
+            let pid = ProcessId::new(i as u64 + 1);
             assert!(sched.register_process(pid).is_ok());
         }
 
         // Property: Registering one more fails
-        let overflow = ProcessId::from_u64(999);
+        let overflow = ProcessId::new(999);
         assert!(sched.register_process(overflow).is_err());
     }
 
@@ -586,7 +586,7 @@ mod verification {
     #[kani::proof]
     fn verify_schedule_switches() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         let decision = sched.schedule();
@@ -603,7 +603,7 @@ mod verification {
     #[kani::proof]
     fn verify_tick_decrements_quantum() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -619,7 +619,7 @@ mod verification {
     #[kani::proof]
     fn verify_tick_stops_at_zero() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -641,7 +641,7 @@ mod verification {
     #[kani::proof]
     fn verify_should_yield() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -662,7 +662,7 @@ mod verification {
     #[kani::proof]
     fn verify_yield_requeues() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -686,7 +686,7 @@ mod verification {
     #[kani::proof]
     fn verify_block_removes_current() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -707,8 +707,8 @@ mod verification {
     #[kani::proof]
     fn verify_block_requires_current() {
         let mut sched = Scheduler::new();
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         sched.register_process(p1).unwrap();
         sched.register_process(p2).unwrap();
@@ -723,7 +723,7 @@ mod verification {
     #[kani::proof]
     fn verify_unblock_adds_to_queue() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -743,8 +743,8 @@ mod verification {
     #[kani::proof]
     fn verify_round_robin_fairness() {
         let mut sched = Scheduler::new();
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         sched.register_process(p1).unwrap();
         sched.register_process(p2).unwrap();
@@ -779,7 +779,7 @@ mod verification {
     #[kani::proof]
     fn verify_process_entry_copy() {
         let entry = ProcessEntry {
-            pid: ProcessId::from_u64(42),
+            pid: ProcessId::new(42),
             state: ProcessState::Running,
             active: true,
         };
@@ -801,7 +801,7 @@ mod verification {
         assert!(!entry.active);
 
         // Property: PID is 0 (sentinel)
-        assert_eq!(entry.pid, ProcessId::from_u64(0));
+        assert_eq!(entry.pid, ProcessId::new(0));
 
         // Property: State is Blocked
         assert_eq!(entry.state, ProcessState::Blocked);
@@ -811,7 +811,7 @@ mod verification {
     #[kani::proof]
     fn verify_process_entry_clone() {
         let entry = ProcessEntry {
-            pid: ProcessId::from_u64(5),
+            pid: ProcessId::new(5),
             state: ProcessState::Runnable,
             active: true,
         };
@@ -845,8 +845,8 @@ mod verification {
     #[kani::proof]
     fn verify_ready_queue_count_consistency() {
         let mut queue = ReadyQueue::new();
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         // Enqueue two
         assert!(queue.enqueue(p1).is_ok());
@@ -877,7 +877,7 @@ mod verification {
         // Fill and drain multiple times
         for _ in 0..3 {
             for i in 0..MAX_PROCESSES {
-                let pid = ProcessId::from_u64(i as u64 + 1);
+                let pid = ProcessId::new(i as u64 + 1);
                 assert!(queue.enqueue(pid).is_ok());
             }
 
@@ -895,8 +895,8 @@ mod verification {
     #[kani::proof]
     fn verify_ready_queue_contains_after_dequeue() {
         let mut queue = ReadyQueue::new();
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         queue.enqueue(p1).unwrap();
         queue.enqueue(p2).unwrap();
@@ -944,7 +944,7 @@ mod verification {
     #[kani::proof]
     fn verify_schedule_continues_current() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule(); // Sets current to pid
@@ -961,7 +961,7 @@ mod verification {
     #[kani::proof]
     fn verify_find_process_nonexistent() {
         let mut sched = Scheduler::new();
-        let fake_pid = ProcessId::from_u64(999);
+        let fake_pid = ProcessId::new(999);
 
         // Property: find_process returns None for unregistered PID
         assert!(sched.find_process(fake_pid).is_none());
@@ -971,8 +971,8 @@ mod verification {
     #[kani::proof]
     fn verify_quantum_reset_on_schedule() {
         let mut sched = Scheduler::new();
-        let p1 = ProcessId::from_u64(1);
-        let p2 = ProcessId::from_u64(2);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
 
         sched.register_process(p1).unwrap();
         sched.register_process(p2).unwrap();
@@ -998,7 +998,7 @@ mod verification {
     #[kani::proof]
     fn verify_block_clears_current() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -1015,7 +1015,7 @@ mod verification {
     #[kani::proof]
     fn verify_block_sets_state() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -1031,7 +1031,7 @@ mod verification {
     #[kani::proof]
     fn verify_unblock_sets_state() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -1064,7 +1064,7 @@ mod verification {
     #[kani::proof]
     fn verify_unblock_requires_blocked() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         // Process is Runnable, not Blocked
@@ -1079,7 +1079,7 @@ mod verification {
     #[kani::proof]
     fn verify_unblock_nonexistent() {
         let mut sched = Scheduler::new();
-        let fake_pid = ProcessId::from_u64(999);
+        let fake_pid = ProcessId::new(999);
 
         let result = sched.unblock(fake_pid);
 
@@ -1097,7 +1097,7 @@ mod verification {
         let mut sched = Scheduler::new();
         sched.quantum = 1;
 
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
         sched.register_process(pid).unwrap();
         sched.schedule();
 
@@ -1116,7 +1116,7 @@ mod verification {
     #[kani::proof]
     fn verify_tick_no_underflow() {
         let mut sched = Scheduler::new();
-        let pid = ProcessId::from_u64(1);
+        let pid = ProcessId::new(1);
 
         sched.register_process(pid).unwrap();
         sched.schedule();
@@ -1136,7 +1136,7 @@ mod verification {
         let mut sched = Scheduler::new();
 
         for i in 0..8 {
-            let pid = ProcessId::from_u64(i + 1);
+            let pid = ProcessId::new(i + 1);
             let result = sched.register_process(pid);
             assert!(result.is_ok());
         }

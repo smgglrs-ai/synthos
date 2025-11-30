@@ -1054,7 +1054,7 @@ mod verification {
     /// Property: IpcSystem starts with no processes
     #[kani::proof]
     fn verify_ipc_system_initial_empty() {
-        let ipc = IpcSystem::new();
+        let mut ipc = IpcSystem::new();
 
         // Property: No processes initially
         let p1 = ProcessId::new(1);
