@@ -130,11 +130,13 @@ mod verification {
     // ========== Memory Operations ==========
 
     /// Property: memcpy copies all bytes correctly
+    /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
     fn verify_memcpy_correctness() {
         const MAX_SIZE: usize = 8;
-        let size: usize = kani::any();
-        kani::assume(size <= MAX_SIZE);
+        let size_u8: u8 = kani::any();
+        kani::assume(size_u8 <= MAX_SIZE as u8);
+        let size = size_u8 as usize;
 
         let mut src = [0u8; MAX_SIZE];
         let mut dst = [0u8; MAX_SIZE];
@@ -152,19 +154,122 @@ mod verification {
         }
     }
 
+    /// Property: memcpy size 0 (instant verification)
+    #[kani::proof]
+    fn verify_memcpy_size_0() {
+        let mut src = [0u8; 8];
+        let mut dst = [0u8; 8];
+
+        for i in 0..8 {
+            src[i] = kani::any();
+        }
+
+        memcpy_model(&src, &mut dst, 0);
+        // No bytes should be copied for size 0
+    }
+
+    /// Property: memcpy size 1 (instant verification)
+    #[kani::proof]
+    fn verify_memcpy_size_1() {
+        let mut src = [0u8; 8];
+        let mut dst = [0u8; 8];
+
+        for i in 0..8 {
+            src[i] = kani::any();
+        }
+
+        memcpy_model(&src, &mut dst, 1);
+        assert_eq!(dst[0], src[0]);
+    }
+
+    /// Property: memcpy size 4 (mid-range verification - defense-in-depth)
+    #[kani::proof]
+    fn verify_memcpy_size_4() {
+        let mut src = [0u8; 8];
+        let mut dst = [0u8; 8];
+
+        for i in 0..8 {
+            src[i] = kani::any();
+        }
+
+        memcpy_model(&src, &mut dst, 4);
+        for i in 0..4 {
+            assert_eq!(dst[i], src[i]);
+        }
+    }
+
+    /// Property: memcpy size 8 (instant verification)
+    #[kani::proof]
+    fn verify_memcpy_size_8() {
+        let mut src = [0u8; 8];
+        let mut dst = [0u8; 8];
+
+        for i in 0..8 {
+            src[i] = kani::any();
+        }
+
+        memcpy_model(&src, &mut dst, 8);
+        for i in 0..8 {
+            assert_eq!(dst[i], src[i]);
+        }
+    }
+
     /// Property: memset fills all bytes with specified value
+    /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
     fn verify_memset_correctness() {
         const MAX_SIZE: usize = 8;
-        let size: usize = kani::any();
+        let size_u8: u8 = kani::any();
+        kani::assume(size_u8 <= MAX_SIZE as u8);
+        let size = size_u8 as usize;
+
         let fill: u8 = kani::any();
-        kani::assume(size <= MAX_SIZE);
 
         let mut buffer = [0u8; MAX_SIZE];
         memset_model(&mut buffer, fill, size);
 
         // Property: All bytes in range are filled
         for i in 0..size {
+            assert_eq!(buffer[i], fill);
+        }
+    }
+
+    /// Property: memset size 0 (instant verification)
+    #[kani::proof]
+    fn verify_memset_size_0() {
+        let fill: u8 = kani::any();
+        let mut buffer = [0u8; 8];
+        memset_model(&mut buffer, fill, 0);
+        // No bytes should be filled for size 0
+    }
+
+    /// Property: memset size 1 (instant verification)
+    #[kani::proof]
+    fn verify_memset_size_1() {
+        let fill: u8 = kani::any();
+        let mut buffer = [0u8; 8];
+        memset_model(&mut buffer, fill, 1);
+        assert_eq!(buffer[0], fill);
+    }
+
+    /// Property: memset size 4 (mid-range verification - defense-in-depth)
+    #[kani::proof]
+    fn verify_memset_size_4() {
+        let fill: u8 = kani::any();
+        let mut buffer = [0u8; 8];
+        memset_model(&mut buffer, fill, 4);
+        for i in 0..4 {
+            assert_eq!(buffer[i], fill);
+        }
+    }
+
+    /// Property: memset size 8 (instant verification)
+    #[kani::proof]
+    fn verify_memset_size_8() {
+        let fill: u8 = kani::any();
+        let mut buffer = [0u8; 8];
+        memset_model(&mut buffer, fill, 8);
+        for i in 0..8 {
             assert_eq!(buffer[i], fill);
         }
     }

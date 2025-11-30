@@ -2151,11 +2151,13 @@ mod verification {
     // ========================================================================
 
     /// Property: print_str iterates all bytes
+    /// OPTIMIZATION: Use u8 for symbolic len to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
     fn verify_print_str_iteration() {
         // Simulating the while loop in print_str
-        let len: usize = kani::any();
-        kani::assume(len <= 100);  // Bound for verification
+        let len_u8: u8 = kani::any();
+        kani::assume(len_u8 <= 100);  // Bound for verification
+        let len = len_u8 as usize;
 
         let mut i: usize = 0;
         let mut count = 0;
