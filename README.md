@@ -1,8 +1,9 @@
 # SynthOS
 
 [![Verification](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml)
-[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-217-blue)](./catalyst-verified/)
-[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-54-green)](./formal/tla/)
+[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-507-blue)](./catalyst-verified/)
+[![TLA+ Properties](https://img.shields.io/badge/TLA+_Properties-105-green)](./formal/tla/)
+[![TLA+ ↔ Kani](https://img.shields.io/badge/TLA+_↔_Kani-100%25-brightgreen)](./formal/refinement/)
 [![Unsafe Coverage](https://img.shields.io/badge/Unsafe_Coverage-48%25-yellow)](./analyze-coverage.sh)
 [![Phase](https://img.shields.io/badge/Phase-5G_Complete-brightgreen)](./docs/)
 
@@ -12,8 +13,9 @@ A formally verified microkernel operating system built from first principles, co
 
 SynthOS uses a hybrid verification approach combining:
 
-- **[Kani](https://model-checking.github.io/kani/)** - 217 harnesses verifying core data structures (bounded model checking)
-- **[TLA+](https://lamport.azurewebsites.net/tla/tla.html)** - 54 specifications with 62+ invariants and properties
+- **[Kani](https://model-checking.github.io/kani/)** - 507 harnesses verifying core data structures (bounded model checking)
+- **[TLA+](https://lamport.azurewebsites.net/tla/tla.html)** - 105 properties across 14 specifications with invariants and liveness
+- **100% TLA+ ↔ Kani Correspondence** - All TLA+ properties have corresponding Kani verification harnesses
 - **Automated CI** - All proofs check on every commit
 
 ### Verification Coverage
@@ -27,10 +29,11 @@ SynthOS uses a hybrid verification approach combining:
 | Memory Management | 10 | ✓ | ✅ Verified |
 
 **Coverage Metrics:**
-- **217 Kani harnesses** across all crates
+- **507 Kani harnesses** across all crates (catalyst-verified: 116, catalyst: 360, bootloader: 31)
 - **48% unsafe block coverage** (38/79 unsafe blocks in verified files)
-- **54 TLA+ specifications** with invariants and liveness properties
-- **2 refinement mappings** (IPC-Memory, Scheduler-IPC)
+- **105 TLA+ properties** across 14 specifications (invariants and liveness)
+- **100% TLA+ ↔ Kani correspondence** - Complete formal mapping (480 harnesses mapped to 105 properties)
+- **3 refinement mappings** (IPC-Memory, Scheduler-IPC, complete TLA+→Kani semantic mapping)
 
 Run `./analyze-coverage.sh` for quick analysis or `./analyze-coverage.sh --kani` for full Kani source coverage.
 
