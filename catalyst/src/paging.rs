@@ -900,47 +900,47 @@ mod verification {
     #[kani::proof]
     fn verify_virt_addr_alignment() {
         let addr: u64 = kani::any();
-        kani::assume(addr % PAGE_SIZE == 0);
+        kani::assume(addr % (PAGE_SIZE as u64) == 0);
 
         // Property: Page-aligned addresses have zero offset
-        assert_eq!(addr % PAGE_SIZE, 0);
+        assert_eq!(addr % (PAGE_SIZE as u64), 0);
     }
 
     /// Property: Physical address alignment check
     #[kani::proof]
     fn verify_phys_addr_alignment() {
         let addr: u64 = kani::any();
-        kani::assume(addr % PAGE_SIZE == 0);
+        kani::assume(addr % (PAGE_SIZE as u64) == 0);
 
         // Property: Page-aligned physical addresses
-        assert_eq!(addr % PAGE_SIZE, 0);
+        assert_eq!(addr % (PAGE_SIZE as u64), 0);
     }
 
     /// Property: Page offset is less than PAGE_SIZE
     #[kani::proof]
     fn verify_page_offset_bounds() {
         let addr: u64 = kani::any();
-        let offset = addr % PAGE_SIZE;
+        let offset = addr % (PAGE_SIZE as u64);
 
         // Property: Offset is always less than PAGE_SIZE
-        assert!(offset < PAGE_SIZE);
+        assert!(offset < PAGE_SIZE as u64);
     }
 
     /// Property: Virtual to physical mapping preserves offset
     #[kani::proof]
     fn verify_mapping_preserves_offset() {
         let virt_addr: u64 = kani::any();
-        let virt_page = virt_addr / PAGE_SIZE;
-        let offset = virt_addr % PAGE_SIZE;
+        let virt_page = virt_addr / (PAGE_SIZE as u64);
+        let offset = virt_addr % (PAGE_SIZE as u64);
 
         // Simulate mapping (symbolic physical page)
         let phys_page: u64 = kani::any();
         kani::assume(phys_page < 1_000_000);
 
-        let phys_addr = phys_page * PAGE_SIZE + offset;
+        let phys_addr = phys_page * (PAGE_SIZE as u64) + offset;
 
         // Property: Offset is preserved in mapping
-        assert_eq!(phys_addr % PAGE_SIZE, virt_addr % PAGE_SIZE);
+        assert_eq!(phys_addr % (PAGE_SIZE as u64), virt_addr % (PAGE_SIZE as u64));
     }
 
     /// Property: 4-level page table depth
@@ -992,9 +992,9 @@ mod verification {
         let perms = Permissions::from_bits(perms_bits);
 
         // Extract individual permissions
-        let read = perms.contains(Permissions::READ);
-        let write = perms.contains(Permissions::WRITE);
-        let execute = perms.contains(Permissions::EXECUTE);
+        let read = perms.is_readable();
+        let write = perms.is_writable();
+        let execute = perms.is_executable();
 
         // Property: Permissions are boolean
         assert!(read || !read);
@@ -1008,7 +1008,7 @@ mod verification {
         let base: u64 = kani::any();
         let size: u64 = kani::any();
         kani::assume(size > 0);
-        kani::assume(size <= 1_000_000 * PAGE_SIZE);
+        kani::assume(size <= 1_000_000 * (PAGE_SIZE as u64));
         kani::assume(base <= u64::MAX - size);
 
         let end = base + size;
@@ -1023,15 +1023,15 @@ mod verification {
     fn verify_page_count_calculation() {
         let size: u64 = kani::any();
         kani::assume(size > 0);
-        kani::assume(size <= 1_000_000 * PAGE_SIZE);
+        kani::assume(size <= 1_000_000 * (PAGE_SIZE as u64));
 
-        let pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        let pages = (size + (PAGE_SIZE as u64) - 1) / (PAGE_SIZE as u64);
 
         // Property: Page count covers at least the size
-        assert!(pages * PAGE_SIZE >= size);
+        assert!(pages * (PAGE_SIZE as u64) >= size);
 
         // Property: Page count doesn't waste more than one page
-        assert!(pages * PAGE_SIZE < size + PAGE_SIZE);
+        assert!(pages * (PAGE_SIZE as u64) < size + (PAGE_SIZE as u64));
     }
 
     /// Property: MemoryCapability owner field

@@ -353,7 +353,7 @@ mod verification {
         let id: u64 = kani::any();
         kani::assume(id < 1024); // Reasonable bound
 
-        let pid = ProcessId::from_u64(id);
+        let pid = ProcessId::new(id);
 
         // Should not panic
         print_process_id(pid);
@@ -374,7 +374,7 @@ mod verification {
             0 => {
                 let id: u64 = kani::any();
                 kani::assume(id < 1024);
-                SchedulerDecision::SwitchTo(ProcessId::from_u64(id))
+                SchedulerDecision::SwitchTo(ProcessId::new(id))
             }
             1 => SchedulerDecision::Continue,
             2 => SchedulerDecision::Idle,

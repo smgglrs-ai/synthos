@@ -432,7 +432,7 @@ mod verification {
         let page_num: u64 = kani::any();
         kani::assume(page_num < 1000);
 
-        let addr = page_num * PAGE_SIZE;
+        let addr = (page_num as usize) * PAGE_SIZE;
         let phys_addr = PhysAddr::new(addr);
         let frame = phys_addr.to_page_frame();
         let recovered = frame.to_phys_addr();
@@ -500,12 +500,12 @@ mod verification {
         let frame_num: u64 = kani::any();
         kani::assume(frame_num < 10000);
 
-        let addr = frame_num * PAGE_SIZE;
+        let addr = (frame_num as usize) * PAGE_SIZE;
         let max_addr = 10000 * PAGE_SIZE;
 
         // Property: Frame addresses stay within bounds
         assert!(addr < max_addr);
-        assert!(addr <= frame_num * PAGE_SIZE);
+        assert!(addr <= (frame_num as usize) * PAGE_SIZE);
     }
 
     /// Property: find_largest_usable_region with no usable regions

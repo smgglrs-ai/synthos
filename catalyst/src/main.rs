@@ -1881,7 +1881,7 @@ fn trivial_assertion() {
 // ============================================================================
 
 #[cfg(kani)]
-mod verification {
+mod main_harnesses {
     use super::*;
 
     // ========================================================================
@@ -2025,8 +2025,8 @@ mod verification {
         // Property: COM1 data port is standard address
         assert_eq!(SERIAL_DATA_PORT, 0x3F8);
 
-        // Property: Port is in valid I/O range
-        assert!(SERIAL_DATA_PORT < 0x10000);
+        // Property: Port is in valid I/O range (u16 is always valid)
+        assert!(SERIAL_DATA_PORT <= 0xFFFF);
     }
 
     /// Property: Serial write handles all byte values
@@ -2124,8 +2124,8 @@ mod verification {
         // Property: Port matches QEMU isa-debug-exit device
         assert_eq!(DEBUG_EXIT_PORT, 0xF4);
 
-        // Property: Port is in valid I/O range
-        assert!(DEBUG_EXIT_PORT < 0x10000);
+        // Property: Port is in valid I/O range (u16 is always valid)
+        assert!(DEBUG_EXIT_PORT <= 0xFFFF);
     }
 
     /// Property: QEMU exit code calculation

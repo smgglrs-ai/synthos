@@ -318,6 +318,7 @@ mod tests {
 #[cfg(kani)]
 mod kani_verification {
     use super::*;
+    use alloc::format;
 
     /// Verify: Interrupt vector assignments are unique and in valid range
     #[kani::proof]
