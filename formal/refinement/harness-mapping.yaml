@@ -1,0 +1,1189 @@
+# TLA+ Property → Kani Harness Mapping
+# Auto-generated on lun. 01 déc. 2025 09:31:24 CET
+#
+# This file documents the correspondence between TLA+ formal specifications
+# and Kani verification harnesses in the SynthOS codebase.
+#
+# Format:
+#   TLA_Spec: SpecName.tla
+#   TLA_Property: PropertyName
+#   Property_Type: invariant | property
+#   Kani_Harnesses:
+#     - path/to/file.rs::harness_name
+#   Coverage: complete | partial | missing
+#   Notes: Optional explanation
+
+---
+
+# Spec: Bootloader
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: BootServicesRequired
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_boot_services_required
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: PageTablesBeforeJump
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_page_tables_before_jump
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: EntryPointBeforeJump
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_entry_point_before_jump
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: SectionsLoadedBeforeJump
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_sections_loaded_before_jump
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: MemoryAllocationDuringBootServices
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_memory_allocation_during_boot_services
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: NoBackwardsPhase
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_backwards_phase
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: MemoryBounded
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_memory_bounded
+
+- TLA_Spec: Bootloader.tla
+  TLA_Property: SectionsBounded
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_sections_bounded
+
+# Spec: InterruptHandling
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: IDTInitializedBeforeEnable
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_i_d_t_initialized_before_enable
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: PICSInitializedBeforeEnable
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_p_i_c_s_initialized_before_enable
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: CriticalHandlersRegistered
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_critical_handlers_registered
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: KernelConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_kernel_consistency
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: AcknowledgmentUniqueness
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_acknowledgment_uniqueness
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: BoundedPendingInterrupts
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_bounded_pending_interrupts
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: IDTEventuallyLoaded
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_i_d_t_eventually_loaded
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: TimerEventuallyFires
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_timer_eventually_fires
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: KeyboardEventuallyInitialized
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_keyboard_eventually_initialized
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: EventualConsistency
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_eventual_consistency
+
+- TLA_Spec: InterruptHandling.tla
+  TLA_Property: InterruptsStableOnceEnabled
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_interrupts_stable_once_enabled
+
+# Spec: IPC_Memory_Safety
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: SharedMemoryRequiresCapability
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_shared_memory_requires_capability
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: NoPermissionEscalation
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_permission_escalation
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: MemoryIsolation
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_memory_isolation
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: NoRevokedCapabilitiesInMessages
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_revoked_capabilities_in_messages
+
+- TLA_Spec: IPC_Memory_Safety.tla
+  TLA_Property: CapabilityOwnershipConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_capability_ownership_consistency
+
+# Spec: IPCProtocol
+
+- TLA_Spec: IPCProtocol.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: IPCProtocol.tla
+  TLA_Property: MessageDelivery
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_message_delivery
+
+- TLA_Spec: IPCProtocol.tla
+  TLA_Property: MessageIntegrity
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_message_integrity
+
+- TLA_Spec: IPCProtocol.tla
+  TLA_Property: QueueBounds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_queue_bounds
+
+# Spec: MemoryCapability-balanced
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: DerivationSafety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_derivation_safety
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: UniqueCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_unique_capability_ids
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: RevokedCapabilitiesInvalid
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_revoked_capabilities_invalid
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: ValidOwners
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_owners
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: MonotonicCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_monotonic_capability_ids
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: SingleOwnership
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_single_ownership
+
+- TLA_Spec: MemoryCapability-balanced.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: MemoryCapability
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: DerivationSafety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_derivation_safety
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: UniqueCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_unique_capability_ids
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: RevokedCapabilitiesInvalid
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_revoked_capabilities_invalid
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: ValidOwners
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_owners
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: MonotonicCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_monotonic_capability_ids
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: SingleOwnership
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_single_ownership
+
+- TLA_Spec: MemoryCapability.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: MemoryCapability-fast
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: DerivationSafety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_derivation_safety
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: UniqueCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_unique_capability_ids
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: RevokedCapabilitiesInvalid
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_revoked_capabilities_invalid
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: ValidOwners
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_owners
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: MonotonicCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_monotonic_capability_ids
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: SingleOwnership
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_single_ownership
+
+- TLA_Spec: MemoryCapability-fast.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: Memory_Paging_Safety
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: AllMappingsAuthorized
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_all_mappings_authorized
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: FlagsRespectCapabilities
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_flags_respect_capabilities
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: MappedFramesAllocated
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_mapped_frames_allocated
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: DerivationSafety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_derivation_safety
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: UniqueCapabilityIds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_unique_capability_ids
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: ValidCapabilityRanges
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_capability_ranges
+
+- TLA_Spec: Memory_Paging_Safety.tla
+  TLA_Property: CrossSubsystemPermissionConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_cross_subsystem_permission_consistency
+
+# Spec: PageFrameAllocator
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: NoDuplicateAllocation
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_duplicate_allocation
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: AllocationBounds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_allocation_bounds
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: BitmapSubset
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_bitmap_subset
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: NextFreeValid
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_next_free_valid
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: CapacityConstraint
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_capacity_constraint
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: FreeFrameAvailability
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_free_frame_availability
+
+- TLA_Spec: PageFrameAllocator.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: PageTable
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: MappedFramesAllocated
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_mapped_frames_allocated
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: NoInvalidFrames
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_invalid_frames
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: TLBContainsValidFrames
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_t_l_b_contains_valid_frames
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: AllocatedFramesBounded
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_allocated_frames_bounded
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: ValidPageFlags
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_page_flags
+
+- TLA_Spec: PageTable.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: PageTable-minimal
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: MappedFramesAllocated
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_mapped_frames_allocated
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: NoInvalidFrames
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_invalid_frames
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: TLBContainsValidFrames
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_t_l_b_contains_valid_frames
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: AllocatedFramesBounded
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_allocated_frames_bounded
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: ValidPageFlags
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_valid_page_flags
+
+- TLA_Spec: PageTable-minimal.tla
+  TLA_Property: Safety
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safety
+
+# Spec: Scheduler
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: MutualExclusion
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_mutual_exclusion
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: ReadyQueueInvariant
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_ready_queue_invariant
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: CurrentInvariant
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_current_invariant
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: NoDuplicatesInQueue
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_duplicates_in_queue
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: ProcessLocationInvariant
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_process_location_invariant
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: QuantumEnforcement
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_quantum_enforcement
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: StarvationFreedom
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_starvation_freedom
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: Progress
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_progress
+
+- TLA_Spec: Scheduler.tla
+  TLA_Property: EventualExecution
+  Property_Type: liveness_property
+  Kani_Harnesses:
+    # NOTE: Liveness properties require bounded verification in Kani
+    # TODO: Map bounded version or integration test
+  Coverage: missing
+  Notes: |
+    TLA+ liveness property. Kani verifies bounded version:
+    "Eventually P" → "P holds within N steps"
+    Expected harness: verify_eventual_execution
+
+# Spec: Scheduler_Interrupt_Atomicity
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: TypeOK
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_o_k
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: ProcessAccountability
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_process_accountability
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: NoDuplicateProcesses
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_duplicate_processes
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: CriticalSectionMutex
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_critical_section_mutex
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: QuantumEnforcementWithInterrupts
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_quantum_enforcement_with_interrupts
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: SafeInterruptEnable
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_safe_interrupt_enable
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: MutualExclusion
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_mutual_exclusion
+
+- TLA_Spec: Scheduler_Interrupt_Atomicity.tla
+  TLA_Property: CurrentConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_current_consistency
+
+# Spec: SyscallSemantics
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: TypeInvariant
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_type_invariant
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: PrivilegeModeConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_privilege_mode_consistency
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: StackRegionIsolation
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_stack_region_isolation
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: KernelStackBounds
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_kernel_stack_bounds
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: UserContextPreservation
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_user_context_preservation
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: NoKernelPointerLeakage
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_no_kernel_pointer_leakage
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: SyscallStateConsistency
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_syscall_state_consistency
+
+- TLA_Spec: SyscallSemantics.tla
+  TLA_Property: ReturnAddressValidity
+  Property_Type: invariant
+  Kani_Harnesses:
+    # TODO: Map existing harnesses or create new ones
+  Coverage: missing
+  Notes: |
+    TLA+ specification defines this invariant.
+    Expected Kani harness: verify_return_address_validity
+
+# ============================================================================
+# Existing Kani Harnesses (for manual mapping)
+# ============================================================================
+#
+# The following harnesses exist in the codebase but may not follow the
+# strict naming convention. Map these manually to TLA+ properties above.
+#
+# All Kani harnesses found:
