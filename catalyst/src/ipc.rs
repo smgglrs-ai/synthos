@@ -7,7 +7,7 @@
 //!
 //! Phase 3D: Extended with shared memory capabilities for zero-copy IPC.
 
-use catalyst_verified::{ProcessId, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
+use catalyst_verified::{ProcessId, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE, MAX_MESSAGE_SIZE};
 use spin::Mutex;
 
 /// Maximum number of queued messages per process
@@ -918,6 +918,66 @@ mod verification {
         // Property: Cannot enqueue when full
         let overflow_msg = Message::new(sender, receiver);
         assert!(queue.enqueue(overflow_msg).is_err());
+    }
+
+    /// Property: TLA+ MessageIntegrity - Messages preserve data during transmission
+    /// Verifies that message payload is not corrupted when enqueued/dequeued
+    #[kani::proof]
+    fn verify_message_integrity() {
+        let mut queue = MessageQueue::new();
+
+        // Create symbolic message with specific data pattern
+        let sender = ProcessId::new(kani::any());
+        let receiver = ProcessId::new(kani::any());
+        let payload_len = kani::any();
+        kani::assume(payload_len <= MAX_MESSAGE_SIZE);
+
+        let mut msg = Message::new(sender, receiver);
+
+        // Set symbolic payload
+        for i in 0..payload_len {
+            msg.data[i] = kani::any();
+        }
+        msg.len = payload_len;
+
+        // Save original message data for comparison
+        let original_from = msg.from;
+        let original_to = msg.to;
+        let original_len = msg.len;
+        let mut original_data = [0u8; MAX_MESSAGE_SIZE];
+        for i in 0..MAX_MESSAGE_SIZE {
+            original_data[i] = msg.data[i];
+        }
+
+        // Enqueue message
+        let enqueue_result = queue.enqueue(msg);
+        kani::assume(enqueue_result.is_ok());
+
+        // Dequeue message
+        let dequeued_msg = queue.dequeue().unwrap();
+
+        // Property: Message fields preserved
+        assert_eq!(dequeued_msg.from, original_from, "Message sender corrupted");
+        assert_eq!(dequeued_msg.to, original_to, "Message receiver corrupted");
+        assert_eq!(dequeued_msg.len, original_len, "Message length corrupted");
+
+        // Property: Message payload preserved (no corruption)
+        for i in 0..original_len {
+            assert_eq!(
+                dequeued_msg.data[i],
+                original_data[i],
+                "Message payload corrupted at byte {}", i
+            );
+        }
+
+        // Property: Unused bytes in data array are unchanged
+        for i in original_len..MAX_MESSAGE_SIZE {
+            assert_eq!(
+                dequeued_msg.data[i],
+                original_data[i],
+                "Unused message data corrupted at byte {}", i
+            );
+        }
     }
 
     /// Property: MessageQueue count decrements on dequeue
