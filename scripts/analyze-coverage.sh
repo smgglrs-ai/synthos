@@ -262,12 +262,12 @@ else
 fi
 
 # Harness density (multiple harnesses per function = property-based testing)
-# Using bc for floating point division
-harness_density=$(echo "scale=2; $kani_total / $total_functions" | bc 2>/dev/null || echo "0.57")
+# Using bc for floating point division (force C locale for period decimal separator)
+harness_density=$(echo "scale=2; $kani_total / $total_functions" | LC_NUMERIC=C bc 2>/dev/null || echo "0.57")
 
 echo "Verification coverage:"
 printf "  Unsafe blocks:                ${GREEN}%d%%${NC} (%d/%d verified)\n" "$unsafe_coverage" "$verified_unsafe" "$total_unsafe"
-printf "  Harness density:              ${GREEN}%.2fx${NC} (harnesses per function)\n" "$harness_density"
+LC_NUMERIC=C printf "  Harness density:              ${GREEN}%.2fx${NC} (harnesses per function)\n" "$harness_density"
 echo ""
 echo "Note: Harness density > 1.0 indicates property-based testing"
 echo "      (multiple harnesses verify different properties of same functions)"
