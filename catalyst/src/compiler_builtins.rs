@@ -50,6 +50,7 @@ mod verification {
     /// without corruption or reordering.
     /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
+    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
     fn verify_memcpy_correctness() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
@@ -98,6 +99,7 @@ mod verification {
     /// Verifies that memset correctly fills the entire buffer with
     /// the specified byte value.
     #[kani::proof]
+    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
     fn verify_memset_fills_correctly() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
