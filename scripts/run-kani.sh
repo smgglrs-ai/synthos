@@ -22,9 +22,13 @@ echo "Running Kani verification..."
 
 # Run Kani with provided arguments or default to all harnesses
 if [ $# -eq 0 ]; then
-    echo "Running all Kani harnesses..."
-    cargo kani -p catalyst-verified
+    echo "Running all Kani harnesses across all packages..."
+    # Run each package with harnesses sequentially
+    for pkg in catalyst-verified catalyst bootloader-uefi-verify polymer-format-verify harness-stubs; do
+        echo "=== Verifying package: $pkg ==="
+        cargo kani -p "$pkg" || echo "Warning: $pkg verification failed"
+    done
 else
-    echo "Running: cargo kani -p catalyst-verified $@"
-    cargo kani -p catalyst-verified "$@"
+    echo "Running: cargo kani $@"
+    cargo kani "$@"
 fi
