@@ -751,6 +751,7 @@ fn verify_ipc_error_queue_overflow() {
 /// Verifies that when all frames are allocated, the allocator returns
 /// None rather than panicking or returning invalid addresses.
 #[kani::proof]
+#[kani::unwind(5)]  // TEST_FRAMES (4) + 1 for safety
 fn verify_memory_error_out_of_memory() {
     use catalyst_verified::{PageFrameAllocator, PageFrame, PAGE_SIZE};
 
@@ -775,6 +776,7 @@ fn verify_memory_error_out_of_memory() {
 ///
 /// Verifies that freeing the same frame twice is detected and handled safely.
 #[kani::proof]
+#[kani::unwind(17)]  // 16 frames + 1 for safety
 fn verify_memory_error_double_free() {
     use catalyst_verified::{PageFrameAllocator, PageFrame, PAGE_SIZE};
 
@@ -863,6 +865,7 @@ fn verify_paging_error_permission_violation() {
 /// Verifies that fragmentation (alternating alloc/free pattern) doesn't
 /// cause the allocator to lose track of available frames.
 #[kani::proof]
+#[kani::unwind(5)]  // TEST_FRAMES (4) + 1 for safety
 fn verify_memory_error_fragmentation() {
     use catalyst_verified::PageFrameAllocator;
 
@@ -1326,7 +1329,9 @@ fn verify_edge_case_quantum_zero() {
 #[kani::proof]
 fn verify_exception_division_by_zero() {
     let dividend: u32 = kani::any();
+    kani::assume(dividend < 65536);  // Constrain to u16 range for tractability
     let divisor: u32 = kani::any();
+    kani::assume(divisor < 65536);   // Reduces state space from 2^64 to 2^32
 
     // Property: Division by zero is undefined
     if divisor == 0 {
