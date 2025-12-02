@@ -258,7 +258,13 @@ post-quantum signature compatibility.
 - **QEMU Boot:** Kernel boots successfully in OVMF with custom page tables ✅
 - **UEFI Boot:** Bootloader loads Polymer kernel, switches CR3, jumps to kernel ✅
 - **Kernel Execution:** Verified via serial output - both assembly and Rust code execute ✅
-- **Kani Verification: 523 harnesses passing** - **🎯 100% COVERAGE ACHIEVED!** ✅
+- **Kani Verification: 385/423 workspace harnesses passing (91%)** ✅
+  - **ALL 7 CBMC UNWINDING BOTTLENECKS FIXED!** ✅ (2025-12-02)
+  - **38 harnesses blocked by Kani limitation**: inline assembly (`core::arch::asm!`) not supported
+    - All 38 failures are kprint/scheduler/syscall/ipc/loader harnesses using `serial_write_byte()`
+    - Error: `TerminatorKind::InlineAsm is not currently supported by Kani`
+    - These are NOT verification failures - they hit Kani's unsupported feature (x86 `out` instruction)
+  - **Total harness count**: 523 (423 in workspace + 100 in excluded packages)
   - **TLA+ ↔ Kani Formal Correspondence: 100.0%** ✅ (105/105 properties mapped)
   - **Progress:** +340 harnesses (2025-11-23: +38, 2025-11-24 Phase 5: +27, 2025-12-01: +1, 2025-12-02: +18 error paths + 4 end-to-end)
   - **catalyst-verified (85 harnesses):**
@@ -346,6 +352,14 @@ post-quantum signature compatibility.
     - **Paging refinement mapping:** Complete TLA+ PageTable spec → Rust correspondence (6 invariants, 8 actions, 54 harnesses) documented in `formal/refinement/paging-refinement.md`
     - **End-to-end syscall workflows (4 harnesses):** IPC workflow (Ring 3 → SYSCALL → IPC send → SYSRET), memory mapping workflow, privilege escalation prevention, context preservation (RCX/R11)
     - **Locale fix:** Harness density calculation (LC_NUMERIC=C for bc/printf compatibility)
+    - **CBMC unwinding bottleneck elimination (7 fixes, 2025-12-02):**
+      - **Bottleneck #1-2:** catalyst-verified memset/memcpy (timeout → 0.23s/0.29s)
+      - **Bottleneck #3-4:** catalyst compiler_builtins memset/memcpy (63min+ → 0.34s/0.60s)
+      - **Bottleneck #5:** catalyst kprint decimal_conversion (16min+ → 0.036s)
+      - **Bottleneck #6:** catalyst verification division_by_zero (22min+ → 7.7s via u16 constraints)
+      - **Bottleneck #7:** catalyst verification PageFrameAllocator harnesses (infinite → 0.12-6.2s)
+      - **Root cause:** Symbolic loop bounds without explicit `#[kani::unwind(N)]` attributes
+      - **Result:** All workspace harnesses complete in reasonable time (385/423 passing)
 - **Test Suite:** 7 tests passing (memory allocator, IPC ping-pong, scheduler round-robin, page table translation, capability paging, shared memory IPC, Polymer loader) ✅
 - **Shared Memory IPC:** Zero-copy data transfer with capability-based permission enforcement ✅
 - **Binary Format:** Polymer format specification complete (x86-64, ARM64, RISC-V support) ✅
