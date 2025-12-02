@@ -132,6 +132,7 @@ mod verification {
     /// Property: memcpy copies all bytes correctly
     /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
+    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
     fn verify_memcpy_correctness() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
@@ -217,6 +218,7 @@ mod verification {
     /// Property: memset fills all bytes with specified value
     /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
+    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
     fn verify_memset_correctness() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
