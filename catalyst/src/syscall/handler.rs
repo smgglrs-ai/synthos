@@ -298,6 +298,10 @@ extern "C" fn handle_syscall(
         SYS_GET_PID => sys_get_pid(),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
 
+        // Phase 6A: IPC syscalls
+        SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
+        SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
+
         // Not yet implemented
         _ => {
             crate::serial_println!("Syscall: Unknown syscall {:#x}", syscall_num);
@@ -424,6 +428,8 @@ mod verification {
         kani::assume(syscall_num != SYS_YIELD);
         kani::assume(syscall_num != SYS_GET_PID);
         kani::assume(syscall_num != SYS_DEBUG_PRINT);
+        kani::assume(syscall_num != SYS_SEND);
+        kani::assume(syscall_num != SYS_RECEIVE);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -470,6 +476,8 @@ mod verification {
             syscall_num == SYS_YIELD
             || syscall_num == SYS_GET_PID
             || syscall_num == SYS_DEBUG_PRINT
+            || syscall_num == SYS_SEND
+            || syscall_num == SYS_RECEIVE
         );
 
         // Symbolic arguments
@@ -621,6 +629,8 @@ mod verification {
             syscall_num == SYS_YIELD
             || syscall_num == SYS_GET_PID
             || syscall_num == SYS_DEBUG_PRINT
+            || syscall_num == SYS_SEND
+            || syscall_num == SYS_RECEIVE
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);
