@@ -1,0 +1,160 @@
+//! Process management syscall wrappers
+
+use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_YIELD};
+use crate::types::{ProcessId, SyscallError};
+
+/// Exit the current process
+///
+/// This function never returns.
+///
+/// # Arguments
+///
+/// * `code` - Exit code (0 = success, non-zero = error)
+///
+/// # Example
+///
+/// ```no_run
+/// use libsynthos::process;
+///
+/// process::exit(0);  // Exit successfully
+/// ```
+pub fn exit(code: u32) -> ! {
+    unsafe {
+        invoke(SYS_EXIT, code as u64, 0, 0, 0, 0, 0);
+    }
+
+    // If syscall returns (it shouldn't), loop forever
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// Yield execution to the scheduler
+///
+/// Allows other processes to run. This process will be rescheduled later.
+///
+/// # Returns
+///
+/// Always returns `Ok(())` - the syscall cannot fail.
+///
+/// # Example
+///
+/// ```no_run
+/// use libsynthos::process;
+///
+/// process::yield_now();  // Give other processes a chance to run
+/// ```
+pub fn yield_now() {
+    unsafe {
+        invoke(SYS_YIELD, 0, 0, 0, 0, 0, 0);
+    }
+}
+
+/// Get the current process ID
+///
+/// # Returns
+///
+/// The ProcessId of the calling process.
+///
+/// # Example
+///
+/// ```no_run
+/// use libsynthos::process;
+///
+/// let my_pid = process::getpid();
+/// ```
+pub fn getpid() -> ProcessId {
+    let pid = unsafe {
+        invoke(SYS_GETPID, 0, 0, 0, 0, 0, 0)
+    };
+
+    ProcessId::new(pid)
+}
+
+/// Print a debug message to serial output
+///
+/// This is intended for debugging only and may be removed in release builds.
+///
+/// # Arguments
+///
+/// * `msg` - Message to print (max 4096 bytes)
+///
+/// # Returns
+///
+/// - `Ok(())` on success
+/// - `Err(SyscallError::InvalidArgument)` if message is too long or null
+///
+/// # Example
+///
+/// ```no_run
+/// use libsynthos::process;
+///
+/// process::debug_print(b"Hello from userspace!\n").expect("print failed");
+/// ```
+pub fn debug_print(msg: &[u8]) -> Result<(), SyscallError> {
+    const MAX_MESSAGE_LEN: usize = 4096;
+
+    if msg.is_empty() {
+        return Ok(());
+    }
+
+    if msg.len() > MAX_MESSAGE_LEN {
+        return Err(SyscallError::InvalidArgument);
+    }
+
+    let ret = unsafe {
+        invoke(
+            SYS_DEBUG_PRINT,
+            msg.as_ptr() as u64,
+            msg.len() as u64,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+
+    match SyscallError::from_raw(ret) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: debug_print validates message length
+    #[kani::proof]
+    fn verify_debug_print_length_validation() {
+        let oversized = [0u8; 5000];  // > 4096 max
+        let result = debug_print(&oversized);
+        assert!(matches!(result, Err(SyscallError::InvalidArgument)));
+    }
+
+    /// Property: debug_print accepts empty messages
+    #[kani::proof]
+    fn verify_debug_print_empty_message() {
+        let empty: &[u8] = &[];
+        let result = debug_print(empty);
+        assert!(result.is_ok());
+    }
+
+    /// Property: debug_print accepts valid messages
+    #[kani::proof]
+    fn verify_debug_print_valid_message() {
+        let msg = b"test message";
+        // We can't actually invoke the syscall in verification,
+        // but we can verify the validation logic doesn't panic
+        let _ = debug_print(msg);
+    }
+
+    /// Property: getpid returns a valid ProcessId
+    #[kani::proof]
+    fn verify_getpid_returns_valid_pid() {
+        let pid = getpid();
+        // ProcessId wraps a u64, any value is technically valid
+        // The kernel ensures it's in range [1, MAX_PROCESSES)
+        let _ = pid.as_u64();
+    }
+}

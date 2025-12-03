@@ -9,6 +9,9 @@
 
 use serde::{Deserialize, Serialize};
 
+// Boot information structure (bootloader → kernel communication)
+pub mod boot_info;
+
 /// Capability token - an unforgeable authorization to access a resource
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capability {

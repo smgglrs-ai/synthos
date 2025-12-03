@@ -1,0 +1,21 @@
+[package]
+name = "libsynthos"
+version = "0.1.0"
+edition = "2021"
+authors = ["SynthOS Contributors"]
+description = "Safe syscall wrapper library for SynthOS userspace programs"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# No dependencies - pure no_std library
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "z"  # Optimize for size

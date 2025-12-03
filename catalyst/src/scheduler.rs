@@ -8,7 +8,7 @@
 //! - StarvationFreedom: Every runnable process eventually executes
 //! - QuantumEnforcement: No process exceeds its time quantum
 
-use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum};
+use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr};
 use spin::Mutex;
 
 /// Maximum number of processes (Phase 2 limitation)
@@ -17,12 +17,39 @@ pub const MAX_PROCESSES: usize = 16;
 /// Default time quantum (in ticks)
 pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 
+/// Process execution context
+///
+/// Stores minimal CPU state for context switching.
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct ProcessContext {
+    /// Instruction pointer (where to resume)
+    pub rip: u64,
+    /// Stack pointer
+    pub rsp: u64,
+    /// CPU flags (bit 9 = IF, bit 1 = reserved)
+    pub rflags: u64,
+}
+
+impl ProcessContext {
+    /// Create context for new process
+    pub const fn new(entry_point: VirtAddr, stack_top: VirtAddr) -> Self {
+        ProcessContext {
+            rip: entry_point.as_usize() as u64,
+            rsp: stack_top.as_usize() as u64,
+            rflags: 0x202,  // IF + reserved bit
+        }
+    }
+}
+
 /// Process table entry
 #[derive(Debug, Clone, Copy)]
 struct ProcessEntry {
     pid: ProcessId,
     state: ProcessState,
     active: bool,
+    /// Execution context (None = not started yet)
+    context: Option<ProcessContext>,
 }
 
 impl ProcessEntry {
@@ -31,6 +58,7 @@ impl ProcessEntry {
             pid: ProcessId::new(0),
             state: ProcessState::Blocked,
             active: false,
+            context: None,
         }
     }
 }
@@ -782,6 +810,7 @@ mod verification {
             pid: ProcessId::new(42),
             state: ProcessState::Running,
             active: true,
+            context: None,
         };
 
         let copied = entry;
@@ -814,6 +843,7 @@ mod verification {
             pid: ProcessId::new(5),
             state: ProcessState::Runnable,
             active: true,
+            context: None,
         };
 
         let cloned = entry.clone();
@@ -1143,5 +1173,133 @@ mod verification {
 
         // Property: 8 processes in ready queue
         assert_eq!(sched.ready_queue.count, 8);
+    }
+
+    // ========================================================================
+    // ProcessContext Verification
+    // ========================================================================
+
+    /// Property: ProcessContext has correct size
+    #[kani::proof]
+    fn verify_process_context_size() {
+        // RIP (8) + RSP (8) + RFLAGS (8) = 24 bytes
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 24);
+    }
+
+    /// Property: ProcessContext has correct alignment
+    #[kani::proof]
+    fn verify_process_context_alignment() {
+        assert_eq!(core::mem::align_of::<ProcessContext>(), 8);
+    }
+
+    /// Property: ProcessContext field offsets (critical for assembly)
+    #[kani::proof]
+    fn verify_process_context_layout() {
+        use core::mem::offset_of;
+        // Assembly code depends on these exact offsets
+        assert_eq!(offset_of!(ProcessContext, rip), 0);
+        assert_eq!(offset_of!(ProcessContext, rsp), 8);
+        assert_eq!(offset_of!(ProcessContext, rflags), 16);
+    }
+
+    /// Property: New context has interrupts enabled (IF flag)
+    #[kani::proof]
+    fn verify_context_interrupts_enabled() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        // RFLAGS bit 9 (IF) should be set
+        assert_eq!(ctx.rflags & 0x200, 0x200);
+    }
+
+    /// Property: New context has reserved bit set (x86-64 requirement)
+    #[kani::proof]
+    fn verify_context_reserved_bit() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        // RFLAGS bit 1 (reserved, always 1) should be set
+        assert_eq!(ctx.rflags & 0x2, 0x2);
+    }
+
+    /// Property: Context stores entry point correctly
+    #[kani::proof]
+    fn verify_context_entry_point() {
+        let entry = VirtAddr::new(0x401234);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        assert_eq!(ctx.rip, 0x401234);
+    }
+
+    /// Property: Context stores stack top correctly
+    #[kani::proof]
+    fn verify_context_stack_top() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_ABCD_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        assert_eq!(ctx.rsp, 0x7FFF_ABCD_0000);
+    }
+
+    /// Property: ProcessContext is Copy
+    #[kani::proof]
+    fn verify_process_context_copy() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+        let copied = ctx;  // Copy
+
+        assert_eq!(copied.rip, ctx.rip);
+        assert_eq!(copied.rsp, ctx.rsp);
+        assert_eq!(copied.rflags, ctx.rflags);
+    }
+
+    /// Property: ProcessContext is Clone
+    #[kani::proof]
+    fn verify_process_context_clone() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+        let cloned = ctx.clone();
+
+        assert_eq!(cloned.rip, ctx.rip);
+        assert_eq!(cloned.rsp, ctx.rsp);
+        assert_eq!(cloned.rflags, ctx.rflags);
+    }
+
+    /// Property: ProcessEntry with context is copyable
+    #[kani::proof]
+    fn verify_process_entry_with_context() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        let mut pe = ProcessEntry::new();
+        pe.context = Some(ctx);
+
+        let copied = pe;  // Copy
+        assert!(copied.context.is_some());
+        assert_eq!(copied.context.unwrap().rip, ctx.rip);
+    }
+
+    /// Property: Initial ProcessEntry has no context
+    #[kani::proof]
+    fn verify_process_entry_initial_no_context() {
+        let pe = ProcessEntry::new();
+        assert!(pe.context.is_none());
+    }
+
+    /// Property: RFLAGS value is sane
+    #[kani::proof]
+    fn verify_context_rflags_sane() {
+        let entry = VirtAddr::new(0x400000);
+        let stack = VirtAddr::new(0x7FFF_F000_0000);
+        let ctx = ProcessContext::new(entry, stack);
+
+        // RFLAGS should be exactly 0x202 (IF + reserved bit)
+        assert_eq!(ctx.rflags, 0x202);
     }
 }
