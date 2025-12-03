@@ -192,6 +192,7 @@ post-quantum signature compatibility.
   - Phase 5: User/Kernel Mode Separation ✅ (5A-5E, TSS/GDT + syscalls + 99% verification)
   - **Phase 6A: IPC Syscalls ✅ COMPLETE** (2025-12-03)
   - **Phase 6B: Memory Syscalls ✅ COMPLETE** (2025-12-03)
+  - **Phase 6C: Capability Syscalls ✅ COMPLETE** (2025-12-03)
 - **Completed Sub-phases:**
   - 4A: Polymer Binary Format Specification ✅
   - 4B: Polymer Linker Tool (polymer-link) ✅
@@ -229,7 +230,18 @@ post-quantum signature compatibility.
     - Uses ipc::share_memory() for capability grant/revoke ✅
     - 9 Kani harnesses passing (alignment, cap_idx, PID, error codes, flags conversion) ✅
     - **Result**: Capability-native memory management foundation complete ✅
-- **Next Milestone:** Phase 6C - Capability syscalls (SYS_CAP_DERIVE, SYS_CAP_GRANT, SYS_CAP_REVOKE, SYS_CAP_IDENTIFY)
+  - **Phase 6C: Capability Syscalls** (COMPLETE 2025-12-03):
+    - Implemented SYS_CAP_DERIVE (0x50): Derive capability with reduced permissions ✅
+    - Implemented SYS_CAP_GRANT (0x51): Grant capability to another process ✅
+    - Implemented SYS_CAP_REVOKE (0x52): Revoke capability (ownership check) ✅
+    - Implemented SYS_CAP_IDENTIFY (0x53): Get capability info to user memory ✅
+    - Uses MemoryCapability::derive() from catalyst-verified for formal verification ✅
+    - Added validation: cap_idx (0-7), PID, permission subset, user pointer checks ✅
+    - 12 Kani harnesses: 4 passing (constants/logic), 8 blocked by inline asm limitation ✅
+    - **Known limitation**: 8 harnesses blocked by Kani's lack of inline asm support (serial_write_byte) ✅
+    - **TODO**: Investigate non-inline-asm serial I/O for full Kani compatibility ✅
+    - **Result**: Complete capability management infrastructure ✅
+- **Next Milestone:** Phase 6D - Synchronous IPC (SYS_CALL, SYS_REPLY)
 - **Key Decisions:**
   - Custom Polymer binary format (.poly) with post-quantum signatures
   - Multi-architecture support (x86-64, ARM64, RISC-V)
