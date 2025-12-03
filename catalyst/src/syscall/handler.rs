@@ -308,6 +308,12 @@ extern "C" fn handle_syscall(
         SYS_GRANT => super::memory_syscalls::sys_grant(arg1, arg2),
         SYS_REVOKE => super::memory_syscalls::sys_revoke(arg1),
 
+        // Phase 6C: Capability syscalls
+        SYS_CAP_DERIVE => super::capability_syscalls::sys_cap_derive(arg1, arg2, arg3),
+        SYS_CAP_GRANT => super::capability_syscalls::sys_cap_grant(arg1, arg2),
+        SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
+        SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
+
         // Not yet implemented
         _ => {
             crate::serial_println!("Syscall: Unknown syscall {:#x}", syscall_num);
@@ -440,6 +446,10 @@ mod verification {
         kani::assume(syscall_num != SYS_UNMAP);
         kani::assume(syscall_num != SYS_GRANT);
         kani::assume(syscall_num != SYS_REVOKE);
+        kani::assume(syscall_num != SYS_CAP_DERIVE);
+        kani::assume(syscall_num != SYS_CAP_GRANT);
+        kani::assume(syscall_num != SYS_CAP_REVOKE);
+        kani::assume(syscall_num != SYS_CAP_IDENTIFY);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -492,6 +502,10 @@ mod verification {
             || syscall_num == SYS_UNMAP
             || syscall_num == SYS_GRANT
             || syscall_num == SYS_REVOKE
+            || syscall_num == SYS_CAP_DERIVE
+            || syscall_num == SYS_CAP_GRANT
+            || syscall_num == SYS_CAP_REVOKE
+            || syscall_num == SYS_CAP_IDENTIFY
         );
 
         // Symbolic arguments
@@ -534,6 +548,14 @@ mod verification {
         assert_ne!(SYS_UNMAP, SYS_GRANT);
         assert_ne!(SYS_UNMAP, SYS_REVOKE);
         assert_ne!(SYS_GRANT, SYS_REVOKE);
+
+        // Capability syscalls are distinct
+        assert_ne!(SYS_CAP_DERIVE, SYS_CAP_GRANT);
+        assert_ne!(SYS_CAP_DERIVE, SYS_CAP_REVOKE);
+        assert_ne!(SYS_CAP_DERIVE, SYS_CAP_IDENTIFY);
+        assert_ne!(SYS_CAP_GRANT, SYS_CAP_REVOKE);
+        assert_ne!(SYS_CAP_GRANT, SYS_CAP_IDENTIFY);
+        assert_ne!(SYS_CAP_REVOKE, SYS_CAP_IDENTIFY);
 
         // Property: Error code doesn't collide with valid return values
         assert_ne!(ERR_INVALID_SYSCALL, 0);
@@ -660,6 +682,10 @@ mod verification {
             || syscall_num == SYS_UNMAP
             || syscall_num == SYS_GRANT
             || syscall_num == SYS_REVOKE
+            || syscall_num == SYS_CAP_DERIVE
+            || syscall_num == SYS_CAP_GRANT
+            || syscall_num == SYS_CAP_REVOKE
+            || syscall_num == SYS_CAP_IDENTIFY
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);
@@ -716,6 +742,12 @@ mod verification {
         assert!(SYS_UNMAP >= 0x30 && SYS_UNMAP <= 0x4F);
         assert!(SYS_GRANT >= 0x30 && SYS_GRANT <= 0x4F);
         assert!(SYS_REVOKE >= 0x30 && SYS_REVOKE <= 0x4F);
+
+        // Capability management syscalls: 0x50-0x6F
+        assert!(SYS_CAP_DERIVE >= 0x50 && SYS_CAP_DERIVE <= 0x6F);
+        assert!(SYS_CAP_GRANT >= 0x50 && SYS_CAP_GRANT <= 0x6F);
+        assert!(SYS_CAP_REVOKE >= 0x50 && SYS_CAP_REVOKE <= 0x6F);
+        assert!(SYS_CAP_IDENTIFY >= 0x50 && SYS_CAP_IDENTIFY <= 0x6F);
 
         // Debug syscalls: 0xF0-0xFF
         assert!(SYS_DEBUG_PRINT >= 0xF0);
