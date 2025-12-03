@@ -237,7 +237,8 @@ post-quantum signature compatibility.
     - Added validation: cap_idx (0-7), PID, permission subset, user pointer checks ✅
     - 12 Kani harnesses: 4 passing (constants/logic), 8 blocked by inline asm limitation ✅
     - **Known limitation**: 8 harnesses blocked by Kani's lack of inline asm support (serial_write_byte) ✅
-    - **TODO**: Investigate non-inline-asm serial I/O for full Kani compatibility ✅
+    - **Investigation complete**: See `docs/SERIAL_IO_KANI_INVESTIGATION.md` for detailed analysis ✅
+    - **Conclusion**: Serial I/O on x86 fundamentally requires inline asm; limitation accepted and documented ✅
     - **Result**: Complete capability management infrastructure ✅
   - **Phase 6D: Synchronous IPC** (COMPLETE 2025-12-03):
     - Implemented SYS_CALL (0x12): Synchronous RPC (send + block for reply) ✅
@@ -305,6 +306,8 @@ post-quantum signature compatibility.
     - All 38 failures are kprint/scheduler/syscall/ipc/loader harnesses using `serial_write_byte()`
     - Error: `TerminatorKind::InlineAsm is not currently supported by Kani`
     - These are NOT verification failures - they hit Kani's unsupported feature (x86 `out` instruction)
+    - **Investigation completed**: See `docs/SERIAL_IO_KANI_INVESTIGATION.md` for comprehensive analysis
+    - **Conclusion**: x86 I/O ports fundamentally require inline asm; limitation documented and accepted
   - **Total harness count**: 523 (423 in workspace + 100 in excluded packages)
   - **TLA+ ↔ Kani Formal Correspondence: 100.0%** ✅ (105/105 properties mapped)
   - **Progress:** +340 harnesses (2025-11-23: +38, 2025-11-24 Phase 5: +27, 2025-12-01: +1, 2025-12-02: +18 error paths + 4 end-to-end)
