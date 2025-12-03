@@ -185,11 +185,12 @@ post-quantum signature compatibility.
 - **Verification Gap:** The project's biggest risk is the interface between the verified `catalyst-verified` logic and the `unsafe` hardware/pointer manipulation in `catalyst`.
 
 ## Current Status
-- **Phase:** Phase 5 User/Kernel Mode Separation - **COMPLETE** ✅
+- **Phase:** Phase 6 Capability-Native Syscall Interface - **IN PROGRESS** 🚧
 - **Completed Phases:**
   - Phase 3: Memory & IPC Integration ✅ (3B-3J, all sub-phases complete)
   - Phase 4: User Processes ✅ (4A-4D, Polymer binary format + custom UEFI bootloader)
   - Phase 5: User/Kernel Mode Separation ✅ (5A-5E, TSS/GDT + syscalls + 99% verification)
+  - **Phase 6A: IPC Syscalls ✅ COMPLETE** (2025-12-03)
 - **Completed Sub-phases:**
   - 4A: Polymer Binary Format Specification ✅
   - 4B: Polymer Linker Tool (polymer-link) ✅
@@ -207,19 +208,17 @@ post-quantum signature compatibility.
     - **Kernel executes successfully** (assembly + Rust code verified) ✅
     - Binary size: 54 KB (highly optimized) ✅
 - **Recent Progress:**
-  - **Phase 4D** (COMPLETE 2025-11-06):
-    - Fixed BSS span calculation for non-contiguous sections ✅
-    - Fixed page count to account for offset in first page ✅
-    - Added kernel linker script (0x200000 base, 4KB alignment) ✅
-    - Removed const fn assertion causing Invalid Opcode ✅
-    - Fixed early boot printing (replaced formatted output) ✅
-    - Added UEFI→System V calling convention trampoline ✅
-    - **CRITICAL FIX**: Corrected base_addr to include page offset (not just page-aligned allocation) ✅
-    - Implemented identity-mapped trampoline for safe CR3 switching ✅
-    - Used inline asm JMP (not CALL) to avoid stack operations after exit_boot_services ✅
-    - **Result**: Kernel boots with custom page tables, executes both assembly and Rust code ✅
-    - **Verification**: Serial output "BOOTR" confirms kernel entry point reached ✅
-- **Next Milestone:** Phase 5 - User/kernel mode separation (Ring 3, syscalls, TSS)
+  - **Phase 6A: IPC Syscalls** (COMPLETE 2025-12-03):
+    - Implemented SYS_SEND (0x10): Asynchronous message send ✅
+    - Implemented SYS_RECEIVE (0x11): Blocking message receive ✅
+    - Added user pointer validation (null, alignment, address range checks) ✅
+    - Integrated scheduler blocking/unblocking with IPC ✅
+    - When queue empty: SYS_RECEIVE calls scheduler::block() ✅
+    - When message arrives: ipc::send() calls scheduler::unblock() ✅
+    - Process blocks until message available, then unblocks and retries ✅
+    - 6 Kani harnesses passing (PID validation, pointer checks, data packing, error codes) ✅
+    - **Result**: Capability-native IPC foundation complete ✅
+- **Next Milestone:** Phase 6B - Memory syscalls (SYS_MAP, SYS_UNMAP, SYS_GRANT, SYS_REVOKE)
 - **Key Decisions:**
   - Custom Polymer binary format (.poly) with post-quantum signatures
   - Multi-architecture support (x86-64, ARM64, RISC-V)
