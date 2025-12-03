@@ -14,6 +14,7 @@ pub mod numbers;
 pub mod handler;
 pub mod tss;
 pub mod ipc_syscalls;
+pub mod memory_syscalls;
 
 pub use numbers::*;
 pub use handler::{init_syscalls, init_syscall_stack};

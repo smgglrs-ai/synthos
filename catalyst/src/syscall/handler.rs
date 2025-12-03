@@ -302,6 +302,12 @@ extern "C" fn handle_syscall(
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
 
+        // Phase 6B: Memory syscalls
+        SYS_MAP => super::memory_syscalls::sys_map(arg1, arg2, arg3, arg4),
+        SYS_UNMAP => super::memory_syscalls::sys_unmap(arg1, arg2),
+        SYS_GRANT => super::memory_syscalls::sys_grant(arg1, arg2),
+        SYS_REVOKE => super::memory_syscalls::sys_revoke(arg1),
+
         // Not yet implemented
         _ => {
             crate::serial_println!("Syscall: Unknown syscall {:#x}", syscall_num);
@@ -430,6 +436,10 @@ mod verification {
         kani::assume(syscall_num != SYS_DEBUG_PRINT);
         kani::assume(syscall_num != SYS_SEND);
         kani::assume(syscall_num != SYS_RECEIVE);
+        kani::assume(syscall_num != SYS_MAP);
+        kani::assume(syscall_num != SYS_UNMAP);
+        kani::assume(syscall_num != SYS_GRANT);
+        kani::assume(syscall_num != SYS_REVOKE);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -478,6 +488,10 @@ mod verification {
             || syscall_num == SYS_DEBUG_PRINT
             || syscall_num == SYS_SEND
             || syscall_num == SYS_RECEIVE
+            || syscall_num == SYS_MAP
+            || syscall_num == SYS_UNMAP
+            || syscall_num == SYS_GRANT
+            || syscall_num == SYS_REVOKE
         );
 
         // Symbolic arguments
@@ -509,6 +523,17 @@ mod verification {
         assert_ne!(SYS_YIELD, SYS_GET_PID);
         assert_ne!(SYS_YIELD, SYS_DEBUG_PRINT);
         assert_ne!(SYS_GET_PID, SYS_DEBUG_PRINT);
+
+        // IPC syscalls are distinct
+        assert_ne!(SYS_SEND, SYS_RECEIVE);
+
+        // Memory syscalls are distinct
+        assert_ne!(SYS_MAP, SYS_UNMAP);
+        assert_ne!(SYS_MAP, SYS_GRANT);
+        assert_ne!(SYS_MAP, SYS_REVOKE);
+        assert_ne!(SYS_UNMAP, SYS_GRANT);
+        assert_ne!(SYS_UNMAP, SYS_REVOKE);
+        assert_ne!(SYS_GRANT, SYS_REVOKE);
 
         // Property: Error code doesn't collide with valid return values
         assert_ne!(ERR_INVALID_SYSCALL, 0);
@@ -631,6 +656,10 @@ mod verification {
             || syscall_num == SYS_DEBUG_PRINT
             || syscall_num == SYS_SEND
             || syscall_num == SYS_RECEIVE
+            || syscall_num == SYS_MAP
+            || syscall_num == SYS_UNMAP
+            || syscall_num == SYS_GRANT
+            || syscall_num == SYS_REVOKE
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);
@@ -677,6 +706,16 @@ mod verification {
         assert!(SYS_EXIT <= 0x0F);
         assert!(SYS_YIELD <= 0x0F);
         assert!(SYS_GET_PID <= 0x0F);
+
+        // IPC syscalls: 0x10-0x2F
+        assert!(SYS_SEND >= 0x10 && SYS_SEND <= 0x2F);
+        assert!(SYS_RECEIVE >= 0x10 && SYS_RECEIVE <= 0x2F);
+
+        // Memory management syscalls: 0x30-0x4F
+        assert!(SYS_MAP >= 0x30 && SYS_MAP <= 0x4F);
+        assert!(SYS_UNMAP >= 0x30 && SYS_UNMAP <= 0x4F);
+        assert!(SYS_GRANT >= 0x30 && SYS_GRANT <= 0x4F);
+        assert!(SYS_REVOKE >= 0x30 && SYS_REVOKE <= 0x4F);
 
         // Debug syscalls: 0xF0-0xFF
         assert!(SYS_DEBUG_PRINT >= 0xF0);
