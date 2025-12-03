@@ -137,15 +137,26 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             0  // Success
         }
         Ok(None) => {
-            // Queue empty - block process
-            crate::serial_println!("SYS_RECEIVE: Queue empty, blocking process");
+            // Queue empty - block process until message arrives
+            crate::serial_println!("SYS_RECEIVE: Queue empty, blocking PID {}", receiver.as_u64());
 
-            // TODO Phase 6A: Integrate with scheduler for blocking
-            // For now, return error - blocking will be added next
-            // crate::scheduler::block(receiver);
-            // When unblocked, syscall repeats and message will be available
+            // Block the process in the scheduler
+            // When a message is sent via ipc::send(), the sender will unblock us
+            match crate::scheduler::block(receiver) {
+                Ok(()) => {
+                    crate::serial_println!("SYS_RECEIVE: Process blocked successfully");
 
-            ERR_OUT_OF_RESOURCES  // Temporary - should block instead
+                    // Return special code indicating the process should retry
+                    // NOTE: This return value doesn't matter because the process is blocked
+                    // When unblocked and rescheduled, the user process will retry SYS_RECEIVE
+                    // and the message will be available
+                    ERR_OUT_OF_RESOURCES  // Indicates "would block" - user should retry
+                }
+                Err(e) => {
+                    crate::serial_println!("SYS_RECEIVE: Failed to block process: {}", e);
+                    ERR_INVALID_ARGUMENT
+                }
+            }
         }
         Err(e) => {
             crate::serial_println!("SYS_RECEIVE: IPC error: {:?}", e);

@@ -226,6 +226,13 @@ impl IpcSystem {
         // TLA+ property: Send to blocked process => state becomes "runnable"
         if receiver.state == ProcessState::Blocked {
             receiver.state = ProcessState::Runnable;
+
+            // Integrate with scheduler: unblock the receiver so it can be scheduled
+            // This allows blocked SYS_RECEIVE syscalls to resume
+            if let Err(e) = crate::scheduler::unblock(msg.to) {
+                crate::serial_println!("IPC: Warning - failed to unblock receiver: {}", e);
+                // Continue anyway - state is already updated
+            }
         }
 
         Ok(())
