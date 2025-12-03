@@ -302,6 +302,10 @@ extern "C" fn handle_syscall(
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
 
+        // Phase 6D: Synchronous IPC syscalls
+        SYS_CALL => super::ipc_syscalls::sys_call(arg1, arg2, arg3, arg4),
+        SYS_REPLY => super::ipc_syscalls::sys_reply(arg1, arg2, arg3),
+
         // Phase 6B: Memory syscalls
         SYS_MAP => super::memory_syscalls::sys_map(arg1, arg2, arg3, arg4),
         SYS_UNMAP => super::memory_syscalls::sys_unmap(arg1, arg2),
@@ -442,6 +446,8 @@ mod verification {
         kani::assume(syscall_num != SYS_DEBUG_PRINT);
         kani::assume(syscall_num != SYS_SEND);
         kani::assume(syscall_num != SYS_RECEIVE);
+        kani::assume(syscall_num != SYS_CALL);
+        kani::assume(syscall_num != SYS_REPLY);
         kani::assume(syscall_num != SYS_MAP);
         kani::assume(syscall_num != SYS_UNMAP);
         kani::assume(syscall_num != SYS_GRANT);
@@ -498,6 +504,8 @@ mod verification {
             || syscall_num == SYS_DEBUG_PRINT
             || syscall_num == SYS_SEND
             || syscall_num == SYS_RECEIVE
+            || syscall_num == SYS_CALL
+            || syscall_num == SYS_REPLY
             || syscall_num == SYS_MAP
             || syscall_num == SYS_UNMAP
             || syscall_num == SYS_GRANT
@@ -540,6 +548,11 @@ mod verification {
 
         // IPC syscalls are distinct
         assert_ne!(SYS_SEND, SYS_RECEIVE);
+        assert_ne!(SYS_SEND, SYS_CALL);
+        assert_ne!(SYS_SEND, SYS_REPLY);
+        assert_ne!(SYS_RECEIVE, SYS_CALL);
+        assert_ne!(SYS_RECEIVE, SYS_REPLY);
+        assert_ne!(SYS_CALL, SYS_REPLY);
 
         // Memory syscalls are distinct
         assert_ne!(SYS_MAP, SYS_UNMAP);
@@ -678,6 +691,8 @@ mod verification {
             || syscall_num == SYS_DEBUG_PRINT
             || syscall_num == SYS_SEND
             || syscall_num == SYS_RECEIVE
+            || syscall_num == SYS_CALL
+            || syscall_num == SYS_REPLY
             || syscall_num == SYS_MAP
             || syscall_num == SYS_UNMAP
             || syscall_num == SYS_GRANT
@@ -736,6 +751,8 @@ mod verification {
         // IPC syscalls: 0x10-0x2F
         assert!(SYS_SEND >= 0x10 && SYS_SEND <= 0x2F);
         assert!(SYS_RECEIVE >= 0x10 && SYS_RECEIVE <= 0x2F);
+        assert!(SYS_CALL >= 0x10 && SYS_CALL <= 0x2F);
+        assert!(SYS_REPLY >= 0x10 && SYS_REPLY <= 0x2F);
 
         // Memory management syscalls: 0x30-0x4F
         assert!(SYS_MAP >= 0x30 && SYS_MAP <= 0x4F);
