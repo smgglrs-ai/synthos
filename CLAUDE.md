@@ -191,6 +191,7 @@ post-quantum signature compatibility.
   - Phase 4: User Processes ✅ (4A-4D, Polymer binary format + custom UEFI bootloader)
   - Phase 5: User/Kernel Mode Separation ✅ (5A-5E, TSS/GDT + syscalls + 99% verification)
   - **Phase 6A: IPC Syscalls ✅ COMPLETE** (2025-12-03)
+  - **Phase 6B: Memory Syscalls ✅ COMPLETE** (2025-12-03)
 - **Completed Sub-phases:**
   - 4A: Polymer Binary Format Specification ✅
   - 4B: Polymer Linker Tool (polymer-link) ✅
@@ -218,7 +219,17 @@ post-quantum signature compatibility.
     - Process blocks until message available, then unblocks and retries ✅
     - 6 Kani harnesses passing (PID validation, pointer checks, data packing, error codes) ✅
     - **Result**: Capability-native IPC foundation complete ✅
-- **Next Milestone:** Phase 6B - Memory syscalls (SYS_MAP, SYS_UNMAP, SYS_GRANT, SYS_REVOKE)
+  - **Phase 6B: Memory Syscalls** (COMPLETE 2025-12-03):
+    - Implemented SYS_MAP (0x30): Map page with capability validation ✅
+    - Implemented SYS_UNMAP (0x31): Unmap page (requires WRITE permission) ✅
+    - Implemented SYS_GRANT (0x32): Share capability to target process ✅
+    - Implemented SYS_REVOKE (0x33): Revoke capability from process ✅
+    - Added validation: page alignment (4KB), cap_idx bounds (0-7), PID validation ✅
+    - Uses paging::map_page_with_capability() for capability-based mapping ✅
+    - Uses ipc::share_memory() for capability grant/revoke ✅
+    - 9 Kani harnesses passing (alignment, cap_idx, PID, error codes, flags conversion) ✅
+    - **Result**: Capability-native memory management foundation complete ✅
+- **Next Milestone:** Phase 6C - Capability syscalls (SYS_CAP_DERIVE, SYS_CAP_GRANT, SYS_CAP_REVOKE, SYS_CAP_IDENTIFY)
 - **Key Decisions:**
   - Custom Polymer binary format (.poly) with post-quantum signatures
   - Multi-architecture support (x86-64, ARM64, RISC-V)
