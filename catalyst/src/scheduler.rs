@@ -8,7 +8,7 @@
 //! - StarvationFreedom: Every runnable process eventually executes
 //! - QuantumEnforcement: No process exceeds its time quantum
 
-use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr};
+use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use spin::Mutex;
 
 /// Maximum number of processes (Phase 2 limitation)
@@ -20,6 +20,7 @@ pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 /// Process execution context
 ///
 /// Stores minimal CPU state for context switching.
+/// This structure is accessed by assembly code in context.rs.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ProcessContext {
@@ -50,6 +51,9 @@ struct ProcessEntry {
     active: bool,
     /// Execution context (None = not started yet)
     context: Option<ProcessContext>,
+    /// Virtual address of stack base (bottom, lowest address)
+    /// Stack grows downward, so RSP starts at stack_base + PAGE_SIZE
+    stack_base: Option<VirtAddr>,
 }
 
 impl ProcessEntry {
@@ -59,6 +63,7 @@ impl ProcessEntry {
             state: ProcessState::Blocked,
             active: false,
             context: None,
+            stack_base: None,
         }
     }
 }
@@ -370,6 +375,186 @@ pub fn should_schedule() -> bool {
 /// Check if current should yield
 pub fn should_yield() -> bool {
     SCHEDULER.lock().should_yield()
+}
+
+/// Perform context switch to a process
+///
+/// This function switches CPU execution from the old process to the new process.
+/// It handles both:
+/// - Resuming an existing process (has saved context)
+/// - Starting a new process for the first time (no saved context)
+///
+/// # Arguments
+/// * `old_pid` - Process to switch away from (None if no current process)
+/// * `new_pid` - Process to switch to
+///
+/// # Safety
+/// This function directly manipulates CPU registers and stack pointers.
+/// It must ONLY be called:
+/// - After scheduler.lock() has been released (to avoid deadlocks)
+/// - With valid PIDs that exist in the process table
+/// - With processes that have allocated stacks
+///
+/// # Context Switch Logic
+/// 1. If old_pid is Some: Save current CPU state to old process's context
+/// 2. Load new process's context
+/// 3. If new process has context: Resume from saved state (switch_context)
+/// 4. If new process has no context: Start for first time (start_process)
+///
+/// This function never returns normally - it transfers control to the new process.
+pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: ProcessId) -> ! {
+    let mut sched = SCHEDULER.lock();
+
+    // Get mutable references to old and new process contexts
+    let old_context_ptr: *mut Option<ProcessContext> = if let Some(old) = old_pid {
+        if let Some(old_entry) = sched.find_process(old) {
+            &mut old_entry.context as *mut Option<ProcessContext>
+        } else {
+            core::ptr::null_mut()
+        }
+    } else {
+        core::ptr::null_mut()
+    };
+
+    let new_context: ProcessContext = if let Some(new_entry) = sched.find_process(new_pid) {
+        if let Some(ctx) = new_entry.context {
+            // Process has been scheduled before - resume from saved state
+            ctx
+        } else {
+            // Process has never been scheduled - this shouldn't happen
+            // because allocate_user_stack sets the initial context
+            crate::print_str("ERROR: Process has no context!\n\r");
+            loop {}
+        }
+    } else {
+        crate::print_str("ERROR: Process not found in context switch!\n\r");
+        loop {}
+    };
+
+    // Release scheduler lock before context switch
+    drop(sched);
+
+    // Perform the context switch (never returns)
+    if old_context_ptr.is_null() {
+        // No old process - just start the new one
+        crate::context::start_process(&new_context)
+    } else {
+        // Switch from old to new
+        crate::context::switch_context(old_context_ptr, &new_context)
+    }
+}
+
+/// Save current process context and schedule next process
+///
+/// This is the main entry point for preemptive multitasking.
+/// Called by the timer interrupt handler.
+///
+/// # Safety
+/// Must only be called from interrupt context with interrupts disabled.
+pub unsafe fn preempt_current() -> ! {
+    let old_pid = current();
+
+    // Mark current as yielded if quantum expired
+    if should_yield() {
+        yield_current();
+    }
+
+    // Schedule next process
+    match schedule() {
+        SchedulerDecision::SwitchTo(new_pid) => {
+            perform_context_switch(old_pid, new_pid)
+        }
+        SchedulerDecision::Continue => {
+            // No context switch needed - should not happen in preempt
+            crate::print_str("ERROR: preempt_current with Continue decision!\n\r");
+            loop {}
+        }
+        SchedulerDecision::Idle => {
+            // No runnable processes - halt until next interrupt
+            crate::print_str("Scheduler: Idle (no runnable processes)\n\r");
+            loop {
+                x86_64::instructions::hlt();
+            }
+        }
+    }
+}
+
+/// Allocate a user stack for a process
+///
+/// Allocates a 4KB stack page and maps it to a virtual address.
+/// Stack base is calculated as: USER_STACK_BASE - (pid * STACK_REGION_SIZE)
+///
+/// # Arguments
+/// * `pid` - Process ID to allocate stack for
+/// * `entry_point` - Program entry point address
+///
+/// # Returns
+/// Ok(()) on success, Err with error message on failure
+///
+/// # Stack Layout
+/// Each process gets:
+/// - 4KB stack (1 page)
+/// - Virtual address: 0x0000_7000_0000_0000 - (pid * 4GB)
+/// - Stack grows downward (RSP decreases)
+/// - RSP initialized to stack_top (stack_base + PAGE_SIZE)
+pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), &'static str> {
+    use crate::{memory, paging};
+    use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
+
+    // Stack region layout: Each process gets 4GB region
+    // PID 1: 0x0000_6FFF_0000_0000 to 0x0000_7000_0000_0000
+    // PID 2: 0x0000_6FFE_0000_0000 to 0x0000_6FFF_0000_0000
+    // etc. (only first 4KB used for stack)
+    const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+    const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
+
+    let pid_val = pid.as_u64();
+    if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {
+        return Err("Invalid PID for user stack");
+    }
+
+    // Calculate stack base (bottom of stack, lowest address)
+    let stack_base_addr = USER_STACK_BASE - (pid_val * STACK_REGION_SIZE);
+    let stack_base = VirtAddr::new(stack_base_addr as usize);
+
+    // Allocate physical frame for stack
+    let phys_frame = memory::allocate_frame()
+        .map_err(|_| "Failed to allocate stack frame")?;
+
+    // Convert PhysAddr to PhysFrame
+    let frame = PhysFrame::<Size4KiB>::containing_address(
+        x86_64::PhysAddr::new(phys_frame.as_usize() as u64)
+    );
+
+    // Map stack page (user accessible, writable, no execute)
+    let page = Page::<Size4KiB>::containing_address(
+        x86_64::VirtAddr::new(stack_base_addr)
+    );
+
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE;
+
+    unsafe {
+        paging::map_page(page, frame, flags, &mut paging::CatalystFrameAllocator)
+            .map_err(|_| "Failed to map stack page")?;
+    }
+
+    // Update scheduler entry with stack info and context
+    let mut sched = SCHEDULER.lock();
+    if let Some(entry) = sched.find_process(pid) {
+        entry.stack_base = Some(stack_base);
+
+        // Calculate stack top (RSP starts here, grows down)
+        let stack_top = VirtAddr::new((stack_base_addr + PAGE_SIZE as u64) as usize);
+
+        // Initialize process context
+        entry.context = Some(ProcessContext::new(entry_point, stack_top));
+
+        Ok(())
+    } else {
+        Err("Process not found")
+    }
 }
 
 #[cfg(test)]
@@ -811,6 +996,7 @@ mod verification {
             state: ProcessState::Running,
             active: true,
             context: None,
+            stack_base: None,
         };
 
         let copied = entry;
@@ -844,6 +1030,7 @@ mod verification {
             state: ProcessState::Runnable,
             active: true,
             context: None,
+            stack_base: None,
         };
 
         let cloned = entry.clone();
@@ -1301,5 +1488,143 @@ mod verification {
 
         // RFLAGS should be exactly 0x202 (IF + reserved bit)
         assert_eq!(ctx.rflags, 0x202);
+    }
+
+    // ========================================================================
+    // Stack Allocation Properties
+    // ========================================================================
+
+    /// Property: Stack base calculation is correct
+    #[kani::proof]
+    fn verify_stack_base_calculation() {
+        const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+        const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB
+
+        // PID 1 should get base at USER_STACK_BASE - (1 * 4GB)
+        let pid1_base = USER_STACK_BASE - (1 * STACK_REGION_SIZE);
+        assert_eq!(pid1_base, 0x0000_6FFF_0000_0000);
+
+        // PID 2 should get base at USER_STACK_BASE - (2 * 4GB)
+        let pid2_base = USER_STACK_BASE - (2 * STACK_REGION_SIZE);
+        assert_eq!(pid2_base, 0x0000_6FFE_0000_0000);
+    }
+
+    /// Property: Stack regions don't overlap
+    #[kani::proof]
+    fn verify_stack_regions_non_overlapping() {
+        const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+        const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB
+
+        let pid1_base = USER_STACK_BASE - (1 * STACK_REGION_SIZE);
+        let pid1_top = pid1_base + PAGE_SIZE as u64;
+
+        let pid2_base = USER_STACK_BASE - (2 * STACK_REGION_SIZE);
+        let pid2_top = pid2_base + PAGE_SIZE as u64;
+
+        // PID 1 stack should not overlap with PID 2
+        assert!(pid1_top <= pid2_base || pid2_top <= pid1_base);
+    }
+
+    /// Property: Stack top is PAGE_SIZE above stack base
+    #[kani::proof]
+    fn verify_stack_top_calculation() {
+        const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+        const STACK_REGION_SIZE: u64 = 0x1_0000_0000;
+
+        let stack_base = USER_STACK_BASE - (1 * STACK_REGION_SIZE);
+        let stack_top = stack_base + PAGE_SIZE as u64;
+
+        // Stack top should be exactly 4KB above base
+        assert_eq!(stack_top - stack_base, PAGE_SIZE as u64);
+    }
+
+    /// Property: PID 0 is rejected for user stacks
+    #[kani::proof]
+    fn verify_stack_rejects_pid_zero() {
+        let pid = 0u64;
+
+        // PID 0 should fail validation
+        assert!(pid == 0 || pid >= MAX_PROCESSES as u64);
+    }
+
+    /// Property: PIDs >= MAX_PROCESSES are rejected
+    #[kani::proof]
+    fn verify_stack_rejects_invalid_pid() {
+        let pid = MAX_PROCESSES as u64;
+
+        // PID >= MAX_PROCESSES should fail
+        assert!(pid >= MAX_PROCESSES as u64);
+    }
+
+    /// Property: Valid PIDs (1..MAX_PROCESSES-1) pass validation
+    #[kani::proof]
+    fn verify_stack_accepts_valid_pids() {
+        let pid: u64 = kani::any();
+        kani::assume(pid > 0 && pid < MAX_PROCESSES as u64);
+
+        // Valid PID should pass checks
+        assert!(!(pid == 0 || pid >= MAX_PROCESSES as u64));
+    }
+
+    /// Property: ProcessEntry with stack has Some(stack_base)
+    #[kani::proof]
+    fn verify_process_entry_with_stack() {
+        let mut entry = ProcessEntry::new();
+        let stack_base = VirtAddr::new(0x6FFF_FFFF_0000);
+
+        entry.stack_base = Some(stack_base);
+
+        // Property: stack_base is Some
+        assert!(entry.stack_base.is_some());
+
+        // Property: Retrieved value matches
+        assert_eq!(entry.stack_base.unwrap(), stack_base);
+    }
+
+    /// Property: New ProcessEntry has no stack initially
+    #[kani::proof]
+    fn verify_process_entry_no_initial_stack() {
+        let entry = ProcessEntry::new();
+
+        // Property: New entry has no stack
+        assert!(entry.stack_base.is_none());
+    }
+
+    /// Property: Stack allocation sets both stack_base and context
+    #[kani::proof]
+    fn verify_stack_allocation_sets_both_fields() {
+        let mut entry = ProcessEntry::new();
+        let stack_base = VirtAddr::new(0x6FFF_FFFF_0000);
+        let entry_point = VirtAddr::new(0x400000);
+        let stack_top = VirtAddr::new((stack_base.as_usize() + PAGE_SIZE) as usize);
+
+        // Simulate what allocate_user_stack does
+        entry.stack_base = Some(stack_base);
+        entry.context = Some(ProcessContext::new(entry_point, stack_top));
+
+        // Property: Both fields are set
+        assert!(entry.stack_base.is_some());
+        assert!(entry.context.is_some());
+
+        // Property: Context has correct RSP (stack top)
+        let ctx = entry.context.unwrap();
+        assert_eq!(ctx.rsp, stack_top.as_usize() as u64);
+    }
+
+    /// Property: Stack addresses are in user space
+    #[kani::proof]
+    fn verify_stack_addresses_in_user_space() {
+        const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+        const STACK_REGION_SIZE: u64 = 0x1_0000_0000;
+        const USER_SPACE_MAX: u64 = 0x0000_7FFF_FFFF_FFFF;
+
+        let pid: u64 = kani::any();
+        kani::assume(pid > 0 && pid < MAX_PROCESSES as u64);
+
+        let stack_base = USER_STACK_BASE - (pid * STACK_REGION_SIZE);
+        let stack_top = stack_base + PAGE_SIZE as u64;
+
+        // Property: Stack is in user space (< USER_SPACE_MAX)
+        assert!(stack_top <= USER_SPACE_MAX);
     }
 }

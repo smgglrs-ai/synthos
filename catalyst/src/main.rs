@@ -124,6 +124,7 @@ mod paging;
 mod ipc;
 // mod capabilities;
 mod scheduler;
+mod context;  // Process context switching
 mod loader;
 mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
