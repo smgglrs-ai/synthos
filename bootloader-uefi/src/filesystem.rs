@@ -57,3 +57,27 @@ pub fn load_file_cstr(path: &CStr16) -> Result<Vec<u8>> {
 pub fn load_catalyst() -> Result<Vec<u8>> {
     load_file_cstr(cstr16!("\\EFI\\SYNTHOS\\CATALYST.POLY"))
 }
+
+/// Load a user program from the PROGRAMS directory
+///
+/// # Arguments
+/// * `filename` - Name of the .poly file (e.g., "CLIENT.POLY")
+///
+/// # Returns
+/// * `Ok(Vec<u8>)` - Program binary data
+/// * `Err` - File not found or read error
+pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
+    // Construct full path: \EFI\SYNTHOS\PROGRAMS\<filename>
+    // Since we can't easily concatenate CStr16, we'll use a fixed approach
+    load_file_cstr(filename)
+}
+
+/// List of user programs to load
+///
+/// Returns list of (path, pid) pairs for programs to load at boot
+pub fn get_user_programs() -> &'static [(u64, &'static CStr16)] {
+    // Return empty list for now - will be populated when we create example programs
+    // Format: (PID, path)
+    // Example: (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CLIENT.POLY"))
+    &[]
+}

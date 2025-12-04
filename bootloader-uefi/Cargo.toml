@@ -11,6 +11,7 @@ uefi = { version = "0.36", features = ["alloc", "logger", "global_allocator", "p
 log = "0.4"
 polymer-format = { path = "../polymer-format" }
 catalyst-verified = { path = "../catalyst-verified" }
+interfaces = { path = "../interfaces" }
 
 [profile.dev]
 panic = "abort"

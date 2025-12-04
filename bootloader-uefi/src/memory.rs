@@ -5,51 +5,8 @@ use uefi::mem::memory_map::MemoryType;
 use uefi::boot::AllocateType;
 use polymer_format::{SectionTableEntry, SectionType};
 
-/// Kernel BootInfo structure (must match catalyst/src/boot.rs)
-#[repr(C)]
-pub struct BootInfo {
-    pub physical_memory_offset: Option<u64>,
-    pub memory_regions: MemoryRegions,
-    pub frame_allocator_addr: u64,
-    pub frame_base_addr: u64,
-    pub kernel_addr: KernelAddresses,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct KernelAddresses {
-    pub virt_base: u64,
-    pub phys_base: u64,
-    pub size: u64,
-    pub stack_virt: u64,
-    pub stack_phys: u64,
-    pub stack_size: u64,
-}
-
-#[repr(C)]
-pub struct MemoryRegions {
-    regions_ptr: *const MemoryRegion,
-    regions_len: usize,
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct MemoryRegion {
-    pub start: u64,
-    pub end: u64,
-    pub kind: MemoryRegionKind,
-}
-
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemoryRegionKind {
-    Usable = 0,
-    Bootloader = 1,
-    Kernel = 2,
-    UefiRuntime = 3,
-    AcpiTables = 4,
-    Unusable = 5,
-}
+// Use consolidated BootInfo from interfaces crate
+pub use interfaces::boot_info::{BootInfo, KernelAddresses, MemoryRegion, MemoryRegionKind};
 
 /// Page size (4 KB)
 pub const PAGE_SIZE: usize = 4096;
@@ -193,7 +150,7 @@ pub fn create_boot_info(
     page_tables_size: u64,
     stack_start: u64,
     stack_size: u64,
-) -> &'static BootInfo {
+) -> &'static mut BootInfo {
     use uefi::boot::AllocateType;
     use uefi::mem::memory_map::MemoryType;
 
@@ -305,24 +262,94 @@ pub fn create_boot_info(
 
         // Initialize BootInfo
         let boot_info_ptr = boot_info_addr.as_ptr() as *mut BootInfo;
-        *boot_info_ptr = BootInfo {
-            physical_memory_offset: Some(0), // Identity mapped
-            memory_regions: MemoryRegions {
-                regions_ptr: regions_ptr as *const MemoryRegion,
-                regions_len: 1,
-            },
-            frame_allocator_addr: allocator_ptr as u64,
-            frame_base_addr: region_start,
-            kernel_addr: KernelAddresses {
-                virt_base: kernel_virt_base,
-                phys_base: kernel_phys_base,
-                size: kernel_size,
-                stack_virt: stack_start,
-                stack_phys: stack_start, // Identity mapped
-                stack_size,
-            },
+
+        // Create a default BootInfo with zeroed program array
+        let mut boot_info = BootInfo::new();
+
+        // Set memory management fields
+        boot_info.physical_memory_offset = Some(0); // Identity mapped
+        boot_info.memory_regions = interfaces::boot_info::MemoryRegions::from_raw(regions_ptr as *const MemoryRegion, 1);
+        boot_info.frame_allocator_addr = allocator_ptr as u64;
+        boot_info.frame_base_addr = region_start;
+        boot_info.kernel_addr = KernelAddresses {
+            virt_base: kernel_virt_base,
+            phys_base: kernel_phys_base,
+            size: kernel_size,
+            stack_virt: stack_start,
+            stack_phys: stack_start, // Identity mapped
+            stack_size,
         };
 
-        &*boot_info_ptr
+        // Write to allocated memory
+        *boot_info_ptr = boot_info;
+
+        &mut *boot_info_ptr
+    }
+}
+
+/// Load and allocate a user program binary
+///
+/// Allocates memory for the program and copies it into ACPI_RECLAIM memory
+/// (which survives exit_boot_services).
+///
+/// # Arguments
+/// * `program_data` - Binary data of the .poly program
+///
+/// # Returns
+/// * `Ok((phys_addr, size))` - Physical address and size of loaded program
+/// * `Err` - Allocation failure
+pub fn load_user_program_binary(program_data: &[u8]) -> Result<(u64, u64), &'static str> {
+    use uefi::boot::AllocateType;
+    use uefi::mem::memory_map::MemoryType;
+
+    let program_size = program_data.len();
+    let pages_needed = (program_size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    unsafe {
+        // Allocate memory in ACPI_RECLAIM (survives exit_boot_services)
+        let program_addr = uefi::boot::allocate_pages(
+            AllocateType::AnyPages,
+            MemoryType::ACPI_RECLAIM,
+            pages_needed,
+        )
+        .map_err(|_| "Failed to allocate memory for user program")?;
+
+        let phys_addr = program_addr.as_ptr() as u64;
+
+        // Copy program data to allocated memory
+        core::ptr::copy_nonoverlapping(
+            program_data.as_ptr(),
+            program_addr.as_ptr(),
+            program_size,
+        );
+
+        log::info!("  Loaded program at: {:#x} ({} bytes, {} pages)",
+                   phys_addr, program_size, pages_needed);
+
+        Ok((phys_addr, program_size as u64))
+    }
+}
+
+/// Add a loaded program to BootInfo
+///
+/// # Arguments
+/// * `boot_info` - Mutable reference to BootInfo
+/// * `program_data` - Physical address of loaded program binary
+/// * `program_size` - Size of program in bytes
+/// * `pid` - Process ID to assign (1-15)
+///
+/// # Returns
+/// * `Ok(())` if added successfully
+/// * `Err` if program array is full
+pub fn add_program_to_boot_info(
+    boot_info: &mut BootInfo,
+    program_phys_addr: u64,
+    program_size: u64,
+    pid: u64,
+) -> Result<(), &'static str> {
+    if boot_info.add_program(program_phys_addr, program_size, pid) {
+        Ok(())
+    } else {
+        Err("BootInfo program array full (MAX_BOOT_PROGRAMS exceeded)")
     }
 }

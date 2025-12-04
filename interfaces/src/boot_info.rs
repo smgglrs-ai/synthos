@@ -282,7 +282,7 @@ mod tests {
         // Size calculation is complex due to memory management fields
         // Just verify it's reasonable (>= program array size)
         let size = core::mem::size_of::<BootInfo>();
-        println!("BootInfo size: {} bytes", size);
+        // Note: actual size logged during test run
         assert!(size >= (32 * MAX_BOOT_PROGRAMS));
     }
 
@@ -317,10 +317,20 @@ mod tests {
         boot_info.add_program(0x1000, 1024, 1);
         boot_info.add_program(0x2000, 2048, 2);
 
-        let programs: Vec<_> = boot_info.iter_programs().collect();
-        assert_eq!(programs.len(), 2);
-        assert_eq!(programs[0].pid, 1);
-        assert_eq!(programs[1].pid, 2);
+        let mut count = 0;
+        let mut first_pid = 0;
+        let mut second_pid = 0;
+        for (i, prog) in boot_info.iter_programs().enumerate() {
+            count += 1;
+            if i == 0 {
+                first_pid = prog.pid;
+            } else if i == 1 {
+                second_pid = prog.pid;
+            }
+        }
+        assert_eq!(count, 2);
+        assert_eq!(first_pid, 1);
+        assert_eq!(second_pid, 2);
     }
 }
 
@@ -482,8 +492,15 @@ mod verification {
     #[kani::proof]
     fn verify_boot_info_layout() {
         use core::mem::offset_of;
-        assert_eq!(offset_of!(BootInfo, program_count), 0);
-        assert_eq!(offset_of!(BootInfo, _reserved), 4);
-        assert_eq!(offset_of!(BootInfo, programs), 8);
+        // New consolidated structure has memory management fields first
+        assert_eq!(offset_of!(BootInfo, physical_memory_offset), 0);
+        assert_eq!(offset_of!(BootInfo, memory_regions), 16);
+        assert_eq!(offset_of!(BootInfo, frame_allocator_addr), 32);
+        assert_eq!(offset_of!(BootInfo, frame_base_addr), 40);
+        assert_eq!(offset_of!(BootInfo, kernel_addr), 48);
+        // Program loading fields come after kernel_addr (48 + 48 = 96)
+        assert_eq!(offset_of!(BootInfo, program_count), 96);
+        assert_eq!(offset_of!(BootInfo, _reserved), 100);
+        assert_eq!(offset_of!(BootInfo, programs), 104);
     }
 }

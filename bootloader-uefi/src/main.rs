@@ -150,6 +150,44 @@ fn efi_main() -> Status {
     log::info!("BootInfo created at: {:#x}", boot_info_ptr);
     log::info!("");
 
+    // Load user programs from ESP
+    log::info!("Loading user programs...");
+    let user_programs = filesystem::get_user_programs();
+    log::info!("  Found {} programs to load", user_programs.len());
+
+    for (pid, path) in user_programs {
+        log::info!("  Loading program for PID {}: {:?}", pid, path);
+
+        match filesystem::load_user_program(path) {
+            Ok(program_data) => {
+                log::info!("    Loaded {} bytes", program_data.len());
+
+                // Allocate memory and copy program
+                match memory::load_user_program_binary(&program_data) {
+                    Ok((phys_addr, size)) => {
+                        // Add to BootInfo
+                        if let Err(e) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid) {
+                            log::error!("    ✗ Failed to add program to BootInfo: {}", e);
+                        } else {
+                            log::info!("    ✓ Program registered with PID {}", pid);
+                        }
+                    }
+                    Err(e) => {
+                        log::error!("    ✗ Failed to allocate program memory: {}", e);
+                    }
+                }
+            }
+            Err(e) => {
+                log::error!("    ✗ Failed to load program file: {:?}", e);
+            }
+        }
+    }
+
+    log::info!("");
+    log::info!("✓ User program loading complete!");
+    log::info!("  Total programs in BootInfo: {}", boot_info.program_count);
+    log::info!("");
+
     // Exit boot services and jump to kernel
     // SAFETY: We've prepared everything needed for the transition
     log::info!("About to context switch:");
