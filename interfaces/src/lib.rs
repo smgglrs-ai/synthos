@@ -1,5 +1,8 @@
 #![no_std]
-#![forbid(unsafe_code)]
+// NOTE: unsafe_code is denied for most of this crate to ensure formal verification
+// However, boot_info.rs requires unsafe for raw pointer handling in bootloader↔kernel communication
+// Using deny instead of forbid allows boot_info.rs to opt-in with #[allow(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! # SynthOS Interface Definitions
 //!
@@ -10,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 
 // Boot information structure (bootloader → kernel communication)
+// Unsafe allowed in this module for raw pointer FFI with bootloader
+#[allow(unsafe_code)]
 pub mod boot_info;
 
 /// Capability token - an unforgeable authorization to access a resource
