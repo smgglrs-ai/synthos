@@ -400,6 +400,11 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     syscall::init(x86_64::VirtAddr::new(kernel_stack_top as u64));
     print_str("Syscall interface initialized\n\r");
 
+    // Load user programs from BootInfo (passed by bootloader)
+    kprint::print_str("\n\r");
+    kprint::print_str("Loading user programs from bootloader...\n\r");
+    load_user_programs(boot_info);
+
     kprint::print_str("\n\r");
     kprint::print_str("Running memory allocator test...\n\r");
     if run_memory_test() {
@@ -472,6 +477,85 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     kprint::print_str("Running Phase 5G: User process from Polymer file...\n\r");
     // This function never returns - user code calls SYS_EXIT which halts
     run_user_mode_test_simple();
+}
+
+/// Load and initialize user programs from BootInfo
+///
+/// Iterates over the programs array in BootInfo (populated by bootloader)
+/// and loads each Polymer binary into memory.
+fn load_user_programs(boot_info: &'static boot::BootInfo) {
+    use catalyst_verified::{ProcessId, VirtAddr};
+
+    kprint::print_str("  Programs in BootInfo: ");
+    kprint::print_u64(boot_info.program_count as u64);
+    kprint::print_str("\n\r");
+
+    if boot_info.program_count == 0 {
+        kprint::print_str("  No programs to load (bootloader provided empty list)\n\r");
+        return;
+    }
+
+    // Iterate over loaded programs
+    for program_info in boot_info.iter_programs() {
+        kprint::print_str("  Loading program: PID=");
+        kprint::print_u64(program_info.pid);
+        kprint::print_str(", phys_addr=");
+        kprint::print_hex(program_info.phys_addr);
+        kprint::print_str(", size=");
+        kprint::print_u64(program_info.size);
+        kprint::print_str("\n\r");
+
+        // Create ProcessId
+        let pid = ProcessId::new(program_info.pid);
+
+        // Get program binary from physical memory
+        // Since we're identity mapped, phys_addr == virt_addr
+        let program_data = unsafe {
+            core::slice::from_raw_parts(
+                program_info.phys_addr as *const u8,
+                program_info.size as usize,
+            )
+        };
+
+        // Load binary using Polymer loader
+        match loader::polymer::load_binary(program_data, pid) {
+            Ok(entry_point) => {
+                kprint::print_str("    Entry point: ");
+                kprint::print_hex(entry_point.as_usize() as u64);
+                kprint::print_str("\n\r");
+
+                // Allocate user stack for this process
+                match scheduler::allocate_user_stack(pid, entry_point) {
+                    Ok(()) => {
+                        kprint::print_str("    ✓ User stack allocated\n\r");
+                        kprint::print_str("    ✓ Program loaded successfully\n\r");
+                    }
+                    Err(e) => {
+                        kprint::print_str("    ✗ Failed to allocate user stack: ");
+                        kprint::print_str(e);
+                        kprint::print_str("\n\r");
+                    }
+                }
+            }
+            Err(e) => {
+                kprint::print_str("    ✗ Failed to load binary: ");
+                match e {
+                    loader::LoadError::TooSmall => kprint::print_str("Binary too small\n\r"),
+                    loader::LoadError::InvalidMagic => kprint::print_str("Invalid magic number\n\r"),
+                    loader::LoadError::UnsupportedVersion => kprint::print_str("Unsupported version\n\r"),
+                    loader::LoadError::WrongArchitecture => kprint::print_str("Wrong architecture\n\r"),
+                    loader::LoadError::InvalidSectionTable => kprint::print_str("Invalid section table\n\r"),
+                    loader::LoadError::MissingRequiredSection => kprint::print_str("Missing required section\n\r"),
+                    loader::LoadError::OutOfMemory => kprint::print_str("Out of memory\n\r"),
+                    loader::LoadError::MappingFailed => kprint::print_str("Page mapping failed\n\r"),
+                    loader::LoadError::SignatureInvalid => kprint::print_str("Invalid signature\n\r"),
+                    loader::LoadError::InvalidAlignment => kprint::print_str("Invalid alignment\n\r"),
+                }
+            }
+        }
+    }
+
+    kprint::print_str("  User program loading complete\n\r");
 }
 
 /// Simple IPC ping-pong test

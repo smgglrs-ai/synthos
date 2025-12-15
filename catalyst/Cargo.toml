@@ -21,6 +21,7 @@ pc-keyboard.workspace = true
 # bootloader_api.workspace = true  # Removed - using custom bootloader
 catalyst-verified = { path = "../catalyst-verified", default-features = false }
 polymer-format = { path = "../polymer-format", default-features = false, features = ["alloc"] }
+interfaces = { path = "../interfaces", default-features = false }
 
 # kani-verifier is installed separately, not as a dependency
 

@@ -46,6 +46,7 @@ name = "catalyst"
 version = "0.1.0"
 dependencies = [
  "catalyst-verified",
+ "interfaces",
  "linked_list_allocator",
  "minicov",
  "pc-keyboard",
