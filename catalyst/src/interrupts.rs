@@ -51,6 +51,7 @@ pub fn init() {
         idt.page_fault.set_handler_fn(page_fault_handler);
         idt.breakpoint.set_handler_fn(breakpoint_handler);
         idt.double_fault.set_handler_fn(double_fault_handler);
+        idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
@@ -168,6 +169,57 @@ fn print_hex(value: u64) {
             b'a' + (nibble - 10)
         };
         crate::serial_write_byte(ch);
+    }
+}
+
+/// General Protection Fault handler
+extern "x86-interrupt" fn general_protection_fault_handler(
+    stack_frame: InterruptStackFrame,
+    error_code: u64,
+) {
+    // "\n\r!!! GENERAL PROTECTION FAULT !!!\n\r"
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'G');
+    crate::serial_write_byte(b'P');
+    crate::serial_write_byte(b'F');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'!');
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
+
+    // "Error: 0x"
+    crate::serial_write_byte(b'E');
+    crate::serial_write_byte(b'r');
+    crate::serial_write_byte(b'r');
+    crate::serial_write_byte(b':');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'0');
+    crate::serial_write_byte(b'x');
+    print_hex(error_code);
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
+
+    // "RIP: 0x"
+    crate::serial_write_byte(b'R');
+    crate::serial_write_byte(b'I');
+    crate::serial_write_byte(b'P');
+    crate::serial_write_byte(b':');
+    crate::serial_write_byte(b' ');
+    crate::serial_write_byte(b'0');
+    crate::serial_write_byte(b'x');
+    print_hex(stack_frame.instruction_pointer.as_u64());
+    crate::serial_write_byte(b'\n');
+    crate::serial_write_byte(b'\r');
+
+    loop {
+        x86_64::instructions::hlt();
     }
 }
 

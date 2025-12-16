@@ -289,23 +289,9 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     core::arch::naked_asm!(
-        // DEBUG: Write markers to serial port to trace execution
-        "mov dx, 0x3F8",
-        "mov al, 0x42",     // 'B' - Reached _start
-        "out dx, al",
-
-        "mov al, 0x4F",     // 'O' - About to move RCX to RDI
-        "out dx, al",
-
         // UEFI bootloader passes BootInfo pointer in RCX
         // Move it to RDI for System V calling convention
         "mov rdi, rcx",
-
-        "mov al, 0x4F",     // 'O' - Moved RCX to RDI
-        "out dx, al",
-
-        "mov al, 0x54",     // 'T' - About to jump to rust_entry
-        "out dx, al",
 
         // Jump to Rust entry point
         "jmp {rust_entry}",

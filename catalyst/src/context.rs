@@ -47,17 +47,43 @@ pub unsafe extern "C" fn switch_context(
 
 /// Start a new process for the first time
 ///
+/// Transitions from Ring 0 (kernel mode) to Ring 3 (user mode) via IRETQ.
+///
 /// # Safety
 /// Context must point to valid memory with proper stack and entry point.
+/// User segments (0x2B data, 0x33 code) must be present in GDT.
 #[unsafe(naked)]
 pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
     core::arch::naked_asm!(
         // RDI = context pointer
-        "mov rax, [rdi]",      // Load entry point
-        "mov rsp, [rdi + 8]",  // Load stack pointer
-        "push qword ptr [rdi + 16]",  // Push RFLAGS
-        "popfq",               // Restore RFLAGS
-        
+        // Load context values
+        "mov rax, [rdi]",      // RIP (entry point)
+        "mov rcx, [rdi + 8]",  // RSP (stack pointer)
+        "mov rdx, [rdi + 16]", // RFLAGS
+
+        // Build IRET frame on kernel stack to transition to Ring 3
+        // Stack layout (bottom to top):
+        //   SS (user data segment: 0x2B)
+        //   RSP (user stack pointer)
+        //   RFLAGS
+        //   CS (user code segment: 0x33)
+        //   RIP (entry point)
+
+        // Push SS (user data segment)
+        "push 0x2b",
+
+        // Push RSP (user stack)
+        "push rcx",
+
+        // Push RFLAGS
+        "push rdx",
+
+        // Push CS (user code segment)
+        "push 0x33",
+
+        // Push RIP (entry point)
+        "push rax",
+
         // Clear all registers for clean start
         "xor rbx, rbx",
         "xor rcx, rcx",
@@ -73,9 +99,10 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "xor r13, r13",
         "xor r14, r14",
         "xor r15, r15",
-        
-        // Jump to entry point
-        "jmp rax",
+        "xor rax, rax",  // Clear RAX too
+
+        // Transition to Ring 3 via IRETQ
+        "iretq",
     )
 }
 
