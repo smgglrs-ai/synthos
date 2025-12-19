@@ -377,6 +377,26 @@ pub fn should_yield() -> bool {
     SCHEDULER.lock().should_yield()
 }
 
+/// Timer interrupt entry point
+///
+/// Called by timer interrupt handler to advance scheduling.
+/// Must be called with interrupts disabled (automatic in x86-interrupt context).
+pub fn timer_interrupt() {
+    let mut sched = SCHEDULER.lock();
+
+    // Decrement current process quantum
+    sched.tick();
+
+    // Check if preemption needed
+    if sched.should_yield() {
+        drop(sched); // CRITICAL: Release lock before context switch
+        unsafe {
+            preempt_current(); // Never returns - switches to next process
+        }
+    }
+    // If no preemption needed, return to running process
+}
+
 /// Perform context switch to a process
 ///
 /// This function switches CPU execution from the old process to the new process.

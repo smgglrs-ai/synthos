@@ -239,7 +239,7 @@ extern "x86-interrupt" fn double_fault_handler(
 /// Timer interrupt handler
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
     // Notify scheduler of timer tick
-    // crate::scheduler::timer_interrupt();  // Temporarily disabled
+    crate::scheduler::timer_interrupt();
 
     // Acknowledge interrupt via PICS
     if let Some(ref mut pics) = *PICS.lock() {
