@@ -5,6 +5,7 @@ edition = "2021"
 
 [workspace]
 # Empty workspace to exclude from parent workspace
+exclude = ["ipc", "stress"]
 
 [[bin]]
 name = "hello_user"
