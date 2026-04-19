@@ -376,6 +376,8 @@ mod verification {
 
 #[cfg(test)]
 mod tests {
+    extern crate alloc;
+    use alloc::vec::Vec;
     use super::*;
 
     #[test]

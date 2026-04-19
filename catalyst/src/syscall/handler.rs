@@ -216,26 +216,16 @@ extern "C" fn syscall_dispatcher(
     _arg5: u64,
     _arg6: u64,
 ) -> u64 {
-    // DEBUG: Print all arguments to trace the issue
-    // Note: syscall_num comes from RAX, arg1 from RDI, arg2 from RSI, arg3 from RDX
-    crate::kprint::print_str("Dispatcher called:\n\r");
-    crate::kprint::print_str("  RAX (syscall#) = ");
-    crate::kprint::print_hex(syscall_num);
-    crate::kprint::print_str("\n\r  RDI (arg1)     = ");
-    crate::kprint::print_hex(arg1);
-    crate::kprint::print_str("\n\r  RSI (arg2)     = ");
-    crate::kprint::print_hex(arg2);
-    crate::kprint::print_str("\n\r  RDX (arg3)     = ");
-    crate::kprint::print_hex(arg3);
-    crate::kprint::print_str("\n\r");
+    // CRITICAL: Re-enable interrupts for preemptive multitasking
+    // SYSCALL automatically disables interrupts (SFMASK clears IF bit)
+    // We're now on kernel stack in Ring 0, so it's safe to enable them
+    unsafe {
+        x86_64::instructions::interrupts::enable();
+    }
 
     match syscall_num {
         0 => {
             // SYS_EXIT - exit with code
-            crate::kprint::print_str("Syscall: SYS_EXIT called with code ");
-            crate::kprint::print_hex(arg1);
-            crate::kprint::print_str("\n\r");
-
             let exit_code = if arg1 == 0 {
                 crate::ExitCode::Success
             } else {
@@ -245,12 +235,6 @@ extern "C" fn syscall_dispatcher(
         }
         0xF0 => {
             // SYS_DEBUG_PRINT - print string to serial (for testing)
-            crate::kprint::print_str("Syscall: SYS_DEBUG_PRINT (ptr=");
-            crate::kprint::print_hex(arg1);
-            crate::kprint::print_str(", len=");
-            crate::kprint::print_hex(arg2);
-            crate::kprint::print_str(")\n\r");
-
             // Read string from user memory and print it
             unsafe {
                 let ptr = arg1 as *const u8;

@@ -233,15 +233,44 @@ pub fn create_kernel_page_tables(
         };
 
         // Create identity mapping for 0-1GB using 2MB huge pages
-        let flags = PageFlags::Present as u64
+        let huge_flags = PageFlags::Present as u64
                   | PageFlags::Writable as u64
                   | PageFlags::Accessed as u64
                   | PageFlags::Dirty as u64
                   | PageFlags::HugePage as u64;
 
-        // Create identity mapping for 0-1GB, EXCEPT where kernel PT is linked
+        // Split PD0[0] (0x0-0x200000) into 4KB pages to add a stack guard page.
+        // The kernel stack is at 0x100000; guard page at 0xFF000 is left non-present
+        // so a stack overflow triggers a page fault instead of silent corruption.
+        let pt_low_addr = allocate_page_table()?;
+        let pt_low = &mut *(pt_low_addr as *mut PageTable);
+
+        let small_flags = PageFlags::Present as u64
+                        | PageFlags::Writable as u64
+                        | PageFlags::Accessed as u64
+                        | PageFlags::Dirty as u64;
+
+        let guard_page_index = 0xFF000u64 / 0x1000; // Page index for 0xFF000 = 255
+
+        for i in 0..512u64 {
+            if i == guard_page_index {
+                // Guard page: leave entry as 0 (non-present)
+                continue;
+            }
+            let phys_addr = i * 0x1000;
+            pt_low.set_entry(i as usize, phys_addr, small_flags);
+        }
+
+        // Link PT into PD0[0]
+        let pt_link_flags = PageFlags::Present as u64
+                          | PageFlags::Writable as u64
+                          | PageFlags::Accessed as u64;
+        pd0.set_entry(0, pt_low_addr, pt_link_flags);
+        log::info!("    ✓ PD0[0]: Split into 4KB pages with guard page at 0xFF000");
+
+        // Create identity mapping for 0-1GB, EXCEPT PD0[0] (already split) and kernel PT
         // (PD0 can cover 512 * 2MB = 1GB with huge pages)
-        for i in 0..512 {  // 512 x 2MB = 1 GB
+        for i in 1..512 {  // Start at 1 — PD0[0] already handled above
             if let Some(kernel_entry) = kernel_pd_entry {
                 if i == kernel_entry {
                     // Skip this entry - already has PT for kernel virtual mapping
@@ -249,9 +278,9 @@ pub fn create_kernel_page_tables(
                 }
             }
             let phys_addr = (i * 0x20_0000) as u64;
-            pd0.set_entry(i, phys_addr, flags);
+            pd0.set_entry(i, phys_addr, huge_flags);
         }
-        log::info!("    ✓ PD0: Mapped 0-1GB identity (skipped kernel PT entry)");
+        log::info!("    ✓ PD0: Mapped 2MB-1GB identity (skipped kernel PT entry)");
 
         // Note: PML4[1-511] are copied from UEFI (we only modified PML4[0])
     }

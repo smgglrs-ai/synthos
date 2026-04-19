@@ -1,7 +1,7 @@
 //! Memory allocation for kernel sections
 
 use alloc::vec::Vec;
-use uefi::mem::memory_map::MemoryType;
+use uefi::mem::memory_map::{MemoryMap as UefiMemoryMap, MemoryType};
 use uefi::boot::AllocateType;
 use polymer_format::{SectionTableEntry, SectionType};
 
@@ -163,7 +163,8 @@ pub fn create_boot_info(
             boot_info_pages,
         ).expect("Failed to allocate BootInfo");
 
-        // Allocate memory for memory regions array
+        // Allocate memory for memory regions array (enough for many regions)
+        let max_regions = PAGE_SIZE / core::mem::size_of::<MemoryRegion>();
         let regions_pages = 1;
         let regions_addr = uefi::boot::allocate_pages(
             AllocateType::AnyPages,
@@ -171,19 +172,78 @@ pub fn create_boot_info(
             regions_pages,
         ).expect("Failed to allocate memory regions");
 
-        // Initialize memory regions array
+        // Query real UEFI memory map and translate to kernel MemoryRegion format
         let regions_ptr = regions_addr.as_ptr() as *mut MemoryRegion;
-        let region_start = 0x100000u64;   // Start at 1 MB
-        let region_end = 0x8000000u64;     // 128 MB
-        *regions_ptr = MemoryRegion {
-            start: region_start,
-            end: region_end,
-            kind: MemoryRegionKind::Usable,
-        };
+        let mut region_count: usize = 0;
+
+        // Get UEFI memory map (must re-query after all allocations)
+        let mut map_buf = [0u8; 8192];
+        let memory_map = uefi::boot::memory_map(MemoryType::ACPI_RECLAIM)
+            .expect("Failed to get UEFI memory map");
+
+        for descriptor in memory_map.entries() {
+            if region_count >= max_regions {
+                break;
+            }
+
+            let start = descriptor.phys_start;
+            let size = descriptor.page_count * 4096;
+            let end = start + size;
+
+            // Translate UEFI memory types to kernel MemoryRegionKind
+            let kind = match descriptor.ty {
+                MemoryType::CONVENTIONAL => MemoryRegionKind::Usable,
+                MemoryType::BOOT_SERVICES_CODE | MemoryType::BOOT_SERVICES_DATA => {
+                    MemoryRegionKind::Usable // Reclaimable after ExitBootServices
+                }
+                MemoryType::LOADER_CODE | MemoryType::LOADER_DATA => {
+                    MemoryRegionKind::Bootloader
+                }
+                MemoryType::ACPI_RECLAIM => MemoryRegionKind::AcpiTables,
+                MemoryType::ACPI_NON_VOLATILE => MemoryRegionKind::AcpiTables,
+                MemoryType::RUNTIME_SERVICES_CODE | MemoryType::RUNTIME_SERVICES_DATA => {
+                    MemoryRegionKind::UefiRuntime
+                }
+                _ => MemoryRegionKind::Unusable,
+            };
+
+            // Skip tiny regions below 1MB (legacy PC artifacts)
+            if end <= 0x100000 && kind == MemoryRegionKind::Usable {
+                continue;
+            }
+
+            *regions_ptr.add(region_count) = MemoryRegion { start, end, kind };
+            region_count += 1;
+        }
+
+        // Fall back to a safe default if memory map query produced nothing usable
+        if region_count == 0 {
+            let region_start = 0x100000u64;
+            let region_end = 0x8000000u64;
+            *regions_ptr = MemoryRegion {
+                start: region_start,
+                end: region_end,
+                kind: MemoryRegionKind::Usable,
+            };
+            region_count = 1;
+        }
+
+        log::info!("  Memory map: {} regions from UEFI", region_count);
 
         // Capability Transfer: Pre-initialize PageFrameAllocator for kernel
         // This avoids 8KB stack allocation in kernel, enabling formal verification
         use catalyst_verified::PageFrameAllocator;
+
+        // Find the largest usable region for the frame allocator
+        let mut region_start = 0x100000u64;
+        let mut region_end = 0x8000000u64;
+        for i in 0..region_count {
+            let r = &*regions_ptr.add(i);
+            if r.kind == MemoryRegionKind::Usable && (r.end - r.start) > (region_end - region_start) {
+                region_start = r.start;
+                region_end = r.end;
+            }
+        }
 
         // Calculate number of frames in usable region
         let region_size = (region_end - region_start) as usize;
@@ -268,7 +328,7 @@ pub fn create_boot_info(
 
         // Set memory management fields
         boot_info.physical_memory_offset = Some(0); // Identity mapped
-        boot_info.memory_regions = interfaces::boot_info::MemoryRegions::from_raw(regions_ptr as *const MemoryRegion, 1);
+        boot_info.memory_regions = interfaces::boot_info::MemoryRegions::from_raw(regions_ptr as *const MemoryRegion, region_count);
         boot_info.frame_allocator_addr = allocator_ptr as u64;
         boot_info.frame_base_addr = region_start;
         boot_info.kernel_addr = KernelAddresses {

@@ -5,7 +5,7 @@ members = [
     "interfaces",
     "monomers/memory",
 ]
-exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify", "libsynthos"]
+exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify", "libsynthos", "examples"]
 resolver = "2"
 
 [workspace.package]

@@ -43,6 +43,9 @@ impl ProcessContext {
     }
 }
 
+/// Ticks before a waiting process gets priority boost
+const AGING_THRESHOLD: usize = 50;
+
 /// Process table entry
 #[derive(Debug, Clone, Copy)]
 struct ProcessEntry {
@@ -54,6 +57,11 @@ struct ProcessEntry {
     /// Virtual address of stack base (bottom, lowest address)
     /// Stack grows downward, so RSP starts at stack_base + PAGE_SIZE
     stack_base: Option<VirtAddr>,
+    /// Physical address of process's page table root (CR3 value)
+    /// Each process has its own page tables for memory isolation
+    cr3: Option<u64>,
+    /// Ticks spent waiting in the ready queue without being scheduled
+    ticks_waiting: usize,
 }
 
 impl ProcessEntry {
@@ -64,6 +72,8 @@ impl ProcessEntry {
             active: false,
             context: None,
             stack_base: None,
+            cr3: None,
+            ticks_waiting: 0,
         }
     }
 }
@@ -166,14 +176,31 @@ impl Scheduler {
         self.processes.iter_mut().find(|e| e.active && e.pid == pid)
     }
 
+    /// Clear all processes and reset scheduler state
+    /// Used to prepare for user process execution after tests
+    pub fn clear_all_processes(&mut self) {
+        // Deactivate all process entries
+        for entry in &mut self.processes {
+            entry.active = false;
+        }
+
+        // Clear ready queue
+        self.ready_queue = ReadyQueue::new();
+
+        // Clear current process
+        self.current = None;
+        self.quantum_remaining = 0;
+    }
+
     /// Register a new process
     /// Initial state: Runnable (added to ready queue)
-    pub fn register_process(&mut self, pid: ProcessId) -> Result<(), &'static str> {
+    pub fn register_process(&mut self, pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
         for entry in &mut self.processes {
             if !entry.active {
                 entry.pid = pid;
                 entry.state = ProcessState::Runnable;
                 entry.active = true;
+                entry.cr3 = Some(cr3);
 
                 // Add to ready queue
                 self.ready_queue.enqueue(pid)
@@ -197,6 +224,7 @@ impl Scheduler {
             // Update process state
             if let Some(entry) = self.find_process(next_pid) {
                 entry.state = ProcessState::Running;
+                entry.ticks_waiting = 0;
                 self.current = Some(next_pid);
                 self.quantum_remaining = self.quantum;
 
@@ -210,11 +238,25 @@ impl Scheduler {
         SchedulerDecision::Idle
     }
 
-    /// Tick: Time passes, decrement quantum
+    /// Tick: Time passes, decrement quantum and age waiting processes
     /// Implements TLA+ Tick action
     pub fn tick(&mut self) {
         if self.current.is_some() && self.quantum_remaining > 0 {
             self.quantum_remaining -= 1;
+        }
+
+        // Age all runnable processes waiting in the ready queue
+        let current_pid = self.current;
+        for entry in &mut self.processes {
+            if entry.active && entry.state == ProcessState::Runnable {
+                if Some(entry.pid) != current_pid {
+                    entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
+                    if entry.ticks_waiting >= AGING_THRESHOLD && self.quantum_remaining > 1 {
+                        // Force yield to prevent starvation
+                        self.quantum_remaining = 0;
+                    }
+                }
+            }
         }
     }
 
@@ -319,17 +361,53 @@ static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 pub fn init() {
     crate::print_str("Scheduler: Initializing...\n\r");
 
+    // Get current CR3 (kernel's page tables)
+    let kernel_cr3: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {}, cr3",
+            out(reg) kernel_cr3,
+            options(nostack, preserves_flags)
+        );
+    }
+
     // Register kernel process (PID 0)
     let mut sched = SCHEDULER.lock();
-    let _ = sched.register_process(ProcessId::new(0));
+    let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
     drop(sched); // Explicit drop to ensure lock is released
 
     crate::print_str("Scheduler initialized\n\r");
 }
 
-/// Register a process
-pub fn register_process(pid: ProcessId) -> Result<(), &'static str> {
-    SCHEDULER.lock().register_process(pid)
+/// Clear all processes and reset scheduler
+/// Used to prepare for user process execution after tests
+pub fn clear_all_processes() {
+    SCHEDULER.lock().clear_all_processes()
+}
+
+/// Reset scheduler to idle state (no current process)
+/// Used before starting user processes after tests
+pub fn reset_to_idle() {
+    let mut sched = SCHEDULER.lock();
+    sched.current = None;
+    sched.quantum_remaining = 0;
+    // Clear ready queue (remove test processes)
+    sched.ready_queue = ReadyQueue::new();
+}
+
+/// Get ready queue count (for debugging)
+pub fn get_ready_queue_count() -> usize {
+    SCHEDULER.lock().ready_queue.count
+}
+
+/// Get quantum remaining (for debugging)
+pub fn get_quantum_remaining() -> usize {
+    SCHEDULER.lock().quantum_remaining
+}
+
+/// Register a process with its page table root (CR3)
+pub fn register_process(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
+    SCHEDULER.lock().register_process(pid, cr3)
 }
 
 /// Schedule next process
@@ -383,18 +461,15 @@ pub fn should_yield() -> bool {
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
 pub fn timer_interrupt() {
     let mut sched = SCHEDULER.lock();
-
-    // Decrement current process quantum
     sched.tick();
 
-    // Check if preemption needed
-    if sched.should_yield() {
+    // Check if preemption needed (quantum expired AND another process ready)
+    if sched.ready_queue.count > 0 && sched.should_yield() {
         drop(sched); // CRITICAL: Release lock before context switch
         unsafe {
             preempt_current(); // Never returns - switches to next process
         }
     }
-    // If no preemption needed, return to running process
 }
 
 /// Perform context switch to a process
@@ -436,10 +511,14 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         core::ptr::null_mut()
     };
 
-    let new_context: ProcessContext = if let Some(new_entry) = sched.find_process(new_pid) {
+    let (new_context, new_cr3): (ProcessContext, u64) = if let Some(new_entry) = sched.find_process(new_pid) {
         if let Some(ctx) = new_entry.context {
+            let cr3 = new_entry.cr3.unwrap_or_else(|| {
+                crate::print_str("ERROR: Process has no CR3!\n\r");
+                loop {}
+            });
             // Process has been scheduled before - resume from saved state
-            ctx
+            (ctx, cr3)
         } else {
             // Process has never been scheduled - this shouldn't happen
             // because allocate_user_stack sets the initial context
@@ -453,6 +532,15 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
 
     // Release scheduler lock before context switch
     drop(sched);
+
+    // Load the new process's page tables
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) new_cr3,
+            options(nostack, preserves_flags)
+        );
+    }
 
     // Perform the context switch (never returns)
     if old_context_ptr.is_null() {
@@ -555,10 +643,50 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         | PageTableFlags::WRITABLE
         | PageTableFlags::USER_ACCESSIBLE;
 
+    // Get process's CR3 so we can map stack into its page tables
+    let mut sched = SCHEDULER.lock();
+    let process_cr3 = if let Some(entry) = sched.find_process(pid) {
+        entry.cr3.ok_or("Process has no CR3")?
+    } else {
+        return Err("Process not found");
+    };
+    drop(sched);  // Release lock before CR3 switch
+
+    // Save current CR3 (kernel's)
+    let kernel_cr3: u64;
     unsafe {
-        paging::map_page(page, frame, flags, &mut paging::CatalystFrameAllocator)
-            .map_err(|_| "Failed to map stack page")?;
+        core::arch::asm!(
+            "mov {}, cr3",
+            out(reg) kernel_cr3,
+            options(nostack, preserves_flags)
+        );
     }
+
+    // Switch to process's CR3 to map stack into its page tables
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) process_cr3,
+            options(nostack, preserves_flags)
+        );
+    }
+
+    // Map stack page into process's page tables
+    let map_result = unsafe {
+        paging::map_page(page, frame, flags, &mut paging::CatalystFrameAllocator)
+    };
+
+    // Restore kernel CR3
+    unsafe {
+        core::arch::asm!(
+            "mov cr3, {}",
+            in(reg) kernel_cr3,
+            options(nostack, preserves_flags)
+        );
+    }
+
+    // Check if mapping succeeded
+    map_result.map_err(|_| "Failed to map stack page")?;
 
     // Update scheduler entry with stack info and context
     let mut sched = SCHEDULER.lock();

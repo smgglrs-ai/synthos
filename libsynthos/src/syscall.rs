@@ -4,14 +4,20 @@
 //! All functions here are unsafe - use the safe wrappers in other modules instead.
 
 /// Syscall numbers (must match catalyst/src/syscall/numbers.rs)
-pub const SYS_DEBUG_PRINT: u64 = 0;
-pub const SYS_EXIT: u64 = 1;
-pub const SYS_YIELD: u64 = 2;
-pub const SYS_GETPID: u64 = 3;
+/// Process Management (0x00-0x0F)
+pub const SYS_EXIT: u64 = 0x00;
+pub const SYS_YIELD: u64 = 0x01;
+pub const SYS_SLEEP: u64 = 0x02;
+pub const SYS_GETPID: u64 = 0x03;
+
+/// IPC (0x10-0x2F)
 pub const SYS_SEND: u64 = 0x10;
 pub const SYS_RECEIVE: u64 = 0x11;
 pub const SYS_CALL: u64 = 0x12;
 pub const SYS_REPLY: u64 = 0x13;
+
+/// Debug/Info (0xF0-0xFF)
+pub const SYS_DEBUG_PRINT: u64 = 0xF0;
 
 /// Invoke a syscall with up to 6 arguments
 ///

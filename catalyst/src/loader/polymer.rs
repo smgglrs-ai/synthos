@@ -31,6 +31,10 @@ pub enum LoadError {
     SignatureInvalid,
     /// Invalid section alignment
     InvalidAlignment,
+    /// Sections overlap in virtual address space
+    SectionOverlap,
+    /// Entry point is outside section bounds
+    EntryPointOutOfBounds,
 }
 
 /// Parsed Polymer binary ready to load
@@ -73,7 +77,9 @@ impl<'a> ParsedBinary<'a> {
         let section_table_offset = header.section_table_offset as usize;
         let section_table_size = header.section_count as usize * SECTION_ENTRY_SIZE;
 
-        if section_table_offset + section_table_size > data.len() {
+        let section_table_end = section_table_offset.checked_add(section_table_size)
+            .ok_or(LoadError::InvalidSectionTable)?;
+        if section_table_end > data.len() {
             return Err(LoadError::InvalidSectionTable);
         }
 
@@ -113,7 +119,7 @@ impl<'a> ParsedBinary<'a> {
     /// Get section data
     pub fn section_data(&self, entry: &SectionTableEntry) -> Option<&'a [u8]> {
         let start = entry.section_offset as usize;
-        let end = start + entry.section_size as usize;
+        let end = start.checked_add(entry.section_size as usize)?;
 
         if end > self.binary_data.len() {
             crate::kprint::print_str("    ERROR: Section data out of bounds: offset=");
@@ -147,16 +153,70 @@ impl<'a> ParsedBinary<'a> {
     }
 }
 
+/// Validate that no two sections overlap in virtual address space
+fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
+    let count = binary.section_count();
+    for i in 0..count {
+        let a = match binary.section(i) {
+            Some(s) => s,
+            None => continue,
+        };
+        let a_start = a.virtual_addr;
+        let a_end = a_start.checked_add(a.section_size).ok_or(LoadError::InvalidSectionTable)?;
+
+        for j in (i + 1)..count {
+            let b = match binary.section(j) {
+                Some(s) => s,
+                None => continue,
+            };
+            let b_start = b.virtual_addr;
+            let b_end = b_start.checked_add(b.section_size).ok_or(LoadError::InvalidSectionTable)?;
+
+            if a_start < b_end && b_start < a_end {
+                crate::kprint::print_str("ERROR: Overlapping sections detected\n\r");
+                return Err(LoadError::InvalidSectionTable);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Load a Polymer binary and create a process
-pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadError> {
+///
+/// If target_cr3 is provided, sections will be mapped into those page tables.
+/// Otherwise, sections are mapped into current (kernel) page tables.
+pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<VirtAddr, LoadError> {
     crate::kprint::print_str("Loading Polymer binary...\n\r");
 
     // Parse binary
     let binary = ParsedBinary::parse(data)?;
 
+    // Validate no sections overlap in virtual address space
+    validate_no_section_overlap(&binary)?;
+
     crate::kprint::print_str("  Header parsed\n\r");
     crate::kprint::print_str("  Architecture: x86-64\n\r");
     crate::kprint::print_str("  Entry point located\n\r");
+
+    // If target_cr3 provided, switch to it for section mapping
+    let saved_cr3 = if let Some(cr3) = target_cr3 {
+        let kernel_cr3: u64;
+        unsafe {
+            core::arch::asm!(
+                "mov {}, cr3",
+                out(reg) kernel_cr3,
+                options(nostack, preserves_flags)
+            );
+            core::arch::asm!(
+                "mov cr3, {}",
+                in(reg) cr3,
+                options(nostack, preserves_flags)
+            );
+        }
+        Some(kernel_cr3)
+    } else {
+        None
+    };
 
     // Load sections into memory
     let mut entry_virt_addr = None;
@@ -188,6 +248,10 @@ pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadE
 
                 // Calculate entry point
                 if binary.header.entry_point_section == i as u16 {
+                    if binary.header.entry_point_offset >= section.section_size {
+                        crate::kprint::print_str("ERROR: Entry point offset beyond section bounds\n\r");
+                        return Err(LoadError::EntryPointOutOfBounds);
+                    }
                     entry_virt_addr = Some(VirtAddr::new(
                         virt_addr.as_usize() + binary.header.entry_point_offset as usize
                     ));
@@ -230,6 +294,17 @@ pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadE
     crate::kprint::print_hex(entry.as_usize() as u64);
     crate::kprint::print_str("\n\r");
 
+    // Restore kernel CR3 if we switched
+    if let Some(kernel_cr3) = saved_cr3 {
+        unsafe {
+            core::arch::asm!(
+                "mov cr3, {}",
+                in(reg) kernel_cr3,
+                options(nostack, preserves_flags)
+            );
+        }
+    }
+
     Ok(entry)
 }
 
@@ -237,16 +312,20 @@ pub fn load_binary(data: &[u8], process_id: ProcessId) -> Result<VirtAddr, LoadE
 fn load_code_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    _process_id: ProcessId,
+    process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     // Allocate physical frames
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
 
-    // Use the virtual address from the Polymer file (page-aligned for mapping)
-    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
-    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+    // Phase 7D: Use addresses from binary (no relocation)
+    // Each process has its own page tables, so address conflicts don't matter
+    let process_offset = 0;
+
+    // Use the virtual address from the Polymer file + process offset
+    let page_base = (section.virtual_addr as usize + process_offset) & !0xFFF;  // Page-align down
+    let section_offset = (section.virtual_addr as usize + process_offset) & 0xFFF;  // Offset within first page
 
     allocate_and_map_section_at(
         data,
@@ -257,22 +336,25 @@ fn load_code_section(
     )?;
 
     // Return the actual section virtual address (including offset)
-    Ok(VirtAddr::new(section.virtual_addr as usize))
+    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
 }
 
 /// Load read-only data section
 fn load_rodata_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    _process_id: ProcessId,
+    process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
 
-    // Use the virtual address from the Polymer file (page-aligned for mapping)
-    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
-    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+    // Phase 7D: Use addresses from binary (no relocation)
+    // Each process has its own page tables, so address conflicts don't matter
+    let process_offset = 0;
+
+    let page_base = (section.virtual_addr as usize + process_offset) & !0xFFF;
+    let section_offset = (section.virtual_addr as usize + process_offset) & 0xFFF;
 
     allocate_and_map_section_at(
         data,
@@ -282,23 +364,25 @@ fn load_rodata_section(
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
     )?;
 
-    // Return the actual section virtual address (including offset)
-    Ok(VirtAddr::new(section.virtual_addr as usize))
+    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
 }
 
 /// Load read-write data section
 fn load_data_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    _process_id: ProcessId,
+    process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
 
-    // Use the virtual address from the Polymer file (page-aligned for mapping)
-    let page_base = section.virtual_addr as usize & !0xFFF;  // Page-align down
-    let section_offset = (section.virtual_addr as usize) & 0xFFF;  // Offset within first page
+    // Phase 7D: Use addresses from binary (no relocation)
+    // Each process has its own page tables, so address conflicts don't matter
+    let process_offset = 0;
+
+    let page_base = (section.virtual_addr as usize + process_offset) & !0xFFF;
+    let section_offset = (section.virtual_addr as usize + process_offset) & 0xFFF;
 
     allocate_and_map_section_at(
         data,
@@ -308,8 +392,7 @@ fn load_data_section(
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
     )?;
 
-    // Return the actual section virtual address (including offset)
-    Ok(VirtAddr::new(section.virtual_addr as usize))
+    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
 }
 
 /// Allocate frames and map section at a specific virtual address
@@ -457,7 +540,10 @@ fn find_and_parse_resources(
         if let Some(entry) = parse_section_entry(&sections[offset..offset + SECTION_ENTRY_SIZE]) {
             if let Some(SectionType::Resource) = SectionType::from_u32(entry.section_type) {
                 let section_start = entry.section_offset as usize;
-                let section_end = section_start + entry.section_size as usize;
+                let section_end = match section_start.checked_add(entry.section_size as usize) {
+                    Some(end) => end,
+                    None => return Err(LoadError::InvalidSectionTable),
+                };
 
                 if section_end > data.len() {
                     return Err(LoadError::InvalidSectionTable);
@@ -615,6 +701,8 @@ mod verification {
             LoadError::MappingFailed,
             LoadError::SignatureInvalid,
             LoadError::InvalidAlignment,
+            LoadError::SectionOverlap,
+            LoadError::EntryPointOutOfBounds,
         ];
 
         // All errors should be equal to themselves

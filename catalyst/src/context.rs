@@ -61,6 +61,14 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov rcx, [rdi + 8]",  // RSP (stack pointer)
         "mov rdx, [rdi + 16]", // RFLAGS
 
+        // CRITICAL: Initialize user segment registers BEFORE IRET
+        // (Linux, xv6, SBUnix all do this explicitly)
+        "mov r8, 0x2b",        // User data segment selector
+        "mov ds, r8w",         // Data segment
+        "mov es, r8w",         // Extra segment
+        "mov fs, r8w",         // FS segment
+        "mov gs, r8w",         // GS segment
+
         // Build IRET frame on kernel stack to transition to Ring 3
         // Stack layout (bottom to top):
         //   SS (user data segment: 0x2B)

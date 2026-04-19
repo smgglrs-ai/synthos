@@ -82,6 +82,140 @@ unsafe fn active_level_4_table(physical_memory_offset: X86VirtAddr) -> &'static 
     &mut *page_table_ptr
 }
 
+/// Create a new set of page tables for a user process
+///
+/// Allocates a new PML4 and copies kernel mappings (0x200000+) from the current
+/// page tables. User space (0x0-0x1FFFFF and 0x400000+) is left unmapped and
+/// will be populated when loading the user program.
+///
+/// Returns the physical address of the new PML4 (to be used as CR3).
+///
+/// # Safety
+/// Must be called after paging initialization. Requires physical memory offset.
+pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
+    use x86_64::registers::control::Cr3;
+
+    crate::print_str("  [CLONE] Allocating PML4...\n\r");
+    // Allocate a new frame for the PML4
+    let new_pml4_frame = crate::memory::allocate_frame()
+        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let new_pml4_phys = new_pml4_frame.as_usize() as u64;
+    crate::print_str("  [CLONE] PML4 allocated at 0x");
+    crate::kprint::print_hex(new_pml4_phys);
+    crate::print_str("\n\r");
+
+    // Get virtual address of the new PML4
+    let new_pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + new_pml4_phys);
+    let new_pml4: &mut PageTable = &mut *(new_pml4_virt.as_mut_ptr() as *mut PageTable);
+
+    // Zero out the new PML4
+    for entry in new_pml4.iter_mut() {
+        entry.set_unused();
+    }
+
+    // Get the current (kernel) PML4
+    let (kernel_pml4_frame, _) = Cr3::read();
+    let kernel_pml4_phys = kernel_pml4_frame.start_address();
+    let kernel_pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pml4_phys.as_u64());
+    let kernel_pml4: &PageTable = &*(kernel_pml4_virt.as_ptr() as *const PageTable);
+
+    // Phase 7D: Copy ALL kernel mappings (entries 0-511) - share everything
+    // This simplifies per-process page tables to just be copies of kernel's page tables
+    // Programs still have isolated virtual address spaces via different CR3 values
+    // TODO Phase 8: Properly isolate PML4[0] for true memory isolation
+    for i in 0..512 {
+        new_pml4[i] = kernel_pml4[i].clone();
+    }
+
+    crate::print_str("  [CLONE] Shared all PML4 entries with kernel (Phase 7D temporary)\n\r");
+
+    /* Phase 8 TODO: Create isolated PML4[0]:
+    // Allocate new PDPT for PML4[0]
+    let new_pdpt0_frame = crate::memory::allocate_frame()
+        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let new_pdpt0_phys = new_pdpt0_frame.as_usize() as u64;
+    let new_pdpt0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys);
+    let new_pdpt0: &mut PageTable = &mut *(new_pdpt0_virt.as_mut_ptr() as *mut PageTable);
+
+    // Zero out new PDPT
+    for entry in new_pdpt0.iter_mut() {
+        entry.set_unused();
+    }
+
+    // Get kernel's PDPT for PML4[0]
+    let kernel_pdpt0_entry = &kernel_pml4[0];
+    if kernel_pdpt0_entry.is_unused() {
+        // Kernel has no PDPT[0] - unexpected but handle it
+        crate::print_str("WARNING: Kernel PML4[0] is unused!\n\r");
+    } else {
+        let kernel_pdpt0_phys = kernel_pdpt0_entry.addr();
+        let kernel_pdpt0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pdpt0_phys.as_u64());
+        let kernel_pdpt0: &PageTable = &*(kernel_pdpt0_virt.as_ptr() as *const PageTable);
+
+        // PDPT[0] covers 0-1GB
+        // We need to create a new PD for PDPT[0] and copy kernel's entries
+        if !kernel_pdpt0[0].is_unused() {
+            // Allocate new PD for PDPT[0]
+            let new_pd0_frame = crate::memory::allocate_frame()
+                .map_err(|_| PagingError::FrameAllocFailed)?;
+            let new_pd0_phys = new_pd0_frame.as_usize() as u64;
+            let new_pd0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys);
+            let new_pd0: &mut PageTable = &mut *(new_pd0_virt.as_mut_ptr() as *mut PageTable);
+
+            // Zero out new PD
+            for entry in new_pd0.iter_mut() {
+                entry.set_unused();
+            }
+
+            // Get kernel's PD
+            let kernel_pd0_phys = kernel_pdpt0[0].addr();
+            let kernel_pd0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64());
+            let kernel_pd0: &PageTable = &*(kernel_pd0_virt.as_ptr() as *const PageTable);
+
+            // Copy kernel entries:
+            // - PD[0] covers 0-2MB (may be empty or identity-mapped)
+            // - PD[1] covers 2-4MB (0x200000-0x400000) - KERNEL IS HERE
+            // - PD[2+] covers 4MB+ (0x400000+) - user space, leave empty
+            crate::print_str("  [CLONE] Copying kernel PD entries (0-4MB)...\n\r");
+            for i in 0..2 {
+                if !kernel_pd0[i].is_unused() {
+                    crate::print_str("  [CLONE]   PD[");
+                    crate::kprint::print_hex(i as u64);
+                    crate::print_str("]: 0x");
+                    crate::kprint::print_hex(kernel_pd0[i].addr().as_u64());
+                    crate::print_str(" flags=0x");
+                    crate::kprint::print_hex(kernel_pd0[i].flags().bits());
+                    crate::print_str("\n\r");
+                    new_pd0[i] = kernel_pd0[i].clone();
+                }
+            }
+
+            // Set PDPT[0] to point to new PD
+            use x86_64::structures::paging::PageTableFlags;
+            new_pdpt0[0].set_addr(
+                X86PhysAddr::new(new_pd0_phys),
+                PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE
+            );
+        }
+
+        // Copy other PDPT entries (PDPT[1-511] cover 1GB-512GB)
+        for i in 1..512 {
+            if !kernel_pdpt0[i].is_unused() {
+                new_pdpt0[i] = kernel_pdpt0[i].clone();
+            }
+        }
+    }
+
+    // Set PML4[0] to point to new PDPT
+    new_pml4[0].set_addr(
+        X86PhysAddr::new(new_pdpt0_phys),
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE
+    );
+    */
+
+    Ok(new_pml4_phys)
+}
+
 /// Translate a virtual address to physical address
 ///
 /// Uses page table walk to find the physical frame corresponding to

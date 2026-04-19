@@ -106,6 +106,12 @@ fn efi_main() -> Status {
     }
 
     let entry_section = &loaded_sections[entry_section_idx];
+
+    if entry_offset as usize >= entry_section.size {
+        log::error!("✗ Entry point offset {:#x} exceeds section size {:#x}", entry_offset, entry_section.size);
+        return Status::LOAD_ERROR;
+    }
+
     let kernel_entry = entry_section.virtual_addr + entry_offset;
 
     log::info!("  Entry section: {} (type: {:?})", entry_section_idx, entry_section.section_type);

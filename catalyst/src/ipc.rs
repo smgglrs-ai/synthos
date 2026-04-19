@@ -331,9 +331,18 @@ impl IpcSystem {
         let receiver_cap = sender_cap.derive(Permissions::READ, receiver)
             .ok_or(IpcError::NoCapability)?; // Should never fail since READ ⊂ READ_WRITE
 
-        // Grant capabilities to both processes
+        // Grant capabilities to both processes atomically
         let sender_idx = self.grant_capability(sender, sender_cap)?;
-        let receiver_idx = self.grant_capability(receiver, receiver_cap)?;
+        let receiver_idx = match self.grant_capability(receiver, receiver_cap) {
+            Ok(idx) => idx,
+            Err(e) => {
+                // Rollback: remove the sender's capability
+                if let Some(process) = self.find_process(sender) {
+                    process.capabilities[sender_idx] = None;
+                }
+                return Err(e);
+            }
+        };
 
         Ok((sender_idx, receiver_idx, frame_addr))
     }
@@ -367,15 +376,33 @@ impl IpcSystem {
         }
 
         // Add to revoked set (find empty slot)
+        let mut added = false;
         for slot in &mut self.revoked_capabilities {
             if slot.is_none() {
                 *slot = Some(cap_id);
-                return Ok(());
+                added = true;
+                break;
+            }
+        }
+        if !added {
+            return Err(IpcError::CapabilityTableFull);
+        }
+
+        // Remove the revoked capability from all process capability tables
+        for entry in &mut self.processes {
+            if !entry.active {
+                continue;
+            }
+            for slot in &mut entry.capabilities {
+                if let Some(cap) = slot {
+                    if cap.capability_id == cap_id {
+                        *slot = None;
+                    }
+                }
             }
         }
 
-        // Revoked table full - return error
-        Err(IpcError::CapabilityTableFull)
+        Ok(())
     }
 }
 

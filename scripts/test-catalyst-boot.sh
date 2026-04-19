@@ -70,6 +70,7 @@ echo "Creating ESP image..."
 TMPDIR=$(mktemp -d)
 mkdir -p "$TMPDIR/esp/EFI/BOOT"
 mkdir -p "$TMPDIR/esp/EFI/SYNTHOS"
+mkdir -p "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS"
 
 # Check if files exist
 if [ ! -f bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi ]; then
@@ -85,6 +86,12 @@ cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi \
    "$TMPDIR/esp/EFI/BOOT/BOOTX64.EFI"
 
 cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
+
+# Copy user programs if they exist
+if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
+    cp /tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS/*.POLY "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/" 2>/dev/null || true
+    echo "  Copied user programs from /tmp/synthos-esp"
+fi
 
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>&1 > /dev/null
 mkfs.fat -F 32 "$TMPDIR/esp.img" 2>&1 > /dev/null

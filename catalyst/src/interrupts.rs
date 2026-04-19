@@ -41,6 +41,9 @@ static PICS: spin::Mutex<Option<ChainedPics>> = spin::Mutex::new(None);
 /// Keyboard state storage (const-initialized as None, initialized on first interrupt)
 static KEYBOARD_STATE: spin::Mutex<Option<Keyboard<layouts::Us104Key, ScancodeSet1>>> = spin::Mutex::new(None);
 
+/// APIC virtual address storage (set during initialization, used by interrupt handler)
+static APIC_VIRT_ADDR: spin::Mutex<Option<usize>> = spin::Mutex::new(None);
+
 /// Initialize interrupt handling
 pub fn init() {
     // Set up exception and interrupt handlers
@@ -55,27 +58,9 @@ pub fn init() {
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
-        // Load the IDT
+        // Load the IDT using unsafe method (Mutex prevents using load())
         unsafe {
-            let idt_ptr = &*idt as *const InterruptDescriptorTable as u64;
-            let idt_limit = (core::mem::size_of::<InterruptDescriptorTable>() - 1) as u16;
-
-            #[repr(C, packed)]
-            struct IdtDescriptor {
-                limit: u16,
-                base: u64,
-            }
-
-            let descriptor = IdtDescriptor {
-                limit: idt_limit,
-                base: idt_ptr,
-            };
-
-            core::arch::asm!(
-                "lidt [{}]",
-                in(reg) &descriptor,
-                options(readonly, nostack, preserves_flags)
-            );
+            x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&*idt);
         }
     } // IDT lock released here
 
@@ -91,8 +76,185 @@ pub fn init() {
         }
     } // PICS lock released here
 
-    // Enable interrupts
+    // Initialize Local APIC timer (modern approach, like Theseus OS)
+    // Instead of identity-mapping 4GB region, allocate a kernel virtual page
+    // and map it to the APIC physical address with proper MMIO flags
+    crate::kprint::print_str("Initializing Local APIC timer...\n\r");
+
+    let apic_virt_addr = unsafe {
+        use x86_64::registers::model_specific::Msr;
+        const IA32_APIC_BASE: u32 = 0x1B;
+        let mut apic_base_msr = Msr::new(IA32_APIC_BASE);
+        let apic_base_value = apic_base_msr.read();
+
+        // Extract APIC physical address (bits 12-35, page-aligned)
+        let apic_phys_addr = (apic_base_value & 0xFFFF_FFFF_F000) as usize;
+        crate::kprint::print_str("  APIC physical: 0x");
+        crate::kprint::print_hex(apic_phys_addr as u64);
+        crate::kprint::print_str("\n\r");
+
+        // Ensure APIC is enabled (bit 11) and this is the BSP (bit 8)
+        // Also check if x2APIC mode is enabled (bit 10)
+        let apic_enabled = (apic_base_value & (1 << 11)) != 0;
+        let x2apic_enabled = (apic_base_value & (1 << 10)) != 0;
+        let is_bsp = (apic_base_value & (1 << 8)) != 0;
+        crate::kprint::print_str("  APIC enabled: ");
+        crate::kprint::print_str(if apic_enabled { "yes" } else { "NO" });
+        crate::kprint::print_str(", x2APIC: ");
+        crate::kprint::print_str(if x2apic_enabled { "YES (MSR mode)" } else { "no (MMIO mode)" });
+        crate::kprint::print_str(", BSP: ");
+        crate::kprint::print_str(if is_bsp { "yes" } else { "no" });
+        crate::kprint::print_str("\n\r");
+
+        // If x2APIC is enabled, disable it to use xAPIC (MMIO) mode
+        if x2apic_enabled {
+            crate::kprint::print_str("  WARNING: x2APIC mode detected, switching to xAPIC (MMIO) mode\n\r");
+            // Clear bit 10 to disable x2APIC, keep bit 11 set to enable APIC
+            apic_base_msr.write((apic_base_value & !(1 << 10)) | (1 << 11));
+        } else if !apic_enabled {
+            crate::kprint::print_str("  Enabling APIC via MSR...\n\r");
+            apic_base_msr.write(apic_base_value | (1 << 11));
+        }
+
+        // Theseus-style mapping: allocate virtual page, map to APIC physical
+        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+        use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
+
+        // Use address 0x500000 (5MB) - within our 0-1GB bootloader mapping
+        const APIC_VIRTUAL_BASE: u64 = 0x500000;
+        let apic_virt_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
+        let apic_phys_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
+
+        // MMIO flags: PRESENT, WRITABLE, NO_EXECUTE, NO_CACHE, WRITE_THROUGH
+        let flags = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::NO_CACHE          // Uncacheable (critical for MMIO!)
+            | PageTableFlags::WRITE_THROUGH;    // Write-through (critical for MMIO!)
+
+        let mut allocator = crate::paging::CatalystFrameAllocator;
+
+        // WORKAROUND: UEFI firmware uses the APIC, so it must have mapped it somewhere
+        // Let's just use the physical address directly and see if it works
+        // This is risky but might work if UEFI's page tables are still partially active
+        crate::kprint::print_str("  WORKAROUND: Using physical address directly\n\r");
+        crate::kprint::print_str("  (assuming UEFI mapped APIC before handoff)\n\r");
+
+        let virt_base = apic_phys_addr;  // Use physical address directly as virtual
+
+        // Configure APIC timer using virtual address
+        const APIC_TPR: usize = 0x080;          // Task Priority Register
+        const APIC_SPURIOUS_REG: usize = 0x0F0;
+        const APIC_LVT_TIMER: usize = 0x320;
+        const APIC_TIMER_DIV: usize = 0x3E0;
+        const APIC_TIMER_INIT: usize = 0x380;
+
+        // Set Task Priority Register to 0 (allow all interrupts)
+        let tpr_ptr = (virt_base + APIC_TPR) as *mut u32;
+        core::ptr::write_volatile(tpr_ptr, 0);
+
+        // Enable APIC
+        let spurious_ptr = (virt_base + APIC_SPURIOUS_REG) as *mut u32;
+        let spurious = core::ptr::read_volatile(spurious_ptr);
+        core::ptr::write_volatile(spurious_ptr, spurious | 0x100 | 0xFF);
+
+        // Configure timer: vector 32, periodic mode, initially MASKED
+        // We'll unmask it after enabling global interrupts
+        let lvt_timer_ptr = (virt_base + APIC_LVT_TIMER) as *mut u32;
+        let timer_vector = PIC_1_OFFSET as u32;
+        let timer_mode_periodic = 1u32 << 17;
+        let timer_masked = 1u32 << 16;  // Mask initially
+        let lvt_value = timer_vector | timer_mode_periodic | timer_masked;
+        core::ptr::write_volatile(lvt_timer_ptr, lvt_value);
+
+        // DEBUG: Read back LVT Timer to verify
+        let lvt_readback = core::ptr::read_volatile(lvt_timer_ptr);
+        crate::kprint::print_str("  LVT Timer: wrote 0x");
+        crate::kprint::print_hex(lvt_value as u64);
+        crate::kprint::print_str(", read 0x");
+        crate::kprint::print_hex(lvt_readback as u64);
+        crate::kprint::print_str("\n\r");
+
+        // Divide by 128
+        let timer_div_ptr = (virt_base + APIC_TIMER_DIV) as *mut u32;
+        core::ptr::write_volatile(timer_div_ptr, 0b1010);
+
+        // Initial count for ~10 Hz
+        let timer_init_ptr = (virt_base + APIC_TIMER_INIT) as *mut u32;
+        core::ptr::write_volatile(timer_init_ptr, 1_000_000);
+
+        // DEBUG: Check if timer is actually counting
+        const APIC_TIMER_CURRENT: usize = 0x390;
+        let timer_current_ptr = (virt_base + APIC_TIMER_CURRENT) as *mut u32;
+        let count1 = core::ptr::read_volatile(timer_current_ptr);
+        // Small delay
+        for _ in 0..1000 { core::hint::spin_loop(); }
+        let count2 = core::ptr::read_volatile(timer_current_ptr);
+        crate::kprint::print_str("  Timer count: ");
+        crate::kprint::print_hex(count1 as u64);
+        crate::kprint::print_str(" -> ");
+        crate::kprint::print_hex(count2 as u64);
+        crate::kprint::print_str(if count1 != count2 { " (COUNTING)\n\r" } else { " (NOT COUNTING!)\n\r" });
+
+        crate::kprint::print_str("  Timer: vector=");
+        crate::kprint::print_hex(timer_vector as u64);
+        crate::kprint::print_str(", periodic, ~10 Hz\n\r");
+
+        virt_base
+    };
+
+    // Store for interrupt handler
+    *APIC_VIRT_ADDR.lock() = Some(apic_virt_addr);
+
+    crate::kprint::print_str("Local APIC timer initialized\n\r");
+
+    // Unmask only keyboard (IRQ1) in PIC
+    // IRQ0 (PIC timer) stays masked since we're using APIC timer
+    // The PIC initializes with all interrupts masked, so we must explicitly enable keyboard
+    crate::kprint::print_str("About to unmask PIC IRQs...\n\r");
+    unsafe {
+        use x86_64::instructions::port::Port;
+        let mut pic1_data: Port<u8> = Port::new(0x21);  // PIC1 IMR (Interrupt Mask Register)
+        let current_mask = pic1_data.read();
+
+        // DEBUG: Print current mask
+        crate::kprint::print_str("  Current PIC1 mask: 0x");
+        crate::kprint::print_hex(current_mask as u64);
+        crate::kprint::print_str("\n\r");
+
+        let new_mask = current_mask & 0xFE;  // Clear bit 1 only (enable IRQ1=keyboard, keep IRQ0=timer masked)
+        pic1_data.write(new_mask);
+
+        // DEBUG: Print new mask
+        crate::kprint::print_str("  New PIC1 mask: 0x");
+        crate::kprint::print_hex(new_mask as u64);
+        crate::kprint::print_str("\n\r");
+
+        // Verify it was written
+        let verify_mask = pic1_data.read();
+        crate::kprint::print_str("  Verified PIC1 mask: 0x");
+        crate::kprint::print_hex(verify_mask as u64);
+        crate::kprint::print_str("\n\r");
+    }
+    crate::kprint::print_str("PIC keyboard IRQ unmasked (timer uses APIC)\n\r");
+
+    // Enable interrupts globally
     x86_64::instructions::interrupts::enable();
+
+    // NOW unmask the APIC timer (after interrupts are globally enabled)
+    unsafe {
+        const APIC_LVT_TIMER: usize = 0x320;
+        let lvt_timer_ptr = (apic_virt_addr + APIC_LVT_TIMER) as *mut u32;
+        let current_lvt = core::ptr::read_volatile(lvt_timer_ptr);
+        let unmasked_lvt = current_lvt & !(1u32 << 16);  // Clear bit 16 to unmask
+        core::ptr::write_volatile(lvt_timer_ptr, unmasked_lvt);
+
+        crate::kprint::print_str("APIC timer unmasked: 0x");
+        crate::kprint::print_hex(unmasked_lvt as u64);
+        crate::kprint::print_str("\n\r");
+    }
+
+    crate::kprint::print_str("Interrupt handlers initialized - timer running at 10 Hz\n\r");
 }
 
 /// Page fault handler
@@ -236,15 +398,66 @@ extern "x86-interrupt" fn double_fault_handler(
     panic!("EXCEPTION: DOUBLE FAULT\n{:#?}", stack_frame);
 }
 
+/// Initialize PIT (Programmable Interval Timer)
+///
+/// Configures the PIT to generate timer interrupts at the specified frequency.
+/// The PIT uses channel 0 (connected to IRQ0) and operates at 1.193182 MHz base frequency.
+///
+/// # Arguments
+/// * `frequency_hz` - Desired interrupt frequency in Hz (typically 100-1000 Hz)
+///
+/// # Safety
+/// Must be called before enabling interrupts. Directly writes to I/O ports.
+unsafe fn init_pit(frequency_hz: u32) {
+    use x86_64::instructions::port::Port;
+
+    const PIT_FREQUENCY: u32 = 1193182;  // Base PIT frequency in Hz
+    const PIT_CHANNEL0: u16 = 0x40;      // Channel 0 data port (system timer)
+    const PIT_COMMAND: u16 = 0x43;       // Mode/Command register
+
+    // Calculate divisor for desired frequency
+    // Clamp to valid range (minimum 19 Hz, maximum base frequency)
+    let divisor = (PIT_FREQUENCY / frequency_hz).max(1).min(65535) as u16;
+
+    // Command byte: Channel 0, lobyte/hibyte, rate generator mode, binary count
+    // Bit 7-6: Channel (00 = channel 0)
+    // Bit 5-4: Access mode (11 = lobyte/hibyte)
+    // Bit 3-1: Operating mode (010 = rate generator, repeating)
+    // Bit 0: BCD mode (0 = binary)
+    let command: u8 = 0b00110100;  // 0x34 (rate generator mode)
+
+    let mut cmd_port: Port<u8> = Port::new(PIT_COMMAND);
+    let mut data_port: Port<u8> = Port::new(PIT_CHANNEL0);
+
+    // Send command
+    cmd_port.write(command);
+
+    // Send divisor (low byte, then high byte)
+    data_port.write((divisor & 0xFF) as u8);
+    data_port.write((divisor >> 8) as u8);
+
+    // DEBUG: Read back the divisor to verify it was written correctly
+    // Reading from PIT channel 0 data port returns the current count
+    crate::kprint::print_str("PIT configured: divisor=");
+    crate::kprint::print_u64(divisor as u64);
+    crate::kprint::print_str(", freq=");
+    crate::kprint::print_u64(frequency_hz as u64);
+    crate::kprint::print_str(" Hz\n\r");
+
+    // PIT is now generating interrupts at ~frequency_hz
+}
+
 /// Timer interrupt handler
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
     // Notify scheduler of timer tick
     crate::scheduler::timer_interrupt();
 
-    // Acknowledge interrupt via PICS
-    if let Some(ref mut pics) = *PICS.lock() {
+    // Send EOI to Local APIC
+    if let Some(apic_virt_addr) = *APIC_VIRT_ADDR.lock() {
         unsafe {
-            pics.notify_end_of_interrupt(InterruptIndex::Timer.as_u8());
+            const APIC_EOI: usize = 0x0B0;
+            let eoi_ptr = (apic_virt_addr + APIC_EOI) as *mut u32;
+            core::ptr::write_volatile(eoi_ptr, 0);  // Write 0 to EOI register
         }
     }
 }

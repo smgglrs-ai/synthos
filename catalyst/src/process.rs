@@ -110,7 +110,12 @@ impl ProcessTable {
 
         process.state = ProcessState::Terminated;
 
-        // TODO: Clean up resources, notify children, etc.
+        // Revoke all capabilities owned by this process
+        process.capabilities.clear();
+
+        // Clear memory region references
+        process.memory_regions.clear();
+
         Ok(())
     }
 

@@ -76,8 +76,12 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 ///
 /// Returns list of (path, pid) pairs for programs to load at boot
 pub fn get_user_programs() -> &'static [(u64, &'static CStr16)] {
-    // Return empty list for now - will be populated when we create example programs
-    // Format: (PID, path)
-    // Example: (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CLIENT.POLY"))
-    &[]
+    use uefi::cstr16;
+
+    static PROGRAMS: [(u64, &CStr16); 2] = [
+        (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY")),
+        (2, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY")),
+    ];
+
+    &PROGRAMS
 }

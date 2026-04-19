@@ -135,6 +135,8 @@ pub fn print_load_error(err: crate::loader::polymer::LoadError) {
         LoadError::MappingFailed => print_str("MappingFailed"),
         LoadError::SignatureInvalid => print_str("SignatureInvalid"),
         LoadError::InvalidAlignment => print_str("InvalidAlignment"),
+        LoadError::SectionOverlap => print_str("SectionOverlap"),
+        LoadError::EntryPointOutOfBounds => print_str("EntryPointOutOfBounds"),
     }
 }
 
