@@ -2,8 +2,9 @@
 //!
 //! Demonstrates preemptive multitasking by:
 //! 1. Never yielding voluntarily (no yield_now() calls)
-//! 2. Doing pure CPU work in infinite loop
+//! 2. Doing pure CPU work until 500000 iterations
 //! 3. Printing periodic output to show progress
+//! 4. Exiting cleanly via SYS_EXIT
 //!
 //! Timer must preempt this process to allow others to run.
 
@@ -12,29 +13,27 @@
 
 use libsynthos::process;
 
+const MAX_ITERATIONS: u64 = 500_000;
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    // Startup message
     process::debug_print(b"[CPU-LOOP-2] Starting CPU stress test...\n").ok();
     process::debug_print(b"[CPU-LOOP-2] Never yields - timer must preempt!\n").ok();
 
     let mut counter = 0u64;
 
-    loop {
-        // Do CPU work - increment counter
+    while counter < MAX_ITERATIONS {
         counter = counter.wrapping_add(1);
 
-        // Print progress every 50000 iterations
-        // (frequent enough to see interleaving with other processes)
-        if counter % 50000 == 0 {
+        if counter % 100000 == 0 {
             process::debug_print(b"[CPU-LOOP-2] Counter: ").ok();
             print_u64(counter);
             process::debug_print(b"\n").ok();
         }
-
-        // NO yield_now() call here!
-        // Timer interrupt must forcibly preempt us.
     }
+
+    process::debug_print(b"[CPU-LOOP-2] Done! Exiting.\n").ok();
+    process::exit(0);
 }
 
 /// Print u64 value (simple decimal)

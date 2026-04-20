@@ -338,14 +338,33 @@ pub fn init_syscall_stack() {
 /// Syscall implementations
 
 fn sys_exit(code: u32) -> ! {
-    crate::serial_println!("Syscall: Process exiting with code {}", code);
+    let pid = crate::scheduler::current();
+    crate::kprint::print_str("Process ");
+    if let Some(p) = pid {
+        crate::kprint::print_u64(p.as_u64());
+    }
+    crate::kprint::print_str(" exited with code ");
+    crate::kprint::print_u64(code as u64);
+    crate::kprint::print_str("\n\r");
 
-    // For Phase 5F testing: exit QEMU cleanly
-    // TODO Phase 6: Actually terminate the process and return to scheduler
-    if code == 0 {
-        crate::exit_qemu(crate::ExitCode::Success);
-    } else {
-        crate::exit_qemu(crate::ExitCode::Failed);
+    // Block the current process (removes it from scheduling)
+    if let Some(p) = pid {
+        let _ = crate::scheduler::block(p);
+    }
+
+    // Try to schedule the next process
+    match crate::scheduler::schedule() {
+        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
+            unsafe { crate::scheduler::perform_context_switch(pid, next_pid) }
+        }
+        catalyst_verified::SchedulerDecision::Idle | catalyst_verified::SchedulerDecision::Continue => {
+            crate::kprint::print_str("All processes exited\n\r");
+            if code == 0 {
+                crate::exit_qemu(crate::ExitCode::Success);
+            } else {
+                crate::exit_qemu(crate::ExitCode::Failed);
+            }
+        }
     }
 }
 
