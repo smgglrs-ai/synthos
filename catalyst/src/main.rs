@@ -260,7 +260,6 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     // Initialize memory management
     memory::init(boot_info);
-    unsafe { x86_64::instructions::interrupts::enable(); }  // DEBUG: Re-enable after memory init
 
     // Initialize paging (Phase 3C)
     let phys_mem_offset = match boot_info.physical_memory_offset {
@@ -276,15 +275,12 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         paging::init(x86_64::VirtAddr::new(phys_mem_offset));
     }
     print_str("Paging initialized\n\r");
-    unsafe { x86_64::instructions::interrupts::enable(); }  // DEBUG: Re-enable after paging init
 
     // Initialize IPC subsystem
     ipc::init();
-    unsafe { x86_64::instructions::interrupts::enable(); }  // DEBUG: Re-enable after IPC init
 
     // Initialize scheduler
     scheduler::init();
-    unsafe { x86_64::instructions::interrupts::enable(); }  // DEBUG: Re-enable after scheduler init
 
     // Initialize syscall interface (Phase 5A: TSS/GDT setup)
     print_str("Initializing syscall interface (TSS/GDT)...\n\r");

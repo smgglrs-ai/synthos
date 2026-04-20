@@ -87,7 +87,17 @@ cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi \
 
 cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
 
-# Copy user programs if they exist
+# Copy user programs from project examples
+if [ -f "$PROJECT_ROOT/examples/stress/cpu_loop1/cpu_loop1.poly" ]; then
+    cp "$PROJECT_ROOT/examples/stress/cpu_loop1/cpu_loop1.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CPU_LOOP1.POLY"
+    echo "  Copied cpu_loop1.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" ]; then
+    cp "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CPU_LOOP2.POLY"
+    echo "  Copied cpu_loop2.poly"
+fi
+
+# Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
     cp /tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS/*.POLY "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/" 2>/dev/null || true
     echo "  Copied user programs from /tmp/synthos-esp"

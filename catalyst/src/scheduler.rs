@@ -465,7 +465,10 @@ pub fn should_yield() -> bool {
 /// Called by timer interrupt handler to advance scheduling.
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
 pub fn timer_interrupt() {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = match SCHEDULER.try_lock() {
+        Some(guard) => guard,
+        None => return, // Lock held elsewhere — skip this tick
+    };
     sched.tick();
 
     // Check if preemption needed (quantum expired AND another process ready)
