@@ -34,9 +34,13 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
 
-        /// Sign with Dilithium2 (requires secret key)
+        /// Sign with Dilithium2 secret key
         #[arg(short, long)]
         sign: Option<PathBuf>,
+
+        /// Public key for signing (default: <sign-path>.pub)
+        #[arg(long)]
+        sign_pubkey: Option<PathBuf>,
 
         /// Stack size in bytes (default: 1MB)
         #[arg(long, default_value = "1048576")]
@@ -87,11 +91,12 @@ fn main() -> Result<()> {
             inputs,
             output,
             sign,
+            sign_pubkey,
             stack_size,
             heap_max,
             memory_limit,
         } => {
-            link_command(inputs, output, sign, stack_size, heap_max, memory_limit)?;
+            link_command(inputs, output, sign, sign_pubkey, stack_size, heap_max, memory_limit)?;
         }
         Commands::Keygen { pubkey, seckey } => {
             keygen_command(pubkey, seckey)?;
@@ -111,6 +116,7 @@ fn link_command(
     inputs: Vec<PathBuf>,
     output: PathBuf,
     sign_key: Option<PathBuf>,
+    sign_pubkey: Option<PathBuf>,
     stack_size: u64,
     heap_max: u64,
     memory_limit: u64,
@@ -156,10 +162,22 @@ fn link_command(
         eprintln!("Signing with Dilithium2...");
 
         let secret_key = signing::load_secret_key(&key_path)?;
+
+        // Load the matching public key
+        let pubkey_path = sign_pubkey.unwrap_or_else(|| {
+            let mut p = key_path.clone();
+            p.set_extension("pub");
+            p
+        });
+        let public_key = signing::load_public_key(&pubkey_path)
+            .with_context(|| format!("Public key required for signing. Expected at: {}", pubkey_path.display()))?;
+
         let signature = signing::sign_binary(&binary, &secret_key)?;
 
-        // Derive public key from secret key (Dilithium2 supports this)
-        let (public_key, _) = signing::generate_keypair(); // TODO: Extract from secret key properly
+        // Verify the signature immediately to catch key mismatches
+        if !signing::verify_signature(&binary, &signature, &public_key)? {
+            anyhow::bail!("Self-verification failed: secret key does not match public key");
+        }
 
         signing::add_signature_to_binary(binary, &signature, &public_key)?
     } else {
@@ -201,22 +219,46 @@ fn keygen_command(pubkey_path: PathBuf, seckey_path: PathBuf) -> Result<()> {
 fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
     eprintln!("Verifying Polymer binary signature...");
 
-    // Read binary
     let binary_data = fs::read(&binary_path)
         .with_context(|| format!("Failed to read {}", binary_path.display()))?;
 
-    // Read public key
     let public_key = signing::load_public_key(&pubkey_path)?;
 
     eprintln!("  Binary: {} ({} bytes)", binary_path.display(), binary_data.len());
     eprintln!("  Public key: {}", pubkey_path.display());
 
-    // TODO: Extract signature from binary and verify
-    eprintln!();
-    eprintln!("Note: Full verification not yet implemented.");
-    eprintln!("This requires extracting the signature section from the Polymer binary.");
+    // The signed binary format is: original_binary || signature || pubkey
+    // (see add_signature_to_binary in signing.rs)
+    let total = binary_data.len();
+    let trailer_size = signing::DILITHIUM2_SIG_SIZE + signing::DILITHIUM2_PUBKEY_SIZE;
 
-    Ok(())
+    if total <= trailer_size {
+        anyhow::bail!("Binary too small to contain a signature ({} bytes, need > {})",
+                     total, trailer_size);
+    }
+
+    let original_end = total - trailer_size;
+    let sig_start = original_end;
+    let sig_end = sig_start + signing::DILITHIUM2_SIG_SIZE;
+
+    let original_binary = &binary_data[..original_end];
+    let signature = &binary_data[sig_start..sig_end];
+
+    eprintln!("  Original binary: {} bytes", original_end);
+    eprintln!("  Signature: {} bytes (offset {:#x})", signing::DILITHIUM2_SIG_SIZE, sig_start);
+
+    match signing::verify_signature(original_binary, signature, &public_key)? {
+        true => {
+            eprintln!();
+            eprintln!("✓ Signature is VALID");
+            Ok(())
+        }
+        false => {
+            eprintln!();
+            eprintln!("✗ Signature is INVALID");
+            anyhow::bail!("Signature verification failed")
+        }
+    }
 }
 
 fn dump_command(binary_path: PathBuf) -> Result<()> {

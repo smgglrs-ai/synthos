@@ -1,32 +1,45 @@
 //! Custom getrandom implementation for SynthOS kernel
 //!
-//! This provides a minimal entropy source for the kernel's cryptographic operations.
-//! In a production system, this would integrate with hardware RNG sources.
+//! Provides entropy for post-quantum signature verification (Dilithium2).
+//! Uses RDRAND when available, falls back to LCG PRNG.
+//! TODO: Replace LCG fallback with RDSEED for production use.
 
-use getrandom::{register_custom_getrandom, Error};
-
-/// Simple PRNG for kernel entropy (UNSAFE FOR PRODUCTION)
-/// TODO: Replace with hardware entropy sources (RDRAND, RDSEED, etc.)
+/// Simple PRNG state (UNSAFE FOR PRODUCTION — LCG fallback only)
 static mut COUNTER: u64 = 0x1234567890abcdef;
 
-fn kernel_getrandom(dest: &mut [u8]) -> Result<(), Error> {
-    unsafe {
-        for chunk in dest.chunks_mut(8) {
-            // Simple linear congruential generator - NOT cryptographically secure
-            COUNTER = COUNTER.wrapping_mul(0x5851f42d4c957f2d).wrapping_add(0x14057b7ef767814f);
-            let bytes = COUNTER.to_le_bytes();
+/// getrandom 0.3 custom backend entry point.
+/// Activated by `--cfg getrandom_backend="custom"` in .cargo/config.toml.
+#[no_mangle]
+unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom::Error> {
+    let buf = core::slice::from_raw_parts_mut(dest, len);
 
-            for (i, &byte) in bytes.iter().enumerate() {
-                if i < chunk.len() {
-                    chunk[i] = byte;
-                }
+    for chunk in buf.chunks_mut(8) {
+        // Try RDRAND first (hardware entropy)
+        let mut val: u64;
+        let success: u8;
+        core::arch::asm!(
+            "rdrand {val}",
+            "setc {success}",
+            val = out(reg) val,
+            success = out(reg_byte) success,
+            options(nostack),
+        );
+
+        if success == 0 {
+            // RDRAND unavailable — fall back to LCG
+            COUNTER = COUNTER.wrapping_mul(0x5851f42d4c957f2d).wrapping_add(0x14057b7ef767814f);
+            val = COUNTER;
+        }
+
+        let bytes = val.to_le_bytes();
+        for (i, &byte) in bytes.iter().enumerate() {
+            if i < chunk.len() {
+                chunk[i] = byte;
             }
         }
     }
     Ok(())
 }
-
-register_custom_getrandom!(kernel_getrandom);
 
 // ============================================================================
 // Kani Verification Harnesses

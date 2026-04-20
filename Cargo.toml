@@ -41,6 +41,10 @@ sha2 = { version = "0.10", default-features = false }
 getrandom = { version = "0.2", default-features = false, features = ["custom"] }
 heapless = { version = "0.8", default-features = false, features = ["serde"] }
 
+[patch.crates-io]
+pqcrypto-internals = { path = "patches/pqcrypto-internals" }
+pqcrypto-dilithium = { path = "patches/pqcrypto-dilithium" }
+
 [profile.dev]
 panic = "abort"
 

@@ -1,37 +1,87 @@
-//! Serial port driver for kernel debugging and early boot output
+//! Serial port I/O for kernel debug output
+//!
+//! Direct port I/O to COM1 (0x3F8). Uses inline assembly because the
+//! uart_16550 crate's Mutex-based approach hangs after UEFI exit_boot_services.
 
-use uart_16550::SerialPort;
-use spin::Mutex;
+use core::cell::UnsafeCell;
 
-/// Global serial port instance
-static SERIAL1: Mutex<SerialPort> = Mutex::new(unsafe { SerialPort::new(0x3F8) });
+pub struct SyncUnsafeCell<T>(UnsafeCell<T>);
+unsafe impl<T> Sync for SyncUnsafeCell<T> {}
 
-/// Initialize the serial port for kernel output
+impl<T> SyncUnsafeCell<T> {
+    pub const fn new(value: T) -> Self {
+        SyncUnsafeCell(UnsafeCell::new(value))
+    }
+
+    #[allow(dead_code)]
+    pub fn get(&self) -> *mut T {
+        self.0.get()
+    }
+}
+
 pub fn init() {
-    SERIAL1.lock().init();
+    // NO-OP: Serial port is already initialized by UEFI
 }
 
-/// Print to serial port (used by println! macro)
-pub fn _print(args: core::fmt::Arguments) {
-    use core::fmt::Write;
-    use x86_64::instructions::interrupts;
-
-    interrupts::without_interrupts(|| {
-        SERIAL1.lock().write_fmt(args).expect("Printing to serial failed");
-    });
+#[inline(never)]
+pub fn write_byte(b: u8) {
+    unsafe {
+        core::arch::asm!(
+            "out dx, al",
+            in("dx") 0x3F8u16,
+            in("al") b,
+            options(nomem, nostack)
+        );
+    }
 }
 
-/// Print with newline to serial
+pub fn print_str(s: &str) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        write_byte(bytes[i]);
+        i += 1;
+    }
+}
+
+pub struct SerialWriter;
+
+impl core::fmt::Write for SerialWriter {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for b in s.bytes() {
+            write_byte(b);
+            if b == b'\n' {
+                write_byte(b'\r');
+            }
+        }
+        Ok(())
+    }
+}
+
+#[macro_export]
+macro_rules! serial_print {
+    ($($arg:tt)*) => {{
+        use core::fmt::Write;
+        let mut writer = $crate::serial::SerialWriter;
+        let _ = write!(writer, $($arg)*);
+    }};
+}
+
+#[macro_export]
+macro_rules! serial_println {
+    () => ($crate::serial_print!("\n"));
+    ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
+}
+
 #[macro_export]
 macro_rules! println {
-    () => ($crate::print!("\n"));
-    ($($arg:tt)*) => ($crate::print!("{}\n", format_args!($($arg)*)));
+    () => ($crate::serial_print!("\n"));
+    ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
 }
 
-/// Print to serial
 #[macro_export]
 macro_rules! print {
-    ($($arg:tt)*) => ($crate::serial::_print(format_args!($($arg)*)));
+    ($($arg:tt)*) => ($crate::serial_print!($($arg)*));
 }
 
 // ============================================================================

@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use pqcrypto_dilithium::dilithium2;
-use pqcrypto_traits::sign::{PublicKey, SecretKey, SignedMessage};
+use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey, SecretKey, SignedMessage};
 use std::fs;
 use std::path::Path;
 
@@ -22,27 +22,23 @@ pub fn generate_keypair() -> (dilithium2::PublicKey, dilithium2::SecretKey) {
     dilithium2::keypair()
 }
 
-/// Sign binary data with Dilithium2
+/// Sign binary data with Dilithium2 (detached signature)
 pub fn sign_binary(
     binary_data: &[u8],
     secret_key: &dilithium2::SecretKey,
 ) -> Result<Vec<u8>> {
-    // Sign the entire binary
-    let signed_message = dilithium2::sign(binary_data, secret_key);
+    let sig = dilithium2::detached_sign(binary_data, secret_key);
+    let sig_bytes = sig.as_bytes();
 
-    // Extract signature (first DILITHIUM2_SIG_SIZE bytes)
-    let signed_bytes = signed_message.as_bytes();
-
-    // Dilithium produces: signature || message
-    // We only need the signature
-    if signed_bytes.len() < DILITHIUM2_SIG_SIZE {
-        anyhow::bail!("Signature size mismatch");
+    if sig_bytes.len() != DILITHIUM2_SIG_SIZE {
+        anyhow::bail!("Unexpected signature size: expected {}, got {}",
+                     DILITHIUM2_SIG_SIZE, sig_bytes.len());
     }
 
-    Ok(signed_bytes[..DILITHIUM2_SIG_SIZE].to_vec())
+    Ok(sig_bytes.to_vec())
 }
 
-/// Verify Dilithium2 signature
+/// Verify Dilithium2 detached signature
 pub fn verify_signature(
     binary_data: &[u8],
     signature: &[u8],
@@ -53,13 +49,13 @@ pub fn verify_signature(
                      DILITHIUM2_SIG_SIZE, signature.len());
     }
 
-    // TODO: Implement proper verification
-    // For now, this is a placeholder
-    // Real implementation needs to parse SignedMessage properly
+    let detached_sig = dilithium2::DetachedSignature::from_bytes(signature)
+        .map_err(|_| anyhow::anyhow!("Failed to parse detached signature"))?;
 
-    eprintln!("Note: Signature verification not yet fully implemented");
-
-    Ok(true)
+    match dilithium2::verify_detached_signature(&detached_sig, binary_data, public_key) {
+        Ok(()) => Ok(true),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Save keypair to files

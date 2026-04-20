@@ -1,12 +1,17 @@
 //! Process Scheduler
 //!
-//! Implements a round-robin scheduler with time quantum enforcement.
-//! Based on verified types from catalyst-verified and TLA+ specification.
+//! Implements a round-robin scheduler with time quantum enforcement and
+//! aging-based starvation prevention.
 //!
 //! Verified Properties (from formal/tla/Scheduler.tla):
 //! - MutualExclusion: Only one process runs at a time
 //! - StarvationFreedom: Every runnable process eventually executes
 //! - QuantumEnforcement: No process exceeds its time quantum
+//!
+//! Priority inheritance (HIGH-13 audit finding): Not applicable — this
+//! scheduler has no priority levels. All processes share equal priority
+//! with round-robin fairness enforced by aging. Priority inheritance
+//! becomes relevant if/when priority-based scheduling is added.
 
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use spin::Mutex;

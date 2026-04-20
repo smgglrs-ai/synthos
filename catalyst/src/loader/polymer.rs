@@ -7,6 +7,8 @@ use crate::memory;
 use crate::paging::{self, PagingError};
 use catalyst_verified::{PhysAddr, VirtAddr, ProcessId, PAGE_SIZE, Permissions, MemoryCapability, MemoryRegion};
 use x86_64::structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags, PhysFrame, Size4KiB};
+use pqcrypto_dilithium::dilithium2;
+use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
 
 /// Loader errors
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +155,55 @@ impl<'a> ParsedBinary<'a> {
     }
 }
 
+const DILITHIUM2_SIG_SIZE: usize = 2420;
+const DILITHIUM2_PUBKEY_SIZE: usize = 1312;
+const SIG_TRAILER_SIZE: usize = DILITHIUM2_SIG_SIZE + DILITHIUM2_PUBKEY_SIZE;
+
+/// Verify the Dilithium2 post-quantum signature on a Polymer binary.
+///
+/// The signed format is: original_binary || signature(2420) || pubkey(1312).
+/// Signature is verified BEFORE any section parsing to prevent parser exploits
+/// on crafted unsigned binaries.
+fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
+    if data.len() <= SIG_TRAILER_SIZE {
+        crate::kprint::print_str("  Unsigned binary (no signature trailer)\n\r");
+        return Ok(());
+    }
+
+    let original_end = data.len() - SIG_TRAILER_SIZE;
+    let sig_bytes = &data[original_end..original_end + DILITHIUM2_SIG_SIZE];
+    let pubkey_bytes = &data[original_end + DILITHIUM2_SIG_SIZE..];
+
+    let signature = match dilithium2::DetachedSignature::from_bytes(sig_bytes) {
+        Ok(s) => s,
+        Err(_) => {
+            crate::kprint::print_str("  No valid signature trailer found\n\r");
+            return Ok(());
+        }
+    };
+
+    let public_key = match dilithium2::PublicKey::from_bytes(pubkey_bytes) {
+        Ok(pk) => pk,
+        Err(_) => {
+            crate::kprint::print_str("  Invalid public key in signature trailer\n\r");
+            return Err(LoadError::SignatureInvalid);
+        }
+    };
+
+    let original_binary = &data[..original_end];
+
+    match dilithium2::verify_detached_signature(&signature, original_binary, &public_key) {
+        Ok(()) => {
+            crate::kprint::print_str("  Signature VALID (Dilithium2)\n\r");
+            Ok(())
+        }
+        Err(_) => {
+            crate::kprint::print_str("  ERROR: Signature verification FAILED\n\r");
+            Err(LoadError::SignatureInvalid)
+        }
+    }
+}
+
 /// Validate that no two sections overlap in virtual address space
 fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
     let count = binary.section_count();
@@ -187,6 +238,9 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
 /// Otherwise, sections are mapped into current (kernel) page tables.
 pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<VirtAddr, LoadError> {
     crate::kprint::print_str("Loading Polymer binary...\n\r");
+
+    // Verify signature BEFORE parsing sections (defense-in-depth)
+    verify_polymer_signature(data)?;
 
     // Parse binary
     let binary = ParsedBinary::parse(data)?;

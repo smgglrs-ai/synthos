@@ -267,54 +267,54 @@ extern "x86-interrupt" fn page_fault_handler(
     use x86_64::registers::control::Cr2;
 
     // "\n\r!!! PAGE FAULT !!!\n\r"
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'P');
-    crate::serial_write_byte(b'A');
-    crate::serial_write_byte(b'G');
-    crate::serial_write_byte(b'E');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'F');
-    crate::serial_write_byte(b'A');
-    crate::serial_write_byte(b'U');
-    crate::serial_write_byte(b'L');
-    crate::serial_write_byte(b'T');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'P');
+    crate::serial::write_byte(b'A');
+    crate::serial::write_byte(b'G');
+    crate::serial::write_byte(b'E');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'F');
+    crate::serial::write_byte(b'A');
+    crate::serial::write_byte(b'U');
+    crate::serial::write_byte(b'L');
+    crate::serial::write_byte(b'T');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
 
     // Print fault address
     let fault_addr = Cr2::read_raw();
     let rip = stack_frame.instruction_pointer.as_u64();
 
     // "Fault: 0x"
-    crate::serial_write_byte(b'F');
-    crate::serial_write_byte(b':');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'0');
-    crate::serial_write_byte(b'x');
+    crate::serial::write_byte(b'F');
+    crate::serial::write_byte(b':');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'0');
+    crate::serial::write_byte(b'x');
     print_hex(fault_addr);
 
     // " RIP: 0x"
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'R');
-    crate::serial_write_byte(b'I');
-    crate::serial_write_byte(b'P');
-    crate::serial_write_byte(b':');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'0');
-    crate::serial_write_byte(b'x');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'R');
+    crate::serial::write_byte(b'I');
+    crate::serial::write_byte(b'P');
+    crate::serial::write_byte(b':');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'0');
+    crate::serial::write_byte(b'x');
     print_hex(rip);
 
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
 
     panic!("Page fault - halting");
 }
@@ -330,7 +330,7 @@ fn print_hex(value: u64) {
         } else {
             b'a' + (nibble - 10)
         };
-        crate::serial_write_byte(ch);
+        crate::serial::write_byte(ch);
     }
 }
 
@@ -340,45 +340,45 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     error_code: u64,
 ) {
     // "\n\r!!! GENERAL PROTECTION FAULT !!!\n\r"
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'G');
-    crate::serial_write_byte(b'P');
-    crate::serial_write_byte(b'F');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'!');
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'G');
+    crate::serial::write_byte(b'P');
+    crate::serial::write_byte(b'F');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'!');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
 
     // "Error: 0x"
-    crate::serial_write_byte(b'E');
-    crate::serial_write_byte(b'r');
-    crate::serial_write_byte(b'r');
-    crate::serial_write_byte(b':');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'0');
-    crate::serial_write_byte(b'x');
+    crate::serial::write_byte(b'E');
+    crate::serial::write_byte(b'r');
+    crate::serial::write_byte(b'r');
+    crate::serial::write_byte(b':');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'0');
+    crate::serial::write_byte(b'x');
     print_hex(error_code);
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
 
     // "RIP: 0x"
-    crate::serial_write_byte(b'R');
-    crate::serial_write_byte(b'I');
-    crate::serial_write_byte(b'P');
-    crate::serial_write_byte(b':');
-    crate::serial_write_byte(b' ');
-    crate::serial_write_byte(b'0');
-    crate::serial_write_byte(b'x');
+    crate::serial::write_byte(b'R');
+    crate::serial::write_byte(b'I');
+    crate::serial::write_byte(b'P');
+    crate::serial::write_byte(b':');
+    crate::serial::write_byte(b' ');
+    crate::serial::write_byte(b'0');
+    crate::serial::write_byte(b'x');
     print_hex(stack_frame.instruction_pointer.as_u64());
-    crate::serial_write_byte(b'\n');
-    crate::serial_write_byte(b'\r');
+    crate::serial::write_byte(b'\n');
+    crate::serial::write_byte(b'\r');
 
     loop {
         x86_64::instructions::hlt();

@@ -29,7 +29,7 @@ pub fn print_u64(mut n: u64) {
     // Print in reverse order
     while i > 0 {
         i -= 1;
-        crate::serial_write_byte(buf[i]);
+        crate::serial::write_byte(buf[i]);
     }
 }
 
@@ -45,7 +45,7 @@ pub fn print_hex(n: u64) {
         } else {
             b'a' + (digit - 10)
         };
-        crate::serial_write_byte(ch);
+        crate::serial::write_byte(ch);
     }
 }
 

@@ -240,7 +240,7 @@ extern "C" fn syscall_dispatcher(
                 let ptr = arg1 as *const u8;
                 let len = arg2 as usize;
                 for i in 0..len {
-                    crate::serial_write_byte(*ptr.add(i));
+                    crate::serial::write_byte(*ptr.add(i));
                 }
             }
             0  // Success

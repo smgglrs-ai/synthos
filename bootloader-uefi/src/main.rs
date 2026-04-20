@@ -6,8 +6,6 @@ extern crate alloc;
 mod filesystem;
 mod memory;
 mod paging;
-
-#[cfg(kani)]
 mod verify;
 
 use polymer_format::{ParsedBinary, ParseError, Architecture};
@@ -285,6 +283,17 @@ fn load_and_parse_kernel() -> Result<(alloc::vec::Vec<u8>, ParsedBinary), &'stat
 
     log::info!("  Header validated");
     log::info!("  {} sections parsed", parsed.sections.len());
+
+    // Verify signature before trusting the binary
+    match verify::verify_kernel_signature(&kernel_data) {
+        Ok(original_len) => {
+            log::info!("  ✓ Dilithium2 signature VALID (signed {} bytes)", original_len);
+        }
+        Err(e) => {
+            log::warn!("  ⚠ Signature verification skipped: {}", e);
+            log::warn!("  Running unsigned kernel — sign with: polymer-link link --sign <key>");
+        }
+    }
 
     Ok((kernel_data, parsed))
 }

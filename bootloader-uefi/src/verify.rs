@@ -1,6 +1,43 @@
-//! Kani verification harnesses for bootloader
+//! Verification for bootloader
 //!
-//! Verifies critical safety properties of the UEFI bootloader.
+//! Post-quantum signature verification and Kani safety harnesses.
+
+use pqcrypto_dilithium::dilithium2;
+use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
+
+const DILITHIUM2_SIG_SIZE: usize = 2420;
+const DILITHIUM2_PUBKEY_SIZE: usize = 1312;
+const TRAILER_SIZE: usize = DILITHIUM2_SIG_SIZE + DILITHIUM2_PUBKEY_SIZE;
+
+/// Verify the Dilithium2 signature on a Polymer binary.
+///
+/// The signed binary format is: original_binary || signature || pubkey
+/// Returns Ok(original_binary_len) if valid, Err if invalid or unsigned.
+pub fn verify_kernel_signature(binary_data: &[u8]) -> Result<usize, &'static str> {
+    if binary_data.len() <= TRAILER_SIZE {
+        return Err("Binary has no signature (too small for trailer)");
+    }
+
+    let original_end = binary_data.len() - TRAILER_SIZE;
+    let sig_start = original_end;
+    let sig_end = sig_start + DILITHIUM2_SIG_SIZE;
+    let pubkey_start = sig_end;
+
+    let original_binary = &binary_data[..original_end];
+    let sig_bytes = &binary_data[sig_start..sig_end];
+    let pubkey_bytes = &binary_data[pubkey_start..];
+
+    let signature = dilithium2::DetachedSignature::from_bytes(sig_bytes)
+        .map_err(|_| "Failed to parse signature")?;
+
+    let public_key = dilithium2::PublicKey::from_bytes(pubkey_bytes)
+        .map_err(|_| "Failed to parse embedded public key")?;
+
+    dilithium2::verify_detached_signature(&signature, original_binary, &public_key)
+        .map_err(|_| "Signature verification FAILED")?;
+
+    Ok(original_end)
+}
 
 #[cfg(kani)]
 mod kani_harnesses {
