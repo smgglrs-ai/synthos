@@ -29,6 +29,20 @@ fn main() {
             &std::env::var("WASI_SDK_DIR").expect("missing environment variable: WASI_SDK_DIR");
         build.flag(format!("--sysroot={wasi_sdk_path}").as_str());
     }
+    if target_os == "uefi" || target_os == "none" {
+        let freestanding_include = dunce::canonicalize(Path::new("include/freestanding")).unwrap();
+        build.compiler("clang");
+        if target_os == "uefi" {
+            build.flag("--target=x86_64-unknown-windows-gnu");
+        } else {
+            let target = env::var("TARGET").unwrap();
+            build.flag(&format!("--target={}", target));
+        }
+        build.flag("-ffreestanding");
+        build.flag("-nostdlib");
+        build.flag("-fno-stack-protector");
+        build.flag(&format!("-isystem{}", freestanding_include.to_str().unwrap()));
+    }
 
     build
         .include(&includepath)
@@ -45,8 +59,22 @@ fn main() {
             &std::env::var("WASI_SDK_DIR").expect("missing environment variable: WASI_SDK_DIR");
         builder.flag(format!("--sysroot={wasi_sdk_path}").as_str());
     }
+    if target_os == "uefi" || target_os == "none" {
+        let freestanding_include = dunce::canonicalize(Path::new("include/freestanding")).unwrap();
+        builder.compiler("clang");
+        if target_os == "uefi" {
+            builder.flag("--target=x86_64-unknown-windows-gnu");
+        } else {
+            let target = env::var("TARGET").unwrap();
+            builder.flag(&format!("--target={}", target));
+        }
+        builder.flag("-ffreestanding");
+        builder.flag("-nostdlib");
+        builder.flag("-fno-stack-protector");
+        builder.flag(&format!("-isystem{}", freestanding_include.to_str().unwrap()));
+    }
 
-    if target_arch == "x86" || target_arch == "x86_64" {
+    if (target_arch == "x86" || target_arch == "x86_64") && target_os != "uefi" && target_os != "none" {
         if target_env == "msvc" {
             builder.flag("/arch:AVX2");
         } else {
@@ -60,7 +88,7 @@ fn main() {
             )
             .compile("keccak4x");
         println!("cargo:rustc-link-lib=keccak4x")
-    } else if target_arch == "aarch64" && target_env != "msvc" {
+    } else if target_arch == "aarch64" && target_env != "msvc" && target_os != "uefi" && target_os != "none" {
         builder
             .flag("-march=armv8.2-a+sha3")
             .file(cfiledir.join("keccak2x").join("fips202x2.c"))

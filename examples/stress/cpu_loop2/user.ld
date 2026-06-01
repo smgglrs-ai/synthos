@@ -1,13 +1,13 @@
-/* Linker script for cpu_loop2 (custom base address)
- * Base address: 0x500000 (5MB) - different from cpu_loop1 (0x400000)
- * This allows loading both programs simultaneously for testing preemption
+/* Linker script for cpu_loop2
+ * Base address: 0x400000 (same as cpu_loop1)
+ * Per-process page tables (Phase 8) isolate each program's virtual address space
  */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x500000;
+    . = 0x400000;
 
     .text : ALIGN(4K) {
         *(.text .text.*)

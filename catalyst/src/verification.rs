@@ -178,7 +178,7 @@ fn verify_ipc_capability_permissions() {
 /// the change is compatible with scheduler expectations.
 #[kani::proof]
 fn verify_scheduler_ipc_state_consistency() {
-    use crate::ipc::ProcessState;
+    use catalyst_verified::ProcessState;
 
     // Initial state (process is blocked waiting for message)
     let initial_state = ProcessState::Blocked;
@@ -208,7 +208,7 @@ fn verify_timer_interrupt_scheduler_atomicity() {
     kani::assume(state_bits < 4); // ProcessState has 4 variants
 
     // Map to actual ProcessState (simulating scheduler state)
-    use crate::ipc::ProcessState;
+    use catalyst_verified::ProcessState;
     let process_state = match state_bits {
         0 => ProcessState::Runnable,
         1 => ProcessState::Running,
@@ -380,7 +380,7 @@ fn verify_end_to_end_shared_memory_workflow() {
 /// IPC and Scheduler subsystems throughout a message passing workflow.
 #[kani::proof]
 fn verify_end_to_end_process_state_consistency() {
-    use crate::ipc::ProcessState;
+    use catalyst_verified::ProcessState;
 
     // Symbolic initial state
     let initial_state_bits: u8 = kani::any();
@@ -549,7 +549,7 @@ fn verify_scheduler_quantum_tracking_with_timer() {
 /// the process state is correctly saved and can be restored.
 #[kani::proof]
 fn verify_scheduler_preemption_state_preservation() {
-    use crate::ipc::ProcessState;
+    use catalyst_verified::ProcessState;
 
     // Process is running before timer interrupt
     let state_before = ProcessState::Running;
@@ -1167,7 +1167,7 @@ fn verify_scheduler_error_quantum_overflow() {
 /// (e.g., Dead → Running) is rejected or handled safely.
 #[kani::proof]
 fn verify_scheduler_error_invalid_state_transition() {
-    use crate::ipc::ProcessState;
+    use catalyst_verified::ProcessState;
 
     // All possible states
     let states = [

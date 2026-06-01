@@ -18,8 +18,7 @@ pub mod memory_syscalls;
 pub mod capability_syscalls;
 pub mod integration_verification;
 
-pub use numbers::*;
-pub use handler::{init_syscalls, init_syscall_stack};
+pub use handler::init_syscall_stack;
 
 use x86_64::VirtAddr;
 

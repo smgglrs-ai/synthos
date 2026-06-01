@@ -17,29 +17,29 @@ repository = "https://github.com/fabiendupont/synthos"
 
 [workspace.dependencies]
 # Core dependencies for kernel development
-spin = "0.9"
+spin = "0.12"
 linked_list_allocator = "0.10"
 x86_64 = "0.15"
-uart_16550 = "0.2"
-pic8259 = "0.10"
-pc-keyboard = "0.7"
+uart_16550 = "0.6"
+pic8259 = "0.11"
+pc-keyboard = "0.9"
 
 # Bootloader for x86_64 kernel development
 bootloader_api = "0.11"
 
 # Verification and testing - kani-verifier is installed separately via cargo install
 # kani-verifier = "latest" # Installed via cargo install, not as dependency
-proptest = "1.4"
+proptest = "1.11"
 
 # Serialization for IPC
 serde = { version = "1.0", default-features = false, features = ["derive"] }
-postcard = { version = "1.0", default-features = false, features = ["heapless"] }
+postcard = { version = "1.1", default-features = false, features = ["heapless"] }
 
 # Cryptography for capabilities (ring temporarily disabled)
 # ring = { version = "0.17", default-features = false, features = ["alloc"] }
-sha2 = { version = "0.10", default-features = false }
-getrandom = { version = "0.2", default-features = false, features = ["custom"] }
-heapless = { version = "0.8", default-features = false, features = ["serde"] }
+sha2 = { version = "0.11", default-features = false }
+getrandom = { version = "0.4", default-features = false }
+heapless = { version = "0.9", default-features = false, features = ["serde"] }
 
 [patch.crates-io]
 pqcrypto-internals = { path = "patches/pqcrypto-internals" }
@@ -52,6 +52,9 @@ panic = "abort"
 panic = "abort"
 lto = true
 codegen-units = 1
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -31,3 +31,5 @@ verification = []
 [[bin]]
 name = "memory-monomer"
 path = "src/main.rs"
+[lints]
+workspace = true

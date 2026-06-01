@@ -3,9 +3,38 @@
 
 extern crate alloc;
 
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    unsafe {
+        for &b in b"\r\n!!! PANIC: " {
+            core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b, options(nomem, nostack));
+        }
+        if let Some(loc) = info.location() {
+            for &b in loc.file().as_bytes() {
+                core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b, options(nomem, nostack));
+            }
+            for &b in b":" {
+                core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b, options(nomem, nostack));
+            }
+            let mut line = loc.line();
+            let mut buf = [0u8; 10];
+            let mut i = 0;
+            if line == 0 { buf[0] = b'0'; i = 1; }
+            while line > 0 { buf[i] = b'0' + (line % 10) as u8; line /= 10; i += 1; }
+            while i > 0 { i -= 1; core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") buf[i], options(nomem, nostack)); }
+        }
+        for &b in b"\r\n" {
+            core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b, options(nomem, nostack));
+        }
+    }
+    loop { unsafe { core::arch::asm!("hlt"); } }
+}
+
 mod filesystem;
+mod getrandom_impl;
 mod memory;
 mod paging;
+mod serial;
 mod verify;
 
 use polymer_format::{ParsedBinary, ParseError, Architecture};
@@ -15,6 +44,11 @@ use uefi::mem::memory_map::MemoryType;
 
 #[entry]
 fn efi_main() -> Status {
+    unsafe {
+        for &b in b"SERIAL-EARLY: efi_main entered\r\n" {
+            core::arch::asm!("out dx, al", in("dx") 0x3F8u16, in("al") b, options(nomem, nostack));
+        }
+    }
     // Initialize UEFI - sets up stdout/logger
     uefi::helpers::init().unwrap();
 
@@ -66,160 +100,205 @@ fn efi_main() -> Status {
                    section.section_type, section.base_addr, section.size, section.pages);
     }
 
-    log::info!("");
     log::info!("Phase 4 COMPLETE - Sections loaded into memory!");
 
+    // =========================================================================
+    // SWITCH TO DIRECT SERIAL OUTPUT
+    // The UEFI logger uses ConOut which becomes unreliable during late boot.
+    // Pattern borrowed from Limine (BSD-2-Clause): direct port I/O only.
+    // =========================================================================
+
+    serial::write_str("\n=== Switching to direct serial output ===\n");
+
     // Phase 5: Set up page tables
-    log::info!("");
-    log::info!("Setting up page tables...");
+    serial::write_str("Setting up page tables...\n");
     let page_tables = match paging::create_kernel_page_tables(&loaded_sections) {
         Ok(tables) => tables,
-        Err(e) => {
-            log::error!("✗ Failed to create page tables: {}", e);
+        Err(_) => {
+            serial::write_str("FATAL: Failed to create page tables\n");
             return Status::LOAD_ERROR;
         }
     };
+    serial::write_str("  PML4 (CR3): ");
+    serial::write_hex(page_tables.pml4_addr());
+    serial::write_str("\n");
 
-    // NOTE: We create custom page tables but DON'T load them into CR3 yet
-    // UEFI needs its page tables during exit_boot_services()
-    // Since kernel is identity mapped, we can just keep using UEFI's page tables
-
-    log::info!("");
-    log::info!("✓ Page tables created!");
-    log::info!("  PML4 (CR3): {:#x} (NOT loaded - using UEFI's tables)", page_tables.pml4_addr());
-    log::info!("");
-    log::info!("Phase 5 COMPLETE - Page tables ready!");
-
-    // Phase 6: Calculate entry point and exit boot services
-    log::info!("");
-    log::info!("Calculating kernel entry point...");
-
-    // Find the entry point section
+    // Phase 6: Calculate entry point
     let entry_section_idx = parsed.header.entry_point_section as usize;
     let entry_offset = parsed.header.entry_point_offset;
 
     if entry_section_idx >= loaded_sections.len() {
-        log::error!("✗ Invalid entry point section: {}", entry_section_idx);
+        serial::write_str("FATAL: Invalid entry section index\n");
         return Status::LOAD_ERROR;
     }
 
     let entry_section = &loaded_sections[entry_section_idx];
-
-    if entry_offset as usize >= entry_section.size {
-        log::error!("✗ Entry point offset {:#x} exceeds section size {:#x}", entry_offset, entry_section.size);
-        return Status::LOAD_ERROR;
-    }
-
     let kernel_entry = entry_section.virtual_addr + entry_offset;
+    serial::write_str("  Kernel entry: ");
+    serial::write_hex(kernel_entry);
+    serial::write_str("\n");
 
-    log::info!("  Entry section: {} (type: {:?})", entry_section_idx, entry_section.section_type);
-    log::info!("  Section physical: {:#x}", entry_section.base_addr);
-    log::info!("  Section virtual: {:#x}", entry_section.virtual_addr);
-    log::info!("  Entry offset: {:#x}", entry_offset);
-    log::info!("  Kernel entry (virtual): {:#x}", kernel_entry);
-    log::info!("");
-
-    log::info!("Preparing to exit boot services...");
-    log::info!("WARNING: After this point, UEFI services will be unavailable!");
-    log::info!("");
-
-    // Allocate kernel stack (256 KB) in ACPI_RECLAIM memory BEFORE creating BootInfo
-    // Place it at 0x100000 (1 MB) - above legacy PC reserved regions (VGA, BIOS ROM)
-    log::info!("Allocating kernel stack...");
-    let stack_pages = 64; // 256 KB (increased from 64KB due to stack-heavy init)
-    let stack_addr = 0x100000u64; // 1 MB - safe location above legacy regions
-    let stack_base = uefi::boot::allocate_pages(
+    // Allocate kernel stack (256 KB) in ACPI_RECLAIM
+    serial::write_str("Allocating kernel stack...\n");
+    let stack_pages = 64;
+    let stack_addr = 0x100000u64;
+    let _stack_base = uefi::boot::allocate_pages(
         AllocateType::Address(stack_addr),
         MemoryType::ACPI_RECLAIM,
         stack_pages,
-    ).expect("Failed to allocate kernel stack at 0x100000");
-
-    // Stack grows down, so kernel_rsp = stack_base + size
+    ).expect("Failed to allocate kernel stack");
     let kernel_rsp = stack_addr + (stack_pages as u64 * 4096);
-    log::info!("  Kernel stack: {:#x} - {:#x} (256 KB)",
-               stack_base.as_ptr() as u64, kernel_rsp);
-    log::info!("");
 
-    // Create BootInfo for kernel (with all allocation info)
-    // Page tables: PML4 + PDPT0 + PD0 + PT_kernel = 4 pages = 16KB
-    let page_tables_size = 4 * 4096;
-    let boot_info = memory::create_boot_info(
-        &loaded_sections,
-        page_tables.pml4_addr(),
-        page_tables_size,
-        stack_addr,
-        (stack_pages * 4096) as u64,
-    );
-    let boot_info_ptr = boot_info as *const _ as u64;
-    log::info!("BootInfo created at: {:#x}", boot_info_ptr);
-    log::info!("");
+    // BootInfo setup — inlined into efi_main because calling create_boot_info
+    // as a function triggers a code generation bug where the uefi crate's
+    // MemoryMapOwned destructor corrupts UEFI pool state on function return.
+    // See: Limine (BSD-2-Clause) common/lib/misc.c for reference patterns.
+    serial::write_str("Allocating BootInfo...\n");
+    let boot_info_ptr;
+    let page_tables_size: u64 = 4 * 4096;
+    unsafe {
+        let bi_page = uefi::boot::allocate_pages(
+            AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1,
+        ).expect("alloc BootInfo");
+        let regions_page = uefi::boot::allocate_pages(
+            AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1,
+        ).expect("alloc regions");
+
+        let bi = bi_page.as_ptr() as *mut BootInfo;
+        core::ptr::write_bytes(bi, 0, 1);
+        boot_info_ptr = bi as u64;
+
+        // Query UEFI memory map
+        let regions_ptr = regions_page.as_ptr() as *mut memory::MemoryRegion;
+        let max_regions = memory::PAGE_SIZE / core::mem::size_of::<memory::MemoryRegion>();
+        let mut region_count: usize = 0;
+
+        {
+            let mmap = uefi::boot::memory_map(MemoryType::ACPI_RECLAIM)
+                .expect("get memory map");
+            use uefi::mem::memory_map::MemoryMap as _;
+            for desc in mmap.entries() {
+                if region_count >= max_regions { break; }
+                let start = desc.phys_start;
+                let end = start + desc.page_count * 4096;
+                let kind = match desc.ty {
+                    MemoryType::CONVENTIONAL
+                    | MemoryType::BOOT_SERVICES_CODE
+                    | MemoryType::BOOT_SERVICES_DATA => memory::MemoryRegionKind::Usable,
+                    MemoryType::LOADER_CODE | MemoryType::LOADER_DATA => memory::MemoryRegionKind::Bootloader,
+                    MemoryType::ACPI_RECLAIM | MemoryType::ACPI_NON_VOLATILE => memory::MemoryRegionKind::AcpiTables,
+                    MemoryType::RUNTIME_SERVICES_CODE | MemoryType::RUNTIME_SERVICES_DATA => memory::MemoryRegionKind::UefiRuntime,
+                    _ => memory::MemoryRegionKind::Unusable,
+                };
+                if end <= 0x100000 && kind == memory::MemoryRegionKind::Usable { continue; }
+                *regions_ptr.add(region_count) = memory::MemoryRegion { start, end, kind };
+                region_count += 1;
+            }
+            // mmap dropped here, inside the block, before we touch bi
+        }
+
+        if region_count == 0 {
+            *regions_ptr = memory::MemoryRegion { start: 0x100000, end: 0x8000000, kind: memory::MemoryRegionKind::Usable };
+            region_count = 1;
+        }
+
+        serial::write_str("  Regions: ");
+        serial::write_u64(region_count as u64);
+        serial::write_str("\n");
+
+        // Find largest usable region for frame allocator
+        let mut region_start = 0x100000u64;
+        let mut region_end = 0x8000000u64;
+        for i in 0..region_count {
+            let r = &*regions_ptr.add(i);
+            if r.kind == memory::MemoryRegionKind::Usable && (r.end - r.start) > (region_end - region_start) {
+                region_start = r.start;
+                region_end = r.end;
+            }
+        }
+        let num_frames = ((region_end - region_start) as usize) / memory::PAGE_SIZE;
+
+        // Allocate and init frame allocator
+        let alloc_page = uefi::boot::allocate_pages(
+            AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 2,
+        ).expect("alloc frame allocator");
+        let allocator_ptr = alloc_page.as_ptr() as *mut catalyst_verified::PageFrameAllocator;
+        core::ptr::write_bytes(allocator_ptr, 0, 1);
+        (*allocator_ptr).set_num_frames(num_frames);
+
+        serial::write_str("  Frames: ");
+        serial::write_u64(num_frames as u64);
+        serial::write_str("\n");
+
+        // Compute kernel address bounds
+        let (virt_min, phys_min, phys_max) = loaded_sections.iter().fold(
+            (u64::MAX, u64::MAX, 0u64),
+            |(v_min, p_min, p_max), s| {
+                (v_min.min(s.virtual_addr), p_min.min(s.base_addr), p_max.max(s.base_addr + s.size as u64))
+            }
+        );
+
+        // Populate BootInfo
+        (*bi).physical_memory_offset = Some(0);
+        (*bi).memory_regions = interfaces::boot_info::MemoryRegions::from_raw(
+            regions_ptr as *const memory::MemoryRegion, region_count);
+        (*bi).frame_allocator_addr = allocator_ptr as u64;
+        (*bi).frame_base_addr = region_start;
+        (*bi).kernel_addr = memory::KernelAddresses {
+            virt_base: virt_min,
+            phys_base: phys_min,
+            size: phys_max - phys_min,
+            stack_virt: stack_addr,
+            stack_phys: stack_addr,
+            stack_size: (stack_pages * 4096) as u64,
+        };
+    }
+
+    serial::write_str("  BootInfo at: ");
+    serial::write_hex(boot_info_ptr);
+    serial::write_str("\n");
 
     // Load user programs from ESP
-    log::info!("Loading user programs...");
+    serial::write_str("Loading user programs...\n");
+    let boot_info = unsafe { &mut *(boot_info_ptr as *mut BootInfo) };
     let user_programs = filesystem::get_user_programs();
-    log::info!("  Found {} programs to load", user_programs.len());
-
     for (pid, path) in user_programs {
-        log::info!("  Loading program for PID {}: {:?}", pid, path);
-
         match filesystem::load_user_program(path) {
             Ok(program_data) => {
-                log::info!("    Loaded {} bytes", program_data.len());
-
-                // Allocate memory and copy program
                 match memory::load_user_program_binary(&program_data) {
                     Ok((phys_addr, size)) => {
-                        // Add to BootInfo
-                        if let Err(e) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid) {
-                            log::error!("    ✗ Failed to add program to BootInfo: {}", e);
+                        if let Err(_) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid) {
+                            serial::write_str("  WARN: Failed to add program to BootInfo\n");
                         } else {
-                            log::info!("    ✓ Program registered with PID {}", pid);
+                            serial::write_str("  Loaded PID ");
+                            serial::write_u64(*pid);
+                            serial::write_str("\n");
                         }
                     }
-                    Err(e) => {
-                        log::error!("    ✗ Failed to allocate program memory: {}", e);
-                    }
+                    Err(_) => serial::write_str("  WARN: Failed to allocate program memory\n"),
                 }
             }
-            Err(e) => {
-                log::error!("    ✗ Failed to load program file: {:?}", e);
-            }
+            Err(_) => serial::write_str("  WARN: Failed to load program file\n"),
         }
     }
 
-    log::info!("");
-    log::info!("✓ User program loading complete!");
-    log::info!("  Total programs in BootInfo: {}", boot_info.program_count);
-    log::info!("");
-
-    // Exit boot services and jump to kernel
-    // SAFETY: We've prepared everything needed for the transition
-    log::info!("About to context switch:");
-    log::info!("  CR3 (new): {:#x}", page_tables.pml4_addr());
-    log::info!("  Entry: {:#x}", kernel_entry);
-    log::info!("  BootInfo: {:#x}", boot_info_ptr);
-    log::info!("  Stack: {:#x}", kernel_rsp);
-    log::info!("");
-
-    // CRITICAL: After exit_boot_services, we must JMP to the identity-mapped trampoline
-    // The context_switch function is identity-mapped in both UEFI's and our page tables,
-    // so it can safely switch CR3 without causing a page fault.
-
-    log::info!("Exiting boot services...");
-    log::info!("DEBUG: About to exit UEFI and jump to trampoline at {:#x}", context_switch as *const () as u64);
-
-    // Prepare arguments in local variables to avoid any code after exit_boot_services
+    // Prepare for ExitBootServices
     let cr3_val = page_tables.pml4_addr();
     let entry_val = kernel_entry;
-    let boot_info_val = boot_info_ptr as u64;
+    let boot_info_val = boot_info_ptr;
     let stack_val = kernel_rsp;
 
-    unsafe {
-        // Exit boot services - this is the last Rust function call!
-        let _ = uefi::boot::exit_boot_services(Some(MemoryType::LOADER_DATA));
+    serial::write_str("Exiting boot services...\n");
 
-        // IMMEDIATELY jump to trampoline - NO Rust code can execute here!
-        // Use volatile asm to prevent compiler reordering
+    unsafe {
+        // ExitBootServices — after this, UEFI is gone.
+        // Leak the MemoryMapOwned to prevent its destructor from calling
+        // FreePool after boot services are no longer available.
+        let mmap = uefi::boot::exit_boot_services(Some(MemoryType::LOADER_DATA));
+        core::mem::forget(mmap);
+
+        serial::write_str("Jumping to kernel...\n");
+
         core::arch::asm!(
             "jmp {trampoline}",
             trampoline = sym context_switch,
@@ -231,6 +310,8 @@ fn efi_main() -> Status {
         );
     }
 }
+
+use interfaces::boot_info::BootInfo;
 
 /// Context switch to kernel - separate function to avoid Rust code after exit_boot_services
 #[unsafe(naked)]

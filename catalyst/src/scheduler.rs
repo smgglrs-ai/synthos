@@ -233,9 +233,9 @@ impl Scheduler {
                 self.current = Some(next_pid);
                 self.quantum_remaining = self.quantum;
 
-                crate::kprint::print_str("Scheduler: Switching to ");
+                log_info!("Scheduler: Switching to ");
                 crate::kprint::print_process_id(next_pid);
-                crate::kprint::print_str("\n\r");
+                log_info!("\n\r");
                 return SchedulerDecision::SwitchTo(next_pid);
             }
         }
@@ -282,9 +282,9 @@ impl Scheduler {
                 // Clear current
                 self.current = None;
 
-                crate::kprint::print_str("Scheduler: Process ");
+                log_info!("Scheduler: Process ");
                 crate::kprint::print_process_id(current_pid);
-                crate::kprint::print_str(" yielded\n\r");
+                log_info!(" yielded\n\r");
             }
         }
     }
@@ -306,9 +306,12 @@ impl Scheduler {
             self.current = None;
             self.quantum_remaining = 0;
 
-            crate::kprint::print_str("Scheduler: Process ");
-            crate::kprint::print_process_id(pid);
-            crate::kprint::print_str(" blocked\n\r");
+            #[cfg(feature = "debug-log")]
+            {
+                crate::kprint::print_str("Scheduler: Process ");
+                crate::kprint::print_process_id(pid);
+                crate::kprint::print_str(" blocked\n\r");
+            }
             Ok(())
         } else {
             Err("Process not found")
@@ -328,9 +331,12 @@ impl Scheduler {
             self.ready_queue.enqueue(pid)
                 .map_err(|_| "Ready queue full")?;
 
-            crate::kprint::print_str("Scheduler: Process ");
-            crate::kprint::print_process_id(pid);
-            crate::kprint::print_str(" unblocked\n\r");
+            #[cfg(feature = "debug-log")]
+            {
+                crate::kprint::print_str("Scheduler: Process ");
+                crate::kprint::print_process_id(pid);
+                crate::kprint::print_str(" unblocked\n\r");
+            }
             Ok(())
         } else {
             Err("Process not found")
@@ -364,7 +370,7 @@ static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// Initialize scheduler
 pub fn init() {
-    crate::print_str("Scheduler: Initializing...\n\r");
+    log_info!("Scheduler: Initializing...\n\r");
 
     // Get current CR3 (kernel's page tables)
     let kernel_cr3: u64;
@@ -381,7 +387,7 @@ pub fn init() {
     let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
     drop(sched); // Explicit drop to ensure lock is released
 
-    crate::print_str("Scheduler initialized\n\r");
+    log_info!("Scheduler initialized\n\r");
 }
 
 /// Clear all processes and reset scheduler
@@ -541,6 +547,15 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
     // Release scheduler lock before context switch
     drop(sched);
 
+    #[cfg(feature = "trace-log")]
+    {
+        crate::kprint::print_str("CTX_SWITCH: CR3=");
+        crate::kprint::print_hex(new_cr3);
+        crate::kprint::print_str(" RIP=");
+        crate::kprint::print_hex(new_context.rip);
+        crate::kprint::print_str("\n\r");
+    }
+
     // Load the new process's page tables
     unsafe {
         core::arch::asm!(
@@ -587,7 +602,7 @@ pub unsafe fn preempt_current() -> ! {
         }
         SchedulerDecision::Idle => {
             // No runnable processes - halt until next interrupt
-            crate::print_str("Scheduler: Idle (no runnable processes)\n\r");
+            log_info!("Scheduler: Idle (no runnable processes)\n\r");
             loop {
                 x86_64::instructions::hlt();
             }
@@ -679,9 +694,9 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         );
     }
 
-    // Map stack page into process's page tables
+    // Map stack page into process's page tables (using active CR3)
     let map_result = unsafe {
-        paging::map_page(page, frame, flags, &mut paging::CatalystFrameAllocator)
+        paging::map_page_current_cr3(page, frame, flags, &mut paging::CatalystFrameAllocator)
     };
 
     // Restore kernel CR3

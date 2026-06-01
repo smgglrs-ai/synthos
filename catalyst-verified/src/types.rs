@@ -131,28 +131,27 @@ impl Message {
 /// Matches the TLA+ specification in formal/tla/Scheduler.tla
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessState {
-    /// Process is ready to run and in the ready queue
     Runnable,
-    /// Process is currently executing
     Running,
-    /// Process is blocked (waiting for IPC or other resource)
     Blocked,
+    Dead,
 }
 
 impl ProcessState {
-    /// Check if process can be scheduled
     pub const fn is_runnable(&self) -> bool {
         matches!(self, ProcessState::Runnable)
     }
 
-    /// Check if process is currently running
     pub const fn is_running(&self) -> bool {
         matches!(self, ProcessState::Running)
     }
 
-    /// Check if process is blocked
     pub const fn is_blocked(&self) -> bool {
         matches!(self, ProcessState::Blocked)
+    }
+
+    pub const fn is_dead(&self) -> bool {
+        matches!(self, ProcessState::Dead)
     }
 }
 

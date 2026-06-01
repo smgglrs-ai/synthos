@@ -31,10 +31,10 @@ static SELECTORS: Mutex<Option<Selectors>> = Mutex::new(None);
 
 /// Initialize TSS with kernel stack
 pub fn init(kernel_stack: VirtAddr) {
-    crate::serial_println!("TSS: Creating Task State Segment...");
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Creating Task State Segment...");
 
     // Get mutable reference to static TSS
-    let tss: &'static mut TaskStateSegment = unsafe { &mut TSS_STORAGE };
+    let tss: &'static mut TaskStateSegment = unsafe { &mut *(&raw mut TSS_STORAGE) };
 
     // Set kernel stack pointer (RSP0) for syscalls
     tss.privilege_stack_table[0] = kernel_stack;
@@ -43,7 +43,7 @@ pub fn init(kernel_stack: VirtAddr) {
     // For now, use the same stack (in production, should be separate)
     tss.interrupt_stack_table[0] = kernel_stack;
 
-    crate::serial_println!("TSS: RSP0 = {:#x}", kernel_stack.as_u64());
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: RSP0 = {:#x}", kernel_stack.as_u64());
 
     // Initialize GDT if not already done
     let mut initialized = GDT_INITIALIZED.lock();
@@ -57,7 +57,7 @@ pub fn init(kernel_stack: VirtAddr) {
 
     // Get mutable reference to GDT
     let gdt = unsafe {
-        GDT_STORAGE.as_mut().expect("GDT not initialized")
+        (*(&raw mut GDT_STORAGE)).as_mut().expect("GDT not initialized")
     };
 
     // Add kernel code segment (Ring 0)
@@ -111,12 +111,12 @@ pub fn init(kernel_stack: VirtAddr) {
         SS::set_reg(data_selector);
     }
 
-    crate::serial_println!("TSS: Initialization complete");
-    crate::serial_println!("TSS: Code selector: {:#x}", code_selector.0);
-    crate::serial_println!("TSS: Data selector: {:#x}", data_selector.0);
-    crate::serial_println!("TSS: TSS selector: {:#x}", tss_selector.0);
-    crate::serial_println!("TSS: User code selector: {:#x}", user_code_selector.0);
-    crate::serial_println!("TSS: User data selector: {:#x}", user_data_selector.0);
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Initialization complete");
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Code selector: {:#x}", code_selector.0);
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Data selector: {:#x}", data_selector.0);
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: TSS selector: {:#x}", tss_selector.0);
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: User code selector: {:#x}", user_code_selector.0);
+    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: User data selector: {:#x}", user_data_selector.0);
 }
 
 /// Get current selectors

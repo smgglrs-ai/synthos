@@ -1,6 +1,6 @@
 //! Page frame allocator with bitmap-based allocation
 
-use crate::memory::{PageFrame, PAGE_SIZE};
+use crate::memory::PageFrame;
 
 /// Maximum number of page frames we can manage
 /// This allows us to manage up to 256 MB of physical memory (64K * 4KB)
@@ -31,6 +31,14 @@ impl PageFrameAllocator {
             num_frames,
             next_free: 0,
         }
+    }
+
+    pub fn set_num_frames(&mut self, num_frames: usize) {
+        self.num_frames = num_frames;
+    }
+
+    pub fn num_frames(&self) -> usize {
+        self.num_frames
     }
 
     /// Allocate a single page frame

@@ -7,57 +7,20 @@
 //!
 //! Phase 3D: Extended with shared memory capabilities for zero-copy IPC.
 
-use catalyst_verified::{ProcessId, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE, MAX_MESSAGE_SIZE};
+use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
 use spin::Mutex;
 
-/// Maximum number of queued messages per process
-/// Reduced from 16 to 4 to avoid stack overflow
-/// (16 messages × 64 bytes × 8 processes was causing issues)
 pub const MAX_QUEUE_SIZE: usize = 4;
 
-/// IPC error types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcError {
-    /// Target process not found
     ProcessNotFound,
-    /// Message queue is full
     QueueFull,
-    /// No capability to send to target
     NoCapability,
-    /// Invalid message
     InvalidMessage,
-    /// Memory allocation failed
     OutOfMemory,
-    /// Capability table is full
     CapabilityTableFull,
-    /// Capability not found
     CapabilityNotFound,
-}
-
-/// Process state for IPC
-///
-/// Note: This mirrors catalyst_verified::ProcessState but is local to IPC module.
-/// Architectural debt: IPC and Scheduler both manage ProcessState independently.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcessState {
-    /// Process is ready to run (in scheduler's ready queue)
-    Runnable,
-    /// Process is currently executing
-    Running,
-    /// Process is blocked waiting for IPC
-    Blocked,
-    /// Process has terminated
-    Dead,
-}
-
-impl ProcessState {
-    pub const fn is_blocked(&self) -> bool {
-        matches!(self, ProcessState::Blocked)
-    }
-
-    pub const fn is_running(&self) -> bool {
-        matches!(self, ProcessState::Running)
-    }
 }
 
 /// Ring buffer message queue (no_std, fixed size)
@@ -413,18 +376,13 @@ static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
 
 /// Initialize IPC subsystem
 pub fn init() {
-    crate::print_str("IPC: Initializing...\n\r");
-
-    // Register kernel process (PID 0)
     let mut ipc = IPC.lock();
-
     match ipc.register_process(ProcessId::new(0)) {
-        Ok(()) => crate::print_str("IPC: Kernel process registered\n\r"),
-        Err(_) => crate::print_str("IPC: ERROR - Failed to register kernel\n\r"),
+        Ok(()) => {}
+        Err(_) => log_error!("IPC: Failed to register kernel\n\r"),
     }
     drop(ipc);
-
-    crate::print_str("IPC: Initialized\n\r");
+    log_debug!("IPC initialized\n\r");
 }
 
 /// Send a message

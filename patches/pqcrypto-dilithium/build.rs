@@ -20,6 +20,18 @@ macro_rules! build_clean {
                 &std::env::var("WASI_SDK_DIR").expect("missing environment variable: WASI_SDK_DIR");
             builder.flag(format!("--sysroot={}", wasi_sdk_path).as_str());
         }
+        if target_os == "uefi" || target_os == "none" {
+            builder.compiler("clang");
+            let target = env::var("TARGET").unwrap();
+            if target_os == "uefi" {
+                builder.flag("--target=x86_64-unknown-windows-gnu");
+            } else {
+                builder.flag(&format!("--target={}", target));
+            }
+            builder.flag("-ffreestanding");
+            builder.flag("-nostdlib");
+            builder.flag("-fno-stack-protector");
+        }
 
         let scheme_files = glob::glob(target_dir.join("*.c").to_str().unwrap()).unwrap();
 

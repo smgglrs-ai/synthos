@@ -1,7 +1,10 @@
 [build]
 target = "x86_64-synthos-catalyst.json"
+
+[target.'cfg(target_os = "none")']
 rustflags = ['--cfg', 'getrandom_backend="custom"']
 
 [unstable]
 build-std = ["core", "compiler_builtins", "alloc"]
 build-std-features = ["compiler-builtins-mem"]
+json-target-spec = true

@@ -4,8 +4,7 @@
 //! Uses MemoryCapability from catalyst-verified for formally verified capability operations.
 
 use super::numbers::*;
-use catalyst_verified::capabilities::MemoryCapability;
-use catalyst_verified::memory::{MemoryRegion, Permissions, PhysAddr};
+use catalyst_verified::memory::Permissions;
 use catalyst_verified::types::ProcessId;
 
 /// Maximum capabilities per process (from IPC system)
@@ -71,7 +70,7 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
     let new_permissions = Permissions::from_bits(new_perms as u8);
 
     // Derive new capability with reduced permissions
-    let derived_cap = match source_cap.derive(new_permissions, target) {
+    let _derived_cap = match source_cap.derive(new_permissions, target) {
         Some(cap) => cap,
         None => {
             crate::serial_println!(

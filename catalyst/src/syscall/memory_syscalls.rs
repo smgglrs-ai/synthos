@@ -231,7 +231,7 @@ pub fn sys_grant(target_pid: u64, cap_idx: u64) -> u64 {
     // Use share_memory for MVP - creates sender/receiver capability pair
     // TODO Phase 6C: Add proper capability derivation and transfer
     match crate::ipc::share_memory(granter, target) {
-        Ok((sender_idx, receiver_idx, _phys_addr)) => {
+        Ok((_sender_idx, receiver_idx, _phys_addr)) => {
             crate::serial_println!("SYS_GRANT: Granted capability at index {} to PID {}",
                 receiver_idx, target_pid);
             receiver_idx as u64  // Return index in target's table

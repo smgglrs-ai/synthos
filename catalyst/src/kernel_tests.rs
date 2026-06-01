@@ -324,7 +324,7 @@ pub fn run_paging_test() -> bool {
 /// Capability-based paging test
 /// Tests: map/unmap with capability checks, permission enforcement, security violations
 pub fn run_capability_paging_test() -> bool {
-    use catalyst_verified::{ProcessId, MemoryCapability, MemoryRegion, Permissions, PhysAddr, VirtAddr, PAGE_SIZE};
+    use catalyst_verified::{ProcessId, MemoryCapability, MemoryRegion, Permissions, VirtAddr, PAGE_SIZE};
     use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
     use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
 
@@ -647,7 +647,7 @@ pub fn run_capability_paging_test() -> bool {
 /// Physical memory allocator test
 /// Tests: allocation, deallocation, statistics, out-of-memory handling
 pub fn run_memory_test() -> bool {
-    use catalyst_verified::PAGE_SIZE;
+    
 
     kprint::print_str("  DEBUG: Entered run_memory_test()\n\r");
 
@@ -743,7 +743,7 @@ pub fn run_memory_test() -> bool {
     kprint::print_str("  ✓ All frames are distinct\n\r");
 
     // Verify stats
-    let (free2, allocated2) = memory::get_memory_stats();
+    let (_free2, allocated2) = memory::get_memory_stats();
     if allocated2 != initial_allocated + 11 {  // 1 + 10
         kprint::print_str("  Error: Expected ");
         kprint::print_usize(initial_allocated + 11);
@@ -1010,7 +1010,7 @@ pub fn run_polymer_loader_test() -> bool {
     kprint::print_str(" bytes\n\r");
 
     // Parse the binary
-    let parsed = match loader::ParsedBinary::parse(HELLO_POLY) {
+    let _parsed = match loader::ParsedBinary::parse(HELLO_POLY) {
         Ok(binary) => {
             kprint::print_str("  ✓ Binary parsed successfully\n\r");
             kprint::print_str("    Sections: ");
@@ -1064,7 +1064,7 @@ pub fn run_user_mode_test_simple() -> ! {
     use x86_64::{VirtAddr as X86VirtAddr, PhysAddr as X86PhysAddr};
     use x86_64::structures::gdt::{SegmentSelector};
     use x86_64::PrivilegeLevel;
-    use catalyst_verified::{VirtAddr, ProcessId};
+    use catalyst_verified::ProcessId;
 
     kprint::print_str("Running user mode (Polymer loader) test...\n\r");
 

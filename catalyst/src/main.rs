@@ -41,7 +41,8 @@ use core::panic::PanicInfo;
 mod getrandom_impl;  // Custom entropy source for pqcrypto
 pub mod serial;
 mod boot;  // Custom bootloader handoff
-pub mod kprint;  // Simple kernel print (no formatting)
+#[macro_use]
+pub mod kprint;
 mod memory;
 mod paging;
 // mod process;
@@ -242,115 +243,39 @@ fn print_str(s: &str) {
 
 /// The kernel's main entry point after bootloader setup
 fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
-    // Initialize serial port (for uart_16550, though we use direct I/O after UEFI exit)
     serial::init();
-
-    // Initialize interrupt handling (replaces UEFI's IDT with kernel's)
-    // CRITICAL: Must happen early, before any code that might fault
-    print_str("Initializing interrupt handlers...\n\r");
     interrupts::init();
-    print_str("Interrupt handlers initialized\n\r");
 
-    // Print boot banner using direct byte output (avoiding Write trait for early boot)
-    print_str("SynthOS Catalyst Microkernel v0.1.0\n\r");
-    print_str("========================================\n\r");
-    print_str("\n\r");
-    print_str("Boot complete. Entry point reached.\n\r");
-    print_str("\n\r");
+    log_info!("SynthOS Catalyst Microkernel v0.1.0\n\r");
 
-    // Initialize memory management
     memory::init(boot_info);
 
-    // Initialize paging (Phase 3C)
-    let phys_mem_offset = match boot_info.physical_memory_offset {
-        Some(offset) => offset,
-        None => {
-            print_str("ERROR: No physical memory offset from bootloader\n\r");
-            loop {}
-        }
-    };
+    let phys_mem_offset = boot_info.physical_memory_offset.unwrap_or(0);
+    unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
 
-    print_str("Initializing paging...\n\r");
-    unsafe {
-        paging::init(x86_64::VirtAddr::new(phys_mem_offset));
-    }
-    print_str("Paging initialized\n\r");
-
-    // Initialize IPC subsystem
     ipc::init();
-
-    // Initialize scheduler
     scheduler::init();
 
-    // Initialize syscall interface (Phase 5A: TSS/GDT setup)
-    print_str("Initializing syscall interface (TSS/GDT)...\n\r");
-
-    // Allocate kernel stack for syscalls (16KB = 4 pages)
     const KERNEL_STACK_PAGES: usize = 4;
     let kernel_stack_bottom = memory::alloc_frame()
         .expect("Failed to allocate kernel stack");
-
-    // Allocate remaining pages (contiguous in virtual space, may not be in physical)
     for _ in 1..KERNEL_STACK_PAGES {
         memory::alloc_frame().expect("Failed to allocate kernel stack pages");
     }
-
-    // Stack grows downward, so top is bottom + size
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
 
-    // Allocate separate stack for SYSCALL handler (256 KB)
     syscall::init_syscall_stack();
-
     syscall::init(x86_64::VirtAddr::new(kernel_stack_top as u64));
-    print_str("Syscall interface initialized\n\r");
 
-    // Run all tests first (before loading user programs to avoid PID conflicts)
-    kprint::print_str("\n\r");
-
-    // DEBUG: Re-enable interrupts before tests (in case something disabled them)
-    unsafe {
-        x86_64::instructions::interrupts::enable();
-    }
-    kprint::print_str("[DEBUG: Interrupts re-enabled]\n\r");
-
-    // DEBUG: Check PIC mask to see if IRQ0 is still enabled
-    unsafe {
-        use x86_64::instructions::port::Port;
-        let mut pic1_data: Port<u8> = Port::new(0x21);
-        let current_mask = pic1_data.read();
-        kprint::print_str("[DEBUG: PIC1 mask is now: 0x");
-        kprint::print_hex(current_mask as u64);
-        kprint::print_str("]\n\r");
-    }
-
-    // TEMPORARILY DISABLED: Skip tests to get to user programs faster
-    kprint::print_str("Skipping tests (temporarily disabled for Phase 7D testing)...\n\r");
-
-    kprint::print_str("\n\r");
-
-    // Emit coverage data before transitioning to user mode
-    // (user mode transition is a no-return path)
+    unsafe { x86_64::instructions::interrupts::enable(); }
     emit_coverage();
 
-    // Reset scheduler (clear test processes from ready queue)
-    kprint::print_str("\n\r");
-    kprint::print_str("Preparing for user processes...\n\r");
-    kprint::print_str("  Resetting scheduler (clearing test processes)...\n\r");
     scheduler::reset_to_idle();
-    kprint::print_str("  ✓ Scheduler reset\n\r");
-
-    // Load user programs from BootInfo (after tests to avoid PID conflicts)
-    kprint::print_str("\n\r");
-    kprint::print_str("Loading user programs from bootloader...\n\r");
     load_user_programs(boot_info);
 
-    kprint::print_str("\n\r");
-    kprint::print_str("Starting scheduler...\n\r");
-    kprint::print_str("  Ready queue count: ");
+    log_info!("Starting scheduler (");
     kprint::print_u64(scheduler::get_ready_queue_count() as u64);
-    kprint::print_str("\n\r");
-
-    kprint::print_str("Switching to first user process...\n\r");
+    log_info!(" processes)\n\r");
 
     // Start scheduler and switch to first process
     // This never returns - processes run forever or call SYS_EXIT
@@ -365,28 +290,12 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 fn start_scheduler() -> ! {
     use catalyst_verified::SchedulerDecision;
 
-    // Schedule first process
     match scheduler::schedule() {
         SchedulerDecision::SwitchTo(pid) => {
-            kprint::print_str("  Starting PID ");
-            kprint::print_u64(pid.as_u64());
-            kprint::print_str(" (ready queue now: ");
-            kprint::print_u64(scheduler::get_ready_queue_count() as u64);
-            kprint::print_str(", quantum: ");
-            kprint::print_u64(scheduler::get_quantum_remaining() as u64);
-            kprint::print_str(")\n\r");
-
-            // Perform context switch to first process (never returns)
-            unsafe {
-                scheduler::perform_context_switch(None, pid)
-            }
+            unsafe { scheduler::perform_context_switch(None, pid) }
         }
-        SchedulerDecision::Idle => {
-            kprint::print_str("ERROR: No processes in ready queue!\n\r");
-            exit_qemu(ExitCode::Failed);
-        }
-        SchedulerDecision::Continue => {
-            kprint::print_str("ERROR: Unexpected Continue decision!\n\r");
+        _ => {
+            kprint::print_str("ERROR: No processes to run\n\r");
             exit_qemu(ExitCode::Failed);
         }
     }
@@ -397,56 +306,49 @@ fn start_scheduler() -> ! {
 /// Iterates over the programs array in BootInfo (populated by bootloader)
 /// and loads each Polymer binary into memory.
 fn load_user_programs(boot_info: &'static boot::BootInfo) {
-    use catalyst_verified::{ProcessId, VirtAddr};
-
-    kprint::print_str("  Programs in BootInfo: ");
-    kprint::print_u64(boot_info.program_count as u64);
-    kprint::print_str("\n\r");
+    use catalyst_verified::ProcessId;
 
     if boot_info.program_count == 0 {
-        kprint::print_str("  No programs to load (bootloader provided empty list)\n\r");
+        log_info!("No programs to load\n\r");
         return;
     }
 
     if boot_info.program_count as usize > boot::MAX_BOOT_PROGRAMS {
-        kprint::print_str("  ERROR: program_count exceeds MAX_BOOT_PROGRAMS, ignoring\n\r");
+        log_error!("program_count exceeds MAX_BOOT_PROGRAMS\n\r");
         return;
     }
 
-    // Iterate over loaded programs
-    // Phase 7D COMPLETE: Now loading MULTIPLE programs to demonstrate preemptive multitasking
-    // Programs must have different base addresses (cpu_loop1 @ 0x400000, cpu_loop2 @ 0x500000)
-    // TODO Phase 8: Add proper per-process page table isolation (currently using kernel CR3)
-    for (idx, program_info) in boot_info.iter_programs().enumerate() {
-        kprint::print_str("  Loading program: PID=");
-        kprint::print_u64(program_info.pid);
-        kprint::print_str(", phys_addr=");
-        kprint::print_hex(program_info.phys_addr);
-        kprint::print_str(", size=");
-        kprint::print_u64(program_info.size);
-        kprint::print_str("\n\r");
+    for (_idx, program_info) in boot_info.iter_programs().enumerate() {
+        log_debug!("  Loading PID=");
+        #[cfg(feature = "debug-log")]
+        {
+            kprint::print_u64(program_info.pid);
+            kprint::print_str(" phys=");
+            kprint::print_hex(program_info.phys_addr);
+            kprint::print_str(" size=");
+            kprint::print_u64(program_info.size);
+            kprint::print_str("\n\r");
+        }
 
         // Create ProcessId
         let pid = ProcessId::new(program_info.pid);
 
-        // DIAGNOSTIC: Use kernel CR3 instead of per-process
-        // This tests if the issue is page table cloning
-        let process_cr3: u64;
-        unsafe {
-            core::arch::asm!("mov {}, cr3", out(reg) process_cr3, options(nostack, preserves_flags));
-        }
-        kprint::print_str("    [DIAGNOSTIC] Using kernel CR3\n\r");
-
-        // Register process with scheduler (required for allocate_user_stack)
-        match scheduler::register_process(pid, process_cr3) {
-            Ok(()) => {
-                kprint::print_str("    ✓ Registered with scheduler\n\r");
+        // Create per-process page tables (Phase 8)
+        let process_cr3 = match unsafe { paging::clone_page_tables_for_process() } {
+            Ok(cr3) => cr3,
+            Err(_) => {
+                log_error!("Failed to create page tables\n\r");
+                continue;
             }
+        };
+
+        match scheduler::register_process(pid, process_cr3) {
+            Ok(()) => {}
             Err(e) => {
-                kprint::print_str("    ✗ Failed to register: ");
+                log_error!("Failed to register process: ");
                 kprint::print_str(e);
                 kprint::print_str("\n\r");
-                continue;  // Skip to next program
+                continue;
             }
         }
 
@@ -459,48 +361,30 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
             )
         };
 
-        // Load binary using Polymer loader
-        // DIAGNOSTIC: Load into kernel page tables (no CR3 switch)
-        match loader::polymer::load_binary(program_data, pid, None) {
+        // Load binary into process's own page tables
+        match loader::polymer::load_binary(program_data, pid, Some(process_cr3)) {
             Ok(entry_point) => {
-                kprint::print_str("    Entry point: ");
-                kprint::print_hex(entry_point.as_usize() as u64);
-                kprint::print_str("\n\r");
-
-                // Allocate user stack for this process (sets up context)
+                log_debug_val!("    Entry: ", hex entry_point.as_usize() as u64);
                 match scheduler::allocate_user_stack(pid, entry_point) {
                     Ok(()) => {
-                        kprint::print_str("    ✓ User stack allocated\n\r");
-                        kprint::print_str("    ✓ Program loaded successfully\n\r");
+                        log_info!("  Loaded PID ");
+                        kprint::print_u64(program_info.pid);
+                        log_info!("\n\r");
                     }
                     Err(e) => {
-                        kprint::print_str("    ✗ Failed to allocate user stack: ");
+                        log_error!("Failed to allocate user stack: ");
                         kprint::print_str(e);
                         kprint::print_str("\n\r");
                     }
                 }
             }
             Err(e) => {
-                kprint::print_str("    ✗ Failed to load binary: ");
-                match e {
-                    loader::LoadError::TooSmall => kprint::print_str("Binary too small\n\r"),
-                    loader::LoadError::InvalidMagic => kprint::print_str("Invalid magic number\n\r"),
-                    loader::LoadError::UnsupportedVersion => kprint::print_str("Unsupported version\n\r"),
-                    loader::LoadError::WrongArchitecture => kprint::print_str("Wrong architecture\n\r"),
-                    loader::LoadError::InvalidSectionTable => kprint::print_str("Invalid section table\n\r"),
-                    loader::LoadError::MissingRequiredSection => kprint::print_str("Missing required section\n\r"),
-                    loader::LoadError::OutOfMemory => kprint::print_str("Out of memory\n\r"),
-                    loader::LoadError::MappingFailed => kprint::print_str("Page mapping failed\n\r"),
-                    loader::LoadError::SignatureInvalid => kprint::print_str("Invalid signature\n\r"),
-                    loader::LoadError::InvalidAlignment => kprint::print_str("Invalid alignment\n\r"),
-                    loader::LoadError::SectionOverlap => kprint::print_str("Section overlap\n\r"),
-                    loader::LoadError::EntryPointOutOfBounds => kprint::print_str("Entry point out of bounds\n\r"),
-                }
+                log_error!("Failed to load binary: ");
+                kprint::print_load_error(e);
+                kprint::print_str("\n\r");
             }
         }
     }
-
-    kprint::print_str("  User program loading complete\n\r");
 }
 
 
@@ -524,7 +408,7 @@ fn panic(_info: &PanicInfo) -> ! {
         kprint::print_str("<unknown location>");
     }
     kprint::print_str("\n\r");
-    if let Some(msg) = _info.payload().downcast_ref::<&str>() {
+    if let Some(msg) = _info.message().as_str() {
         kprint::print_str(msg);
         kprint::print_str("\n\r");
     }

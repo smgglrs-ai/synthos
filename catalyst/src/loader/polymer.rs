@@ -4,9 +4,9 @@
 
 use polymer_format::{Architecture, PolymerHeader, ResourceLimits, SectionTableEntry, SectionType, POLYMER_MAGIC, HEADER_SIZE, SECTION_ENTRY_SIZE};
 use crate::memory;
-use crate::paging::{self, PagingError};
-use catalyst_verified::{PhysAddr, VirtAddr, ProcessId, PAGE_SIZE, Permissions, MemoryCapability, MemoryRegion};
-use x86_64::structures::paging::{FrameAllocator, Mapper, Page, PageTableFlags, PhysFrame, Size4KiB};
+use crate::paging::{self};
+use catalyst_verified::{VirtAddr, ProcessId, PAGE_SIZE};
+use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 use pqcrypto_dilithium::dilithium2;
 use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
 
@@ -124,13 +124,7 @@ impl<'a> ParsedBinary<'a> {
         let end = start.checked_add(entry.section_size as usize)?;
 
         if end > self.binary_data.len() {
-            crate::kprint::print_str("    ERROR: Section data out of bounds: offset=");
-            crate::kprint::print_usize(start);
-            crate::kprint::print_str(", size=");
-            crate::kprint::print_usize(entry.section_size as usize);
-            crate::kprint::print_str(", binary_len=");
-            crate::kprint::print_usize(self.binary_data.len());
-            crate::kprint::print_str("\n\r");
+            log_error!("Section data out of bounds\n\r");
             return None;
         }
 
@@ -166,7 +160,7 @@ const SIG_TRAILER_SIZE: usize = DILITHIUM2_SIG_SIZE + DILITHIUM2_PUBKEY_SIZE;
 /// on crafted unsigned binaries.
 fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     if data.len() <= SIG_TRAILER_SIZE {
-        crate::kprint::print_str("  Unsigned binary (no signature trailer)\n\r");
+        log_debug!("  Unsigned binary (no signature trailer)\n\r");
         return Ok(());
     }
 
@@ -177,7 +171,7 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     let signature = match dilithium2::DetachedSignature::from_bytes(sig_bytes) {
         Ok(s) => s,
         Err(_) => {
-            crate::kprint::print_str("  No valid signature trailer found\n\r");
+            log_debug!("  No valid signature trailer found\n\r");
             return Ok(());
         }
     };
@@ -185,7 +179,7 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     let public_key = match dilithium2::PublicKey::from_bytes(pubkey_bytes) {
         Ok(pk) => pk,
         Err(_) => {
-            crate::kprint::print_str("  Invalid public key in signature trailer\n\r");
+            log_error!("Invalid public key in signature trailer\n\r");
             return Err(LoadError::SignatureInvalid);
         }
     };
@@ -194,11 +188,11 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
 
     match dilithium2::verify_detached_signature(&signature, original_binary, &public_key) {
         Ok(()) => {
-            crate::kprint::print_str("  Signature VALID (Dilithium2)\n\r");
+            log_debug!("  Signature VALID (Dilithium2)\n\r");
             Ok(())
         }
         Err(_) => {
-            crate::kprint::print_str("  ERROR: Signature verification FAILED\n\r");
+            log_error!("Signature verification FAILED\n\r");
             Err(LoadError::SignatureInvalid)
         }
     }
@@ -224,7 +218,7 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
             let b_end = b_start.checked_add(b.section_size).ok_or(LoadError::InvalidSectionTable)?;
 
             if a_start < b_end && b_start < a_end {
-                crate::kprint::print_str("ERROR: Overlapping sections detected\n\r");
+                log_error!("Overlapping sections detected\n\r");
                 return Err(LoadError::InvalidSectionTable);
             }
         }
@@ -237,7 +231,7 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
 /// If target_cr3 is provided, sections will be mapped into those page tables.
 /// Otherwise, sections are mapped into current (kernel) page tables.
 pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<VirtAddr, LoadError> {
-    crate::kprint::print_str("Loading Polymer binary...\n\r");
+    log_info!("Loading Polymer binary...\n\r");
 
     // Verify signature BEFORE parsing sections (defense-in-depth)
     verify_polymer_signature(data)?;
@@ -248,9 +242,9 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
     // Validate no sections overlap in virtual address space
     validate_no_section_overlap(&binary)?;
 
-    crate::kprint::print_str("  Header parsed\n\r");
-    crate::kprint::print_str("  Architecture: x86-64\n\r");
-    crate::kprint::print_str("  Entry point located\n\r");
+    log_debug!("  Header parsed\n\r");
+    log_debug!("  Architecture: x86-64\n\r");
+    log_debug!("  Entry point located\n\r");
 
     // If target_cr3 provided, switch to it for section mapping
     let saved_cr3 = if let Some(cr3) = target_cr3 {
@@ -276,16 +270,12 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
     let mut entry_virt_addr = None;
 
     for i in 0..binary.section_count() {
-        crate::kprint::print_str("  Processing section ");
-        crate::kprint::print_usize(i);
-        crate::kprint::print_str("\n\r");
+        log_debug_val!("  Processing section ", dec i as u64);
 
         let section = match binary.section(i) {
             Some(s) => s,
             None => {
-                crate::kprint::print_str("  ERROR: Failed to get section ");
-                crate::kprint::print_usize(i);
-                crate::kprint::print_str("\n\r");
+                log_error!("Failed to get section\n\r");
                 return Err(LoadError::InvalidSectionTable);
             }
         };
@@ -295,15 +285,13 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
 
         match section_type {
             SectionType::Code => {
-                crate::kprint::print_str("  Loading code section: ");
-                crate::kprint::print_u64(section.section_size);
-                crate::kprint::print_str(" bytes\n\r");
+                log_debug_val!("  Loading code section: ", dec section.section_size);
                 let virt_addr = load_code_section(&binary, &section, process_id)?;
 
                 // Calculate entry point
                 if binary.header.entry_point_section == i as u16 {
                     if binary.header.entry_point_offset >= section.section_size {
-                        crate::kprint::print_str("ERROR: Entry point offset beyond section bounds\n\r");
+                        log_error!("Entry point offset beyond section bounds\n\r");
                         return Err(LoadError::EntryPointOutOfBounds);
                     }
                     entry_virt_addr = Some(VirtAddr::new(
@@ -312,41 +300,31 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
                 }
             }
             SectionType::RoData => {
-                crate::kprint::print_str("  Loading rodata section: ");
-                crate::kprint::print_u64(section.section_size);
-                crate::kprint::print_str(" bytes\n\r");
+                log_debug_val!("  Loading rodata section: ", dec section.section_size);
                 load_rodata_section(&binary, &section, process_id)?;
             }
             SectionType::Data => {
-                crate::kprint::print_str("  Loading data section: ");
-                crate::kprint::print_u64(section.section_size);
-                crate::kprint::print_str(" bytes\n\r");
+                log_debug_val!("  Loading data section: ", dec section.section_size);
                 load_data_section(&binary, &section, process_id)?;
             }
             SectionType::Bss => {
-                crate::kprint::print_str("  Allocating BSS section: ");
-                crate::kprint::print_u64(section.section_size);
-                crate::kprint::print_str(" bytes\n\r");
+                log_debug_val!("  Allocating BSS section: ", dec section.section_size);
                 // BSS is zero-initialized, handled during mapping
             }
             SectionType::Resource => {
-                crate::kprint::print_str("  Resource section found\n\r");
+                log_debug!("  Resource section found\n\r");
                 // Already parsed
             }
             _ => {
-                crate::kprint::print_str("  Skipping section type ");
-                crate::kprint::print_u64(section.section_type as u64);
-                crate::kprint::print_str("\n\r");
+                log_debug_val!("  Skipping section type ", dec section.section_type as u64);
             }
         }
     }
 
     let entry = entry_virt_addr.ok_or(LoadError::MissingRequiredSection)?;
 
-    crate::kprint::print_str("  Binary loaded successfully\n\r");
-    crate::kprint::print_str("  Entry point: ");
-    crate::kprint::print_hex(entry.as_usize() as u64);
-    crate::kprint::print_str("\n\r");
+    log_info!("  Binary loaded successfully\n\r");
+    log_debug_val!("  Entry point: ", hex entry.as_usize() as u64);
 
     // Restore kernel CR3 if we switched
     if let Some(kernel_cr3) = saved_cr3 {
@@ -366,7 +344,7 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
 fn load_code_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    process_id: ProcessId,
+    _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
@@ -397,7 +375,7 @@ fn load_code_section(
 fn load_rodata_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    process_id: ProcessId,
+    _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
@@ -425,7 +403,7 @@ fn load_rodata_section(
 fn load_data_section(
     binary: &ParsedBinary,
     section: &SectionTableEntry,
-    process_id: ProcessId,
+    _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
@@ -493,18 +471,13 @@ fn allocate_and_map_section_at(
             let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(virt_addr as u64));
             let frame = PhysFrame::containing_address(x86_64::PhysAddr::new(phys_addr.as_usize() as u64));
 
-            // DEBUG: Print virtual address being mapped
             if page_i == 0 {
-                crate::kprint::print_str("  Mapping first page at virt ");
-                crate::kprint::print_hex(virt_addr as u64);
-                crate::kprint::print_str(" -> phys ");
-                crate::kprint::print_hex(phys_addr.as_usize() as u64);
-                crate::kprint::print_str("\n\r");
+                log_debug_val!("  Mapping first page at virt ", hex virt_addr as u64);
             }
 
-            // Use simplified mapping for now (TODO: use per-process page tables)
+            // Map into the currently active CR3 (process's page tables if target_cr3 was set)
             let mut frame_alloc = memory::BootstrapFrameAllocator;
-            paging::map_page(page, frame, flags, &mut frame_alloc)
+            paging::map_page_current_cr3(page, frame, flags, &mut frame_alloc)
                 .map_err(|_| LoadError::MappingFailed)?;
 
             // Zero the entire page first

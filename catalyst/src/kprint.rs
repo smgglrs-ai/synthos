@@ -141,6 +141,84 @@ pub fn print_load_error(err: crate::loader::polymer::LoadError) {
 }
 
 // ============================================================================
+// Structured Log Macros (compile-time gated)
+//
+// Levels: Error (always), Info (always), Debug (--features debug-log),
+//         Trace (--features trace-log, implies debug-log)
+// ============================================================================
+
+#[macro_export]
+macro_rules! log_error {
+    ($msg:expr) => {{
+        $crate::kprint::print_str("[E] ");
+        $crate::kprint::print_str($msg);
+    }};
+}
+
+#[macro_export]
+macro_rules! log_info {
+    ($msg:expr) => {{
+        $crate::kprint::print_str($msg);
+    }};
+}
+
+#[macro_export]
+macro_rules! log_debug {
+    ($msg:expr) => {{
+        #[cfg(feature = "debug-log")]
+        $crate::kprint::print_str($msg);
+    }};
+}
+
+#[macro_export]
+macro_rules! log_trace {
+    ($msg:expr) => {{
+        #[cfg(feature = "trace-log")]
+        $crate::kprint::print_str($msg);
+    }};
+}
+
+#[macro_export]
+macro_rules! log_debug_val {
+    ($label:expr, hex $val:expr) => {{
+        #[cfg(feature = "debug-log")]
+        {
+            $crate::kprint::print_str($label);
+            $crate::kprint::print_hex($val);
+            $crate::kprint::print_str("\n\r");
+        }
+    }};
+    ($label:expr, dec $val:expr) => {{
+        #[cfg(feature = "debug-log")]
+        {
+            $crate::kprint::print_str($label);
+            $crate::kprint::print_u64($val);
+            $crate::kprint::print_str("\n\r");
+        }
+    }};
+}
+
+#[macro_export]
+macro_rules! log_trace_val {
+    ($label:expr, hex $val:expr) => {{
+        #[cfg(feature = "trace-log")]
+        {
+            $crate::kprint::print_str($label);
+            $crate::kprint::print_hex($val);
+            $crate::kprint::print_str("\n\r");
+        }
+    }};
+    ($label:expr, dec $val:expr) => {{
+        #[cfg(feature = "trace-log")]
+        {
+            $crate::kprint::print_str($label);
+            $crate::kprint::print_u64($val);
+            $crate::kprint::print_str("\n\r");
+        }
+    }};
+}
+
+// ============================================================================
 // Kani Verification Harnesses
 // ============================================================================
 

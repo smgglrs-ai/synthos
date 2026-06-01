@@ -10,14 +10,14 @@ use x86_64::{PrivilegeLevel, VirtAddr};
 
 /// Initialize syscall MSRs
 pub fn init_syscalls() {
-    crate::serial_println!("Syscall: Configuring MSRs...");
+    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Configuring MSRs...");
 
     unsafe {
         // 1. Enable SYSCALL/SYSRET in EFER
         Efer::update(|flags| {
             *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS;
         });
-        crate::serial_println!("Syscall: EFER.SCE = 1 (SYSCALL enabled)");
+        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: EFER.SCE = 1 (SYSCALL enabled)");
 
         // 2. Set STAR - segment selectors
         // STAR[63:48] = Kernel CS (+8 for SS)
@@ -60,18 +60,21 @@ pub fn init_syscalls() {
         // If our user data is at 0x28 and user code at 0x30:
         //   star[63:48] = 0x20 (so 0x20+0x08=0x28 for user data SS, 0x20+0x10=0x30 for user code CS)
 
+        // Star::write(cs_sysret, ss_sysret, cs_syscall, ss_syscall)
+        // SYSRET: CS = base+16, SS = base+8, so base = 0x20 → CS=0x30, SS=0x28
+        // SYSCALL: CS = value, SS = value+8, so value = 0x08 → CS=0x08, SS=0x10
         Star::write(
-            SegmentSelector::new(1, PrivilegeLevel::Ring0),  // Kernel code (index 1 = 0x08)
-            SegmentSelector::new(2, PrivilegeLevel::Ring0),  // Kernel data (index 2 = 0x10)
-            SegmentSelector::new(4, PrivilegeLevel::Ring3),  // User code (index 4+2 = 0x30)
-            SegmentSelector::new(5, PrivilegeLevel::Ring3),  // User data (index 5 = 0x28)
-        );
-        crate::serial_println!("Syscall: STAR configured (kernel=0x08, user=0x2B)");
+            SegmentSelector::new(6, PrivilegeLevel::Ring3),  // cs_sysret: index 6 = 0x30 (user code)
+            SegmentSelector::new(5, PrivilegeLevel::Ring3),  // ss_sysret: index 5 = 0x28 (user data)
+            SegmentSelector::new(1, PrivilegeLevel::Ring0),  // cs_syscall: index 1 = 0x08 (kernel code)
+            SegmentSelector::new(2, PrivilegeLevel::Ring0),  // ss_syscall: index 2 = 0x10 (kernel data)
+        ).expect("STAR MSR configuration failed");
+        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: STAR configured (kernel=0x08, user=0x2B)");
 
         // 3. Set LSTAR - syscall entry point
-        let entry_point = VirtAddr::new(syscall_entry as u64);
+        let entry_point = VirtAddr::new(syscall_entry as *const () as u64);
         LStar::write(entry_point);
-        crate::serial_println!("Syscall: LSTAR = {:#x}", entry_point.as_u64());
+        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: LSTAR = {:#x}", entry_point.as_u64());
 
         // 4. Set SFMASK - RFLAGS bits to clear on SYSCALL
         // Clear: IF (interrupts), DF (direction), TF (trap), AC (alignment check)
@@ -80,10 +83,10 @@ pub fn init_syscalls() {
             | RFlags::TRAP_FLAG
             | RFlags::ALIGNMENT_CHECK;
         SFMask::write(flags_to_clear);
-        crate::serial_println!("Syscall: SFMASK configured (mask IF, DF, TF, AC)");
+        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: SFMASK configured (mask IF, DF, TF, AC)");
     }
 
-    crate::serial_println!("Syscall: MSR configuration complete");
+    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: MSR configuration complete");
 }
 
 /// Syscall entry point (simplified for initial testing)
@@ -117,13 +120,6 @@ extern "C" fn syscall_entry() -> ! {
         //
         // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
-        // DEBUG: Write 'S' to serial port to mark syscall entry
-        "push rax",
-        "mov dx, 0x3f8",
-        "mov al, 'S'",
-        "out dx, al",
-        "pop rax",
-
         // Step 1: Save user RSP to temporary storage
         "mov qword ptr [{user_rsp}], rsp",
 
@@ -132,16 +128,6 @@ extern "C" fn syscall_entry() -> ! {
 
         // Step 3: Save all caller-saved registers we need to preserve
         "push r11",      // RFLAGS
-
-        // DEBUG: Print RCX (user return address) to see where we came from
-        "push rax",
-        "push rcx",
-        "mov al, 'R'",
-        "mov dx, 0x3f8",
-        "out dx, al",
-        "pop rcx",
-        "pop rax",
-
         "push rcx",      // User RIP
         "push rdi",      // Arg 1
         "push rsi",      // Arg 2
@@ -149,13 +135,6 @@ extern "C" fn syscall_entry() -> ! {
         "push r10",      // Arg 4 (syscall uses R10 instead of RCX)
         "push r8",       // Arg 5
         "push r9",       // Arg 6
-
-        // DEBUG: Print 'A' marker
-        "push rax",
-        "mov al, 'A'",
-        "mov dx, 0x3f8",
-        "out dx, al",
-        "pop rax",
 
         // Step 4: Rearrange registers for System V calling convention
         // Syscall convention:  RAX=num, RDI=arg1, RSI=arg2, RDX=arg3, R10=arg4, R8=arg5, R9=arg6
@@ -212,101 +191,30 @@ extern "C" fn syscall_dispatcher(
     arg1: u64,
     arg2: u64,
     arg3: u64,
-    _arg4: u64,
+    arg4: u64,
     _arg5: u64,
     _arg6: u64,
 ) -> u64 {
-    // CRITICAL: Re-enable interrupts for preemptive multitasking
-    // SYSCALL automatically disables interrupts (SFMASK clears IF bit)
-    // We're now on kernel stack in Ring 0, so it's safe to enable them
-    unsafe {
-        x86_64::instructions::interrupts::enable();
-    }
-
-    match syscall_num {
-        0 => {
-            // SYS_EXIT - exit with code
-            let exit_code = if arg1 == 0 {
-                crate::ExitCode::Success
-            } else {
-                crate::ExitCode::Failed
-            };
-            crate::exit_qemu(exit_code);
-        }
-        0xF0 => {
-            // SYS_DEBUG_PRINT - print string to serial (for testing)
-            // Read string from user memory and print it
-            unsafe {
-                let ptr = arg1 as *const u8;
-                let len = arg2 as usize;
-                for i in 0..len {
-                    crate::serial::write_byte(*ptr.add(i));
-                }
-            }
-            0  // Success
-        }
-        _ => {
-            crate::kprint::print_str("Syscall: Unknown syscall number ");
-            crate::kprint::print_hex(syscall_num);
-            crate::kprint::print_str("\n\r");
-            u64::MAX  // Error
-        }
-    }
-}
-
-/// High-level syscall dispatcher
-///
-/// Called from syscall_entry with saved context.
-/// Arguments follow System V AMD64 ABI:
-/// - syscall_num: RAX
-/// - arg1-arg6: RDI, RSI, RDX, R10, R8, R9
-#[allow(dead_code)]
-extern "C" fn handle_syscall(
-    syscall_num: u64,
-    arg1: u64,
-    arg2: u64,
-    arg3: u64,
-    arg4: u64,
-    arg5: u64,
-    arg6: u64,
-) -> u64 {
-    crate::serial_println!(
-        "Syscall: {} ({:#x}) args=[{:#x}, {:#x}, {:#x}, {:#x}, {:#x}, {:#x}]",
-        syscall_name(syscall_num), syscall_num,
-        arg1, arg2, arg3, arg4, arg5, arg6
-    );
+    unsafe { x86_64::instructions::interrupts::enable(); }
 
     match syscall_num {
         SYS_EXIT => sys_exit(arg1 as u32),
         SYS_YIELD => sys_yield(),
         SYS_GET_PID => sys_get_pid(),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
-
-        // Phase 6A: IPC syscalls
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
-
-        // Phase 6D: Synchronous IPC syscalls
         SYS_CALL => super::ipc_syscalls::sys_call(arg1, arg2, arg3, arg4),
         SYS_REPLY => super::ipc_syscalls::sys_reply(arg1, arg2, arg3),
-
-        // Phase 6B: Memory syscalls
         SYS_MAP => super::memory_syscalls::sys_map(arg1, arg2, arg3, arg4),
         SYS_UNMAP => super::memory_syscalls::sys_unmap(arg1, arg2),
         SYS_GRANT => super::memory_syscalls::sys_grant(arg1, arg2),
         SYS_REVOKE => super::memory_syscalls::sys_revoke(arg1),
-
-        // Phase 6C: Capability syscalls
         SYS_CAP_DERIVE => super::capability_syscalls::sys_cap_derive(arg1, arg2, arg3),
         SYS_CAP_GRANT => super::capability_syscalls::sys_cap_grant(arg1, arg2),
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
         SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
-
-        // Not yet implemented
-        _ => {
-            crate::serial_println!("Syscall: Unknown syscall {:#x}", syscall_num);
-            ERR_INVALID_SYSCALL
-        }
+        _ => ERR_INVALID_SYSCALL,
     }
 }
 
@@ -318,7 +226,7 @@ extern "C" fn handle_syscall(
 /// NOTE: 4KB is sufficient for Phase 5F testing. Phase 6 should use per-CPU stacks
 /// with proper guard pages and larger size.
 pub fn init_syscall_stack() {
-    crate::serial_println!("Syscall: Allocating 4 KB syscall stack...");
+    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Allocating 4 KB syscall stack...");
 
     // Allocate 1 page (4 KB) for syscall stack
     // This is sufficient since we only save 2 registers + call one handler
@@ -332,14 +240,17 @@ pub fn init_syscall_stack() {
         SYSCALL_STACK_TOP = stack_top as u64;
     }
 
-    crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
+    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
 }
 
 /// Syscall implementations
 
 fn sys_exit(code: u32) -> ! {
+    // Disable interrupts to prevent timer from preempting during exit handling
+    unsafe { x86_64::instructions::interrupts::disable(); }
+
     let pid = crate::scheduler::current();
-    crate::kprint::print_str("Process ");
+    crate::kprint::print_str("\n\rSYS_EXIT: Process ");
     if let Some(p) = pid {
         crate::kprint::print_u64(p.as_u64());
     }
@@ -352,24 +263,43 @@ fn sys_exit(code: u32) -> ! {
         let _ = crate::scheduler::block(p);
     }
 
+    crate::kprint::print_str("SYS_EXIT: ready queue = ");
+    crate::kprint::print_u64(crate::scheduler::get_ready_queue_count() as u64);
+    crate::kprint::print_str(", current = ");
+    match crate::scheduler::current() {
+        Some(p) => crate::kprint::print_u64(p.as_u64()),
+        None => crate::kprint::print_str("None"),
+    }
+    crate::kprint::print_str("\n\r");
+
     // Try to schedule the next process
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            unsafe { crate::scheduler::perform_context_switch(pid, next_pid) }
+            crate::kprint::print_str("SYS_EXIT: switching to PID ");
+            crate::kprint::print_u64(next_pid.as_u64());
+            crate::kprint::print_str("\n\r");
+            unsafe {
+                x86_64::instructions::interrupts::enable();
+                crate::scheduler::perform_context_switch(pid, next_pid)
+            }
         }
-        catalyst_verified::SchedulerDecision::Idle | catalyst_verified::SchedulerDecision::Continue => {
-            crate::kprint::print_str("All processes exited\n\r");
+        catalyst_verified::SchedulerDecision::Idle => {
+            crate::kprint::print_str("SYS_EXIT: Idle (no runnable processes)\n\r");
             if code == 0 {
                 crate::exit_qemu(crate::ExitCode::Success);
             } else {
                 crate::exit_qemu(crate::ExitCode::Failed);
             }
         }
+        catalyst_verified::SchedulerDecision::Continue => {
+            crate::kprint::print_str("SYS_EXIT: Continue (unexpected)\n\r");
+            crate::exit_qemu(crate::ExitCode::Failed);
+        }
     }
 }
 
 fn sys_yield() -> u64 {
-    crate::serial_println!("Syscall: Process yielding");
+    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Process yielding");
     crate::scheduler::yield_current();
     0 // Success
 }
@@ -378,54 +308,31 @@ fn sys_get_pid() -> u64 {
     let pid = crate::scheduler::current();
     match pid {
         Some(pid) => {
-            crate::serial_println!("Syscall: Get PID -> {}", pid.as_u64());
+            #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Get PID -> {}", pid.as_u64());
             pid.as_u64()
         }
         None => {
-            crate::serial_println!("Syscall: Get PID -> no current process");
+            #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Get PID -> no current process");
             0 // No current process (shouldn't happen in syscall context)
         }
     }
 }
 
 fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
-    // Validate arguments
-    const MAX_MESSAGE_LEN: u64 = 4096; // Maximum 4KB message
+    const MAX_MESSAGE_LEN: u64 = 4096;
 
-    if msg_len == 0 {
-        return 0; // Empty message, success
-    }
+    if msg_len == 0 { return 0; }
+    if msg_len > MAX_MESSAGE_LEN { return ERR_INVALID_ARGUMENT; }
+    if msg_ptr == 0 { return ERR_INVALID_ARGUMENT; }
 
-    if msg_len > MAX_MESSAGE_LEN {
-        crate::serial_println!("Syscall: Debug print - message too long ({} bytes)", msg_len);
-        return ERR_INVALID_ARGUMENT;
-    }
-
-    // Validate pointer is not null
-    if msg_ptr == 0 {
-        crate::serial_println!("Syscall: Debug print - null pointer");
-        return ERR_INVALID_ARGUMENT;
-    }
-
-    // TODO: Validate pointer is in valid user memory range
-    // For now, we'll trust it since we're still in kernel mode testing
-
-    // Read and print the message
     unsafe {
-        let slice = core::slice::from_raw_parts(msg_ptr as *const u8, msg_len as usize);
-
-        // Validate it's valid UTF-8 (or print as hex)
-        match core::str::from_utf8(slice) {
-            Ok(s) => {
-                crate::serial_println!("Syscall: Debug print: {}", s);
-            }
-            Err(_) => {
-                crate::serial_println!("Syscall: Debug print: [invalid UTF-8, {} bytes]", msg_len);
-            }
+        let ptr = msg_ptr as *const u8;
+        for i in 0..msg_len as usize {
+            crate::serial::write_byte(*ptr.add(i));
         }
     }
 
-    0 // Success
+    0
 }
 
 #[cfg(kani)]

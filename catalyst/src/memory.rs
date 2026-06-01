@@ -4,7 +4,7 @@
 //! This module integrates the formally verified allocator from catalyst-verified
 //! with the kernel's runtime environment.
 
-use catalyst_verified::{PageFrameAllocator, PageFrame, PhysAddr, PAGE_SIZE};
+use catalyst_verified::{PageFrameAllocator, PhysAddr};
 use spin::Mutex;
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
@@ -37,33 +37,17 @@ pub enum MemoryError {
 /// 2. Initializes the PageFrameAllocator with the largest usable region
 /// 3. Marks bootloader-reserved regions as allocated
 pub fn init(boot_info: &'static BootInfo) {
-    use crate::print_str;
-
-    print_str("Initializing memory management...\n\r");
-
-    // Capability-based approach: Receive pre-initialized allocator from bootloader
     let allocator_ptr = boot_info.frame_allocator_addr as *const PageFrameAllocator;
     if allocator_ptr.is_null() {
-        print_str("ERROR: No allocator from bootloader!\n\r");
+        log_error!("No allocator from bootloader!\n\r");
         loop {}
     }
 
-    // Store pointer to bootloader allocator (true zero-copy capability handoff)
-    print_str("  Receiving allocator capability...\n\r");
     let allocator_mut_ptr = allocator_ptr as *mut PageFrameAllocator;
-    print_str("  Capability pointer obtained\n\r");
-
-    // Store base address for frame-to-address conversion
-    unsafe {
-        FRAME_BASE_ADDR = boot_info.frame_base_addr as usize;
-    }
-    print_str("  Base address stored\n\r");
-
-    // Store allocator pointer globally
+    unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
     *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
-    print_str("  Allocator installed\n\r");
 
-    print_str("Memory management initialized\n\r");
+    log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
 }
 
 /// Find the largest usable memory region from bootloader info
