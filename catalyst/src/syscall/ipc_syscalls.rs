@@ -123,25 +123,29 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             0  // Success
         }
         Ok(None) => {
-            // Queue empty - block process until message arrives
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Queue empty, blocking PID {}", receiver.as_u64());
+            // Queue empty — block and context switch away.
+            // Save user context with RIP pointing at the syscall instruction itself
+            // (USER_RCX - 2), so when unblocked, the syscall re-executes and finds
+            // the message in the queue.
+            unsafe {
+                crate::scheduler::update_context(receiver, crate::scheduler::ProcessContext {
+                    rip: super::handler::user_return_rip() - 2,
+                    rsp: super::handler::user_return_rsp(),
+                    rflags: super::handler::user_return_rflags(),
+                    rax: 0,
+                    user_mode: true,
+                });
+            }
 
-            // Block the process in the scheduler
-            // When a message is sent via ipc::send(), the sender will unblock us
-            match crate::scheduler::block(receiver) {
-                Ok(()) => {
-                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Process blocked successfully");
+            if crate::scheduler::block(receiver).is_err() {
+                return ERR_INVALID_ARGUMENT;
+            }
 
-                    // Return special code indicating the process should retry
-                    // NOTE: This return value doesn't matter because the process is blocked
-                    // When unblocked and rescheduled, the user process will retry SYS_RECEIVE
-                    // and the message will be available
-                    ERR_OUT_OF_RESOURCES  // Indicates "would block" - user should retry
+            match crate::scheduler::schedule() {
+                catalyst_verified::SchedulerDecision::SwitchTo(next) => {
+                    unsafe { crate::scheduler::perform_context_switch(None, next) }
                 }
-                Err(_e) => {
-                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Failed to block process: {}", e);
-                    ERR_INVALID_ARGUMENT
-                }
+                _ => ERR_OUT_OF_RESOURCES,
             }
         }
         Err(_) => ERR_INVALID_ARGUMENT,

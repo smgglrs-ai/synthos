@@ -109,6 +109,10 @@ static mut USER_RSP: u64 = 0;
 static mut USER_RCX: u64 = 0;  // User RIP (saved by SYSCALL instruction)
 static mut USER_R11: u64 = 0;  // User RFLAGS (saved by SYSCALL instruction)
 
+pub unsafe fn user_return_rip() -> u64 { USER_RCX }
+pub unsafe fn user_return_rsp() -> u64 { USER_RSP }
+pub unsafe fn user_return_rflags() -> u64 { USER_R11 }
+
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
     core::arch::naked_asm!(
@@ -298,12 +302,13 @@ fn sys_yield() -> u64 {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
             // Save user-mode context so the process can resume later via IRETQ
             if let Some(pid) = old_pid {
-                let ctx = crate::scheduler::ProcessContext {
+                crate::scheduler::update_context(pid, crate::scheduler::ProcessContext {
                     rip: unsafe { USER_RCX },
                     rsp: unsafe { USER_RSP },
                     rflags: unsafe { USER_R11 },
-                };
-                crate::scheduler::update_context(pid, ctx);
+                    rax: 0,
+                    user_mode: true,
+                });
             }
             // Switch to next process (never returns for this process)
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }

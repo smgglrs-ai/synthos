@@ -36,15 +36,21 @@ pub struct ProcessContext {
     pub rsp: u64,
     /// CPU flags (bit 9 = IF, bit 1 = reserved)
     pub rflags: u64,
+    /// Return value (RAX) — used when resuming user-mode context
+    pub rax: u64,
+    /// If true, resume via IRETQ (user-mode context from voluntary yield/block).
+    /// If false, resume via JMP (kernel-mode context from timer preemption).
+    pub user_mode: bool,
 }
 
 impl ProcessContext {
-    /// Create context for new process
     pub const fn new(entry_point: VirtAddr, stack_top: VirtAddr) -> Self {
         ProcessContext {
             rip: entry_point.as_usize() as u64,
             rsp: stack_top.as_usize() as u64,
-            rflags: 0x202,  // IF + reserved bit
+            rflags: 0x202,
+            rax: 0,
+            user_mode: true,
         }
     }
 }
@@ -563,11 +569,16 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
     }
 
     // Perform the context switch (never returns)
-    if old_context_ptr.is_null() {
-        // No old process - just start the new one
+    if new_context.user_mode {
+        if old_context_ptr.is_null() {
+            crate::context::start_process(&new_context)
+        } else {
+            // Save old kernel context, then IRETQ to new user context
+            crate::context::resume_to_user(old_context_ptr, &new_context)
+        }
+    } else if old_context_ptr.is_null() {
         crate::context::start_process(&new_context)
     } else {
-        // Switch from old to new
         crate::context::switch_context(old_context_ptr, &new_context)
     }
 }

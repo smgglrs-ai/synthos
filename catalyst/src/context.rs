@@ -34,7 +34,9 @@ pub unsafe extern "C" fn switch_context(
         "pushfq",
         "pop r10",
         "mov [rax + 16], r10",
-        
+        // Mark as kernel-mode context
+        "mov byte ptr [rax + 32], 0",
+
         "2:",
         // Load new context (RSI = new_context)
         "mov rax, [rsi]",      // Load RIP
@@ -45,54 +47,52 @@ pub unsafe extern "C" fn switch_context(
     )
 }
 
-/// Start a new process for the first time
-///
-/// Transitions from Ring 0 (kernel mode) to Ring 3 (user mode) via IRETQ.
-///
-/// # Safety
-/// Context must point to valid memory with proper stack and entry point.
-/// User segments (0x2B data, 0x33 code) must be present in GDT.
+/// Save old kernel context, then resume a user-mode process via IRETQ.
+/// Used when resuming a process that was voluntarily yielded or blocked.
 #[unsafe(naked)]
-pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
+pub unsafe extern "C" fn resume_to_user(
+    _old_context: *mut Option<ProcessContext>,
+    _new_context: &ProcessContext,
+) -> ! {
     core::arch::naked_asm!(
-        // RDI = context pointer
-        // Load context values
-        "mov rax, [rdi]",      // RIP (entry point)
-        "mov rcx, [rdi + 8]",  // RSP (stack pointer)
-        "mov rdx, [rdi + 16]", // RFLAGS
+        // Save old kernel context (same as switch_context)
+        "test rdi, rdi",
+        "jz 2f",
+        "mov byte ptr [rdi], 1",
+        "lea rax, [rdi + 8]",
+        "mov r10, [rsp]",
+        "mov [rax], r10",
+        "lea r10, [rsp + 8]",
+        "mov [rax + 8], r10",
+        "pushfq",
+        "pop r10",
+        "mov [rax + 16], r10",
+        // Mark as kernel-mode context for correct resume path
+        "mov byte ptr [rax + 32], 0",
+        "2:",
 
-        // CRITICAL: Initialize user segment registers BEFORE IRET
-        // (Linux, xv6, SBUnix all do this explicitly)
-        "mov r8, 0x2b",        // User data segment selector
-        "mov ds, r8w",         // Data segment
-        "mov es, r8w",         // Extra segment
-        "mov fs, r8w",         // FS segment
-        "mov gs, r8w",         // GS segment
+        // Load new user-mode context via IRETQ
+        // RSI = new_context: rip(0), rsp(8), rflags(16), rax(24)
+        "mov rax, [rsi + 24]",    // RAX = return value
+        "mov rcx, [rsi]",         // RCX = user RIP (temp)
+        "mov rdx, [rsi + 8]",     // RDX = user RSP (temp)
+        "mov r8, [rsi + 16]",     // R8 = user RFLAGS (temp)
 
-        // Build IRET frame on kernel stack to transition to Ring 3
-        // Stack layout (bottom to top):
-        //   SS (user data segment: 0x2B)
-        //   RSP (user stack pointer)
-        //   RFLAGS
-        //   CS (user code segment: 0x33)
-        //   RIP (entry point)
+        // Set user segment registers
+        "mov r9, 0x2b",
+        "mov ds, r9w",
+        "mov es, r9w",
+        "mov fs, r9w",
+        "mov gs, r9w",
 
-        // Push SS (user data segment)
-        "push 0x2b",
+        // Build IRETQ frame: SS, RSP, RFLAGS, CS, RIP
+        "push 0x2b",              // SS (user data)
+        "push rdx",               // RSP (user stack)
+        "push r8",                // RFLAGS
+        "push 0x33",              // CS (user code)
+        "push rcx",               // RIP (user instruction)
 
-        // Push RSP (user stack)
-        "push rcx",
-
-        // Push RFLAGS
-        "push rdx",
-
-        // Push CS (user code segment)
-        "push 0x33",
-
-        // Push RIP (entry point)
-        "push rax",
-
-        // Clear all registers for clean start
+        // Clear remaining registers (except RAX which has return value)
         "xor rbx, rbx",
         "xor rcx, rcx",
         "xor rdx, rdx",
@@ -107,9 +107,51 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "xor r13, r13",
         "xor r14, r14",
         "xor r15, r15",
-        "xor rax, rax",  // Clear RAX too
 
-        // Transition to Ring 3 via IRETQ
+        "iretq",
+    )
+}
+
+/// Start or resume a user process via IRETQ.
+/// Sets RAX from context.rax (offset 24) for syscall return values.
+#[unsafe(naked)]
+pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
+    core::arch::naked_asm!(
+        // RDI = context: rip(0), rsp(8), rflags(16), rax(24)
+        "mov rax, [rdi + 24]",  // RAX = return value / 0 for new process
+        "mov rcx, [rdi]",       // RCX = RIP (temp)
+        "mov rdx, [rdi + 8]",   // RDX = RSP (temp)
+        "mov r8, [rdi + 16]",   // R8 = RFLAGS (temp)
+
+        "mov r9, 0x2b",
+        "mov ds, r9w",
+        "mov es, r9w",
+        "mov fs, r9w",
+        "mov gs, r9w",
+
+        // IRETQ frame: SS, RSP, RFLAGS, CS, RIP
+        "push 0x2b",
+        "push rdx",
+        "push r8",
+        "push 0x33",
+        "push rcx",
+
+        // Clear registers (except RAX which has the return value)
+        "xor rbx, rbx",
+        "xor rcx, rcx",
+        "xor rdx, rdx",
+        "xor rsi, rsi",
+        "xor rdi, rdi",
+        "xor rbp, rbp",
+        "xor r8, r8",
+        "xor r9, r9",
+        "xor r10, r10",
+        "xor r11, r11",
+        "xor r12, r12",
+        "xor r13, r13",
+        "xor r14, r14",
+        "xor r15, r15",
+
         "iretq",
     )
 }
@@ -125,18 +167,20 @@ mod verification {
         assert_eq!(offset_of!(ProcessContext, rip), 0);
         assert_eq!(offset_of!(ProcessContext, rsp), 8);
         assert_eq!(offset_of!(ProcessContext, rflags), 16);
+        assert_eq!(offset_of!(ProcessContext, rax), 24);
+        assert_eq!(offset_of!(ProcessContext, user_mode), 32);
     }
 
     #[kani::proof]
     fn verify_context_size_for_assembly() {
-        assert_eq!(core::mem::size_of::<ProcessContext>(), 24);
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 40);
     }
 
     #[kani::proof]
     fn verify_option_context_layout() {
         let size = core::mem::size_of::<Option<ProcessContext>>();
         let align = core::mem::align_of::<Option<ProcessContext>>();
-        assert_eq!(size, 32);
+        assert_eq!(size, 48);
         assert_eq!(align, 8);
     }
 
