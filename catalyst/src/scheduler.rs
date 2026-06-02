@@ -30,17 +30,17 @@ pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ProcessContext {
-    /// Instruction pointer (where to resume)
-    pub rip: u64,
-    /// Stack pointer
-    pub rsp: u64,
-    /// CPU flags (bit 9 = IF, bit 1 = reserved)
-    pub rflags: u64,
-    /// Return value (RAX) — used when resuming user-mode context
-    pub rax: u64,
-    /// If true, resume via IRETQ (user-mode context from voluntary yield/block).
-    /// If false, resume via JMP (kernel-mode context from timer preemption).
-    pub user_mode: bool,
+    pub rip: u64,       // offset 0
+    pub rsp: u64,       // offset 8
+    pub rflags: u64,    // offset 16
+    pub rax: u64,       // offset 24
+    pub rbx: u64,       // offset 32
+    pub rbp: u64,       // offset 40
+    pub r12: u64,       // offset 48
+    pub r13: u64,       // offset 56
+    pub r14: u64,       // offset 64
+    pub r15: u64,       // offset 72
+    pub user_mode: bool, // offset 80
 }
 
 impl ProcessContext {
@@ -49,7 +49,7 @@ impl ProcessContext {
             rip: entry_point.as_usize() as u64,
             rsp: stack_top.as_usize() as u64,
             rflags: 0x202,
-            rax: 0,
+            rax: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0,
             user_mode: true,
         }
     }
@@ -647,28 +647,15 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
     const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
 
+    const STACK_PAGES: usize = 4; // 16KB user stack
+
     let pid_val = pid.as_u64();
     if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {
         return Err("Invalid PID for user stack");
     }
 
-    // Calculate stack base (bottom of stack, lowest address)
     let stack_base_addr = USER_STACK_BASE - (pid_val * STACK_REGION_SIZE);
     let stack_base = VirtAddr::new(stack_base_addr as usize);
-
-    // Allocate physical frame for stack
-    let phys_frame = memory::allocate_frame()
-        .map_err(|_| "Failed to allocate stack frame")?;
-
-    // Convert PhysAddr to PhysFrame
-    let frame = PhysFrame::<Size4KiB>::containing_address(
-        x86_64::PhysAddr::new(phys_frame.as_usize() as u64)
-    );
-
-    // Map stack page (user accessible, writable, no execute)
-    let page = Page::<Size4KiB>::containing_address(
-        x86_64::VirtAddr::new(stack_base_addr)
-    );
 
     let flags = PageTableFlags::PRESENT
         | PageTableFlags::WRITABLE
@@ -702,10 +689,22 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         );
     }
 
-    // Map stack page into process's page tables (using active CR3)
-    let map_result = unsafe {
-        paging::map_page_current_cr3(page, frame, flags, &mut paging::CatalystFrameAllocator)
-    };
+    // Map stack pages into process's page tables
+    let mut map_result = Ok(());
+    for i in 0..STACK_PAGES {
+        let phys = memory::allocate_frame()
+            .map_err(|_| "Failed to allocate stack frame")?;
+        let frame = PhysFrame::<Size4KiB>::containing_address(
+            x86_64::PhysAddr::new(phys.as_usize() as u64)
+        );
+        let page = Page::<Size4KiB>::containing_address(
+            x86_64::VirtAddr::new(stack_base_addr + (i as u64 * 4096))
+        );
+        let r = unsafe {
+            paging::map_page_current_cr3(page, frame, flags, &mut paging::CatalystFrameAllocator)
+        };
+        if r.is_err() { map_result = r; break; }
+    }
 
     // Restore kernel CR3
     unsafe {
@@ -724,8 +723,7 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     if let Some(entry) = sched.find_process(pid) {
         entry.stack_base = Some(stack_base);
 
-        // Calculate stack top (RSP starts here, grows down)
-        let stack_top = VirtAddr::new((stack_base_addr + PAGE_SIZE as u64) as usize);
+        let stack_top = VirtAddr::new((stack_base_addr + (STACK_PAGES as u64 * PAGE_SIZE as u64)) as usize);
 
         // Initialize process context
         entry.context = Some(ProcessContext::new(entry_point, stack_top));

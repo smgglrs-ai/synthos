@@ -44,6 +44,7 @@ pub fn exit(code: u32) -> ! {
 ///
 /// process::yield_now();  // Give other processes a chance to run
 /// ```
+#[inline(never)]
 pub fn yield_now() {
     unsafe {
         invoke(SYS_YIELD, 0, 0, 0, 0, 0, 0);

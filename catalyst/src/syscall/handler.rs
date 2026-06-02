@@ -108,10 +108,30 @@ static mut SYSCALL_STACK_TOP: u64 = 0;
 static mut USER_RSP: u64 = 0;
 static mut USER_RCX: u64 = 0;  // User RIP (saved by SYSCALL instruction)
 static mut USER_R11: u64 = 0;  // User RFLAGS (saved by SYSCALL instruction)
+// Callee-saved registers (preserved across syscalls per x86-64 ABI)
+static mut USER_RBX: u64 = 0;
+static mut USER_RBP: u64 = 0;
+static mut USER_R12: u64 = 0;
+static mut USER_R13: u64 = 0;
+static mut USER_R14: u64 = 0;
+static mut USER_R15: u64 = 0;
 
 pub unsafe fn user_return_rip() -> u64 { USER_RCX }
 pub unsafe fn user_return_rsp() -> u64 { USER_RSP }
 pub unsafe fn user_return_rflags() -> u64 { USER_R11 }
+
+pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
+    ctx.rip = USER_RCX;
+    ctx.rsp = USER_RSP;
+    ctx.rflags = USER_R11;
+    ctx.rbx = USER_RBX;
+    ctx.rbp = USER_RBP;
+    ctx.r12 = USER_R12;
+    ctx.r13 = USER_R13;
+    ctx.r14 = USER_R14;
+    ctx.r15 = USER_R15;
+    ctx.user_mode = true;
+}
 
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
@@ -128,6 +148,13 @@ extern "C" fn syscall_entry() -> ! {
         "mov qword ptr [{user_rsp}], rsp",
         "mov qword ptr [{user_rcx}], rcx",
         "mov qword ptr [{user_r11}], r11",
+        // Callee-saved registers (must be preserved across syscalls)
+        "mov qword ptr [{user_rbx}], rbx",
+        "mov qword ptr [{user_rbp}], rbp",
+        "mov qword ptr [{user_r12}], r12",
+        "mov qword ptr [{user_r13}], r13",
+        "mov qword ptr [{user_r14}], r14",
+        "mov qword ptr [{user_r15}], r15",
 
         // Step 2: Switch to dedicated kernel stack
         "mov rsp, qword ptr [{syscall_stack_top}]",
@@ -178,6 +205,12 @@ extern "C" fn syscall_entry() -> ! {
         user_rsp = sym USER_RSP,
         user_rcx = sym USER_RCX,
         user_r11 = sym USER_R11,
+        user_rbx = sym USER_RBX,
+        user_rbp = sym USER_RBP,
+        user_r12 = sym USER_R12,
+        user_r13 = sym USER_R13,
+        user_r14 = sym USER_R14,
+        user_r15 = sym USER_R15,
         syscall_stack_top = sym SYSCALL_STACK_TOP,
         syscall_dispatcher = sym syscall_dispatcher,
     )
@@ -300,17 +333,15 @@ fn sys_yield() -> u64 {
 
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            // Save user-mode context so the process can resume later via IRETQ
             if let Some(pid) = old_pid {
-                crate::scheduler::update_context(pid, crate::scheduler::ProcessContext {
-                    rip: unsafe { USER_RCX },
-                    rsp: unsafe { USER_RSP },
-                    rflags: unsafe { USER_R11 },
-                    rax: 0,
-                    user_mode: true,
-                });
+                let mut ctx = crate::scheduler::ProcessContext::new(
+                    catalyst_verified::VirtAddr::new(0),
+                    catalyst_verified::VirtAddr::new(0),
+                );
+                unsafe { save_user_context_to(&mut ctx); }
+                ctx.rax = 0; // yield returns success
+                crate::scheduler::update_context(pid, ctx);
             }
-            // Switch to next process (never returns for this process)
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
         _ => 0,

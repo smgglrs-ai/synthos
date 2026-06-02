@@ -128,13 +128,14 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             // (USER_RCX - 2), so when unblocked, the syscall re-executes and finds
             // the message in the queue.
             unsafe {
-                crate::scheduler::update_context(receiver, crate::scheduler::ProcessContext {
-                    rip: super::handler::user_return_rip() - 2,
-                    rsp: super::handler::user_return_rsp(),
-                    rflags: super::handler::user_return_rflags(),
-                    rax: 0,
-                    user_mode: true,
-                });
+                let mut ctx = crate::scheduler::ProcessContext::new(
+                    catalyst_verified::VirtAddr::new(0),
+                    catalyst_verified::VirtAddr::new(0),
+                );
+                super::handler::save_user_context_to(&mut ctx);
+                ctx.rip = super::handler::user_return_rip() - 2; // restart syscall
+                ctx.rax = 0;
+                crate::scheduler::update_context(receiver, ctx);
             }
 
             if crate::scheduler::block(receiver).is_err() {

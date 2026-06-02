@@ -35,7 +35,7 @@ pub unsafe extern "C" fn switch_context(
         "pop r10",
         "mov [rax + 16], r10",
         // Mark as kernel-mode context
-        "mov byte ptr [rax + 32], 0",
+        "mov byte ptr [rax + 80], 0",
 
         "2:",
         // Load new context (RSI = new_context)
@@ -68,11 +68,22 @@ pub unsafe extern "C" fn resume_to_user(
         "pop r10",
         "mov [rax + 16], r10",
         // Mark as kernel-mode context for correct resume path
-        "mov byte ptr [rax + 32], 0",
+        "mov byte ptr [rax + 80], 0",
         "2:",
 
         // Load new user-mode context via IRETQ
-        // RSI = new_context: rip(0), rsp(8), rflags(16), rax(24)
+        // RSI = new_context: rip(0), rsp(8), rflags(16), rax(24),
+        //   rbx(32), rbp(40), r12(48), r13(56), r14(64), r15(72)
+
+        // Restore callee-saved registers first (before we clobber RSI)
+        "mov rbx, [rsi + 32]",
+        "mov rbp, [rsi + 40]",
+        "mov r12, [rsi + 48]",
+        "mov r13, [rsi + 56]",
+        "mov r14, [rsi + 64]",
+        "mov r15, [rsi + 72]",
+
+        // Load IRETQ-needed values into temp registers
         "mov rax, [rsi + 24]",    // RAX = return value
         "mov rcx, [rsi]",         // RCX = user RIP (temp)
         "mov rdx, [rsi + 8]",     // RDX = user RSP (temp)
@@ -86,39 +97,43 @@ pub unsafe extern "C" fn resume_to_user(
         "mov gs, r9w",
 
         // Build IRETQ frame: SS, RSP, RFLAGS, CS, RIP
-        "push 0x2b",              // SS (user data)
-        "push rdx",               // RSP (user stack)
-        "push r8",                // RFLAGS
-        "push 0x33",              // CS (user code)
-        "push rcx",               // RIP (user instruction)
+        "push 0x2b",
+        "push rdx",
+        "push r8",
+        "push 0x33",
+        "push rcx",
 
-        // Clear remaining registers (except RAX which has return value)
-        "xor rbx, rbx",
+        // Clear caller-saved registers (not needed across syscall boundary)
         "xor rcx, rcx",
         "xor rdx, rdx",
         "xor rsi, rsi",
         "xor rdi, rdi",
-        "xor rbp, rbp",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",
         "xor r11, r11",
-        "xor r12, r12",
-        "xor r13, r13",
-        "xor r14, r14",
-        "xor r15, r15",
 
         "iretq",
     )
 }
 
 /// Start or resume a user process via IRETQ.
-/// Sets RAX from context.rax (offset 24) for syscall return values.
+/// Restores RAX + callee-saved registers from context.
 #[unsafe(naked)]
 pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
     core::arch::naked_asm!(
-        // RDI = context: rip(0), rsp(8), rflags(16), rax(24)
-        "mov rax, [rdi + 24]",  // RAX = return value / 0 for new process
+        // RDI = context: rip(0), rsp(8), rflags(16), rax(24),
+        //   rbx(32), rbp(40), r12(48), r13(56), r14(64), r15(72)
+
+        // Restore callee-saved registers (0 for first start, saved values for resume)
+        "mov rbx, [rdi + 32]",
+        "mov rbp, [rdi + 40]",
+        "mov r12, [rdi + 48]",
+        "mov r13, [rdi + 56]",
+        "mov r14, [rdi + 64]",
+        "mov r15, [rdi + 72]",
+
+        "mov rax, [rdi + 24]",  // RAX = return value
         "mov rcx, [rdi]",       // RCX = RIP (temp)
         "mov rdx, [rdi + 8]",   // RDX = RSP (temp)
         "mov r8, [rdi + 16]",   // R8 = RFLAGS (temp)
@@ -129,20 +144,17 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov fs, r9w",
         "mov gs, r9w",
 
-        // IRETQ frame: SS, RSP, RFLAGS, CS, RIP
         "push 0x2b",
         "push rdx",
         "push r8",
         "push 0x33",
         "push rcx",
 
-        // Clear registers (except RAX which has the return value)
-        "xor rbx, rbx",
+        // Clear caller-saved registers only
         "xor rcx, rcx",
         "xor rdx, rdx",
         "xor rsi, rsi",
         "xor rdi, rdi",
-        "xor rbp, rbp",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",
@@ -168,19 +180,25 @@ mod verification {
         assert_eq!(offset_of!(ProcessContext, rsp), 8);
         assert_eq!(offset_of!(ProcessContext, rflags), 16);
         assert_eq!(offset_of!(ProcessContext, rax), 24);
-        assert_eq!(offset_of!(ProcessContext, user_mode), 32);
+        assert_eq!(offset_of!(ProcessContext, rbx), 32);
+        assert_eq!(offset_of!(ProcessContext, rbp), 40);
+        assert_eq!(offset_of!(ProcessContext, r12), 48);
+        assert_eq!(offset_of!(ProcessContext, r13), 56);
+        assert_eq!(offset_of!(ProcessContext, r14), 64);
+        assert_eq!(offset_of!(ProcessContext, r15), 72);
+        assert_eq!(offset_of!(ProcessContext, user_mode), 80);
     }
 
     #[kani::proof]
     fn verify_context_size_for_assembly() {
-        assert_eq!(core::mem::size_of::<ProcessContext>(), 40);
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 88);
     }
 
     #[kani::proof]
     fn verify_option_context_layout() {
         let size = core::mem::size_of::<Option<ProcessContext>>();
         let align = core::mem::align_of::<Option<ProcessContext>>();
-        assert_eq!(size, 48);
+        assert_eq!(size, 96);
         assert_eq!(align, 8);
     }
 

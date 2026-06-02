@@ -34,36 +34,33 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     }
 
-    // Yield to allow server to run
-    // Yield to let server run, then poll for reply
+    // Yield to let server run, then receive reply
     process::debug_print(b"[PID 1] Waiting for reply...\n").ok();
     let mut attempts = 0u32;
-    let msg = loop {
+    loop {
         process::yield_now();
         match ipc::receive() {
-            Ok(m) => break m,
+            Ok(msg) => {
+                process::debug_print(b"[PID 1] Got reply: '").ok();
+                process::debug_print(msg.payload()).ok();
+                process::debug_print(b"'\n").ok();
+                break;
+            }
             Err(SyscallError::OutOfResources) => {
                 attempts += 1;
-                if attempts > 1000 {
-                    process::debug_print(b"[PID 1] Timed out waiting for reply\n").ok();
+                if attempts > 100 {
+                    process::debug_print(b"[PID 1] Timeout\n").ok();
                     process::exit(1);
                 }
             }
-            Err(e) => {
-                process::debug_print(b"[PID 1] ERROR: Failed to receive: ").ok();
-                print_error(e);
+            Err(_) => {
+                process::debug_print(b"[PID 1] Receive error\n").ok();
                 process::exit(1);
             }
         }
-    };
+    }
 
-    // Print received message
-    process::debug_print(b"[PID 1] Received reply: '").ok();
-    process::debug_print(msg.payload()).ok();
-    process::debug_print(b"'\n").ok();
-
-    // Success
-    process::debug_print(b"[PID 1] Ping-pong complete! Exiting.\n").ok();
+    process::debug_print(b"[PID 1] Ping-pong complete!\n").ok();
     process::exit(0);
 }
 

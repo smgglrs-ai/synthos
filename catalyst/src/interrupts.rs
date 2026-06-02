@@ -279,6 +279,10 @@ extern "x86-interrupt" fn page_fault_handler(
         crate::serial::write_byte(b'!');
         crate::serial::write_byte(b'P');
         crate::serial::write_byte(b'F');
+        crate::serial::write_byte(b' ');
+        crate::kprint::print_hex(Cr2::read_raw());
+        crate::serial::write_byte(b' ');
+        crate::kprint::print_hex(stack_frame.instruction_pointer.as_u64());
         crate::serial::write_byte(b'\n');
         crate::serial::write_byte(b'\r');
 
