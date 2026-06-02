@@ -104,10 +104,10 @@ pub fn init_syscalls() {
 // NOTE: Must call init_syscall_stack() after memory allocator is initialized
 static mut SYSCALL_STACK_TOP: u64 = 0;
 
-// Temporary storage for user RSP during syscall (until we have per-CPU data)
-// NOTE: NOT thread-safe! This is a temporary solution for single-CPU testing.
-// TODO: Use per-CPU data or proper TSS.sp2 scratch space
+// User-mode state saved on syscall entry (single-CPU only)
 static mut USER_RSP: u64 = 0;
+static mut USER_RCX: u64 = 0;  // User RIP (saved by SYSCALL instruction)
+static mut USER_R11: u64 = 0;  // User RFLAGS (saved by SYSCALL instruction)
 
 #[unsafe(naked)]
 extern "C" fn syscall_entry() -> ! {
@@ -120,8 +120,10 @@ extern "C" fn syscall_entry() -> ! {
         //
         // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
-        // Step 1: Save user RSP to temporary storage
+        // Step 1: Save user-mode state to globals
         "mov qword ptr [{user_rsp}], rsp",
+        "mov qword ptr [{user_rcx}], rcx",
+        "mov qword ptr [{user_r11}], r11",
 
         // Step 2: Switch to dedicated kernel stack
         "mov rsp, qword ptr [{syscall_stack_top}]",
@@ -170,6 +172,8 @@ extern "C" fn syscall_entry() -> ! {
         "sysretq",
 
         user_rsp = sym USER_RSP,
+        user_rcx = sym USER_RCX,
+        user_r11 = sym USER_R11,
         syscall_stack_top = sym SYSCALL_STACK_TOP,
         syscall_dispatcher = sym syscall_dispatcher,
     )
@@ -287,9 +291,25 @@ fn sys_exit(code: u32) -> ! {
 }
 
 fn sys_yield() -> u64 {
-    // Reset quantum so next timer tick will preempt
+    let old_pid = crate::scheduler::current();
     crate::scheduler::yield_current();
-    0
+
+    match crate::scheduler::schedule() {
+        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
+            // Save user-mode context so the process can resume later via IRETQ
+            if let Some(pid) = old_pid {
+                let ctx = crate::scheduler::ProcessContext {
+                    rip: unsafe { USER_RCX },
+                    rsp: unsafe { USER_RSP },
+                    rflags: unsafe { USER_R11 },
+                };
+                crate::scheduler::update_context(pid, ctx);
+            }
+            // Switch to next process (never returns for this process)
+            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
+        }
+        _ => 0,
+    }
 }
 
 fn sys_get_pid() -> u64 {

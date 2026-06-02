@@ -455,6 +455,14 @@ pub fn should_yield() -> bool {
     SCHEDULER.lock().should_yield()
 }
 
+/// Update a process's saved context (for voluntary context switch)
+pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(entry) = sched.find_process(pid) {
+        entry.context = Some(ctx);
+    }
+}
+
 /// Timer interrupt entry point
 ///
 /// Called by timer interrupt handler to advance scheduling.
