@@ -163,22 +163,21 @@ pub fn create_kernel_page_tables(
                 match section.section_type {
                     SectionType::Code | SectionType::RoData | SectionType::Data | SectionType::Bss => {
                         // Determine page flags based on section type
+                        // Kernel pages: NO UserAccessible flag.
+                        // Only Ring 0 (kernel mode) can access these.
                         let section_flags = match section.section_type {
                             SectionType::Code => {
                                 PageFlags::Present as u64
-                                | PageFlags::UserAccessible as u64
                                 | PageFlags::Accessed as u64
                             }
                             SectionType::RoData => {
                                 PageFlags::Present as u64
-                                | PageFlags::UserAccessible as u64
                                 | PageFlags::NoExecute as u64
                                 | PageFlags::Accessed as u64
                             }
                             SectionType::Data | SectionType::Bss => {
                                 PageFlags::Present as u64
                                 | PageFlags::Writable as u64
-                                | PageFlags::UserAccessible as u64
                                 | PageFlags::NoExecute as u64
                                 | PageFlags::Accessed as u64
                                 | PageFlags::Dirty as u64
@@ -220,7 +219,6 @@ pub fn create_kernel_page_tables(
             let pd_index = (kernel_virt_base / 0x20_0000) as usize; // Which 2MB region
             let pt_flags = PageFlags::Present as u64
                          | PageFlags::Writable as u64
-                         | PageFlags::UserAccessible as u64
                          | PageFlags::Accessed as u64;
             pd0.set_entry(pd_index, pt_kernel_addr, pt_flags);
 

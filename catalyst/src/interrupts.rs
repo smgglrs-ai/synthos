@@ -257,63 +257,46 @@ pub fn init() {
 /// Page fault handler
 extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
-    _error_code: x86_64::structures::idt::PageFaultErrorCode,
+    error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
-    // CRITICAL: Use ONLY direct serial writes - no string references!
-    // String literals aren't working in Polymer format
     use x86_64::registers::control::Cr2;
 
-    // "\n\r!!! PAGE FAULT !!!\n\r"
-    crate::serial::write_byte(b'\n');
-    crate::serial::write_byte(b'\r');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'P');
-    crate::serial::write_byte(b'A');
-    crate::serial::write_byte(b'G');
-    crate::serial::write_byte(b'E');
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'F');
-    crate::serial::write_byte(b'A');
-    crate::serial::write_byte(b'U');
-    crate::serial::write_byte(b'L');
-    crate::serial::write_byte(b'T');
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b'!');
-    crate::serial::write_byte(b'\n');
-    crate::serial::write_byte(b'\r');
+    let cs = stack_frame.code_segment.0;
+    let from_user = (cs & 3) == 3;
 
-    // Print fault address
-    let fault_addr = Cr2::read_raw();
-    let rip = stack_frame.instruction_pointer.as_u64();
+    if from_user {
+        // User-mode page fault: terminate the faulting process
+        // Use direct serial I/O only — no kprint (may access faulting address space)
+        crate::serial::write_byte(b'!');
+        crate::serial::write_byte(b'P');
+        crate::serial::write_byte(b'F');
+        crate::serial::write_byte(b'\n');
+        crate::serial::write_byte(b'\r');
 
-    // "Fault: 0x"
-    crate::serial::write_byte(b'F');
-    crate::serial::write_byte(b':');
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'0');
-    crate::serial::write_byte(b'x');
-    print_hex(fault_addr);
+        if let Some(pid) = crate::scheduler::current() {
+            let _ = crate::scheduler::block(pid);
 
-    // " RIP: 0x"
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'R');
-    crate::serial::write_byte(b'I');
-    crate::serial::write_byte(b'P');
-    crate::serial::write_byte(b':');
-    crate::serial::write_byte(b' ');
-    crate::serial::write_byte(b'0');
-    crate::serial::write_byte(b'x');
-    print_hex(rip);
+            match crate::scheduler::schedule() {
+                catalyst_verified::SchedulerDecision::SwitchTo(next) => {
+                    unsafe { crate::scheduler::perform_context_switch(None, next) }
+                }
+                _ => {
+                    crate::serial::write_byte(b'E');
+                    crate::serial::write_byte(b'\n');
+                    crate::serial::write_byte(b'\r');
+                    crate::exit_qemu(crate::ExitCode::Success);
+                }
+            }
+        }
+    }
 
-    crate::serial::write_byte(b'\n');
-    crate::serial::write_byte(b'\r');
-
-    panic!("Page fault - halting");
+    // Kernel page fault — unrecoverable
+    crate::kprint::print_str("\n\rKERNEL PAGE FAULT: addr=");
+    crate::kprint::print_hex(Cr2::read_raw());
+    crate::kprint::print_str(" rip=");
+    crate::kprint::print_hex(stack_frame.instruction_pointer.as_u64());
+    crate::kprint::print_str("\n\r");
+    panic!("Kernel page fault");
 }
 
 // Helper to print hex without formatting

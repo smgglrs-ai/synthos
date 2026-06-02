@@ -1,14 +1,14 @@
 /* Linker script for SynthOS user programs
- * Base address: 0x800000000 (32GB)
- * Phase 7D: High address avoids huge page splitting issues
- * This avoids conflicts with kernel (0x200000-0x300000)
+ * Base address: 0x400000 (4MB)
+ * Each process has its own page tables, so all programs
+ * can use the same virtual address.
  */
 
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x800000000;
+    . = 0x400000;
 
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)
