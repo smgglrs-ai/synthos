@@ -497,8 +497,10 @@ mod verification {
             ProcessState::Runnable
         } else if choice == 1 {
             ProcessState::Running
-        } else {
+        } else if choice == 2 {
             ProcessState::Blocked
+        } else {
+            ProcessState::Dead
         };
 
         // Exactly one predicate should be true
@@ -517,6 +519,13 @@ mod verification {
                 assert!(!state.is_runnable());
                 assert!(!state.is_running());
                 assert!(state.is_blocked());
+                assert!(!state.is_dead());
+            }
+            ProcessState::Dead => {
+                assert!(!state.is_runnable());
+                assert!(!state.is_running());
+                assert!(!state.is_blocked());
+                assert!(state.is_dead());
             }
         }
     }
