@@ -51,9 +51,13 @@ pub fn init() {
         let mut idt = IDT.lock();
 
         // Set up exception handlers (critical for post-UEFI operation)
-        idt.page_fault.set_handler_fn(page_fault_handler);
+        unsafe {
+            idt.page_fault.set_handler_fn(page_fault_handler).set_stack_index(0);
+        }
         idt.breakpoint.set_handler_fn(breakpoint_handler);
-        idt.double_fault.set_handler_fn(double_fault_handler);
+        unsafe {
+            idt.double_fault.set_handler_fn(double_fault_handler).set_stack_index(0);
+        }
         idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
@@ -254,12 +258,17 @@ pub fn init() {
     log_info!("Interrupt handlers initialized - timer running at 10 Hz\n\r");
 }
 
-/// Page fault handler
+/// Page fault handler (uses IST1 for separate stack)
 extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
     use x86_64::registers::control::Cr2;
+
+    // Immediate serial output to confirm handler entered
+    unsafe {
+        core::arch::asm!("mov dx, 0x3f8", "mov al, 0x46", "out dx, al", options(nomem, nostack)); // 'F'
+    }
 
     let cs = stack_frame.code_segment.0;
     let from_user = (cs & 3) == 3;

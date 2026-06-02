@@ -30,19 +30,17 @@ pub struct Selectors {
 
 static SELECTORS: Mutex<Option<Selectors>> = Mutex::new(None);
 
-/// Initialize TSS with kernel stack
-pub fn init(kernel_stack: VirtAddr) {
+/// Initialize TSS with kernel stack and fault stack
+pub fn init(kernel_stack: VirtAddr, fault_stack: VirtAddr) {
     #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Creating Task State Segment...");
 
-    // Get mutable reference to static TSS
     let tss: &'static mut TaskStateSegment = unsafe { &mut *(&raw mut TSS_STORAGE) };
 
-    // Set kernel stack pointer (RSP0) for syscalls
+    // RSP0: kernel stack for Ring 3→0 transitions (syscalls, interrupts)
     tss.privilege_stack_table[0] = kernel_stack;
 
-    // Set IST1 for double-fault handler
-    // For now, use the same stack (in production, should be separate)
-    tss.interrupt_stack_table[0] = kernel_stack;
+    // IST1: separate stack for page fault and double fault handlers
+    tss.interrupt_stack_table[0] = fault_stack;
 
     #[cfg(feature = "debug-log")] crate::serial_println!("TSS: RSP0 = {:#x}", kernel_stack.as_u64());
 

@@ -244,7 +244,6 @@ fn print_str(s: &str) {
 /// The kernel's main entry point after bootloader setup
 fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     serial::init();
-    interrupts::init();
 
     log_info!("SynthOS Catalyst Microkernel v0.1.0\n\r");
 
@@ -264,8 +263,23 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     }
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
 
+    const FAULT_STACK_PAGES: usize = 4;
+    let fault_stack_bottom = memory::alloc_frame()
+        .expect("Failed to allocate fault stack");
+    for _ in 1..FAULT_STACK_PAGES {
+        memory::alloc_frame().expect("Failed to allocate fault stack pages");
+    }
+    let fault_stack_top = fault_stack_bottom.as_usize() + (FAULT_STACK_PAGES * 4096);
+
     syscall::init_syscall_stack();
-    syscall::init(x86_64::VirtAddr::new(kernel_stack_top as u64));
+    syscall::init(
+        x86_64::VirtAddr::new(kernel_stack_top as u64),
+        x86_64::VirtAddr::new(fault_stack_top as u64),
+    );
+
+    // IDT must be loaded AFTER GDT (syscall::init creates the GDT).
+    // IDT entries capture the current CS selector, which must match the GDT.
+    interrupts::init();
 
     unsafe { x86_64::instructions::interrupts::enable(); }
     emit_coverage();

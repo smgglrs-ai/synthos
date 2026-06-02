@@ -28,11 +28,10 @@ use x86_64::VirtAddr;
 /// - Task State Segment (TSS) for privilege transitions
 /// - MSRs for SYSCALL/SYSRET
 /// - Syscall entry point
-pub fn init(kernel_stack: VirtAddr) {
+pub fn init(kernel_stack: VirtAddr, fault_stack: VirtAddr) {
     crate::serial_println!("Syscall: Initializing syscall interface...");
 
-    // 1. Set up TSS
-    tss::init(kernel_stack);
+    tss::init(kernel_stack, fault_stack);
 
     // 2. Configure MSRs
     handler::init_syscalls();
