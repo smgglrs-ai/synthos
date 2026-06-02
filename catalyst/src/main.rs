@@ -345,11 +345,15 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         match scheduler::register_process(pid, process_cr3) {
             Ok(()) => {}
             Err(e) => {
-                log_error!("Failed to register process: ");
+                log_error!("Failed to register with scheduler: ");
                 kprint::print_str(e);
                 kprint::print_str("\n\r");
                 continue;
             }
+        }
+
+        if let Err(_) = ipc::register_process(pid) {
+            log_error!("Failed to register with IPC\n\r");
         }
 
         // Get program binary from physical memory

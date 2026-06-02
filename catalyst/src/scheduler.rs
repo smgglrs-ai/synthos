@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Process Scheduler
 //!
 //! Implements a round-robin scheduler with time quantum enforcement and
@@ -265,27 +266,15 @@ impl Scheduler {
         }
     }
 
-    /// Yield: Current process exhausted quantum
-    /// Implements TLA+ Yield action
+    /// Yield: Voluntarily give up the CPU
     pub fn yield_current(&mut self) {
-        // TLA+ precondition: current # Null AND quantum_remaining = 0
         if let Some(current_pid) = self.current {
-            if self.quantum_remaining == 0 {
-                // Move to runnable state
-                if let Some(entry) = self.find_process(current_pid) {
-                    entry.state = ProcessState::Runnable;
-                }
-
-                // Add to end of ready queue
-                let _ = self.ready_queue.enqueue(current_pid);
-
-                // Clear current
-                self.current = None;
-
-                log_info!("Scheduler: Process ");
-                crate::kprint::print_process_id(current_pid);
-                log_info!(" yielded\n\r");
+            if let Some(entry) = self.find_process(current_pid) {
+                entry.state = ProcessState::Runnable;
             }
+            let _ = self.ready_queue.enqueue(current_pid);
+            self.current = None;
+            self.quantum_remaining = 0;
         }
     }
 

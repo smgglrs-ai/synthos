@@ -24,32 +24,22 @@ use catalyst_verified::{Capability, Message, ProcessId};
 ///
 /// Note: For Phase 6A MVP, this creates a simple IPC capability internally.
 /// Phase 6B+ will add proper capability validation via cap_idx.
-pub fn sys_send(target_pid: u64, data_low: u64, data_high: u64) -> u64 {
-    crate::serial_println!("SYS_SEND: target={}, data=({:#x}, {:#x})", target_pid, data_low, data_high);
-
-    // Get current process ID (sender)
+pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -> u64 {
     let sender = match crate::scheduler::current() {
         Some(pid) => pid,
-        None => {
-            crate::serial_println!("SYS_SEND: No current process");
-            return ERR_INVALID_ARGUMENT;
-        }
+        None => return ERR_INVALID_ARGUMENT,
     };
 
-    // Validate target PID
     if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-        crate::serial_println!("SYS_SEND: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
     }
 
     let target = ProcessId::new(target_pid);
 
-    // Pack data into message payload
-    // Message has 64 bytes total, we'll use first 8 bytes for now
     let mut msg = Message::new(sender, target);
     msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
     msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
-    msg.len = 8;
+    msg.len = core::cmp::min(data_len as usize, 8);
 
     // Create IPC capability (sender → target)
     // TODO Phase 6B: Get capability from process capability table via cap_idx
@@ -58,19 +48,19 @@ pub fn sys_send(target_pid: u64, data_low: u64, data_high: u64) -> u64 {
     // Send message via IPC subsystem
     match crate::ipc::send(msg, &cap) {
         Ok(()) => {
-            crate::serial_println!("SYS_SEND: Message sent successfully");
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Message sent successfully");
             0  // Success
         }
         Err(crate::ipc::IpcError::QueueFull) => {
-            crate::serial_println!("SYS_SEND: Target queue full");
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target queue full");
             ERR_OUT_OF_RESOURCES
         }
         Err(crate::ipc::IpcError::ProcessNotFound) => {
-            crate::serial_println!("SYS_SEND: Target process not found");
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target process not found");
             ERR_INVALID_ARGUMENT
         }
-        Err(e) => {
-            crate::serial_println!("SYS_SEND: IPC error: {:?}", e);
+        Err(_e) => {
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: IPC error: {:?}", e);
             ERR_INVALID_ARGUMENT
         }
     }
@@ -100,19 +90,15 @@ pub fn sys_send(target_pid: u64, data_low: u64, data_high: u64) -> u64 {
 /// - If queue is empty, process blocks until a message arrives
 /// - Scheduler integrates with IPC: send() unblocks waiting receivers
 pub fn sys_receive(msg_ptr: u64) -> u64 {
-    crate::serial_println!("SYS_RECEIVE: msg_ptr={:#x}", msg_ptr);
-
-    // Validate user pointer
-    if let Err(err) = validate_user_pointer(msg_ptr, 24 + 64) {  // sizeof(UserMessage)
-        crate::serial_println!("SYS_RECEIVE: Invalid pointer");
+    if let Err(err) = validate_user_pointer(msg_ptr, 24 + 64) {
+        log_debug!("RCV: bad ptr\n\r");
         return err;
     }
 
-    // Get current process ID (receiver)
     let receiver = match crate::scheduler::current() {
         Some(pid) => pid,
         None => {
-            crate::serial_println!("SYS_RECEIVE: No current process");
+            log_debug!("RCV: no current\n\r");
             return ERR_INVALID_ARGUMENT;
         }
     };
@@ -121,7 +107,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
     match crate::ipc::receive(receiver) {
         Ok(Some(msg)) => {
             // Message available - write to user memory
-            crate::serial_println!("SYS_RECEIVE: Message received from PID {}", msg.from.as_u64());
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Message received from PID {}", msg.from.as_u64());
 
             unsafe {
                 let ptr = msg_ptr as *mut u8;
@@ -138,13 +124,13 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
         }
         Ok(None) => {
             // Queue empty - block process until message arrives
-            crate::serial_println!("SYS_RECEIVE: Queue empty, blocking PID {}", receiver.as_u64());
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Queue empty, blocking PID {}", receiver.as_u64());
 
             // Block the process in the scheduler
             // When a message is sent via ipc::send(), the sender will unblock us
             match crate::scheduler::block(receiver) {
                 Ok(()) => {
-                    crate::serial_println!("SYS_RECEIVE: Process blocked successfully");
+                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Process blocked successfully");
 
                     // Return special code indicating the process should retry
                     // NOTE: This return value doesn't matter because the process is blocked
@@ -152,16 +138,13 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                     // and the message will be available
                     ERR_OUT_OF_RESOURCES  // Indicates "would block" - user should retry
                 }
-                Err(e) => {
-                    crate::serial_println!("SYS_RECEIVE: Failed to block process: {}", e);
+                Err(_e) => {
+                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Failed to block process: {}", e);
                     ERR_INVALID_ARGUMENT
                 }
             }
         }
-        Err(e) => {
-            crate::serial_println!("SYS_RECEIVE: IPC error: {:?}", e);
-            ERR_INVALID_ARGUMENT
-        }
+        Err(_) => ERR_INVALID_ARGUMENT,
     }
 }
 
@@ -230,7 +213,7 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
     // Validate reply pointer
     const MSG_SIZE: usize = 24 + 64; // UserMessage: from(8) + to(8) + len(8) + data(64)
     if let Err(e) = validate_user_pointer(reply_ptr, MSG_SIZE) {
-        crate::serial_println!("SYS_CALL: Invalid reply pointer");
+        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Invalid reply pointer");
         return e;
     }
 
@@ -238,14 +221,14 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
     let caller = match crate::scheduler::current() {
         Some(pid) => pid,
         None => {
-            crate::serial_println!("SYS_CALL: No current process");
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: No current process");
             return ERR_INVALID_ARGUMENT;
         }
     };
 
     // Validate target PID
     if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-        crate::serial_println!("SYS_CALL: Invalid target PID {}", target_pid);
+        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -262,21 +245,21 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
     // Send message to target
     match crate::ipc::send(msg, &cap) {
         Ok(()) => {
-            crate::serial_println!("SYS_CALL: Request sent to PID {}", target_pid);
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Request sent to PID {}", target_pid);
         }
-        Err(e) => {
-            crate::serial_println!("SYS_CALL: Send failed: {:?}", e);
+        Err(_e) => {
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Send failed: {:?}", e);
             return ERR_OUT_OF_RESOURCES;
         }
     }
 
     // Block caller waiting for reply
-    crate::serial_println!("SYS_CALL: Blocking PID {} waiting for reply", caller.as_u64());
+    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocking PID {} waiting for reply", caller.as_u64());
     match crate::scheduler::block(caller) {
         Ok(()) => {
             // Process is now blocked. When SYS_REPLY unblocks us, we'll resume here.
             // The scheduler will re-run this syscall, and we'll check for the reply.
-            crate::serial_println!("SYS_CALL: Blocked successfully, checking for reply");
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocked successfully, checking for reply");
 
             // Try to receive the reply
             match crate::ipc::receive(caller) {
@@ -299,17 +282,17 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
                 }
                 Ok(None) => {
                     // No reply yet - should retry (but this shouldn't happen after unblock)
-                    crate::serial_println!("SYS_CALL: No reply available after unblock (unexpected)");
+                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: No reply available after unblock (unexpected)");
                     ERR_OUT_OF_RESOURCES
                 }
-                Err(e) => {
-                    crate::serial_println!("SYS_CALL: Receive error: {:?}", e);
+                Err(_e) => {
+                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Receive error: {:?}", e);
                     ERR_INVALID_ARGUMENT
                 }
             }
         }
-        Err(e) => {
-            crate::serial_println!("SYS_CALL: Failed to block: {}", e);
+        Err(_e) => {
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
             ERR_INVALID_ARGUMENT
         }
     }
@@ -332,48 +315,36 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
 ///
 /// Note: The caller_pid should come from the 'from' field of the message
 /// received via SYS_RECEIVE. This establishes the request-reply relationship.
-pub fn sys_reply(caller_pid: u64, data_low: u64, data_high: u64) -> u64 {
-    crate::serial_println!(
-        "SYS_REPLY: caller={}, data=({:#x}, {:#x})",
-        caller_pid, data_low, data_high
-    );
-
-    // Get current process ID (replier/server)
+pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) -> u64 {
     let replier = match crate::scheduler::current() {
         Some(pid) => pid,
-        None => {
-            crate::serial_println!("SYS_REPLY: No current process");
-            return ERR_INVALID_ARGUMENT;
-        }
+        None => return ERR_INVALID_ARGUMENT,
     };
 
-    // Validate caller PID
     if caller_pid == 0 || caller_pid >= crate::ipc::MAX_PROCESSES as u64 {
-        crate::serial_println!("SYS_REPLY: Invalid caller PID {}", caller_pid);
         return ERR_INVALID_ARGUMENT;
     }
 
     let caller = ProcessId::new(caller_pid);
 
-    // Create reply message
     let mut msg = Message::new(replier, caller);
     msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
     msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
+    msg.len = core::cmp::min(data_len as usize, 8);
 
-    // Create temporary IPC capability (Phase 6A MVP)
     let cap = Capability::new(replier, caller);
 
     // Send reply message to caller
     match crate::ipc::send(msg, &cap) {
         Ok(()) => {
-            crate::serial_println!("SYS_REPLY: Reply sent to PID {}", caller_pid);
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Reply sent to PID {}", caller_pid);
 
             // The ipc::send() already calls scheduler::unblock() for blocked receivers,
             // so the caller should be unblocked automatically
             0  // Success
         }
-        Err(e) => {
-            crate::serial_println!("SYS_REPLY: Send failed: {:?}", e);
+        Err(_e) => {
+            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Send failed: {:?}", e);
             ERR_OUT_OF_RESOURCES
         }
     }

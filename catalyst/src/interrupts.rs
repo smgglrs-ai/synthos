@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Interrupt handling subsystem
 //!
 //! Manages hardware interrupts and provides the foundation for
@@ -94,7 +95,7 @@ pub fn init() {
         // Also check if x2APIC mode is enabled (bit 10)
         let apic_enabled = (apic_base_value & (1 << 11)) != 0;
         let x2apic_enabled = (apic_base_value & (1 << 10)) != 0;
-        let is_bsp = (apic_base_value & (1 << 8)) != 0;
+        let _is_bsp = (apic_base_value & (1 << 8)) != 0;
         #[cfg(feature = "debug-log")]
         {
             crate::kprint::print_str("  APIC enabled: ");
@@ -231,7 +232,7 @@ pub fn init() {
         log_debug_val!("  New PIC1 mask: ", hex new_mask as u64);
 
         // Verify it was written
-        let verify_mask = pic1_data.read();
+        let _verify_mask = pic1_data.read();
         log_debug_val!("  Verified PIC1 mask: ", hex verify_mask as u64);
     }
     log_debug!("PIC keyboard IRQ unmasked (timer uses APIC)\n\r");

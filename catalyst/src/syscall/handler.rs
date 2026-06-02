@@ -141,11 +141,13 @@ extern "C" fn syscall_entry() -> ! {
         // System V convention: RDI=arg1, RSI=arg2, RDX=arg3, RCX=arg4, R8=arg5, R9=arg6
         // So we need: RAX→RDI, RDI→RSI, RSI→RDX, RDX→RCX, R10→R8, R8→R9
         // But that would overwrite! Do it carefully:
-        "mov rcx, rdx",      // Save arg3 to RCX (4th param position)
-        "mov rdx, rsi",      // Move arg2 to RDX (3rd param position)
-        "mov rsi, rdi",      // Move arg1 to RSI (2nd param position)
-        "mov rdi, rax",      // Move syscall# to RDI (1st param position)
-        // Note: R10→R8, R8→R9 moves would require more care, but we're not using those args yet
+        // Remap: SYSCALL(RAX,RDI,RSI,RDX,R10,R8,R9) → SysV(RDI,RSI,RDX,RCX,R8,R9,stack)
+        "mov r9, r8",        // arg5 → 6th param (must move before R8 is overwritten)
+        "mov r8, r10",       // arg4 → 5th param
+        "mov rcx, rdx",      // arg3 → 4th param
+        "mov rdx, rsi",      // arg2 → 3rd param
+        "mov rsi, rdi",      // arg1 → 2nd param
+        "mov rdi, rax",      // syscall# → 1st param
 
         // Call Rust syscall dispatcher
         "call {syscall_dispatcher}",
@@ -202,10 +204,10 @@ extern "C" fn syscall_dispatcher(
         SYS_YIELD => sys_yield(),
         SYS_GET_PID => sys_get_pid(),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
-        SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
+        SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3, arg4),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
         SYS_CALL => super::ipc_syscalls::sys_call(arg1, arg2, arg3, arg4),
-        SYS_REPLY => super::ipc_syscalls::sys_reply(arg1, arg2, arg3),
+        SYS_REPLY => super::ipc_syscalls::sys_reply(arg1, arg2, arg3, arg4),
         SYS_MAP => super::memory_syscalls::sys_map(arg1, arg2, arg3, arg4),
         SYS_UNMAP => super::memory_syscalls::sys_unmap(arg1, arg2),
         SYS_GRANT => super::memory_syscalls::sys_grant(arg1, arg2),
@@ -246,62 +248,48 @@ pub fn init_syscall_stack() {
 /// Syscall implementations
 
 fn sys_exit(code: u32) -> ! {
-    // Disable interrupts to prevent timer from preempting during exit handling
     unsafe { x86_64::instructions::interrupts::disable(); }
 
     let pid = crate::scheduler::current();
-    crate::kprint::print_str("\n\rSYS_EXIT: Process ");
+    log_info!("Process ");
     if let Some(p) = pid {
         crate::kprint::print_u64(p.as_u64());
     }
-    crate::kprint::print_str(" exited with code ");
+    log_info!(" exited (");
     crate::kprint::print_u64(code as u64);
-    crate::kprint::print_str("\n\r");
+    log_info!(")\n\r");
 
-    // Block the current process (removes it from scheduling)
     if let Some(p) = pid {
         let _ = crate::scheduler::block(p);
     }
 
-    crate::kprint::print_str("SYS_EXIT: ready queue = ");
-    crate::kprint::print_u64(crate::scheduler::get_ready_queue_count() as u64);
-    crate::kprint::print_str(", current = ");
-    match crate::scheduler::current() {
-        Some(p) => crate::kprint::print_u64(p.as_u64()),
-        None => crate::kprint::print_str("None"),
-    }
-    crate::kprint::print_str("\n\r");
-
-    // Try to schedule the next process
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            crate::kprint::print_str("SYS_EXIT: switching to PID ");
-            crate::kprint::print_u64(next_pid.as_u64());
-            crate::kprint::print_str("\n\r");
             unsafe {
                 x86_64::instructions::interrupts::enable();
                 crate::scheduler::perform_context_switch(pid, next_pid)
             }
         }
         catalyst_verified::SchedulerDecision::Idle => {
-            crate::kprint::print_str("SYS_EXIT: Idle (no runnable processes)\n\r");
-            if code == 0 {
-                crate::exit_qemu(crate::ExitCode::Success);
+            log_info!("All processes exited\n\r");
+            // In QEMU testing, exit. On real hardware, this would halt.
+            crate::exit_qemu(if code == 0 {
+                crate::ExitCode::Success
             } else {
-                crate::exit_qemu(crate::ExitCode::Failed);
-            }
+                crate::ExitCode::Failed
+            });
         }
         catalyst_verified::SchedulerDecision::Continue => {
-            crate::kprint::print_str("SYS_EXIT: Continue (unexpected)\n\r");
+            log_error!("Unexpected Continue after exit\n\r");
             crate::exit_qemu(crate::ExitCode::Failed);
         }
     }
 }
 
 fn sys_yield() -> u64 {
-    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Process yielding");
+    // Reset quantum so next timer tick will preempt
     crate::scheduler::yield_current();
-    0 // Success
+    0
 }
 
 fn sys_get_pid() -> u64 {

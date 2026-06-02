@@ -35,19 +35,25 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Yield to allow server to run
-    process::yield_now();
-
-    // Wait for response (blocking)
-    if let Err(e) = process::debug_print(b"[PID 1] Waiting for reply...\n") {
-        handle_error("debug_print wait", e);
-    }
-
-    let msg = match ipc::receive() {
-        Ok(m) => m,
-        Err(e) => {
-            process::debug_print(b"[PID 1] ERROR: Failed to receive: ").ok();
-            print_error(e);
-            process::exit(1);
+    // Yield to let server run, then poll for reply
+    process::debug_print(b"[PID 1] Waiting for reply...\n").ok();
+    let mut attempts = 0u32;
+    let msg = loop {
+        process::yield_now();
+        match ipc::receive() {
+            Ok(m) => break m,
+            Err(SyscallError::OutOfResources) => {
+                attempts += 1;
+                if attempts > 1000 {
+                    process::debug_print(b"[PID 1] Timed out waiting for reply\n").ok();
+                    process::exit(1);
+                }
+            }
+            Err(e) => {
+                process::debug_print(b"[PID 1] ERROR: Failed to receive: ").ok();
+                print_error(e);
+                process::exit(1);
+            }
         }
     };
 

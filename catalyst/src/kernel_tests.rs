@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 // Kernel integration tests
 //
 // These are runtime tests that exercise kernel subsystems (scheduler, paging,

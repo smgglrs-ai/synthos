@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Polymer Binary Loader
 //!
 //! Loads .poly format executables into memory and creates processes.

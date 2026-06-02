@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Memory management subsystem
 //!
 //! Handles physical memory allocation using the verified PageFrameAllocator.

@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Task State Segment (TSS) for Privilege Transitions
 //!
 //! The TSS is required for switching between user mode (Ring 3) and kernel mode (Ring 0).

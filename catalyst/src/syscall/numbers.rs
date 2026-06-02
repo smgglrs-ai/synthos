@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Syscall Numbers
 //!
 //! Defines all syscall numbers organized by functionality.

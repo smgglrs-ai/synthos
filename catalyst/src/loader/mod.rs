@@ -4,4 +4,4 @@
 
 pub mod polymer;
 
-pub use polymer::{load_binary, LoadError, ParsedBinary};
+pub use polymer::{load_binary, ParsedBinary};

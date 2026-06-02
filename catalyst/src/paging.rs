@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Page Table Management for x86-64
 //!
 //! Implements the 4-level page table hierarchy for SynthOS:
@@ -233,7 +234,7 @@ where
         }
         Err(err) => {
             use x86_64::structures::paging::mapper::MapToError;
-            use crate::kprint::print_str;
+            
 
             match err {
                 MapToError::ParentEntryHugePage => {
