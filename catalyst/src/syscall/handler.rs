@@ -273,6 +273,8 @@ extern "C" fn syscall_dispatcher(
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
         SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
         SYS_GET_INFO => sys_get_info(arg1, arg2, arg3),
+        SYS_IO_IN => super::io_syscalls::sys_io_in(arg1, arg2),
+        SYS_IO_OUT => super::io_syscalls::sys_io_out(arg1, arg2, arg3),
         _ => ERR_INVALID_SYSCALL,
     }
 }
@@ -468,6 +470,20 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 Err(_) => ERR_INVALID_ARGUMENT,
             }
         }
+        INFO_REQUEST_IO_PORTS => {
+            // arg2 = port_start, arg3 = port_end (inclusive)
+            if arg2 > 0xFFFF || arg3 > 0xFFFF || arg2 > arg3 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            match crate::ipc::grant_io_capability(pid, arg2 as u16, arg3 as u16) {
+                Ok(()) => {
+                    crate::serial_println!("SYS_GET_INFO: Granted I/O ports {:#x}-{:#x} to PID {}",
+                        arg2, arg3, pid.as_u64());
+                    0
+                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
         _ => ERR_INVALID_ARGUMENT,
     }
 }
@@ -504,6 +520,8 @@ mod verification {
         kani::assume(syscall_num != SYS_CAP_REVOKE);
         kani::assume(syscall_num != SYS_CAP_IDENTIFY);
         kani::assume(syscall_num != SYS_GET_INFO);
+        kani::assume(syscall_num != SYS_IO_IN);
+        kani::assume(syscall_num != SYS_IO_OUT);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -563,6 +581,8 @@ mod verification {
             || syscall_num == SYS_CAP_REVOKE
             || syscall_num == SYS_CAP_IDENTIFY
             || syscall_num == SYS_GET_INFO
+            || syscall_num == SYS_IO_IN
+            || syscall_num == SYS_IO_OUT
         );
 
         // Symbolic arguments

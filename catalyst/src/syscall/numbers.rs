@@ -32,9 +32,14 @@ pub const SYS_DEBUG_PRINT: u64 = 0xF0;    // Debug output (removed in release)
 pub const SYS_GET_TIME: u64 = 0xF1;       // Get system time
 pub const SYS_GET_INFO: u64 = 0xF2;       // Get system info
 
+/// I/O Port Access (0x70-0x7F)
+pub const SYS_IO_IN: u64 = 0x70;
+pub const SYS_IO_OUT: u64 = 0x71;
+
 /// SYS_GET_INFO subcommands
 pub const INFO_REGISTER_SERVICE: u64 = 0x01;
 pub const INFO_LOOKUP_SERVICE: u64 = 0x02;
+pub const INFO_REQUEST_IO_PORTS: u64 = 0x03;
 
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -65,6 +70,8 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_DEBUG_PRINT => "debug_print",
         SYS_GET_TIME => "get_time",
         SYS_GET_INFO => "get_info",
+        SYS_IO_IN => "io_in",
+        SYS_IO_OUT => "io_out",
         _ => "unknown",
     }
 }

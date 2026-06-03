@@ -470,6 +470,62 @@ pub fn revoke_capability(owner: ProcessId, cap_id: u64) -> Result<(), IpcError> 
 }
 
 // ============================================================================
+// I/O Port Capabilities (Phase 12)
+// ============================================================================
+
+const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
+
+#[derive(Debug, Clone, Copy)]
+pub struct IoCapability {
+    pub port_start: u16,
+    pub port_end: u16,
+    pub owner: ProcessId,
+    pub active: bool,
+}
+
+impl IoCapability {
+    const fn empty() -> Self {
+        IoCapability { port_start: 0, port_end: 0, owner: ProcessId::new(0), active: false }
+    }
+}
+
+static IO_CAPABILITIES: Mutex<[[IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES]> = {
+    const INIT_CAP: IoCapability = IoCapability::empty();
+    const INIT_ROW: [IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS] = [INIT_CAP; MAX_IO_CAPABILITIES_PER_PROCESS];
+    Mutex::new([INIT_ROW; MAX_PROCESSES])
+};
+
+pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Result<(), IpcError> {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+
+    let mut caps = IO_CAPABILITIES.lock();
+    for cap in &mut caps[idx] {
+        if !cap.active {
+            cap.port_start = port_start;
+            cap.port_end = port_end;
+            cap.owner = pid;
+            cap.active = true;
+            return Ok(());
+        }
+    }
+    Err(IpcError::CapabilityTableFull)
+}
+
+pub fn has_io_capability(pid: ProcessId, port: u16) -> bool {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return false; }
+
+    let caps = IO_CAPABILITIES.lock();
+    for cap in &caps[idx] {
+        if cap.active && cap.owner == pid && port >= cap.port_start && port <= cap.port_end {
+            return true;
+        }
+    }
+    false
+}
+
+// ============================================================================
 // Service Registry (Phase 11)
 // ============================================================================
 

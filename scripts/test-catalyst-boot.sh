@@ -124,6 +124,10 @@ if [ -f "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" ]; then
     cp "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/ECHO_CLI.POLY"
     echo "  Copied echo_client.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/drivers/serial_driver/serial_driver.poly" ]; then
+    cp "$PROJECT_ROOT/examples/drivers/serial_driver/serial_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SERIAL_DRV.POLY"
+    echo "  Copied serial_driver.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
