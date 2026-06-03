@@ -46,12 +46,20 @@ if [ $NO_BUILD -eq 0 ]; then
     echo "✓ Catalyst built"
     echo 
 
-    # Convert to Polymer format
+    # Convert to Polymer format and sign with Dilithium2
     echo "Converting Catalyst to Polymer format..."
-    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-        link target/x86_64-synthos-catalyst/debug/catalyst \
-        -o catalyst.poly 2>&1 | grep -E "Successfully|Entry point|Total size" || true
-    echo "✓ Catalyst.poly created ($(ls -lh catalyst.poly | awk '{print $5}'))"
+    if [ -f examples/test.key ]; then
+        ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+            link target/x86_64-synthos-catalyst/debug/catalyst \
+            -o catalyst.poly --sign examples/test.key 2>&1 | grep -E "Successfully|Entry point|Total size|signature" || true
+        echo "✓ Catalyst.poly created and signed ($(ls -lh catalyst.poly | awk '{print $5}'))"
+    else
+        ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+            link target/x86_64-synthos-catalyst/debug/catalyst \
+            -o catalyst.poly 2>&1 | grep -E "Successfully|Entry point|Total size" || true
+        echo "✓ Catalyst.poly created UNSIGNED ($(ls -lh catalyst.poly | awk '{print $5}'))"
+        echo "  WARNING: Bootloader requires signed kernel. Generate keys with: polymer-link keygen"
+    fi
     echo 
 
     # Rebuild bootloader
