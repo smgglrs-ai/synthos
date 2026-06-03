@@ -32,6 +32,10 @@ pub const SYS_DEBUG_PRINT: u64 = 0xF0;    // Debug output (removed in release)
 pub const SYS_GET_TIME: u64 = 0xF1;       // Get system time
 pub const SYS_GET_INFO: u64 = 0xF2;       // Get system info
 
+/// SYS_GET_INFO subcommands
+pub const INFO_REGISTER_SERVICE: u64 = 0x01;
+pub const INFO_LOOKUP_SERVICE: u64 = 0x02;
+
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 pub const ERR_INVALID_CAPABILITY: u64 = 0xFFFF_FFFF_FFFF_FFFE;

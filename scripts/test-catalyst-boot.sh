@@ -116,6 +116,14 @@ if [ -f "$PROJECT_ROOT/examples/heap/heap_test/heap_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/heap/heap_test/heap_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/HEAP_TEST.POLY"
     echo "  Copied heap_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/services/echo_server/echo_server.poly" ]; then
+    cp "$PROJECT_ROOT/examples/services/echo_server/echo_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/ECHO_SRV.POLY"
+    echo "  Copied echo_server.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" ]; then
+    cp "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/ECHO_CLI.POLY"
+    echo "  Copied echo_client.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

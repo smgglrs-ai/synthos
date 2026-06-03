@@ -41,6 +41,8 @@ pub struct ProcessContext {
     pub r14: u64,       // offset 64
     pub r15: u64,       // offset 72
     pub user_mode: bool, // offset 80
+    pub rdi: u64,       // offset 88 — syscall arg1, saved for blocking receive
+    pub rsi: u64,       // offset 96 — syscall arg2
 }
 
 impl ProcessContext {
@@ -51,6 +53,7 @@ impl ProcessContext {
             rflags: 0x202,
             rax: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0,
             user_mode: true,
+            rdi: 0, rsi: 0,
         }
     }
 }

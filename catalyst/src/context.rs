@@ -83,11 +83,14 @@ pub unsafe extern "C" fn resume_to_user(
         "mov r14, [rsi + 64]",
         "mov r15, [rsi + 72]",
 
+        // Save rsi (context pointer) to r10 before loading temp values
+        "mov r10, rsi",
+
         // Load IRETQ-needed values into temp registers
-        "mov rax, [rsi + 24]",    // RAX = return value
-        "mov rcx, [rsi]",         // RCX = user RIP (temp)
-        "mov rdx, [rsi + 8]",     // RDX = user RSP (temp)
-        "mov r8, [rsi + 16]",     // R8 = user RFLAGS (temp)
+        "mov rax, [r10 + 24]",    // RAX = syscall number or return value
+        "mov rcx, [r10]",         // RCX = user RIP (temp)
+        "mov rdx, [r10 + 8]",    // RDX = user RSP (temp)
+        "mov r8, [r10 + 16]",    // R8 = user RFLAGS (temp)
 
         // Set user segment registers
         "mov r9, 0x2b",
@@ -103,11 +106,13 @@ pub unsafe extern "C" fn resume_to_user(
         "push 0x33",
         "push rcx",
 
-        // Clear caller-saved registers (not needed across syscall boundary)
+        // Restore rdi/rsi from saved context for syscall re-execution
+        "mov rdi, [r10 + 88]",
+        "mov rsi, [r10 + 96]",
+
+        // Clear remaining caller-saved registers
         "xor rcx, rcx",
         "xor rdx, rdx",
-        "xor rsi, rsi",
-        "xor rdi, rdi",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",
@@ -133,10 +138,13 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov r14, [rdi + 64]",
         "mov r15, [rdi + 72]",
 
-        "mov rax, [rdi + 24]",  // RAX = return value
-        "mov rcx, [rdi]",       // RCX = RIP (temp)
-        "mov rdx, [rdi + 8]",   // RDX = RSP (temp)
-        "mov r8, [rdi + 16]",   // R8 = RFLAGS (temp)
+        // Save rdi (context pointer) to r10 before we start using temp regs
+        "mov r10, rdi",
+
+        "mov rax, [r10 + 24]",  // RAX = syscall number or return value
+        "mov rcx, [r10]",       // RCX = RIP (temp)
+        "mov rdx, [r10 + 8]",   // RDX = RSP (temp)
+        "mov r8, [r10 + 16]",   // R8 = RFLAGS (temp)
 
         "mov r9, 0x2b",
         "mov ds, r9w",
@@ -150,11 +158,13 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "push 0x33",
         "push rcx",
 
-        // Clear caller-saved registers only (callee-saved already restored above)
+        // Restore rdi from saved context (offset 88) for syscall re-execution
+        "mov rdi, [r10 + 88]",
+        "mov rsi, [r10 + 96]",
+
+        // Clear remaining caller-saved registers
         "xor rcx, rcx",
         "xor rdx, rdx",
-        "xor rsi, rsi",
-        "xor rdi, rdi",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",

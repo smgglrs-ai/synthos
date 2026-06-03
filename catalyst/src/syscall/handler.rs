@@ -115,6 +115,9 @@ static mut USER_R12: u64 = 0;
 static mut USER_R13: u64 = 0;
 static mut USER_R14: u64 = 0;
 static mut USER_R15: u64 = 0;
+// Caller-saved registers needed for blocking syscall re-execution
+static mut USER_RDI: u64 = 0;  // Syscall arg1 (e.g., msg_ptr for receive)
+static mut USER_RAX: u64 = 0;  // Syscall number
 
 /// Update the SYSCALL stack pointer for per-process kernel stacks
 pub fn set_syscall_stack_top(top: u64) {
@@ -135,6 +138,8 @@ pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
     ctx.r13 = USER_R13;
     ctx.r14 = USER_R14;
     ctx.r15 = USER_R15;
+    ctx.rdi = USER_RDI;
+    ctx.rax = USER_RAX;
     ctx.user_mode = true;
 }
 
@@ -160,6 +165,9 @@ extern "C" fn syscall_entry() -> ! {
         "mov qword ptr [{user_r13}], r13",
         "mov qword ptr [{user_r14}], r14",
         "mov qword ptr [{user_r15}], r15",
+        // Caller-saved needed for blocking syscall re-execution
+        "mov qword ptr [{user_rdi}], rdi",
+        "mov qword ptr [{user_rax}], rax",
 
         // Step 2: Switch to dedicated kernel stack
         "mov rsp, qword ptr [{syscall_stack_top}]",
@@ -216,6 +224,8 @@ extern "C" fn syscall_entry() -> ! {
         user_r13 = sym USER_R13,
         user_r14 = sym USER_R14,
         user_r15 = sym USER_R15,
+        user_rdi = sym USER_RDI,
+        user_rax = sym USER_RAX,
         syscall_stack_top = sym SYSCALL_STACK_TOP,
         syscall_dispatcher = sym syscall_dispatcher,
     )
@@ -262,6 +272,7 @@ extern "C" fn syscall_dispatcher(
         SYS_CAP_GRANT => super::capability_syscalls::sys_cap_grant(arg1, arg2),
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
         SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
+        SYS_GET_INFO => sys_get_info(arg1, arg2, arg3),
         _ => ERR_INVALID_SYSCALL,
     }
 }
@@ -420,6 +431,47 @@ fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
     0
 }
 
+fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
+    let pid = match crate::scheduler::current() {
+        Some(pid) => pid,
+        None => return ERR_INVALID_ARGUMENT,
+    };
+
+    match subcommand {
+        INFO_REGISTER_SERVICE => {
+            // arg2 = name pointer, arg3 = name length
+            if arg3 == 0 || arg3 > 16 || arg2 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let name = unsafe {
+                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
+            };
+            match crate::ipc::register_service(name, pid) {
+                Ok(()) => {
+                    crate::serial_println!("SYS_GET_INFO: Registered service for PID {}",
+                        pid.as_u64());
+                    0
+                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
+        INFO_LOOKUP_SERVICE => {
+            // arg2 = name pointer, arg3 = name length
+            if arg3 == 0 || arg3 > 16 || arg2 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let name = unsafe {
+                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
+            };
+            match crate::ipc::lookup_service(name) {
+                Ok(service_pid) => service_pid.as_u64(),
+                Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
+        _ => ERR_INVALID_ARGUMENT,
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;
@@ -451,6 +503,7 @@ mod verification {
         kani::assume(syscall_num != SYS_CAP_GRANT);
         kani::assume(syscall_num != SYS_CAP_REVOKE);
         kani::assume(syscall_num != SYS_CAP_IDENTIFY);
+        kani::assume(syscall_num != SYS_GET_INFO);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -509,6 +562,7 @@ mod verification {
             || syscall_num == SYS_CAP_GRANT
             || syscall_num == SYS_CAP_REVOKE
             || syscall_num == SYS_CAP_IDENTIFY
+            || syscall_num == SYS_GET_INFO
         );
 
         // Symbolic arguments
@@ -696,6 +750,7 @@ mod verification {
             || syscall_num == SYS_CAP_GRANT
             || syscall_num == SYS_CAP_REVOKE
             || syscall_num == SYS_CAP_IDENTIFY
+            || syscall_num == SYS_GET_INFO
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);

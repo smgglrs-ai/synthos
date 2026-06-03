@@ -86,8 +86,8 @@ impl MessageQueue {
     }
 }
 
-/// Maximum number of processes (Phase 1 limitation)
-pub const MAX_PROCESSES: usize = 8;
+/// Maximum number of processes (matches scheduler::MAX_PROCESSES)
+pub const MAX_PROCESSES: usize = 16;
 
 /// Maximum memory capabilities per process
 /// Allows each process to hold multiple shared memory regions
@@ -167,8 +167,8 @@ impl IpcSystem {
 
         {
             let sender = self.find_process(msg.from).ok_or(IpcError::ProcessNotFound)?;
-            if sender.state != ProcessState::Running {
-                log_trace!("IPC: send failed - sender not Running\n\r");
+            if sender.state == ProcessState::Dead {
+                log_trace!("IPC: send failed - sender Dead\n\r");
                 return Err(IpcError::ProcessNotFound);
             }
         }
@@ -467,6 +467,106 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
 /// - Err(IpcError::CapabilityTableFull) if revoked capability table is full
 pub fn revoke_capability(owner: ProcessId, cap_id: u64) -> Result<(), IpcError> {
     IPC.lock().revoke_capability(owner, cap_id)
+}
+
+// ============================================================================
+// Service Registry (Phase 11)
+// ============================================================================
+
+const MAX_SERVICE_NAME_LEN: usize = 16;
+const MAX_SERVICES: usize = 16;
+
+#[derive(Clone, Copy)]
+struct ServiceEntry {
+    name: [u8; MAX_SERVICE_NAME_LEN],
+    name_len: usize,
+    pid: ProcessId,
+    active: bool,
+}
+
+impl ServiceEntry {
+    const fn new() -> Self {
+        ServiceEntry {
+            name: [0; MAX_SERVICE_NAME_LEN],
+            name_len: 0,
+            pid: ProcessId::new(0),
+            active: false,
+        }
+    }
+}
+
+struct ServiceRegistry {
+    services: [ServiceEntry; MAX_SERVICES],
+}
+
+impl ServiceRegistry {
+    const fn new() -> Self {
+        const INIT: ServiceEntry = ServiceEntry::new();
+        ServiceRegistry {
+            services: [INIT; MAX_SERVICES],
+        }
+    }
+
+    fn register(&mut self, name: &[u8], pid: ProcessId) -> Result<(), IpcError> {
+        if name.is_empty() || name.len() > MAX_SERVICE_NAME_LEN {
+            return Err(IpcError::InvalidMessage);
+        }
+
+        // Check for duplicate name
+        for entry in &self.services {
+            if entry.active && entry.name_len == name.len()
+                && &entry.name[..entry.name_len] == name
+            {
+                return Err(IpcError::InvalidMessage);
+            }
+        }
+
+        // Find empty slot
+        for entry in &mut self.services {
+            if !entry.active {
+                entry.name[..name.len()].copy_from_slice(name);
+                entry.name_len = name.len();
+                entry.pid = pid;
+                entry.active = true;
+                return Ok(());
+            }
+        }
+
+        Err(IpcError::QueueFull)
+    }
+
+    fn lookup(&self, name: &[u8]) -> Result<ProcessId, IpcError> {
+        for entry in &self.services {
+            if entry.active && entry.name_len == name.len()
+                && &entry.name[..entry.name_len] == name
+            {
+                return Ok(entry.pid);
+            }
+        }
+        Err(IpcError::ProcessNotFound)
+    }
+
+    fn unregister_pid(&mut self, pid: ProcessId) {
+        for entry in &mut self.services {
+            if entry.active && entry.pid == pid {
+                entry.active = false;
+            }
+        }
+    }
+}
+
+static SERVICE_REGISTRY: Mutex<ServiceRegistry> = Mutex::new(ServiceRegistry::new());
+
+pub fn register_service(name: &[u8], pid: ProcessId) -> Result<(), IpcError> {
+    SERVICE_REGISTRY.lock().register(name, pid)
+}
+
+pub fn lookup_service(name: &[u8]) -> Result<ProcessId, IpcError> {
+    SERVICE_REGISTRY.lock().lookup(name)
+}
+
+pub fn unregister_services_for_pid(pid: ProcessId) {
+    SERVICE_REGISTRY.lock().unregister_pid(pid);
 }
 
 #[cfg(test)]

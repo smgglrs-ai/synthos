@@ -137,7 +137,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 );
                 super::handler::save_user_context_to(&mut ctx);
                 ctx.rip = super::handler::user_return_rip() - 2; // restart syscall
-                ctx.rax = 0;
+                // rax = SYS_RECEIVE and rdi = msg_ptr are preserved by save_user_context_to
                 crate::scheduler::update_context(receiver, ctx);
             }
 
