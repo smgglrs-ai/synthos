@@ -76,6 +76,8 @@ struct ProcessEntry {
     kernel_stack_top: Option<u64>,
     /// Ticks spent waiting in the ready queue without being scheduled
     ticks_waiting: usize,
+    /// Number of frames allocated via SYS_MAP auto-allocation
+    allocated_frames: usize,
 }
 
 impl ProcessEntry {
@@ -89,6 +91,7 @@ impl ProcessEntry {
             cr3: None,
             kernel_stack_top: None,
             ticks_waiting: 0,
+            allocated_frames: 0,
         }
     }
 }
@@ -468,6 +471,20 @@ pub fn should_yield() -> bool {
 pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>)> {
     let mut sched = SCHEDULER.lock();
     sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top))
+}
+
+/// Get the number of frames auto-allocated by a process via SYS_MAP
+pub fn get_allocated_frame_count(pid: ProcessId) -> usize {
+    let mut sched = SCHEDULER.lock();
+    sched.find_process(pid).map(|e| e.allocated_frames).unwrap_or(0)
+}
+
+/// Increment the auto-allocated frame count for a process
+pub fn increment_allocated_frame_count(pid: ProcessId) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(entry) = sched.find_process(pid) {
+        entry.allocated_frames += 1;
+    }
 }
 
 /// Mark a process as dead and clear its entry for reuse

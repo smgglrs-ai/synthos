@@ -310,7 +310,7 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
             }
             SectionType::Bss => {
                 log_debug_val!("  Allocating BSS section: ", dec section.section_size);
-                // BSS is zero-initialized, handled during mapping
+                load_bss_section(&section)?;
             }
             SectionType::Resource => {
                 log_debug!("  Resource section found\n\r");
@@ -426,6 +426,44 @@ fn load_data_section(
     )?;
 
     Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
+}
+
+/// Allocate and zero-initialize BSS section pages
+fn load_bss_section(
+    section: &SectionTableEntry,
+) -> Result<VirtAddr, LoadError> {
+    let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    if num_pages == 0 {
+        return Ok(VirtAddr::new(section.virtual_addr as usize));
+    }
+
+    let page_base = section.virtual_addr as usize & !0xFFF;
+    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
+
+    unsafe {
+        for page_i in 0..num_pages {
+            let virt_addr = page_base + page_i * PAGE_SIZE;
+            let phys_addr = crate::memory::allocate_frame()
+                .map_err(|_| LoadError::OutOfMemory)?;
+
+            let page = Page::<Size4KiB>::containing_address(
+                x86_64::VirtAddr::new(virt_addr as u64),
+            );
+            let frame = PhysFrame::<Size4KiB>::containing_address(
+                x86_64::PhysAddr::new(phys_addr.as_usize() as u64),
+            );
+            let mut allocator = crate::paging::CatalystFrameAllocator;
+
+            crate::paging::map_page_current_cr3(page, frame, flags, &mut allocator)
+                .map_err(|_| LoadError::MappingFailed)?;
+
+            // Zero-initialize the BSS page
+            core::ptr::write_bytes(virt_addr as *mut u8, 0, PAGE_SIZE);
+        }
+    }
+
+    Ok(VirtAddr::new(section.virtual_addr as usize))
 }
 
 /// Allocate frames and map section at a specific virtual address

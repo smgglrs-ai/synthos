@@ -25,6 +25,7 @@ pub mod process;  // Process management (exit, yield, getpid)
 pub mod ipc;      // IPC operations (send, receive, call, reply)
 pub mod memory;   // Memory management (map, unmap, grant, revoke)
 pub mod capabilities; // Capability management (derive, grant, revoke, identify)
+pub mod alloc;    // User-space heap allocator
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

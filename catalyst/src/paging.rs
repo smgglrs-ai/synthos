@@ -614,7 +614,7 @@ pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
 /// **IMPORTANT**: This is a thin wrapper around the verified function in
 /// `catalyst_verified::flags_to_permissions`. The verified version operates
 /// on raw u64 flag bits, while this wrapper adapts x86_64 crate's PageTableFlags.
-fn flags_to_permissions(flags: PageTableFlags) -> Permissions {
+pub fn flags_to_permissions(flags: PageTableFlags) -> Permissions {
     // Use the verified function from catalyst-verified
     catalyst_verified::flags_to_permissions(flags.bits())
 }

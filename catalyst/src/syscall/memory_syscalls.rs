@@ -11,20 +11,23 @@ use catalyst_verified::{ProcessId, PAGE_SIZE};
 use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
 use x86_64::VirtAddr;
 
+/// Per-process frame allocation limit for auto-allocation via SYS_MAP
+pub const MAX_FRAMES_PER_PROCESS: usize = 32;
+
 /// SYS_MAP - Map a physical page to virtual address
 ///
 /// Arguments:
 /// - arg1: virt_addr (virtual address to map)
-/// - arg2: phys_frame_idx (physical frame index, frame = idx * PAGE_SIZE)
+/// - arg2: phys_frame_idx (physical frame index, or u64::MAX for kernel auto-allocation)
 /// - arg3: flags (page table flags: readable, writable, executable, user-accessible)
 /// - arg4: cap_idx (index into process capability table)
 ///
 /// Returns:
-/// - 0 on success
+/// - 0 on success (explicit frame), or physical address on auto-allocate
 /// - ERR_INVALID_ARGUMENT if addresses not aligned or cap_idx invalid
 /// - ERR_INVALID_CAPABILITY if capability doesn't cover frame
 /// - ERR_PERMISSION_DENIED if capability lacks required permissions
-/// - ERR_OUT_OF_RESOURCES if page table allocation fails
+/// - ERR_OUT_OF_RESOURCES if page table or frame allocation fails
 pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) -> u64 {
     crate::serial_println!("SYS_MAP: virt={:#x}, frame={}, flags={:#x}, cap_idx={}",
         virt_addr, phys_frame_idx, flags, cap_idx);
@@ -62,6 +65,11 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
             return ERR_INVALID_ARGUMENT;
         }
     };
+
+    // Auto-allocate mode: kernel allocates a fresh frame for the process
+    if phys_frame_idx == u64::MAX {
+        return sys_map_auto_allocate(virt_addr, flags, &capability, pid);
+    }
 
     // Convert physical frame index to PhysFrame
     let phys_addr = phys_frame_idx * PAGE_SIZE as u64;
@@ -107,6 +115,82 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
             Err(e) => {
                 crate::serial_println!("SYS_MAP: Paging error: {:?}", e);
                 ERR_INVALID_ARGUMENT
+            }
+        }
+    }
+}
+
+/// Auto-allocate a physical frame and map it at the given virtual address.
+///
+/// The kernel allocates a fresh frame from the frame allocator, bypassing
+/// the capability region check (since the kernel chose the frame). The
+/// capability still validates ownership and permissions.
+///
+/// Returns the physical address of the allocated frame on success.
+fn sys_map_auto_allocate(
+    virt_addr: u64,
+    flags: u64,
+    capability: &catalyst_verified::MemoryCapability,
+    pid: ProcessId,
+) -> u64 {
+    use catalyst_verified::Permissions;
+
+    // Check per-process frame limit
+    let frame_count = crate::scheduler::get_allocated_frame_count(pid);
+    if frame_count >= MAX_FRAMES_PER_PROCESS {
+        crate::serial_println!("SYS_MAP auto: Process {} exceeded frame limit", pid.as_u64());
+        return ERR_OUT_OF_RESOURCES;
+    }
+
+    // Validate ownership — capability must belong to calling process
+    let page_flags = PageTableFlags::from_bits_truncate(flags);
+    let required_perms = crate::paging::flags_to_permissions(page_flags);
+    if !capability.allows_operation(pid, required_perms) {
+        crate::serial_println!("SYS_MAP auto: Insufficient permissions");
+        return ERR_PERMISSION_DENIED;
+    }
+
+    // Allocate a fresh frame
+    let phys_addr = match crate::memory::allocate_frame() {
+        Ok(addr) => addr,
+        Err(_) => {
+            crate::serial_println!("SYS_MAP auto: Frame allocation failed");
+            return ERR_OUT_OF_RESOURCES;
+        }
+    };
+
+    let frame = PhysFrame::<Size4KiB>::containing_address(
+        x86_64::PhysAddr::new(phys_addr.as_usize() as u64),
+    );
+    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(virt_addr));
+
+    // Map directly into process page tables (current CR3)
+    unsafe {
+        let mut allocator = crate::paging::CatalystFrameAllocator;
+        match crate::paging::map_page_current_cr3(page, frame, page_flags, &mut allocator) {
+            Ok(()) => {
+                // Zero the page for security
+                let ptr = virt_addr as *mut u8;
+                core::ptr::write_bytes(ptr, 0, PAGE_SIZE);
+
+                crate::paging::tlb::flush_page(
+                    catalyst_verified::VirtAddr::new(virt_addr as usize),
+                );
+
+                // Track allocation count
+                crate::scheduler::increment_allocated_frame_count(pid);
+
+                crate::serial_println!("SYS_MAP auto: Mapped {:#x} -> phys {:#x}",
+                    virt_addr, phys_addr.as_usize());
+
+                // Return physical address so user-space knows which frame was allocated
+                phys_addr.as_usize() as u64
+            }
+            Err(_) => {
+                // Free the frame we just allocated since mapping failed
+                unsafe { crate::memory::free_frame(phys_addr); }
+                crate::serial_println!("SYS_MAP auto: Page table mapping failed");
+                ERR_OUT_OF_RESOURCES
             }
         }
     }
