@@ -150,7 +150,7 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "push 0x33",
         "push rcx",
 
-        // Clear caller-saved registers only
+        // Clear caller-saved registers only (callee-saved already restored above)
         "xor rcx, rcx",
         "xor rdx, rdx",
         "xor rsi, rsi",
@@ -159,10 +159,6 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "xor r9, r9",
         "xor r10, r10",
         "xor r11, r11",
-        "xor r12, r12",
-        "xor r13, r13",
-        "xor r14, r14",
-        "xor r15, r15",
 
         "iretq",
     )

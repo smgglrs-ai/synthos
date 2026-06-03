@@ -156,31 +156,35 @@ impl IpcSystem {
         self.processes.iter_mut().find(|e| e.active && e.pid == pid)
     }
 
-    /// Send a message (implements TLA+ Send action)
     pub fn send(&mut self, msg: Message, cap: &Capability) -> Result<(), IpcError> {
-        // Validate message
         if !msg.is_valid() {
             return Err(IpcError::InvalidMessage);
         }
 
-        // Check capability (TLA+ precondition: capabilities[from][to] = TRUE)
         if !cap.allows_send(msg.from, msg.to) {
             return Err(IpcError::NoCapability);
         }
 
-        // Find sender and verify state
         {
             let sender = self.find_process(msg.from).ok_or(IpcError::ProcessNotFound)?;
             if sender.state != ProcessState::Running {
-                return Err(IpcError::ProcessNotFound); // Sender must be running
+                log_trace!("IPC: send failed - sender not Running\n\r");
+                return Err(IpcError::ProcessNotFound);
             }
         }
 
-        // Find receiver and enqueue
         let receiver = self.find_process(msg.to).ok_or(IpcError::ProcessNotFound)?;
         if receiver.state == ProcessState::Dead {
-            return Err(IpcError::ProcessNotFound); // Can't send to dead process
+            return Err(IpcError::ProcessNotFound);
         }
+
+        log_trace!("IPC: enqueue msg from ");
+        #[cfg(feature = "trace-log")] crate::kprint::print_u64(msg.from.as_u64());
+        log_trace!(" to ");
+        #[cfg(feature = "trace-log")] crate::kprint::print_u64(msg.to.as_u64());
+        log_trace!(" qlen=");
+        #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.queue.count as u64);
+        log_trace!("\n\r");
 
         receiver.queue.enqueue(msg)?;
 
@@ -209,11 +213,15 @@ impl IpcSystem {
     pub fn receive(&mut self, pid: ProcessId) -> Result<Option<Message>, IpcError> {
         let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
 
+        log_trace!("IPC: recv pid=");
+        #[cfg(feature = "trace-log")] crate::kprint::print_u64(pid.as_u64());
+        log_trace!(" qlen=");
+        #[cfg(feature = "trace-log")] crate::kprint::print_u64(process.queue.count as u64);
+        log_trace!("\n\r");
+
         if let Some(msg) = process.queue.dequeue() {
-            // Got a message, stay running
             Ok(Some(msg))
         } else {
-            // No message, block process
             process.state = ProcessState::Blocked;
             Ok(None)
         }

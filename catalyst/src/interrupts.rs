@@ -107,7 +107,7 @@ pub fn init() {
             crate::kprint::print_str(", x2APIC: ");
             crate::kprint::print_str(if x2apic_enabled { "YES (MSR mode)" } else { "no (MMIO mode)" });
             crate::kprint::print_str(", BSP: ");
-            crate::kprint::print_str(if is_bsp { "yes" } else { "no" });
+            crate::kprint::print_str(if _is_bsp { "yes" } else { "no" });
             crate::kprint::print_str("\n\r");
         }
 
@@ -237,7 +237,7 @@ pub fn init() {
 
         // Verify it was written
         let _verify_mask = pic1_data.read();
-        log_debug_val!("  Verified PIC1 mask: ", hex verify_mask as u64);
+        log_debug_val!("  Verified PIC1 mask: ", hex _verify_mask as u64);
     }
     log_debug!("PIC keyboard IRQ unmasked (timer uses APIC)\n\r");
 

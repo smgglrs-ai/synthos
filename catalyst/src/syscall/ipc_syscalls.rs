@@ -59,7 +59,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target process not found");
             ERR_INVALID_ARGUMENT
         }
-        Err(_e) => {
+        Err(e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: IPC error: {:?}", e);
             ERR_INVALID_ARGUMENT
         }
@@ -103,7 +103,10 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
         }
     };
 
-    // Try to receive a message
+    log_trace!("SYS_RCV: pid=");
+    #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.as_u64());
+    log_trace!("\n\r");
+
     match crate::ipc::receive(receiver) {
         Ok(Some(msg)) => {
             // Message available - write to user memory
@@ -252,7 +255,7 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
         Ok(()) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Request sent to PID {}", target_pid);
         }
-        Err(_e) => {
+        Err(e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Send failed: {:?}", e);
             return ERR_OUT_OF_RESOURCES;
         }
@@ -290,13 +293,13 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
                     #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: No reply available after unblock (unexpected)");
                     ERR_OUT_OF_RESOURCES
                 }
-                Err(_e) => {
+                Err(e) => {
                     #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Receive error: {:?}", e);
                     ERR_INVALID_ARGUMENT
                 }
             }
         }
-        Err(_e) => {
+        Err(e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
             ERR_INVALID_ARGUMENT
         }
@@ -348,7 +351,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) 
             // so the caller should be unblocked automatically
             0  // Success
         }
-        Err(_e) => {
+        Err(e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Send failed: {:?}", e);
             ERR_OUT_OF_RESOURCES
         }
