@@ -333,6 +333,10 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
     }
 
     for (_idx, program_info) in boot_info.iter_programs().enumerate() {
+        // PID 0 means "don't auto-start" — available for SYS_SPAWN only
+        if program_info.pid == 0 {
+            continue;
+        }
         log_debug!("  Loading PID=");
         #[cfg(feature = "debug-log")]
         {

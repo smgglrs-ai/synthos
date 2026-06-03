@@ -1,6 +1,6 @@
 //! Process management syscall wrappers
 
-use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_YIELD};
+use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_YIELD, SYS_SPAWN};
 use crate::types::{ProcessId, SyscallError};
 
 /// Exit the current process
@@ -118,6 +118,24 @@ pub fn debug_print(msg: &[u8]) -> Result<(), SyscallError> {
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
         None => Ok(()),
+    }
+}
+
+/// Spawn a new process from a BootInfo program entry
+///
+/// # Arguments
+/// * `program_index` - Index into the BootInfo program table (0-based)
+///
+/// # Returns
+/// The PID of the newly created process.
+pub fn spawn(program_index: u64) -> Result<ProcessId, SyscallError> {
+    let ret = unsafe {
+        invoke(SYS_SPAWN, program_index, 0, 0, 0, 0, 0)
+    };
+    if ret < 0xFFFF_FFFF_FFFF_FFF0 {
+        Ok(ProcessId::new(ret))
+    } else {
+        Err(SyscallError::from_code(ret))
     }
 }
 

@@ -476,6 +476,19 @@ pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option
     sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top))
 }
 
+/// Find the next available PID (not currently active)
+pub fn allocate_pid() -> Option<ProcessId> {
+    let sched = SCHEDULER.lock();
+    for i in 1..MAX_PROCESSES {
+        let pid = ProcessId::new(i as u64);
+        let in_use = sched.processes.iter().any(|e| e.active && e.pid == pid);
+        if !in_use {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 /// Get the number of frames auto-allocated by a process via SYS_MAP
 pub fn get_allocated_frame_count(pid: ProcessId) -> usize {
     let mut sched = SCHEDULER.lock();

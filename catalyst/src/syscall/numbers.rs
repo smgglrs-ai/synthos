@@ -8,6 +8,7 @@ pub const SYS_EXIT: u64 = 0x00;           // Terminate process
 pub const SYS_YIELD: u64 = 0x01;          // Yield to scheduler
 pub const SYS_SLEEP: u64 = 0x02;          // Sleep for duration
 pub const SYS_GET_PID: u64 = 0x03;        // Get process ID
+pub const SYS_SPAWN: u64 = 0x04;          // Spawn new process
 
 /// IPC (0x10-0x2F)
 pub const SYS_SEND: u64 = 0x10;           // Send message (requires Send capability)
@@ -77,6 +78,7 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_IO_OUT => "io_out",
         SYS_IRQ_REGISTER => "irq_register",
         SYS_IRQ_ACK => "irq_ack",
+        SYS_SPAWN => "spawn",
         _ => "unknown",
     }
 }

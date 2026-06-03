@@ -259,6 +259,7 @@ extern "C" fn syscall_dispatcher(
         SYS_EXIT => sys_exit(arg1 as u32),
         SYS_YIELD => sys_yield(),
         SYS_GET_PID => sys_get_pid(),
+        SYS_SPAWN => super::process_syscalls::sys_spawn(arg1),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3, arg4),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
@@ -528,6 +529,7 @@ mod verification {
         kani::assume(syscall_num != SYS_IRQ_REGISTER);
         kani::assume(syscall_num != SYS_IRQ_ACK);
         kani::assume(syscall_num != SYS_IRQ_WAIT);
+        kani::assume(syscall_num != SYS_SPAWN);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -592,6 +594,7 @@ mod verification {
             || syscall_num == SYS_IRQ_REGISTER
             || syscall_num == SYS_IRQ_ACK
             || syscall_num == SYS_IRQ_WAIT
+            || syscall_num == SYS_SPAWN
         );
 
         // Symbolic arguments
