@@ -365,14 +365,15 @@ fn load_and_parse_kernel() -> Result<(alloc::vec::Vec<u8>, ParsedBinary), &'stat
     log::info!("  Header validated");
     log::info!("  {} sections parsed", parsed.sections.len());
 
-    // Verify signature before trusting the binary
+    // Verify post-quantum signature — MANDATORY
     match verify::verify_kernel_signature(&kernel_data) {
         Ok(original_len) => {
-            log::info!("  ✓ Dilithium2 signature VALID (signed {} bytes)", original_len);
+            log::info!("  ✓ Dilithium2 signature VALID ({} bytes)", original_len);
         }
         Err(e) => {
-            log::warn!("  ⚠ Signature verification skipped: {}", e);
-            log::warn!("  Running unsigned kernel — sign with: polymer-link link --sign <key>");
+            log::error!("  ✗ Signature verification FAILED: {}", e);
+            log::error!("  Sign with: polymer-link link --sign <key>");
+            return Err("Unsigned or invalid kernel rejected");
         }
     }
 
