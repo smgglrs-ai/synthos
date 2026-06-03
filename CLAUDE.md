@@ -62,37 +62,44 @@ The kernel uses a custom linker script (`catalyst/linker.ld`) with base at 0x200
 BSS addresses are NOT fixed — they change with code changes. The Polymer format handles this
 via section headers (no relocations needed because of static relocation model).
 
-## Syscall Interface (16 syscalls)
+## Syscall Interface
 | Range | Syscalls |
 |-------|----------|
-| 0x00-0x03 | exit, yield, sleep, get_pid |
+| 0x00-0x04 | exit, yield, sleep, get_pid, spawn |
 | 0x10-0x13 | send, receive, call, reply |
 | 0x30-0x33 | map, unmap, grant, revoke |
 | 0x50-0x53 | cap_derive, cap_grant, cap_revoke, cap_identify |
-| 0xF0 | debug_print |
+| 0x70-0x74 | io_in, io_out, irq_register, irq_ack, irq_wait |
+| 0xF0-0xF2 | debug_print, get_time, get_info (subcommands: register_service, lookup_service, request_io_ports) |
 
-All 16 are routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
+All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
 
 ## What Works
-- UEFI bootloader loads signed Polymer kernel + 4 user programs from ESP
+- UEFI bootloader loads signed Polymer kernel + 11 user programs from ESP
 - **Secure Boot trust chain**: UEFI (RSA) → bootloader → Dilithium2 (PQ) → kernel
 - Kernel boots, initializes interrupts (APIC timer at 10 Hz), paging, IPC, scheduler
-- Four user processes run with preemptive multitasking (timer-driven context switching)
+- 11 user processes with preemptive multitasking (timer-driven context switching)
 - IPC ping-pong: send "ping", yield, receive "pong" — full round-trip works
 - Voluntary context switch (SYS_YIELD) with callee-saved register preservation
-- Per-process page tables with kernel memory isolation (Phase 8 complete)
-- **Per-process kernel stacks** — each process has a dedicated SYSCALL/TSS stack (Phase 9)
+- Per-process page tables with kernel memory isolation (Phase 8)
+- **Per-process kernel stacks** — dedicated SYSCALL/TSS stack per process (Phase 9)
 - **Process cleanup on exit** — SYS_EXIT frees stack frames, kernel stack, and page tables (Phase 9)
-- **Memory syscalls tested end-to-end** — SYS_MAP/SYS_UNMAP with capability validation (Phase 9)
-- **Capability syscalls tested end-to-end** — identify/derive/grant/revoke lifecycle (Phase 9)
-- **APIC timer properly mapped** — virtual mapping at 0xFD000 with MMIO flags (Phase 9)
+- **Memory/capability syscalls tested end-to-end** — SYS_MAP/UNMAP, identify/derive/grant/revoke (Phase 9)
+- **User-space heap allocator** — bump allocator backed by SYS_MAP auto-allocation (Phase 10)
+- **Service registry** — register/lookup services by name via SYS_GET_INFO subcommands (Phase 11)
+- **Echo server/client** — IPC service discovery + message exchange end-to-end (Phase 11)
+- **User-space I/O port access** — capability-checked SYS_IO_IN/OUT for drivers (Phase 12)
+- **User-space serial driver** — writes to COM1 via I/O port capabilities (Phase 12)
+- **Interrupt forwarding** — timer ticks delivered to user-space via atomic notifications (Phase 13)
+- **Dynamic process creation** — SYS_SPAWN creates processes from BootInfo program table (Phase 14)
 - Page fault handler: kills user process on fault, schedules next
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
-- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel)
+- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 11 programs)
 - Secure Boot test: `./scripts/secureboot/test-secureboot.sh` (full chain verification)
 
 ## What Doesn't Work / Known Issues
 - **Memory monomer** — stub code in workspace, not functional
+- **No storage access** — all programs loaded from ESP by bootloader at boot time
 
 ## Formal Verification
 - **Kani harnesses** — 122 verified in catalyst-verified (including 6 isolation proofs)
