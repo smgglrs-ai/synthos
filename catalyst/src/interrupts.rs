@@ -259,34 +259,30 @@ pub fn init() {
 }
 
 /// Page fault handler (uses IST1 for separate stack)
+///
+/// Policy: user-mode faults terminate the faulting process. Kernel-mode
+/// faults are unrecoverable (panic). Syscall argument validation should
+/// catch bad pointers BEFORE they cause faults.
 extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
     use x86_64::registers::control::Cr2;
 
-    // Immediate serial output to confirm handler entered
-    unsafe {
-        core::arch::asm!("mov dx, 0x3f8", "mov al, 0x46", "out dx, al", options(nomem, nostack)); // 'F'
-    }
-
+    let fault_addr = Cr2::read_raw();
+    let rip = stack_frame.instruction_pointer.as_u64();
     let cs = stack_frame.code_segment.0;
     let from_user = (cs & 3) == 3;
 
     if from_user {
-        // User-mode page fault: terminate the faulting process
-        // Use direct serial I/O only — no kprint (may access faulting address space)
-        crate::serial::write_byte(b'!');
-        crate::serial::write_byte(b'P');
-        crate::serial::write_byte(b'F');
-        crate::serial::write_byte(b' ');
-        crate::kprint::print_hex(Cr2::read_raw());
-        crate::serial::write_byte(b' ');
-        crate::kprint::print_hex(stack_frame.instruction_pointer.as_u64());
-        crate::serial::write_byte(b'\n');
-        crate::serial::write_byte(b'\r');
-
+        // User-mode page fault: log and terminate the faulting process
+        log_info!("Page fault: process ");
         if let Some(pid) = crate::scheduler::current() {
+            crate::kprint::print_u64(pid.as_u64());
+            log_info!(" addr=");
+            crate::kprint::print_hex(fault_addr);
+            log_info!("\n\r");
+
             let _ = crate::scheduler::block(pid);
 
             match crate::scheduler::schedule() {
@@ -294,9 +290,7 @@ extern "x86-interrupt" fn page_fault_handler(
                     unsafe { crate::scheduler::perform_context_switch(None, next) }
                 }
                 _ => {
-                    crate::serial::write_byte(b'E');
-                    crate::serial::write_byte(b'\n');
-                    crate::serial::write_byte(b'\r');
+                    log_info!("All processes exited\n\r");
                     crate::exit_qemu(crate::ExitCode::Success);
                 }
             }
