@@ -187,6 +187,67 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     Ok(new_pml4_phys)
 }
 
+/// Translate a virtual address using a specific CR3 (not the global PAGE_TABLE)
+///
+/// # Safety
+/// cr3 must be a valid physical address of a PML4 table
+pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAddr, PagingError> {
+    let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
+    let pml4_virt = phys_offset + cr3;
+    let pml4: &PageTable = &*(pml4_virt.as_ptr() as *const PageTable);
+    let mapper = OffsetPageTable::new(
+        &mut *(pml4_virt.as_mut_ptr() as *mut PageTable),
+        phys_offset,
+    );
+
+    let virt = X86VirtAddr::new(addr.as_usize() as u64);
+    use x86_64::structures::paging::mapper::TranslateResult;
+
+    match mapper.translate(virt) {
+        TranslateResult::Mapped { frame, offset, .. } => {
+            let phys_addr = frame.start_address().as_u64() + offset;
+            Ok(PhysAddr::new(phys_addr as usize))
+        }
+        _ => Err(PagingError::TranslateFailed),
+    }
+}
+
+/// Free per-process page table frames (PML4, PDPT0, PD0)
+///
+/// Walks the process's page table chain and frees the 3 per-process
+/// frames. Does NOT free shared kernel entries or user page tables
+/// (those are freed separately via user stack cleanup).
+///
+/// # Safety
+/// - cr3 must be a valid physical address of a process PML4
+/// - The process must no longer be running (CR3 must not be active)
+/// - Must not be called for the kernel's own page tables
+pub unsafe fn free_process_page_tables(cr3: u64) {
+    // Read PML4[0] to find per-process PDPT0
+    let pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + cr3);
+    let pml4: &PageTable = &*(pml4_virt.as_ptr() as *const PageTable);
+
+    if pml4[0].flags().contains(PageTableFlags::PRESENT) {
+        let pdpt0_phys = pml4[0].addr().as_u64();
+
+        // Read PDPT0[0] to find per-process PD0
+        let pdpt0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + pdpt0_phys);
+        let pdpt0: &PageTable = &*(pdpt0_virt.as_ptr() as *const PageTable);
+
+        if pdpt0[0].flags().contains(PageTableFlags::PRESENT) {
+            let pd0_phys = pdpt0[0].addr().as_u64();
+            // Free PD0
+            crate::memory::free_frame(PhysAddr::new(pd0_phys as usize));
+        }
+
+        // Free PDPT0
+        crate::memory::free_frame(PhysAddr::new(pdpt0_phys as usize));
+    }
+
+    // Free PML4
+    crate::memory::free_frame(PhysAddr::new(cr3 as usize));
+}
+
 /// Translate a virtual address to physical address
 ///
 /// Uses page table walk to find the physical frame corresponding to
@@ -597,11 +658,10 @@ where
         return Err(PagingError::InsufficientPermissions);
     }
 
-    // 5. All checks passed - perform atomic mapping
-    map_page(page, frame, flags, frame_allocator)?;
+    // 5. All checks passed - map into the active process's page tables (current CR3)
+    map_page_current_cr3(page, frame, flags, frame_allocator)?;
 
     // 6. Explicitly flush TLB for this virtual address
-    // (map_page already does this, but being explicit for defense in depth)
     tlb::flush_page(VirtAddr::new(page.start_address().as_u64() as usize));
 
     Ok(())
@@ -629,9 +689,13 @@ pub unsafe fn unmap_page_with_capability(
     capability: &MemoryCapability,
     process: ProcessId,
 ) -> Result<(), PagingError> {
-    // 1. Get current mapping to verify capability covers it
-    // This also verifies the page is currently mapped
-    let phys_addr = translate_addr(VirtAddr::new(page.start_address().as_u64() as usize))?;
+    // 1. Get current mapping using active CR3 (process's page tables)
+    use x86_64::registers::control::Cr3;
+    let (cr3_frame, _) = Cr3::read();
+    let phys_addr = translate_addr_with_cr3(
+        VirtAddr::new(page.start_address().as_u64() as usize),
+        cr3_frame.start_address().as_u64(),
+    )?;
 
     // 2. Verify capability covers the currently-mapped physical frame
     if !capability.covers_address(phys_addr) {
@@ -643,8 +707,14 @@ pub unsafe fn unmap_page_with_capability(
         return Err(PagingError::InsufficientPermissions);
     }
 
-    // 4. All checks passed - perform unmap
-    unmap_page(page)?;
+    // 4. All checks passed - unmap from active process's page tables
+    {
+        let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
+        let level_4_table = active_level_4_table(phys_offset);
+        let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+        let (_frame, flush) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+        flush.flush();
+    }
 
     // 5. Explicitly flush TLB for this virtual address
     tlb::flush_page(VirtAddr::new(page.start_address().as_u64() as usize));

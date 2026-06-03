@@ -16,6 +16,18 @@ pub const SYS_RECEIVE: u64 = 0x11;
 pub const SYS_CALL: u64 = 0x12;
 pub const SYS_REPLY: u64 = 0x13;
 
+/// Memory Management (0x30-0x3F)
+pub const SYS_MAP: u64 = 0x30;
+pub const SYS_UNMAP: u64 = 0x31;
+pub const SYS_GRANT: u64 = 0x32;
+pub const SYS_REVOKE: u64 = 0x33;
+
+/// Capability Management (0x50-0x5F)
+pub const SYS_CAP_DERIVE: u64 = 0x50;
+pub const SYS_CAP_GRANT: u64 = 0x51;
+pub const SYS_CAP_REVOKE: u64 = 0x52;
+pub const SYS_CAP_IDENTIFY: u64 = 0x53;
+
 /// Debug/Info (0xF0-0xFF)
 pub const SYS_DEBUG_PRINT: u64 = 0xF0;
 

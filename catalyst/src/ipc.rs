@@ -426,6 +426,31 @@ pub fn get_capability(pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability
     IPC.lock().get_capability(pid, cap_idx)
 }
 
+/// Grant an initial memory capability to a process (used during process creation)
+///
+/// Allocates a physical frame and grants a READ_WRITE capability at index 0.
+/// Returns the physical address of the allocated frame.
+pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
+    let frame_addr = crate::memory::allocate_frame()
+        .map_err(|_| IpcError::OutOfMemory)?;
+
+    let region = MemoryRegion::new(
+        frame_addr,
+        PAGE_SIZE,
+        Permissions::READ_WRITE,
+    );
+
+    let cap = MemoryCapability::new(
+        region,
+        pid,
+        Permissions::READ_WRITE,
+        frame_addr.as_usize() as u64,
+    );
+
+    IPC.lock().grant_capability(pid, cap)?;
+    Ok(frame_addr)
+}
+
 /// Revoke a memory capability
 ///
 /// Prevents future use of the capability. Messages already in flight

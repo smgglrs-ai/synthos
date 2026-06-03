@@ -23,6 +23,8 @@ mod syscall;  // Raw syscall invocation (unsafe, internal)
 pub mod types;    // Public types (ProcessId, Message, Error)
 pub mod process;  // Process management (exit, yield, getpid)
 pub mod ipc;      // IPC operations (send, receive, call, reply)
+pub mod memory;   // Memory management (map, unmap, grant, revoke)
+pub mod capabilities; // Capability management (derive, grant, revoke, identify)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

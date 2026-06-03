@@ -104,6 +104,14 @@ if [ -f "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" ]; then
     cp "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CPU_LOOP2.POLY"
     echo "  Copied cpu_loop2.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/memory/mem_test/mem_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/memory/mem_test/mem_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/MEM_TEST.POLY"
+    echo "  Copied mem_test.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/capabilities/cap_test/cap_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/capabilities/cap_test/cap_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CAP_TEST.POLY"
+    echo "  Copied cap_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

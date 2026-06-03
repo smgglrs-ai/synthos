@@ -72,6 +72,8 @@ struct ProcessEntry {
     /// Physical address of process's page table root (CR3 value)
     /// Each process has its own page tables for memory isolation
     cr3: Option<u64>,
+    /// Top of per-process kernel stack used for SYSCALL and TSS RSP0
+    kernel_stack_top: Option<u64>,
     /// Ticks spent waiting in the ready queue without being scheduled
     ticks_waiting: usize,
 }
@@ -85,6 +87,7 @@ impl ProcessEntry {
             context: None,
             stack_base: None,
             cr3: None,
+            kernel_stack_top: None,
             ticks_waiting: 0,
         }
     }
@@ -461,6 +464,25 @@ pub fn should_yield() -> bool {
     SCHEDULER.lock().should_yield()
 }
 
+/// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
+pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>)> {
+    let mut sched = SCHEDULER.lock();
+    sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top))
+}
+
+/// Mark a process as dead and clear its entry for reuse
+pub fn mark_dead(pid: ProcessId) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(entry) = sched.find_process(pid) {
+        entry.state = ProcessState::Dead;
+        entry.active = false;
+        entry.context = None;
+        entry.stack_base = None;
+        entry.cr3 = None;
+        entry.kernel_stack_top = None;
+    }
+}
+
 /// Update a process's saved context (for voluntary context switch)
 pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
     let mut sched = SCHEDULER.lock();
@@ -528,14 +550,14 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         core::ptr::null_mut()
     };
 
-    let (new_context, new_cr3): (ProcessContext, u64) = if let Some(new_entry) = sched.find_process(new_pid) {
+    let (new_context, new_cr3, new_kernel_stack): (ProcessContext, u64, Option<u64>) = if let Some(new_entry) = sched.find_process(new_pid) {
         if let Some(ctx) = new_entry.context {
             let cr3 = new_entry.cr3.unwrap_or_else(|| {
                 crate::print_str("ERROR: Process has no CR3!\n\r");
                 loop {}
             });
             // Process has been scheduled before - resume from saved state
-            (ctx, cr3)
+            (ctx, cr3, new_entry.kernel_stack_top)
         } else {
             // Process has never been scheduled - this shouldn't happen
             // because allocate_user_stack sets the initial context
@@ -566,6 +588,12 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
             in(reg) new_cr3,
             options(nostack, preserves_flags)
         );
+    }
+
+    // Switch to the new process's per-process kernel stack
+    if let Some(kstack) = new_kernel_stack {
+        crate::syscall::set_syscall_stack_top(kstack);
+        crate::syscall::tss::set_kernel_stack(x86_64::VirtAddr::new(kstack));
     }
 
     // Perform the context switch (never returns)
@@ -718,10 +746,16 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     // Check if mapping succeeded
     map_result.map_err(|_| "Failed to map stack page")?;
 
+    // Allocate per-process kernel stack (1 page) for SYSCALL entry and TSS RSP0
+    let kernel_stack_frame = memory::allocate_frame()
+        .map_err(|_| "Failed to allocate kernel stack frame")?;
+    let kernel_stack_top_addr = kernel_stack_frame.as_usize() as u64 + PAGE_SIZE as u64;
+
     // Update scheduler entry with stack info and context
     let mut sched = SCHEDULER.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.stack_base = Some(stack_base);
+        entry.kernel_stack_top = Some(kernel_stack_top_addr);
 
         let stack_top = VirtAddr::new((stack_base_addr + (STACK_PAGES as u64 * PAGE_SIZE as u64)) as usize);
 
@@ -1174,6 +1208,9 @@ mod verification {
             active: true,
             context: None,
             stack_base: None,
+            cr3: None,
+            kernel_stack_top: None,
+            ticks_waiting: 0,
         };
 
         let copied = entry;
@@ -1208,6 +1245,9 @@ mod verification {
             active: true,
             context: None,
             stack_base: None,
+            cr3: None,
+            kernel_stack_top: None,
+            ticks_waiting: 0,
         };
 
         let cloned = entry.clone();

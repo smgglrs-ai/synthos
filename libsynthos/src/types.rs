@@ -53,6 +53,11 @@ pub enum SyscallError {
 }
 
 impl SyscallError {
+    /// Convert from error code (always returns an error)
+    pub fn from_code(val: u64) -> Self {
+        Self::from_raw(val).unwrap_or(SyscallError::Unknown(val))
+    }
+
     /// Convert from raw syscall return value
     pub fn from_raw(val: u64) -> Option<Self> {
         match val {

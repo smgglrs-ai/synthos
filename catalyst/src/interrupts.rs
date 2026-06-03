@@ -121,31 +121,36 @@ pub fn init() {
             apic_base_msr.write(apic_base_value | (1 << 11));
         }
 
-        // Theseus-style mapping: allocate virtual page, map to APIC physical
+        // Map APIC physical address to a kernel virtual page
         use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
         use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
 
-        // Use address 0x500000 (5MB) - within our 0-1GB bootloader mapping
-        const APIC_VIRTUAL_BASE: u64 = 0x500000;
-        let _apic_virt_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
-        let _apic_phys_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
+        // Use 0xFD000 in PD0[0] (shared across all processes' page tables)
+        const APIC_VIRTUAL_BASE: u64 = 0xFD000;
+        let apic_virt_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
+        let apic_phys_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
 
         // MMIO flags: PRESENT, WRITABLE, NO_EXECUTE, NO_CACHE, WRITE_THROUGH
-        let _flags = PageTableFlags::PRESENT
+        let flags = PageTableFlags::PRESENT
             | PageTableFlags::WRITABLE
             | PageTableFlags::NO_EXECUTE
-            | PageTableFlags::NO_CACHE          // Uncacheable (critical for MMIO!)
-            | PageTableFlags::WRITE_THROUGH;    // Write-through (critical for MMIO!)
+            | PageTableFlags::NO_CACHE
+            | PageTableFlags::WRITE_THROUGH;
 
-        let _allocator = crate::paging::CatalystFrameAllocator;
+        let mut allocator = crate::paging::CatalystFrameAllocator;
 
-        // WORKAROUND: UEFI firmware uses the APIC, so it must have mapped it somewhere
-        // Let's just use the physical address directly and see if it works
-        // This is risky but might work if UEFI's page tables are still partially active
-        log_debug!("  WORKAROUND: Using physical address directly\n\r");
-        log_debug!("  (assuming UEFI mapped APIC before handoff)\n\r");
+        match crate::paging::map_page(apic_virt_page, apic_phys_frame, flags, &mut allocator) {
+            Ok(()) => {
+                log_debug!("  APIC mapped: virt=0x500000 -> phys=");
+                #[cfg(feature = "debug-log")] crate::kprint::print_hex(apic_phys_addr as u64);
+                log_debug!("\n\r");
+            }
+            Err(_) => {
+                log_error!("  Failed to map APIC, using physical address directly\n\r");
+            }
+        }
 
-        let virt_base = apic_phys_addr;  // Use physical address directly as virtual
+        let virt_base = APIC_VIRTUAL_BASE as usize;
 
         // Configure APIC timer using virtual address
         const APIC_TPR: usize = 0x080;          // Task Priority Register

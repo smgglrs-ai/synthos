@@ -214,7 +214,7 @@ pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
 
     // Validate user pointer
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
-    const CAP_INFO_SIZE: usize = 32; // size of CapabilityInfo struct
+    const CAP_INFO_SIZE: usize = 40; // size of CapabilityInfo struct (5 x u64)
 
     if info_ptr == 0 {
         crate::serial_println!("SYS_CAP_IDENTIFY: Null pointer");
@@ -276,6 +276,7 @@ pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
         core::ptr::write(ptr.add(1), cap.region.size as u64);
         core::ptr::write(ptr.add(2), cap.permissions.bits() as u64);
         core::ptr::write(ptr.add(3), cap.owner.as_u64());
+        core::ptr::write(ptr.add(4), cap.capability_id);
     }
 
     crate::serial_println!("SYS_CAP_IDENTIFY: Successfully returned capability info");

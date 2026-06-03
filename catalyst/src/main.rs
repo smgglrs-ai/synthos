@@ -370,6 +370,13 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
             log_error!("Failed to register with IPC\n\r");
         }
 
+        match ipc::grant_initial_capability(pid) {
+            Ok(_) => {}
+            Err(_) => {
+                log_error!("Failed to grant initial capability\n\r");
+            }
+        }
+
         // Get program binary from physical memory
         // This works in kernel's CR3 which has full memory access
         let program_data = unsafe {

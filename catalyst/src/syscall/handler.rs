@@ -116,6 +116,11 @@ static mut USER_R13: u64 = 0;
 static mut USER_R14: u64 = 0;
 static mut USER_R15: u64 = 0;
 
+/// Update the SYSCALL stack pointer for per-process kernel stacks
+pub fn set_syscall_stack_top(top: u64) {
+    unsafe { SYSCALL_STACK_TOP = top; }
+}
+
 pub unsafe fn user_return_rip() -> u64 { USER_RCX }
 pub unsafe fn user_return_rsp() -> u64 { USER_RSP }
 pub unsafe fn user_return_rflags() -> u64 { USER_R11 }
@@ -288,6 +293,39 @@ pub fn init_syscall_stack() {
 
 /// Syscall implementations
 
+/// Free all resources owned by a process (stacks, page tables)
+fn cleanup_process(pid: catalyst_verified::ProcessId) {
+    use catalyst_verified::{PhysAddr, VirtAddr, PAGE_SIZE};
+
+    let resources = match crate::scheduler::get_process_resources(pid) {
+        Some(r) => r,
+        None => return,
+    };
+
+    let (stack_base, cr3, kernel_stack_top) = resources;
+
+    // Free user stack frames (4 pages) by translating virtual to physical
+    if let (Some(sb), Some(process_cr3)) = (stack_base, cr3) {
+        for i in 0..4u64 {
+            let vaddr = VirtAddr::new(sb.as_usize() + (i as usize * PAGE_SIZE));
+            if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) } {
+                unsafe { crate::memory::free_frame(phys); }
+            }
+        }
+    }
+
+    // Free per-process kernel stack (1 page)
+    if let Some(kstack_top) = kernel_stack_top {
+        let kstack_phys = PhysAddr::new((kstack_top as usize) - PAGE_SIZE);
+        unsafe { crate::memory::free_frame(kstack_phys); }
+    }
+
+    // Free page table frames (PML4, PDPT0, PD0)
+    if let Some(process_cr3) = cr3 {
+        unsafe { crate::paging::free_process_page_tables(process_cr3); }
+    }
+}
+
 fn sys_exit(code: u32) -> ! {
     unsafe { x86_64::instructions::interrupts::disable(); }
 
@@ -301,7 +339,10 @@ fn sys_exit(code: u32) -> ! {
     log_info!(")\n\r");
 
     if let Some(p) = pid {
+        // Free process resources before blocking
+        cleanup_process(p);
         let _ = crate::scheduler::block(p);
+        crate::scheduler::mark_dead(p);
     }
 
     match crate::scheduler::schedule() {

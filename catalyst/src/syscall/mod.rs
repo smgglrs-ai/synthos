@@ -19,6 +19,7 @@ pub mod capability_syscalls;
 pub mod integration_verification;
 
 pub use handler::init_syscall_stack;
+pub use handler::set_syscall_stack_top;
 
 use x86_64::VirtAddr;
 
