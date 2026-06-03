@@ -28,6 +28,7 @@ pub mod capabilities; // Capability management (derive, grant, revoke, identify)
 pub mod alloc;    // User-space heap allocator
 pub mod services; // Service registry (register, lookup)
 pub mod io;       // I/O port access (port_in, port_out)
+pub mod irq;      // IRQ handling (register, wait, ack)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

@@ -6,7 +6,7 @@
 #![allow(unsafe_code)]
 
 /// Maximum number of programs that can be loaded at boot
-pub const MAX_BOOT_PROGRAMS: usize = 8;
+pub const MAX_BOOT_PROGRAMS: usize = 16;
 
 /// Information about a loaded program
 ///

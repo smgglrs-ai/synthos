@@ -44,6 +44,91 @@ static KEYBOARD_STATE: spin::Mutex<Option<PS2Keyboard<layouts::Us104Key, Scancod
 /// APIC virtual address storage (set during initialization, used by interrupt handler)
 static APIC_VIRT_ADDR: spin::Mutex<Option<usize>> = spin::Mutex::new(None);
 
+// ============================================================================
+// IRQ Forwarding to User-Space (Phase 13)
+// ============================================================================
+
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+
+const MAX_IRQ_FORWARDS: usize = 16;
+
+struct IrqForwardEntry {
+    vector: AtomicU8,
+    pid: AtomicU64,
+    active: core::sync::atomic::AtomicBool,
+    pending_count: AtomicU64,
+}
+
+impl IrqForwardEntry {
+    const fn new() -> Self {
+        IrqForwardEntry {
+            vector: AtomicU8::new(0),
+            pid: AtomicU64::new(0),
+            active: core::sync::atomic::AtomicBool::new(false),
+            pending_count: AtomicU64::new(0),
+        }
+    }
+}
+
+static IRQ_FORWARDS: [IrqForwardEntry; MAX_IRQ_FORWARDS] = {
+    const INIT: IrqForwardEntry = IrqForwardEntry::new();
+    [INIT; MAX_IRQ_FORWARDS]
+};
+
+pub fn register_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) -> Result<(), &'static str> {
+    for entry in &IRQ_FORWARDS {
+        if !entry.active.load(Ordering::Relaxed) {
+            entry.vector.store(vector, Ordering::Relaxed);
+            entry.pid.store(pid.as_u64(), Ordering::Relaxed);
+            entry.pending_count.store(0, Ordering::Relaxed);
+            entry.active.store(true, Ordering::Release);
+            return Ok(());
+        }
+    }
+    Err("IRQ forward table full")
+}
+
+pub fn ack_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) {
+    for entry in &IRQ_FORWARDS {
+        if entry.active.load(Ordering::Relaxed)
+            && entry.vector.load(Ordering::Relaxed) == vector
+            && entry.pid.load(Ordering::Relaxed) == pid.as_u64()
+        {
+            // Decrement pending count (consumer acknowledges)
+            let count = entry.pending_count.load(Ordering::Relaxed);
+            if count > 0 {
+                entry.pending_count.store(count - 1, Ordering::Relaxed);
+            }
+            return;
+        }
+    }
+}
+
+/// Called from interrupt handlers to notify registered user-space processes.
+/// Only updates atomic pending count — does NOT take any locks.
+fn notify_irq_forward(vector: u8) {
+    for entry in &IRQ_FORWARDS {
+        if entry.active.load(Ordering::Relaxed)
+            && entry.vector.load(Ordering::Relaxed) == vector
+        {
+            entry.pending_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Check if a process has pending IRQ notifications
+pub fn has_pending_irq(pid: catalyst_verified::ProcessId) -> Option<u8> {
+    for entry in &IRQ_FORWARDS {
+        if entry.active.load(Ordering::Relaxed)
+            && entry.pid.load(Ordering::Relaxed) == pid.as_u64()
+            && entry.pending_count.load(Ordering::Relaxed) > 0
+        {
+            return Some(entry.vector.load(Ordering::Relaxed));
+        }
+    }
+    None
+}
+
 /// Initialize interrupt handling
 pub fn init() {
     // Set up exception and interrupt handlers
@@ -446,6 +531,9 @@ unsafe fn init_pit(frequency_hz: u32) {
 extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
     // Notify scheduler of timer tick
     crate::scheduler::timer_interrupt();
+
+    // Forward to registered user-space processes (lockless, safe in interrupt context)
+    notify_irq_forward(InterruptIndex::Timer.as_u8());
 
     // Send EOI to Local APIC
     if let Some(apic_virt_addr) = *APIC_VIRT_ADDR.lock() {

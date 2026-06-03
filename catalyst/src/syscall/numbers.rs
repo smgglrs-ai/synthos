@@ -35,6 +35,9 @@ pub const SYS_GET_INFO: u64 = 0xF2;       // Get system info
 /// I/O Port Access (0x70-0x7F)
 pub const SYS_IO_IN: u64 = 0x70;
 pub const SYS_IO_OUT: u64 = 0x71;
+pub const SYS_IRQ_REGISTER: u64 = 0x72;
+pub const SYS_IRQ_ACK: u64 = 0x73;
+pub const SYS_IRQ_WAIT: u64 = 0x74;
 
 /// SYS_GET_INFO subcommands
 pub const INFO_REGISTER_SERVICE: u64 = 0x01;
@@ -72,6 +75,8 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_GET_INFO => "get_info",
         SYS_IO_IN => "io_in",
         SYS_IO_OUT => "io_out",
+        SYS_IRQ_REGISTER => "irq_register",
+        SYS_IRQ_ACK => "irq_ack",
         _ => "unknown",
     }
 }

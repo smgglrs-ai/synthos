@@ -17,6 +17,7 @@ pub mod ipc_syscalls;
 pub mod memory_syscalls;
 pub mod capability_syscalls;
 pub mod io_syscalls;
+pub mod irq_syscalls;
 pub mod integration_verification;
 
 pub use handler::init_syscall_stack;
