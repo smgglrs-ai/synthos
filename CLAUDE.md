@@ -74,24 +74,25 @@ via section headers (no relocations needed because of static relocation model).
 All 16 are routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
 
 ## What Works
-- UEFI bootloader loads signed Polymer kernel + 2 user programs from ESP
+- UEFI bootloader loads signed Polymer kernel + 4 user programs from ESP
 - **Secure Boot trust chain**: UEFI (RSA) → bootloader → Dilithium2 (PQ) → kernel
 - Kernel boots, initializes interrupts (APIC timer at 10 Hz), paging, IPC, scheduler
-- Two user processes run with preemptive multitasking (timer-driven context switching)
+- Four user processes run with preemptive multitasking (timer-driven context switching)
 - IPC ping-pong: send "ping", yield, receive "pong" — full round-trip works
 - Voluntary context switch (SYS_YIELD) with callee-saved register preservation
 - Per-process page tables with kernel memory isolation (Phase 8 complete)
+- **Per-process kernel stacks** — each process has a dedicated SYSCALL/TSS stack (Phase 9)
+- **Process cleanup on exit** — SYS_EXIT frees stack frames, kernel stack, and page tables (Phase 9)
+- **Memory syscalls tested end-to-end** — SYS_MAP/SYS_UNMAP with capability validation (Phase 9)
+- **Capability syscalls tested end-to-end** — identify/derive/grant/revoke lifecycle (Phase 9)
+- **APIC timer properly mapped** — virtual mapping at 0xFD000 with MMIO flags (Phase 9)
 - Page fault handler: kills user process on fault, schedules next
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
 - Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel)
 - Secure Boot test: `./scripts/secureboot/test-secureboot.sh` (full chain verification)
 
 ## What Doesn't Work / Known Issues
-- **APIC timer address** — uses physical address directly as virtual (fragile UEFI mapping assumption)
-- **Single syscall stack** — shared across all processes (not thread-safe, single-CPU only)
-- **Memory/capability syscalls** — implemented but not tested end-to-end
 - **Memory monomer** — stub code in workspace, not functional
-- **Process termination** — SYS_EXIT blocks process but doesn't free page tables or memory
 
 ## Formal Verification
 - **Kani harnesses** — 122 verified in catalyst-verified (including 6 isolation proofs)
