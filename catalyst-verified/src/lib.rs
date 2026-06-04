@@ -17,6 +17,12 @@ pub mod allocator;
 pub mod paging;
 pub mod interrupts;
 pub mod unsafe_patterns;
+pub mod heap_allocator;
+pub mod service_registry;
+pub mod io_capabilities;
+pub mod irq_forward;
+pub mod spawn;
+pub mod vma;
 
 // Re-export all public items for convenience
 pub use types::*;

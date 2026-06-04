@@ -116,10 +116,31 @@ jobs:
           tlc -workers auto Bootloader.tla -config Bootloader.cfg | tee ../../bootloader-output.log
           echo "::endgroup::"
 
+      - name: Verify Service Registry
+        run: |
+          echo "::group::Service Registry Verification"
+          cd formal/tla
+          tlc -workers auto ServiceRegistry.tla -config ServiceRegistry.cfg | tee ../../service-registry-output.log
+          echo "::endgroup::"
+
+      - name: Verify IRQ Forwarding
+        run: |
+          echo "::group::IRQ Forwarding Verification"
+          cd formal/tla
+          tlc -workers auto IrqForwarding.tla -config IrqForwarding.cfg | tee ../../irq-forwarding-output.log
+          echo "::endgroup::"
+
+      - name: Verify Spawn Lifecycle
+        run: |
+          echo "::group::Spawn Lifecycle Verification"
+          cd formal/tla
+          tlc -workers auto SpawnLifecycle.tla -config SpawnLifecycle.cfg | tee ../../spawn-lifecycle-output.log
+          echo "::endgroup::"
+
       - name: Check TLA+ results
         run: |
           FAILED=0
-          for log in ipc-output.log scheduler-output.log memory-cap-output.log page-table-output.log allocator-output.log bootloader-output.log; do
+          for log in ipc-output.log scheduler-output.log memory-cap-output.log page-table-output.log allocator-output.log bootloader-output.log service-registry-output.log irq-forwarding-output.log spawn-lifecycle-output.log; do
             if grep -q "Error:" "$log"; then
               echo "❌ TLA+ verification failed in $log"
               FAILED=1
@@ -228,6 +249,9 @@ jobs:
           echo "- ✅ Page Table" >> $GITHUB_STEP_SUMMARY
           echo "- ✅ Page Frame Allocator" >> $GITHUB_STEP_SUMMARY
           echo "- ✅ Bootloader" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Service Registry" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ IRQ Forwarding" >> $GITHUB_STEP_SUMMARY
+          echo "- ✅ Spawn Lifecycle" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
           echo "## Boot Test" >> $GITHUB_STEP_SUMMARY
