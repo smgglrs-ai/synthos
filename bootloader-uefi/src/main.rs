@@ -238,7 +238,29 @@ fn efi_main() -> Status {
             }
         );
 
+        // Find ACPI RSDP from UEFI configuration table
+        let rsdp_addr: u64 = uefi::system::with_config_table(|entries| {
+            use uefi::table::cfg::ConfigTableEntry;
+            let mut found: u64 = 0;
+            for entry in entries {
+                if entry.guid == ConfigTableEntry::ACPI2_GUID {
+                    return entry.address as u64;
+                }
+                if entry.guid == ConfigTableEntry::ACPI_GUID && found == 0 {
+                    found = entry.address as u64;
+                }
+            }
+            found
+        });
+
+        if rsdp_addr != 0 {
+            serial::write_str("  ACPI RSDP at: ");
+            serial::write_hex(rsdp_addr);
+            serial::write_str("\n");
+        }
+
         // Populate BootInfo
+        (*bi).acpi_rsdp_addr = rsdp_addr;
         (*bi).physical_memory_offset = Some(0);
         (*bi).memory_regions = interfaces::boot_info::MemoryRegions::from_raw(
             regions_ptr as *const memory::MemoryRegion, region_count);

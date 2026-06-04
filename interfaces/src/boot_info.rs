@@ -189,6 +189,13 @@ pub struct BootInfo {
 
     /// Array of program information (only first `program_count` entries are valid)
     pub programs: [ProgramInfo; MAX_BOOT_PROGRAMS],
+
+    // ===== ACPI (Phase 18: SMP) =====
+
+    /// Physical address of the ACPI RSDP (Root System Description Pointer)
+    /// Set by the bootloader from the UEFI configuration table.
+    /// 0 if not found.
+    pub acpi_rsdp_addr: u64,
 }
 
 impl BootInfo {
@@ -216,6 +223,8 @@ impl BootInfo {
             program_count: 0,
             _reserved: 0,
             programs: [ProgramInfo::zeroed(); MAX_BOOT_PROGRAMS],
+            // ACPI
+            acpi_rsdp_addr: 0,
         }
     }
 

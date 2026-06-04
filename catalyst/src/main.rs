@@ -54,6 +54,7 @@ mod loader;
 mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
+mod acpi;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -255,6 +256,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     ipc::init();
     scheduler::init();
+    acpi::init(boot_info.acpi_rsdp_addr);
 
     const KERNEL_STACK_PAGES: usize = 4;
     let kernel_stack_bottom = memory::alloc_frame()
