@@ -55,6 +55,7 @@ mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
 mod acpi;
+mod per_cpu;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -257,6 +258,10 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     ipc::init();
     scheduler::init();
     acpi::init(boot_info.acpi_rsdp_addr);
+
+    // Initialize per-CPU data for BSP
+    let bsp_apic_id = acpi::get_cpu_info(0).map(|c| c.apic_id).unwrap_or(0);
+    per_cpu::init_bsp(bsp_apic_id);
 
     const KERNEL_STACK_PAGES: usize = 4;
     let kernel_stack_bottom = memory::alloc_frame()

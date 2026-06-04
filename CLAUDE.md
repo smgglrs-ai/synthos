@@ -92,6 +92,8 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **User-space serial driver** — writes to COM1 via I/O port capabilities (Phase 12)
 - **Interrupt forwarding** — timer ticks delivered to user-space via atomic notifications (Phase 13)
 - **Dynamic process creation** — SYS_SPAWN creates processes from BootInfo program table (Phase 14)
+- **ACPI CPU topology** — MADT parsing discovers CPU count and APIC IDs (Phase 18A)
+- **Per-CPU data** — GS base MSR points to per-CPU state, BSP initialized (Phase 18B)
 - **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
