@@ -75,10 +75,10 @@ via section headers (no relocations needed because of static relocation model).
 All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
 
 ## What Works
-- UEFI bootloader loads signed Polymer kernel + 11 user programs from ESP
+- UEFI bootloader loads signed Polymer kernel + 12 user programs from ESP
 - **Secure Boot trust chain**: UEFI (RSA) → bootloader → Dilithium2 (PQ) → kernel
 - Kernel boots, initializes interrupts (APIC timer at 10 Hz), paging, IPC, scheduler
-- 11 user processes with preemptive multitasking (timer-driven context switching)
+- 12 user processes with preemptive multitasking (timer-driven context switching)
 - IPC ping-pong: send "ping", yield, receive "pong" — full round-trip works
 - Voluntary context switch (SYS_YIELD) with callee-saved register preservation
 - Per-process page tables with kernel memory isolation (Phase 8)
@@ -92,9 +92,10 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **User-space serial driver** — writes to COM1 via I/O port capabilities (Phase 12)
 - **Interrupt forwarding** — timer ticks delivered to user-space via atomic notifications (Phase 13)
 - **Dynamic process creation** — SYS_SPAWN creates processes from BootInfo program table (Phase 14)
-- Page fault handler: kills user process on fault, schedules next
+- **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
+- Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
-- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 11 programs)
+- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 12 programs)
 - Secure Boot test: `./scripts/secureboot/test-secureboot.sh` (full chain verification)
 
 ## What Doesn't Work / Known Issues
@@ -102,8 +103,11 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **No storage access** — all programs loaded from ESP by bootloader at boot time
 
 ## Formal Verification
-- **Kani harnesses** — 122 verified in catalyst-verified (including 6 isolation proofs)
-- **TLA+ specs** — 12 specifications in `formal/tla/` (including PageTableIsolation)
+- **Kani harnesses** — 148 verified in catalyst-verified (including 6 isolation proofs)
+  - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
+  - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
+- **TLA+ specs** — 15 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
 - **Refinement mappings** — 3 documented in `formal/refinement/`
 
 ## Debugging

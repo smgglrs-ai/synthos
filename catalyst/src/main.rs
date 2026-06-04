@@ -53,6 +53,7 @@ mod context;  // Process context switching
 mod loader;
 mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
+mod vma;
 mod compiler_builtins;
 mod kernel_tests;
 

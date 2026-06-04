@@ -140,6 +140,10 @@ if [ -f "$PROJECT_ROOT/examples/spawn/spawn_child/spawn_child.poly" ]; then
     cp "$PROJECT_ROOT/examples/spawn/spawn_child/spawn_child.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SPAWN_CLD.POLY"
     echo "  Copied spawn_child.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/memory/demand_test/demand_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/memory/demand_test/demand_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/DEMAND_TST.POLY"
+    echo "  Copied demand_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

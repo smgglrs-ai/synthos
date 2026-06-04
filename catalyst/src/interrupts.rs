@@ -365,9 +365,20 @@ extern "x86-interrupt" fn page_fault_handler(
     let from_user = (cs & 3) == 3;
 
     if from_user {
-        // User-mode page fault: log and terminate the faulting process
-        log_info!("Page fault: process ");
         if let Some(pid) = crate::scheduler::current() {
+            // Check if a VMA covers the faulting address (demand paging)
+            if let Some(vma) = crate::vma::find_vma_try(pid, fault_addr) {
+                match vma.vma_type {
+                    crate::vma::VmaType::Stack | crate::vma::VmaType::Anonymous => {
+                        if demand_page(pid, fault_addr, &vma) {
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // No VMA or demand paging failed: terminate the process
+            log_info!("Page fault: process ");
             crate::kprint::print_u64(pid.as_u64());
             log_info!(" addr=");
             crate::kprint::print_hex(fault_addr);
@@ -394,6 +405,65 @@ extern "x86-interrupt" fn page_fault_handler(
     crate::kprint::print_hex(stack_frame.instruction_pointer.as_u64());
     crate::kprint::print_str("\n\r");
     panic!("Kernel page fault");
+}
+
+/// Attempt to demand-page a faulting address within a VMA.
+///
+/// Allocates a physical frame, zero-fills it, and maps it into the
+/// process's page tables. Returns true on success (process can resume).
+fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, vma: &crate::vma::Vma) -> bool {
+    use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
+
+    // Allocate a physical frame
+    let phys = match crate::memory::allocate_frame() {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+
+    // Zero-fill the frame
+    let frame_ptr = phys.as_usize() as *mut u8;
+    unsafe {
+        core::ptr::write_bytes(frame_ptr, 0, 4096);
+    }
+
+    // Page-align the faulting address
+    let page_addr = fault_addr & !0xFFF;
+    let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(page_addr));
+    let frame = PhysFrame::<Size4KiB>::containing_address(
+        x86_64::PhysAddr::new(phys.as_usize() as u64)
+    );
+
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE;
+
+    // Map into the current process's page tables (CR3 is already the process's)
+    let result = unsafe {
+        crate::paging::map_page_current_cr3(
+            page, frame, flags,
+            &mut crate::paging::CatalystFrameAllocator,
+        )
+    };
+
+    if result.is_err() {
+        return false;
+    }
+
+    // Record the mapped page in the VMA
+    if !crate::vma::record_mapped_page(pid, fault_addr) {
+        return false;
+    }
+
+    log_debug!("Demand-paged ");
+    #[cfg(feature = "debug-log")]
+    {
+        crate::kprint::print_hex(page_addr);
+        crate::kprint::print_str(" for PID ");
+        crate::kprint::print_u64(pid.as_u64());
+        crate::kprint::print_str("\n\r");
+    }
+
+    true
 }
 
 // Helper to print hex without formatting

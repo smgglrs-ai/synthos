@@ -708,7 +708,8 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
     const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
 
-    const STACK_PAGES: usize = 4; // 16KB user stack
+    const STACK_MAX_PAGES: usize = 16; // 64KB max stack (demand-paged)
+    const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly
 
     let pid_val = pid.as_u64();
     if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {
@@ -750,16 +751,20 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         );
     }
 
-    // Map stack pages into process's page tables
+    // Map initial pages at the TOP of the stack region (stack grows downward).
+    // Full region: stack_base_addr to stack_base_addr + STACK_MAX_PAGES * 4096
+    // RSP starts at the top, so we map the topmost pages eagerly.
+    let stack_region_top = stack_base_addr + (STACK_MAX_PAGES as u64 * PAGE_SIZE as u64);
     let mut map_result = Ok(());
-    for i in 0..STACK_PAGES {
+    for i in 0..STACK_INITIAL_PAGES {
+        let page_addr = stack_region_top - ((i as u64 + 1) * 4096);
         let phys = memory::allocate_frame()
             .map_err(|_| "Failed to allocate stack frame")?;
         let frame = PhysFrame::<Size4KiB>::containing_address(
             x86_64::PhysAddr::new(phys.as_usize() as u64)
         );
         let page = Page::<Size4KiB>::containing_address(
-            x86_64::VirtAddr::new(stack_base_addr + (i as u64 * 4096))
+            x86_64::VirtAddr::new(page_addr)
         );
         let r = unsafe {
             paging::map_page_current_cr3(page, frame, flags, &mut paging::CatalystFrameAllocator)
@@ -779,6 +784,16 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     // Check if mapping succeeded
     map_result.map_err(|_| "Failed to map stack page")?;
 
+    // Register a Stack VMA covering the full region for demand paging
+    let stack_region_end = stack_region_top;
+    let _ = crate::vma::add_vma(
+        pid,
+        crate::vma::VmaType::Stack,
+        stack_base_addr,
+        stack_region_end,
+        STACK_MAX_PAGES as u16,
+    );
+
     // Allocate per-process kernel stack (1 page) for SYSCALL entry and TSS RSP0
     let kernel_stack_frame = memory::allocate_frame()
         .map_err(|_| "Failed to allocate kernel stack frame")?;
@@ -790,7 +805,8 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         entry.stack_base = Some(stack_base);
         entry.kernel_stack_top = Some(kernel_stack_top_addr);
 
-        let stack_top = VirtAddr::new((stack_base_addr + (STACK_PAGES as u64 * PAGE_SIZE as u64)) as usize);
+        // RSP starts at top of the full reserved region
+        let stack_top = VirtAddr::new(stack_region_top as usize);
 
         // Initialize process context
         entry.context = Some(ProcessContext::new(entry_point, stack_top));
