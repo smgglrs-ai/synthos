@@ -146,6 +146,7 @@ pub fn init() {
         idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+        idt[TLB_SHOOTDOWN_VECTOR].set_handler_fn(tlb_shootdown_handler);
 
         // Load the IDT using unsafe method (Mutex prevents using load())
         unsafe {
@@ -656,6 +657,128 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
         unsafe {
             pics.notify_end_of_interrupt(InterruptIndex::Keyboard.as_u8());
         }
+    }
+}
+
+/// TLB shootdown IPI vector.
+pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xFE;
+
+/// TLB shootdown handler — flushes all TLB entries on this CPU.
+extern "x86-interrupt" fn tlb_shootdown_handler(_stack_frame: InterruptStackFrame) {
+    // Full TLB flush by reloading CR3
+    unsafe {
+        let cr3: u64;
+        core::arch::asm!("mov {}, cr3", out(reg) cr3, options(nomem, nostack));
+        core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack));
+    }
+
+    // Send EOI to Local APIC
+    if let Some(apic_virt) = *APIC_VIRT_ADDR.lock() {
+        unsafe {
+            let eoi_ptr = (apic_virt + 0x0B0) as *mut u32;
+            core::ptr::write_volatile(eoi_ptr, 0);
+        }
+    }
+}
+
+/// Send a TLB shootdown IPI to all other CPUs.
+///
+/// Call this after modifying shared page table entries (kernel mappings)
+/// or when freeing a process's page tables that another CPU may have cached.
+pub fn send_tlb_shootdown() {
+    let apic_virt = match *APIC_VIRT_ADDR.lock() {
+        Some(v) => v,
+        None => return,
+    };
+
+    // Only send if there are other CPUs
+    if crate::acpi::cpu_count() <= 1 {
+        return;
+    }
+
+    unsafe {
+        let icr_low_ptr = (apic_virt + 0x300) as *mut u32;
+        // IPI to all-excluding-self, fixed delivery, vector = TLB_SHOOTDOWN_VECTOR
+        core::ptr::write_volatile(
+            icr_low_ptr,
+            0x000C_0000 | (TLB_SHOOTDOWN_VECTOR as u32),
+        );
+        // Wait for delivery
+        for _ in 0..10000 {
+            if core::ptr::read_volatile(icr_low_ptr as *const u32) & (1 << 12) == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Get the APIC virtual address (for SMP module to access ICR registers).
+pub fn apic_virt_addr() -> Option<usize> {
+    *APIC_VIRT_ADDR.lock()
+}
+
+/// Initialize the Local APIC on an AP (timer + spurious vector).
+///
+/// The AP's APIC is at the same physical address as the BSP's, and the
+/// kernel page tables already map it at the same virtual address.
+pub fn init_ap_apic() {
+    let apic_virt = match *APIC_VIRT_ADDR.lock() {
+        Some(v) => v,
+        None => return,
+    };
+
+    unsafe {
+        use x86_64::registers::model_specific::Msr;
+        const IA32_APIC_BASE: u32 = 0x1B;
+        let mut apic_base_msr = Msr::new(IA32_APIC_BASE);
+        let apic_base_value = apic_base_msr.read();
+
+        // Ensure APIC is enabled, disable x2APIC if active
+        let x2apic_enabled = (apic_base_value & (1 << 10)) != 0;
+        let apic_enabled = (apic_base_value & (1 << 11)) != 0;
+        if x2apic_enabled {
+            apic_base_msr.write((apic_base_value & !(1 << 10)) | (1 << 11));
+        } else if !apic_enabled {
+            apic_base_msr.write(apic_base_value | (1 << 11));
+        }
+
+        const APIC_TPR: usize = 0x080;
+        const APIC_SPURIOUS_REG: usize = 0x0F0;
+        const APIC_LVT_TIMER: usize = 0x320;
+        const APIC_TIMER_DIV: usize = 0x3E0;
+        const APIC_TIMER_INIT: usize = 0x380;
+
+        // Allow all interrupts
+        let tpr_ptr = (apic_virt + APIC_TPR) as *mut u32;
+        core::ptr::write_volatile(tpr_ptr, 0);
+
+        // Enable APIC via spurious vector register
+        let spurious_ptr = (apic_virt + APIC_SPURIOUS_REG) as *mut u32;
+        let spurious = core::ptr::read_volatile(spurious_ptr);
+        core::ptr::write_volatile(spurious_ptr, spurious | 0x100 | 0xFF);
+
+        // Configure APIC timer: vector 32, periodic, unmasked
+        let lvt_timer_ptr = (apic_virt + APIC_LVT_TIMER) as *mut u32;
+        let timer_vector = PIC_1_OFFSET as u32;
+        let timer_mode_periodic = 1u32 << 17;
+        core::ptr::write_volatile(lvt_timer_ptr, timer_vector | timer_mode_periodic);
+
+        // Divide by 128
+        let timer_div_ptr = (apic_virt + APIC_TIMER_DIV) as *mut u32;
+        core::ptr::write_volatile(timer_div_ptr, 0b1010);
+
+        // Same initial count as BSP (~10 Hz)
+        let timer_init_ptr = (apic_virt + APIC_TIMER_INIT) as *mut u32;
+        core::ptr::write_volatile(timer_init_ptr, 1_000_000);
+    }
+}
+
+/// Reload the IDT on the current CPU (for AP initialization).
+pub fn load_idt() {
+    let idt = IDT.lock();
+    unsafe {
+        x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&*idt);
     }
 }
 

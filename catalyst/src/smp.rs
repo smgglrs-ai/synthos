@@ -1,0 +1,410 @@
+//! SMP (Symmetric Multi-Processing) startup
+//!
+//! Wakes Application Processors (APs) using the INIT-SIPI-SIPI protocol
+//! described in Intel SDM Vol 3, Section 8.4.4.1.
+//!
+//! The BSP copies a 16-bit trampoline to low memory (0x8000), fills in
+//! a data area with the kernel's CR3, entry point, and per-AP stack,
+//! then sends INIT followed by two SIPIs to each AP. The AP transitions
+//! through real mode → protected mode → long mode, then calls `ap_entry`.
+
+use crate::acpi;
+use crate::ap_trampoline;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+const MAX_CPUS: usize = acpi::MAX_CPUS;
+
+static AP_STARTED: [AtomicBool; MAX_CPUS] = {
+    const INIT: AtomicBool = AtomicBool::new(false);
+    [INIT; MAX_CPUS]
+};
+
+/// Set by BSP after user programs are loaded and scheduler is ready.
+static SCHEDULING_ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Called by BSP after loading user programs to let APs start scheduling.
+pub fn enable_scheduling() {
+    SCHEDULING_ENABLED.store(true, Ordering::Release);
+}
+
+const AP_STACK_PAGES: usize = 4;
+const AP_STACK_SIZE: usize = AP_STACK_PAGES * 4096;
+
+/// Start all Application Processors discovered by ACPI.
+pub fn start_aps() {
+    let cpu_count = acpi::cpu_count();
+    if cpu_count <= 1 {
+        log_info!("SMP: Single CPU, no APs to start\n\r");
+        return;
+    }
+
+    let apic_virt = match crate::interrupts::apic_virt_addr() {
+        Some(v) => v,
+        None => {
+            log_error!("SMP: APIC not initialized\n\r");
+            return;
+        }
+    };
+
+    log_info!("SMP: Starting ");
+    crate::kprint::print_u64((cpu_count - 1) as u64);
+    log_info!(" application processor(s)\n\r");
+
+    install_trampoline();
+
+    let kernel_cr3: u64;
+    unsafe {
+        core::arch::asm!("mov {}, cr3", out(reg) kernel_cr3, options(nomem, nostack));
+    }
+    unsafe {
+        core::ptr::write_volatile(
+            ap_trampoline::DATA_KERNEL_CR3 as *mut u64,
+            kernel_cr3,
+        );
+        core::ptr::write_volatile(
+            ap_trampoline::DATA_KERNEL_ENTRY as *mut u64,
+            ap_entry as *const () as u64,
+        );
+    }
+
+    log_debug_val!("SMP: Kernel CR3=", hex kernel_cr3);
+    log_debug_val!("SMP: ap_entry=", hex ap_entry as *const () as u64);
+
+    for i in 1..cpu_count {
+        let cpu_info = match acpi::get_cpu_info(i) {
+            Some(c) => c,
+            None => continue,
+        };
+
+        start_one_ap(i, cpu_info.apic_id, apic_virt);
+    }
+
+    let mut started = 0usize;
+    for i in 1..cpu_count {
+        if AP_STARTED[i].load(Ordering::Acquire) {
+            started += 1;
+        }
+    }
+    log_info!("SMP: ");
+    crate::kprint::print_u64(started as u64);
+    log_info!(" AP(s) running\n\r");
+}
+
+fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
+    let stack_bottom = match allocate_ap_stack() {
+        Some(addr) => addr,
+        None => {
+            log_error!("SMP: Failed to allocate stack for AP\n\r");
+            return;
+        }
+    };
+    let stack_top = stack_bottom + AP_STACK_SIZE as u64;
+
+    unsafe {
+        core::ptr::write_volatile(ap_trampoline::DATA_AP_STACK_TOP as *mut u64, stack_top);
+        core::ptr::write_volatile(ap_trampoline::DATA_AP_CPU_ID as *mut u8, cpu_index as u8);
+    }
+
+    core::sync::atomic::fence(Ordering::SeqCst);
+
+    send_init_ipi_broadcast(apic_virt);
+    delay_ms(10);
+
+    send_startup_ipi_broadcast(apic_virt, 0x08);
+    delay_us(200);
+
+    send_startup_ipi_broadcast(apic_virt, 0x08);
+
+    let mut waited = 0u32;
+    while !AP_STARTED[cpu_index].load(Ordering::Acquire) {
+        delay_us(100);
+        waited += 1;
+        if waited > 1000 {
+            log_error!("SMP: AP ");
+            crate::kprint::print_u64(cpu_index as u64);
+            log_error!(" (APIC ID ");
+            crate::kprint::print_u64(apic_id as u64);
+            log_error!(") timed out\n\r");
+            return;
+        }
+    }
+
+    log_info!("SMP: AP ");
+    crate::kprint::print_u64(cpu_index as u64);
+    log_info!(" (APIC ID ");
+    crate::kprint::print_u64(apic_id as u64);
+    log_info!(") started\n\r");
+}
+
+fn install_trampoline() {
+    let size = ap_trampoline::trampoline_size();
+    let src = unsafe { &ap_trampoline::ap_trampoline_start as *const u8 };
+    let dst = ap_trampoline::TRAMPOLINE_ADDR as *mut u8;
+
+    unsafe {
+        core::ptr::copy_nonoverlapping(src, dst, size);
+    }
+}
+
+fn allocate_ap_stack() -> Option<u64> {
+    let first_frame = crate::memory::alloc_frame()?;
+    let base = first_frame.as_usize() as u64;
+    for _ in 1..AP_STACK_PAGES {
+        crate::memory::alloc_frame()?;
+    }
+    Some(base)
+}
+
+// ============================================================================
+// APIC IPI helpers
+// ============================================================================
+
+const APIC_ICR_LOW: usize = 0x300;
+
+fn send_init_ipi_broadcast(apic_virt: usize) {
+    unsafe {
+        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *mut u32;
+        core::ptr::write_volatile(icr_low_ptr, 0x000C_C500);
+        wait_icr_idle(apic_virt);
+        core::ptr::write_volatile(icr_low_ptr, 0x000C_8500);
+        wait_icr_idle(apic_virt);
+    }
+}
+
+fn send_startup_ipi_broadcast(apic_virt: usize, vector: u8) {
+    unsafe {
+        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *mut u32;
+        core::ptr::write_volatile(icr_low_ptr, 0x000C_0600 | (vector as u32));
+        wait_icr_idle(apic_virt);
+    }
+}
+
+fn wait_icr_idle(apic_virt: usize) {
+    unsafe {
+        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *const u32;
+        for _ in 0..10000 {
+            if core::ptr::read_volatile(icr_low_ptr) & (1 << 12) == 0 {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+}
+
+// ============================================================================
+// Timing helpers
+// ============================================================================
+
+fn delay_us(us: u32) {
+    for _ in 0..(us as u64 * 1000) {
+        core::hint::spin_loop();
+    }
+}
+
+fn delay_ms(ms: u32) {
+    delay_us(ms * 1000);
+}
+
+// ============================================================================
+// AP entry point (called by trampoline in 64-bit mode)
+// ============================================================================
+
+#[unsafe(naked)]
+#[no_mangle]
+pub extern "C" fn ap_entry() -> ! {
+    core::arch::naked_asm!(
+        "and rsp, -16",
+        "call {ap_init}",
+        "2: hlt",
+        "jmp 2b",
+        ap_init = sym ap_init,
+    )
+}
+
+extern "C" fn ap_init(cpu_id: u64) -> ! {
+    let cpu_idx = cpu_id as usize;
+
+    let apic_id = acpi::get_cpu_info(cpu_idx)
+        .map(|c| c.apic_id)
+        .unwrap_or(0);
+
+    // Per-CPU data and GS base
+    crate::per_cpu::init_ap(cpu_id as u8, apic_id);
+
+    // Per-CPU GDT+TSS (needed before any interrupt can use IST/RSP0)
+    let ap_kstack = allocate_ap_kernel_stack();
+    let ap_fstack = allocate_ap_fault_stack();
+    crate::syscall::tss::init_ap(
+        cpu_id as u8,
+        x86_64::VirtAddr::new(ap_kstack),
+        x86_64::VirtAddr::new(ap_fstack),
+    );
+
+    // SYSCALL MSRs (per-CPU — each AP must configure its own)
+    crate::syscall::handler::init_syscalls();
+
+    // IDT (shared, just load the pointer)
+    crate::interrupts::load_idt();
+
+    // Local APIC (timer, spurious vector)
+    crate::interrupts::init_ap_apic();
+
+    // Enable interrupts on this AP (needed for timer-driven preemption)
+    x86_64::instructions::interrupts::enable();
+
+    // Signal BSP that this AP is fully initialized
+    if cpu_idx < MAX_CPUS {
+        AP_STARTED[cpu_idx].store(true, Ordering::Release);
+    }
+
+    log_info!("SMP: AP ");
+    crate::kprint::print_u64(cpu_id);
+    log_info!(" ready (APIC ID ");
+    crate::kprint::print_u64(apic_id as u64);
+    log_info!(")\n\r");
+
+    // Enter the scheduling loop — pick processes from the shared ready queue
+    ap_schedule_loop();
+}
+
+/// AP scheduling loop — wait for BSP to load programs, then pick processes.
+fn ap_schedule_loop() -> ! {
+    use catalyst_verified::SchedulerDecision;
+
+    // Wait until BSP signals that user programs are loaded
+    while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
+        x86_64::instructions::hlt();
+    }
+
+    loop {
+        match crate::scheduler::schedule() {
+            SchedulerDecision::SwitchTo(pid) => {
+                unsafe { crate::scheduler::perform_context_switch(None, pid) }
+            }
+            _ => {
+                x86_64::instructions::hlt();
+            }
+        }
+    }
+}
+
+fn allocate_ap_kernel_stack() -> u64 {
+    const KSTACK_PAGES: usize = 4;
+    let base = crate::memory::alloc_frame().expect("AP kernel stack");
+    for _ in 1..KSTACK_PAGES {
+        crate::memory::alloc_frame().expect("AP kernel stack pages");
+    }
+    base.as_usize() as u64 + (KSTACK_PAGES * 4096) as u64
+}
+
+fn allocate_ap_fault_stack() -> u64 {
+    const FSTACK_PAGES: usize = 4;
+    let base = crate::memory::alloc_frame().expect("AP fault stack");
+    for _ in 1..FSTACK_PAGES {
+        crate::memory::alloc_frame().expect("AP fault stack pages");
+    }
+    base.as_usize() as u64 + (FSTACK_PAGES * 4096) as u64
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_ap_started_array_size() {
+        assert_eq!(AP_STARTED.len(), MAX_CPUS);
+        assert_eq!(MAX_CPUS, crate::acpi::MAX_CPUS);
+    }
+
+    #[kani::proof]
+    fn verify_ap_started_initial_false() {
+        for i in 0..MAX_CPUS {
+            assert!(!AP_STARTED[i].load(Ordering::Relaxed));
+        }
+    }
+
+    #[kani::proof]
+    fn verify_ap_stack_size() {
+        assert_eq!(AP_STACK_SIZE, AP_STACK_PAGES * 4096);
+        assert_eq!(AP_STACK_SIZE, 16384);
+        assert_eq!(AP_STACK_SIZE % 16, 0);
+    }
+
+    #[kani::proof]
+    fn verify_init_ipi_encoding() {
+        // INIT assert: all-excl-self + level + assert + INIT delivery
+        let icr: u32 = 0x000C_C500;
+        let dest_short = (icr >> 18) & 0x3;
+        let trigger = (icr >> 15) & 1;
+        let level = (icr >> 14) & 1;
+        let delivery = (icr >> 8) & 0x7;
+        assert_eq!(dest_short, 0x3);  // all-excluding-self
+        assert_eq!(trigger, 1);       // level-triggered
+        assert_eq!(level, 1);         // assert
+        assert_eq!(delivery, 0x5);    // INIT
+    }
+
+    #[kani::proof]
+    fn verify_init_deassert_encoding() {
+        let icr: u32 = 0x000C_8500;
+        let dest_short = (icr >> 18) & 0x3;
+        let trigger = (icr >> 15) & 1;
+        let level = (icr >> 14) & 1;
+        let delivery = (icr >> 8) & 0x7;
+        assert_eq!(dest_short, 0x3);  // all-excluding-self
+        assert_eq!(trigger, 1);       // level-triggered
+        assert_eq!(level, 0);         // deassert
+        assert_eq!(delivery, 0x5);    // INIT
+    }
+
+    #[kani::proof]
+    fn verify_sipi_encoding() {
+        let vector: u8 = kani::any();
+        let icr: u32 = 0x000C_0600 | (vector as u32);
+        let dest_short = (icr >> 18) & 0x3;
+        let delivery = (icr >> 8) & 0x7;
+        let vec = icr & 0xFF;
+        assert_eq!(dest_short, 0x3);     // all-excluding-self
+        assert_eq!(delivery, 0x6);       // Startup
+        assert_eq!(vec, vector as u32);  // vector preserved
+    }
+
+    #[kani::proof]
+    fn verify_sipi_vector_for_trampoline() {
+        let vector: u8 = 0x08;
+        let phys_addr = (vector as u64) * 0x1000;
+        assert_eq!(phys_addr, crate::ap_trampoline::TRAMPOLINE_ADDR);
+    }
+
+    #[kani::proof]
+    fn verify_icr_delivery_status_bit() {
+        let icr_val: u32 = kani::any();
+        let delivery_pending = (icr_val & (1 << 12)) != 0;
+        // Bit 12 is the delivery status flag
+        assert_eq!(delivery_pending, icr_val & 0x1000 != 0);
+    }
+
+    #[kani::proof]
+    fn verify_apic_icr_offset() {
+        assert_eq!(APIC_ICR_LOW, 0x300);
+    }
+
+    #[kani::proof]
+    fn verify_delay_us_no_overflow() {
+        let us: u32 = kani::any();
+        kani::assume(us <= 100_000);
+        let iterations = us as u64 * 1000;
+        assert!(iterations <= 100_000_000);
+    }
+
+    #[kani::proof]
+    fn verify_stack_top_calculation() {
+        let base: u64 = kani::any();
+        kani::assume(base < 0x1_0000_0000);
+        kani::assume(base % 4096 == 0);
+        let top = base + AP_STACK_SIZE as u64;
+        assert!(top > base);
+        assert_eq!((top - base) as usize, AP_STACK_SIZE);
+        assert_eq!(top % 16, 0); // 16-byte aligned for System V ABI
+    }
+}

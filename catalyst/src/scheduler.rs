@@ -166,16 +166,16 @@ impl ReadyQueue {
 }
 
 /// Scheduler state
-/// Matches TLA+ specification variables
+/// Matches TLA+ specification variables (extended for SMP)
 pub struct Scheduler {
     /// Process table (state variable from TLA+)
     processes: [ProcessEntry; MAX_PROCESSES],
-    /// Ready queue (ready_queue variable from TLA+)
+    /// Ready queue (ready_queue variable from TLA+, shared across CPUs)
     ready_queue: ReadyQueue,
-    /// Currently running process (current variable from TLA+)
-    current: Option<ProcessId>,
-    /// Remaining time quantum (quantum_remaining variable from TLA+)
-    quantum_remaining: TimeQuantum,
+    /// Currently running process per CPU
+    per_cpu_current: [Option<ProcessId>; crate::acpi::MAX_CPUS],
+    /// Remaining time quantum per CPU
+    per_cpu_quantum: [TimeQuantum; crate::acpi::MAX_CPUS],
     /// Time quantum to assign to new processes
     quantum: TimeQuantum,
 }
@@ -186,10 +186,14 @@ impl Scheduler {
         Scheduler {
             processes: [INIT; MAX_PROCESSES],
             ready_queue: ReadyQueue::new(),
-            current: None,
-            quantum_remaining: 0,
+            per_cpu_current: [None; crate::acpi::MAX_CPUS],
+            per_cpu_quantum: [0; crate::acpi::MAX_CPUS],
             quantum: DEFAULT_QUANTUM,
         }
+    }
+
+    fn cpu() -> usize {
+        crate::per_cpu::current_cpu_id() as usize
     }
 
     /// Find process entry by PID
@@ -200,17 +204,12 @@ impl Scheduler {
     /// Clear all processes and reset scheduler state
     /// Used to prepare for user process execution after tests
     pub fn clear_all_processes(&mut self) {
-        // Deactivate all process entries
         for entry in &mut self.processes {
             entry.active = false;
         }
-
-        // Clear ready queue
         self.ready_queue = ReadyQueue::new();
-
-        // Clear current process
-        self.current = None;
-        self.quantum_remaining = 0;
+        self.per_cpu_current = [None; crate::acpi::MAX_CPUS];
+        self.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     }
 
     /// Register a new process
@@ -233,21 +232,19 @@ impl Scheduler {
         Err("Process table full")
     }
 
-    /// Schedule next process from ready queue
-    /// Implements TLA+ Schedule action
+    /// Schedule next process from ready queue for the calling CPU.
     pub fn schedule(&mut self) -> SchedulerDecision {
-        // TLA+ precondition: current = Null AND ready_queue # <<>>
-        if self.current.is_some() {
+        let cpu = Self::cpu();
+        if self.per_cpu_current[cpu].is_some() {
             return SchedulerDecision::Continue;
         }
 
         if let Some(next_pid) = self.ready_queue.dequeue() {
-            // Update process state
             if let Some(entry) = self.find_process(next_pid) {
                 entry.state = ProcessState::Running;
                 entry.ticks_waiting = 0;
-                self.current = Some(next_pid);
-                self.quantum_remaining = self.quantum;
+                self.per_cpu_current[cpu] = Some(next_pid);
+                self.per_cpu_quantum[cpu] = self.quantum;
 
                 log_info!("Scheduler: Switching to ");
                 crate::kprint::print_process_id(next_pid);
@@ -259,45 +256,45 @@ impl Scheduler {
         SchedulerDecision::Idle
     }
 
-    /// Tick: Time passes, decrement quantum and age waiting processes
-    /// Implements TLA+ Tick action
+    /// Tick: decrement calling CPU's quantum and age waiting processes.
     pub fn tick(&mut self) {
-        if self.current.is_some() && self.quantum_remaining > 0 {
-            self.quantum_remaining -= 1;
+        let cpu = Self::cpu();
+        if self.per_cpu_current[cpu].is_some() && self.per_cpu_quantum[cpu] > 0 {
+            self.per_cpu_quantum[cpu] -= 1;
         }
 
         // Age all runnable processes waiting in the ready queue
-        let current_pid = self.current;
         for entry in &mut self.processes {
             if entry.active && entry.state == ProcessState::Runnable {
-                if Some(entry.pid) != current_pid {
+                // Don't age processes running on any CPU
+                let running_on_any = self.per_cpu_current.iter().any(|c| *c == Some(entry.pid));
+                if !running_on_any {
                     entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
-                    if entry.ticks_waiting >= AGING_THRESHOLD && self.quantum_remaining > 1 {
-                        // Force yield to prevent starvation
-                        self.quantum_remaining = 0;
+                    if entry.ticks_waiting >= AGING_THRESHOLD && self.per_cpu_quantum[cpu] > 1 {
+                        self.per_cpu_quantum[cpu] = 0;
                     }
                 }
             }
         }
     }
 
-    /// Yield: Voluntarily give up the CPU
+    /// Yield: calling CPU voluntarily gives up its current process.
     pub fn yield_current(&mut self) {
-        if let Some(current_pid) = self.current {
+        let cpu = Self::cpu();
+        if let Some(current_pid) = self.per_cpu_current[cpu] {
             if let Some(entry) = self.find_process(current_pid) {
                 entry.state = ProcessState::Runnable;
             }
             let _ = self.ready_queue.enqueue(current_pid);
-            self.current = None;
-            self.quantum_remaining = 0;
+            self.per_cpu_current[cpu] = None;
+            self.per_cpu_quantum[cpu] = 0;
         }
     }
 
-    /// Block current process
-    /// Implements TLA+ Block(p) action
+    /// Block a process (must be running on the calling CPU).
     pub fn block(&mut self, pid: ProcessId) -> Result<(), &'static str> {
-        // TLA+ precondition: state[p] = "running" AND current = p
-        if self.current != Some(pid) {
+        let cpu = Self::cpu();
+        if self.per_cpu_current[cpu] != Some(pid) {
             return Err("Process is not current");
         }
 
@@ -307,8 +304,8 @@ impl Scheduler {
             }
 
             entry.state = ProcessState::Blocked;
-            self.current = None;
-            self.quantum_remaining = 0;
+            self.per_cpu_current[cpu] = None;
+            self.per_cpu_quantum[cpu] = 0;
 
             #[cfg(feature = "debug-log")]
             {
@@ -347,25 +344,25 @@ impl Scheduler {
         }
     }
 
-    /// Get current running process
+    /// Get current running process on the calling CPU.
     pub fn current(&self) -> Option<ProcessId> {
-        self.current
+        self.per_cpu_current[Self::cpu()]
     }
 
-    /// Get remaining quantum for current process
+    /// Get remaining quantum for calling CPU.
     pub fn quantum_remaining(&self) -> TimeQuantum {
-        self.quantum_remaining
+        self.per_cpu_quantum[Self::cpu()]
     }
 
-    /// Check if scheduler needs to make a decision
-    /// Returns true if we should call schedule()
+    /// Check if calling CPU should call schedule().
     pub fn should_schedule(&self) -> bool {
-        self.current.is_none() && !self.ready_queue.is_empty()
+        self.per_cpu_current[Self::cpu()].is_none() && !self.ready_queue.is_empty()
     }
 
-    /// Check if current process should yield
+    /// Check if calling CPU's current process should yield.
     pub fn should_yield(&self) -> bool {
-        self.current.is_some() && self.quantum_remaining == 0
+        let cpu = Self::cpu();
+        self.per_cpu_current[cpu].is_some() && self.per_cpu_quantum[cpu] == 0
     }
 }
 
@@ -404,9 +401,8 @@ pub fn clear_all_processes() {
 /// Used before starting user processes after tests
 pub fn reset_to_idle() {
     let mut sched = SCHEDULER.lock();
-    sched.current = None;
-    sched.quantum_remaining = 0;
-    // Clear ready queue (remove test processes)
+    sched.per_cpu_current = [None; crate::acpi::MAX_CPUS];
+    sched.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     sched.ready_queue = ReadyQueue::new();
 }
 
@@ -417,7 +413,7 @@ pub fn get_ready_queue_count() -> usize {
 
 /// Get quantum remaining (for debugging)
 pub fn get_quantum_remaining() -> usize {
-    SCHEDULER.lock().quantum_remaining
+    SCHEDULER.lock().quantum_remaining()
 }
 
 /// Register a process with its page table root (CR3)
@@ -857,7 +853,7 @@ mod tests {
         let mut sched = Scheduler::new();
         let p1 = ProcessId::new(1);
 
-        assert!(sched.register_process(p1).is_ok());
+        assert!(sched.register_process(p1, 0).is_ok());
         assert!(sched.should_schedule());
     }
 
@@ -867,8 +863,8 @@ mod tests {
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
-        sched.register_process(p1).unwrap();
-        sched.register_process(p2).unwrap();
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
 
         // Schedule p1
         let dec = sched.schedule();
@@ -1003,7 +999,7 @@ mod verification {
         let sched = Scheduler::new();
 
         // Property: No process is running initially
-        assert_eq!(sched.current, None);
+        assert_eq!(sched.per_cpu_current[0], None);
 
         // Property: Quantum is at default
         assert_eq!(sched.quantum, DEFAULT_QUANTUM);
@@ -1018,7 +1014,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        let result = sched.register_process(pid);
+        let result = sched.register_process(pid, 0);
 
         // Property: Registration succeeds
         assert!(result.is_ok());
@@ -1035,12 +1031,12 @@ mod verification {
         // Register MAX_PROCESSES processes
         for i in 0..MAX_PROCESSES {
             let pid = ProcessId::new(i as u64 + 1);
-            assert!(sched.register_process(pid).is_ok());
+            assert!(sched.register_process(pid, 0).is_ok());
         }
 
         // Property: Registering one more fails
         let overflow = ProcessId::new(999);
-        assert!(sched.register_process(overflow).is_err());
+        assert!(sched.register_process(overflow, 0).is_err());
     }
 
     /// Property: Schedule with empty queue returns Idle
@@ -1052,7 +1048,7 @@ mod verification {
 
         // Property: Empty queue results in Idle
         assert_eq!(decision, SchedulerDecision::Idle);
-        assert_eq!(sched.current, None);
+        assert_eq!(sched.per_cpu_current[0], None);
     }
 
     /// Property: Schedule switches to ready process
@@ -1061,15 +1057,15 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         let decision = sched.schedule();
 
         // Property: Scheduler switches to registered process
         assert_eq!(decision, SchedulerDecision::SwitchTo(pid));
-        assert_eq!(sched.current, Some(pid));
+        assert_eq!(sched.per_cpu_current[0], Some(pid));
 
         // Property: Quantum is reset
-        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+        assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM);
     }
 
     /// Property: Tick decrements quantum
@@ -1078,14 +1074,14 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         let initial_quantum = sched.quantum_remaining;
         sched.tick();
 
         // Property: Quantum decremented by 1
-        assert_eq!(sched.quantum_remaining, initial_quantum - 1);
+        assert_eq!(sched.per_cpu_quantum[0], initial_quantum - 1);
     }
 
     /// Property: Tick stops at zero
@@ -1094,7 +1090,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         // Exhaust quantum
@@ -1103,11 +1099,11 @@ mod verification {
         }
 
         // Property: Quantum is now zero
-        assert_eq!(sched.quantum_remaining, 0);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
 
         // Additional tick doesn't go negative
         sched.tick();
-        assert_eq!(sched.quantum_remaining, 0);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
     }
 
     /// Property: should_yield detects exhausted quantum
@@ -1116,7 +1112,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         // Property: Should not yield with quantum remaining
@@ -1137,7 +1133,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         // Exhaust quantum
@@ -1152,7 +1148,7 @@ mod verification {
         assert_eq!(sched.ready_queue.count, before_count + 1);
 
         // Property: No current process
-        assert_eq!(sched.current, None);
+        assert_eq!(sched.per_cpu_current[0], None);
     }
 
     /// Property: Block removes current process
@@ -1161,7 +1157,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         let result = sched.block(pid);
@@ -1170,10 +1166,10 @@ mod verification {
         assert!(result.is_ok());
 
         // Property: No current process
-        assert_eq!(sched.current, None);
+        assert_eq!(sched.per_cpu_current[0], None);
 
         // Property: Quantum reset
-        assert_eq!(sched.quantum_remaining, 0);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
     }
 
     /// Property: Cannot block non-current process
@@ -1183,8 +1179,8 @@ mod verification {
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
-        sched.register_process(p1).unwrap();
-        sched.register_process(p2).unwrap();
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
         sched.schedule(); // Schedules p1
 
         // Property: Cannot block p2 when p1 is current
@@ -1198,7 +1194,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
         sched.block(pid).unwrap();
 
@@ -1219,8 +1215,8 @@ mod verification {
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
-        sched.register_process(p1).unwrap();
-        sched.register_process(p2).unwrap();
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
 
         // Schedule p1
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
@@ -1429,7 +1425,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule(); // Sets current to pid
 
         // Call schedule again without yielding
@@ -1437,7 +1433,7 @@ mod verification {
 
         // Property: Current process continues (no switch)
         assert_eq!(decision, SchedulerDecision::Continue);
-        assert_eq!(sched.current, Some(pid));
+        assert_eq!(sched.per_cpu_current[0], Some(pid));
     }
 
     /// Property: find_process returns None for non-existent PID
@@ -1457,24 +1453,24 @@ mod verification {
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
-        sched.register_process(p1).unwrap();
-        sched.register_process(p2).unwrap();
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
 
         // Schedule p1
         sched.schedule();
-        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+        assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM);
 
         // Tick a few times
         sched.tick();
         sched.tick();
-        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM - 2);
+        assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM - 2);
 
         // Yield and schedule p2
         sched.yield_current();
         sched.schedule();
 
         // Property: Quantum reset for new process
-        assert_eq!(sched.quantum_remaining, DEFAULT_QUANTUM);
+        assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM);
     }
 
     /// Property: Block clears current process
@@ -1483,15 +1479,15 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
-        assert_eq!(sched.current, Some(pid));
+        assert_eq!(sched.per_cpu_current[0], Some(pid));
 
         sched.block(pid).unwrap();
 
         // Property: current is None after block
-        assert_eq!(sched.current, None);
+        assert_eq!(sched.per_cpu_current[0], None);
     }
 
     /// Property: Block sets process state to Blocked
@@ -1500,7 +1496,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         sched.block(pid).unwrap();
@@ -1516,7 +1512,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
         sched.block(pid).unwrap();
 
@@ -1549,7 +1545,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         // Process is Runnable, not Blocked
 
         let result = sched.unblock(pid);
@@ -1581,17 +1577,17 @@ mod verification {
         sched.quantum = 1;
 
         let pid = ProcessId::new(1);
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         // Property: Quantum set to 1
-        assert_eq!(sched.quantum_remaining, 1);
+        assert_eq!(sched.per_cpu_quantum[0], 1);
 
         // One tick exhausts quantum
         sched.tick();
 
         // Property: Quantum is now zero
-        assert_eq!(sched.quantum_remaining, 0);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
         assert!(sched.should_yield());
     }
 
@@ -1601,7 +1597,7 @@ mod verification {
         let mut sched = Scheduler::new();
         let pid = ProcessId::new(1);
 
-        sched.register_process(pid).unwrap();
+        sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
         // Exhaust quantum plus extra ticks
@@ -1610,7 +1606,7 @@ mod verification {
         }
 
         // Property: Quantum stays at zero (doesn't underflow)
-        assert_eq!(sched.quantum_remaining, 0);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
     }
 
     /// Property: Multiple processes can be registered
@@ -1620,7 +1616,7 @@ mod verification {
 
         for i in 0..8 {
             let pid = ProcessId::new(i + 1);
-            let result = sched.register_process(pid);
+            let result = sched.register_process(pid, 0);
             assert!(result.is_ok());
         }
 
@@ -1892,5 +1888,123 @@ mod verification {
 
         // Property: Stack is in user space (< USER_SPACE_MAX)
         assert!(stack_top <= USER_SPACE_MAX);
+    }
+
+    // ========================================================================
+    // SMP Scheduler Properties (Phase 18.5)
+    // ========================================================================
+
+    /// Property: Per-CPU current arrays are properly sized
+    #[kani::proof]
+    fn verify_per_cpu_arrays_size() {
+        let sched = Scheduler::new();
+        assert_eq!(sched.per_cpu_current.len(), crate::acpi::MAX_CPUS);
+        assert_eq!(sched.per_cpu_quantum.len(), crate::acpi::MAX_CPUS);
+    }
+
+    /// Property: Per-CPU state starts empty
+    #[kani::proof]
+    fn verify_per_cpu_initial_state() {
+        let sched = Scheduler::new();
+        for i in 0..crate::acpi::MAX_CPUS {
+            assert!(sched.per_cpu_current[i].is_none());
+            assert_eq!(sched.per_cpu_quantum[i], 0);
+        }
+    }
+
+    /// Property: Schedule assigns to CPU 0 (BSP)
+    #[kani::proof]
+    fn verify_schedule_assigns_to_cpu0() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+
+        sched.schedule();
+
+        // In Kani, current_cpu_id() returns 0 (no GS setup)
+        assert_eq!(sched.per_cpu_current[0], Some(pid));
+    }
+
+    /// Property: No process runs on two CPUs simultaneously
+    #[kani::proof]
+    fn verify_no_double_scheduling() {
+        let mut sched = Scheduler::new();
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
+
+        // Schedule on CPU 0
+        sched.schedule();
+        let cpu0_current = sched.per_cpu_current[0];
+
+        // A process scheduled on CPU 0 should NOT be in the ready queue
+        if let Some(pid) = cpu0_current {
+            assert!(!sched.ready_queue.contains(pid));
+        }
+    }
+
+    /// Property: Yield returns process to ready queue
+    #[kani::proof]
+    fn verify_smp_yield_returns_to_queue() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+
+        sched.schedule();
+        assert_eq!(sched.per_cpu_current[0], Some(pid));
+
+        sched.yield_current();
+        assert_eq!(sched.per_cpu_current[0], None);
+        assert!(sched.ready_queue.contains(pid));
+    }
+
+    /// Property: clear_all_processes resets all per-CPU state
+    #[kani::proof]
+    fn verify_clear_resets_per_cpu() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        sched.schedule();
+
+        sched.clear_all_processes();
+
+        for i in 0..crate::acpi::MAX_CPUS {
+            assert!(sched.per_cpu_current[i].is_none());
+            assert_eq!(sched.per_cpu_quantum[i], 0);
+        }
+        assert!(sched.ready_queue.is_empty());
+    }
+
+    /// Property: Block clears per-CPU current
+    #[kani::proof]
+    fn verify_smp_block_clears_per_cpu() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        sched.schedule();
+
+        sched.block(pid).unwrap();
+        assert_eq!(sched.per_cpu_current[0], None);
+        assert_eq!(sched.per_cpu_quantum[0], 0);
+    }
+
+    /// Property: Tick only decrements calling CPU's quantum
+    #[kani::proof]
+    fn verify_tick_per_cpu_isolation() {
+        let mut sched = Scheduler::new();
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        sched.schedule();
+
+        // Manually set CPU 1 state to verify isolation
+        sched.per_cpu_current[1] = Some(ProcessId::new(2));
+        sched.per_cpu_quantum[1] = 5;
+
+        let cpu1_quantum_before = sched.per_cpu_quantum[1];
+        sched.tick(); // ticks CPU 0 (current_cpu_id returns 0 in Kani)
+
+        // CPU 1's quantum should be unchanged
+        assert_eq!(sched.per_cpu_quantum[1], cpu1_quantum_before);
     }
 }

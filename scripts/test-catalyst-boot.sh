@@ -194,6 +194,7 @@ QEMU_ARGS=(
     -drive format=raw,file="$TMPDIR/esp.img"
     -serial stdio
     -m 256M
+    -smp 2
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
 )
 

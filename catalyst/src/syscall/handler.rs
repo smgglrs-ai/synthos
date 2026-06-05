@@ -370,17 +370,22 @@ fn sys_exit(code: u32) -> ! {
             }
         }
         catalyst_verified::SchedulerDecision::Idle => {
-            log_info!("All processes exited\n\r");
-            // In QEMU testing, exit. On real hardware, this would halt.
-            crate::exit_qemu(if code == 0 {
-                crate::ExitCode::Success
+            let cpu = crate::per_cpu::current_cpu_id();
+            if cpu == 0 {
+                log_info!("All processes exited\n\r");
+                crate::exit_qemu(if code == 0 {
+                    crate::ExitCode::Success
+                } else {
+                    crate::ExitCode::Failed
+                });
             } else {
-                crate::ExitCode::Failed
-            });
+                // AP: halt and wait for more work
+                loop { x86_64::instructions::hlt(); }
+            }
         }
         catalyst_verified::SchedulerDecision::Continue => {
-            log_error!("Unexpected Continue after exit\n\r");
-            crate::exit_qemu(crate::ExitCode::Failed);
+            // Another CPU is still running a process — halt until next tick
+            loop { x86_64::instructions::hlt(); }
         }
     }
 }

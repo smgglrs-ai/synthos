@@ -246,6 +246,10 @@ pub unsafe fn free_process_page_tables(cr3: u64) {
 
     // Free PML4
     crate::memory::free_frame(PhysAddr::new(cr3 as usize));
+
+    // Flush TLB on all CPUs — other CPUs may have cached translations
+    // from when they previously ran this process
+    tlb::flush_all();
 }
 
 /// Translate a virtual address to physical address
@@ -756,13 +760,14 @@ pub mod tlb {
         tlb::flush(virt);
     }
 
-    /// Flush entire TLB
+    /// Flush entire TLB on this CPU and all other CPUs.
     ///
-    /// Used after major page table restructuring or when switching
-    /// to a different process's page table.
+    /// Used after major page table restructuring (e.g., process exit,
+    /// freeing shared page table entries).
     pub fn flush_all() {
         use x86_64::instructions::tlb;
         tlb::flush_all();
+        crate::interrupts::send_tlb_shootdown();
     }
 }
 

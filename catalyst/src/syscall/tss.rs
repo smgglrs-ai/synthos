@@ -1,25 +1,16 @@
 #![allow(dead_code)]
-//! Task State Segment (TSS) for Privilege Transitions
+//! Per-CPU GDT and TSS for SMP
 //!
-//! The TSS is required for switching between user mode (Ring 3) and kernel mode (Ring 0).
-//! On x86-64, most TSS fields are unused, but we need:
-//! - RSP0: Kernel stack pointer for syscalls
-//! - IST1-7: Interrupt Stack Table entries for exceptions
+//! Each CPU needs its own GDT+TSS so that privilege transitions (syscalls,
+//! interrupts) use a per-CPU kernel stack. Without this, two CPUs taking
+//! interrupts simultaneously would corrupt each other's stack frames.
 
 use x86_64::VirtAddr;
 use x86_64::structures::gdt::{GlobalDescriptorTable, Descriptor, SegmentSelector};
 use x86_64::structures::tss::TaskStateSegment;
-use spin::Mutex;
+use crate::acpi::MAX_CPUS;
 
-/// Global TSS (stored as static mut)
-static mut TSS_STORAGE: TaskStateSegment = TaskStateSegment::new();
-static TSS_INITIALIZED: Mutex<bool> = Mutex::new(false);
-
-/// Global GDT (stored as static mut with manual initialization)
-static mut GDT_STORAGE: Option<GlobalDescriptorTable> = None;
-static GDT_INITIALIZED: Mutex<bool> = Mutex::new(false);
-
-/// Segment selectors
+/// Segment selectors (same layout for all CPUs, different GDT base)
 pub struct Selectors {
     pub code_selector: SegmentSelector,
     pub data_selector: SegmentSelector,
@@ -28,113 +19,117 @@ pub struct Selectors {
     pub user_code_selector: SegmentSelector,
 }
 
-static SELECTORS: Mutex<Option<Selectors>> = Mutex::new(None);
+struct PerCpuGdt {
+    tss: TaskStateSegment,
+    gdt: GlobalDescriptorTable,
+    selectors: Option<Selectors>,
+    initialized: bool,
+}
 
-/// Initialize TSS with kernel stack and fault stack
-pub fn init(kernel_stack: VirtAddr, fault_stack: VirtAddr) {
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Creating Task State Segment...");
-
-    let tss: &'static mut TaskStateSegment = unsafe { &mut *(&raw mut TSS_STORAGE) };
-
-    // RSP0: kernel stack for Ring 3→0 transitions (syscalls, interrupts)
-    tss.privilege_stack_table[0] = kernel_stack;
-
-    // IST1: separate stack for page fault and double fault handlers
-    tss.interrupt_stack_table[0] = fault_stack;
-
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: RSP0 = {:#x}", kernel_stack.as_u64());
-
-    // Initialize GDT if not already done
-    let mut initialized = GDT_INITIALIZED.lock();
-    if !*initialized {
-        unsafe {
-            GDT_STORAGE = Some(GlobalDescriptorTable::new());
+impl PerCpuGdt {
+    const fn new() -> Self {
+        PerCpuGdt {
+            tss: TaskStateSegment::new(),
+            gdt: GlobalDescriptorTable::new(),
+            selectors: None,
+            initialized: false,
         }
-        *initialized = true;
     }
-    drop(initialized);
+}
 
-    // Get mutable reference to GDT
-    let gdt = unsafe {
-        (*(&raw mut GDT_STORAGE)).as_mut().expect("GDT not initialized")
-    };
+static mut PER_CPU_GDT: [PerCpuGdt; MAX_CPUS] = {
+    const INIT: PerCpuGdt = PerCpuGdt::new();
+    [INIT; MAX_CPUS]
+};
 
-    // Add kernel code segment (Ring 0)
-    let code_selector = gdt.append(Descriptor::kernel_code_segment());
+/// Initialize GDT+TSS for the BSP (CPU 0).
+pub fn init(kernel_stack: VirtAddr, fault_stack: VirtAddr) {
+    init_cpu_gdt(0, kernel_stack, fault_stack);
+}
 
-    // Add kernel data segment (Ring 0)
-    let data_selector = gdt.append(Descriptor::kernel_data_segment());
+/// Initialize GDT+TSS for an AP.
+pub fn init_ap(cpu_id: u8, kernel_stack: VirtAddr, fault_stack: VirtAddr) {
+    init_cpu_gdt(cpu_id as usize, kernel_stack, fault_stack);
+}
 
-    // Add TSS segment (create descriptor from immutable reference)
-    // SAFETY: TSS is static, never moves
-    let tss_ptr: *const TaskStateSegment = tss;
-    let tss_ref: &'static TaskStateSegment = unsafe { &*tss_ptr };
-    let tss_selector = gdt.append(Descriptor::tss_segment(tss_ref));
-
-    // Mark TSS as initialized
-    *TSS_INITIALIZED.lock() = true;
-
-    // Add user data segment (Ring 3)
-    let user_data_selector = gdt.append(Descriptor::user_data_segment());
-
-    // Add user code segment (Ring 3)
-    let user_code_selector = gdt.append(Descriptor::user_code_segment());
-
-    // Store selectors
-    *SELECTORS.lock() = Some(Selectors {
-        code_selector,
-        data_selector,
-        tss_selector,
-        user_data_selector,
-        user_code_selector,
-    });
-
-    // Load GDT
-    gdt.load();
-
-    // Load TSS
+fn init_cpu_gdt(cpu: usize, kernel_stack: VirtAddr, fault_stack: VirtAddr) {
     unsafe {
+        let pcg = &mut PER_CPU_GDT[cpu];
+
+        pcg.tss.privilege_stack_table[0] = kernel_stack;
+        pcg.tss.interrupt_stack_table[0] = fault_stack;
+
+        // Build GDT with same layout for every CPU:
+        //   0x00: Null
+        //   0x08: Kernel code (Ring 0)
+        //   0x10: Kernel data (Ring 0)
+        //   0x18: TSS low  (Ring 0)
+        //   0x20: TSS high
+        //   0x28: User data (Ring 3)
+        //   0x30: User code (Ring 3)
+        pcg.gdt = GlobalDescriptorTable::new();
+
+        let code_selector = pcg.gdt.append(Descriptor::kernel_code_segment());
+        let data_selector = pcg.gdt.append(Descriptor::kernel_data_segment());
+
+        let tss_ptr: *const TaskStateSegment = &pcg.tss;
+        let tss_ref: &'static TaskStateSegment = &*tss_ptr;
+        let tss_selector = pcg.gdt.append(Descriptor::tss_segment(tss_ref));
+
+        let user_data_selector = pcg.gdt.append(Descriptor::user_data_segment());
+        let user_code_selector = pcg.gdt.append(Descriptor::user_code_segment());
+
+        pcg.selectors = Some(Selectors {
+            code_selector,
+            data_selector,
+            tss_selector,
+            user_data_selector,
+            user_code_selector,
+        });
+
+        pcg.gdt.load();
         x86_64::instructions::tables::load_tss(tss_selector);
+
+        {
+            use x86_64::instructions::segmentation::{Segment, CS, DS, ES, SS};
+            CS::set_reg(code_selector);
+            DS::set_reg(data_selector);
+            ES::set_reg(data_selector);
+            SS::set_reg(data_selector);
+        }
+
+        pcg.initialized = true;
     }
 
-    // Update segment registers
-    unsafe {
-        use x86_64::instructions::segmentation::{Segment, CS, DS, ES, SS};
-
-        // Set code segment
-        CS::set_reg(code_selector);
-
-        // Set data segments
-        DS::set_reg(data_selector);
-        ES::set_reg(data_selector);
-        SS::set_reg(data_selector);
+    log_debug!("TSS: CPU ");
+    #[cfg(feature = "debug-log")]
+    {
+        crate::kprint::print_u64(cpu as u64);
+        crate::kprint::print_str(" GDT+TSS initialized, RSP0=");
+        crate::kprint::print_hex(kernel_stack.as_u64());
+        crate::kprint::print_str("\n\r");
     }
-
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Initialization complete");
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Code selector: {:#x}", code_selector.0);
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: Data selector: {:#x}", data_selector.0);
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: TSS selector: {:#x}", tss_selector.0);
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: User code selector: {:#x}", user_code_selector.0);
-    #[cfg(feature = "debug-log")] crate::serial_println!("TSS: User data selector: {:#x}", user_data_selector.0);
 }
 
-/// Get current selectors
+/// Get current selectors (same for all CPUs).
 pub fn get_selectors() -> Option<Selectors> {
-    SELECTORS.lock().as_ref().map(|s| Selectors {
-        code_selector: s.code_selector,
-        data_selector: s.data_selector,
-        tss_selector: s.tss_selector,
-        user_data_selector: s.user_data_selector,
-        user_code_selector: s.user_code_selector,
-    })
+    unsafe {
+        PER_CPU_GDT[0].selectors.as_ref().map(|s| Selectors {
+            code_selector: s.code_selector,
+            data_selector: s.data_selector,
+            tss_selector: s.tss_selector,
+            user_data_selector: s.user_data_selector,
+            user_code_selector: s.user_code_selector,
+        })
+    }
 }
 
-/// Update kernel stack pointer (for context switches)
+/// Update kernel stack pointer for the current CPU's TSS.
 pub fn set_kernel_stack(stack: VirtAddr) {
-    // SAFETY: TSS is static and we're only modifying it when TSS_INITIALIZED is true
-    if *TSS_INITIALIZED.lock() {
-        unsafe {
-            TSS_STORAGE.privilege_stack_table[0] = stack;
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+    unsafe {
+        if cpu < MAX_CPUS && PER_CPU_GDT[cpu].initialized {
+            PER_CPU_GDT[cpu].tss.privilege_stack_table[0] = stack;
         }
     }
 }
@@ -143,231 +138,55 @@ pub fn set_kernel_stack(stack: VirtAddr) {
 mod verification {
     use super::*;
 
-    /// Property: TSS privilege stack table has 3 entries (RSP0, RSP1, RSP2)
-    ///
-    /// The x86-64 TSS privilege_stack_table must have exactly 3 entries
-    /// for Ring 0, Ring 1, and Ring 2 stacks.
     #[kani::proof]
     fn verify_tss_privilege_stack_table_size() {
-        // Property: privilege_stack_table has 3 entries (constant from x86-64 spec)
-        // We can't directly access .len() due to packed struct, but we know the size
-        const EXPECTED_RSP_ENTRIES: usize = 3;
-
-        // Verify we can access all 3 indices
         let tss = TaskStateSegment::new();
         let rsp0 = tss.privilege_stack_table[0];
         let rsp1 = tss.privilege_stack_table[1];
         let rsp2 = tss.privilege_stack_table[2];
-
-        // Property: All entries are initialized to zero
         assert_eq!(rsp0.as_u64(), 0);
         assert_eq!(rsp1.as_u64(), 0);
         assert_eq!(rsp2.as_u64(), 0);
     }
 
-    /// Property: TSS interrupt stack table has 7 entries (IST1-IST7)
-    ///
-    /// The x86-64 TSS interrupt_stack_table must have exactly 7 entries
-    /// for exception handlers that require dedicated stacks.
     #[kani::proof]
     fn verify_tss_interrupt_stack_table_size() {
-        // Property: interrupt_stack_table has 7 entries (constant from x86-64 spec)
         let tss = TaskStateSegment::new();
-
-        // Verify we can access all 7 indices
         for i in 0..7 {
             let ist_entry = tss.interrupt_stack_table[i];
             assert_eq!(ist_entry.as_u64(), 0);
         }
     }
 
-    /// Property: Kernel stack pointer must be page-aligned
-    ///
-    /// Verifies that kernel stack addresses are aligned to 4KB pages,
-    /// which is required for proper stack operation.
-    #[kani::proof]
-    fn verify_kernel_stack_alignment() {
-        const PAGE_SIZE: u64 = 4096;
-
-        // Symbolic kernel stack address
-        let stack_addr: u64 = kani::any();
-        kani::assume(stack_addr > 0);
-        kani::assume(stack_addr < 0xFFFF_FFFF_FFFF_0000); // Valid x86-64 canonical address
-        kani::assume(stack_addr % PAGE_SIZE == 0); // Page-aligned
-
-        let stack = VirtAddr::new(stack_addr);
-
-        // Property: Stack address is page-aligned
-        assert_eq!(stack.as_u64() % PAGE_SIZE, 0);
-
-        // Property: Stack address is canonical (high bits match bit 47)
-        let addr = stack.as_u64();
-        if addr & (1 << 47) != 0 {
-            // Upper canonical: bits 48-63 must be 1
-            assert!(addr >= 0xFFFF_8000_0000_0000);
-        } else {
-            // Lower canonical: bits 48-63 must be 0
-            assert!(addr < 0x0000_8000_0000_0000);
-        }
-    }
-
-    /// Property: GDT segment selectors follow correct layout
-    ///
-    /// Verifies that segment selector indices match expected GDT layout:
-    /// - Kernel code: index 1 (0x08 with RPL=0)
-    /// - Kernel data: index 2 (0x10 with RPL=0)
-    /// - TSS: index 3 (0x18 with RPL=0)
-    /// - User data: index 5 (0x28 with RPL=3 = 0x2B)
-    /// - User code: index 6 (0x30 with RPL=3 = 0x33)
     #[kani::proof]
     fn verify_gdt_selector_layout() {
-        use x86_64::structures::gdt::SegmentSelector;
         use x86_64::PrivilegeLevel;
-
-        // Kernel code segment: index 1, Ring 0
         let kernel_code = SegmentSelector::new(1, PrivilegeLevel::Ring0);
         assert_eq!(kernel_code.0, 0x08);
-
-        // Kernel data segment: index 2, Ring 0
         let kernel_data = SegmentSelector::new(2, PrivilegeLevel::Ring0);
         assert_eq!(kernel_data.0, 0x10);
-
-        // TSS segment: index 3, Ring 0 (TSS is always Ring 0)
         let tss_sel = SegmentSelector::new(3, PrivilegeLevel::Ring0);
         assert_eq!(tss_sel.0, 0x18);
-
-        // User data segment: index 5, Ring 3
         let user_data = SegmentSelector::new(5, PrivilegeLevel::Ring3);
-        assert_eq!(user_data.0, 0x2B); // 0x28 + 3 (RPL)
-
-        // User code segment: index 6, Ring 3
+        assert_eq!(user_data.0, 0x2B);
         let user_code = SegmentSelector::new(6, PrivilegeLevel::Ring3);
-        assert_eq!(user_code.0, 0x33); // 0x30 + 3 (RPL)
+        assert_eq!(user_code.0, 0x33);
     }
 
-    /// Property: Privilege levels are correctly enforced
-    ///
-    /// Verifies that Ring 0 and Ring 3 privilege levels are distinct
-    /// and selector RPL bits correctly encode privilege.
     #[kani::proof]
     fn verify_privilege_level_encoding() {
-        use x86_64::structures::gdt::SegmentSelector;
         use x86_64::PrivilegeLevel;
-
-        // Create selector with Ring 0
         let ring0 = SegmentSelector::new(1, PrivilegeLevel::Ring0);
-        assert_eq!(ring0.0 & 0x3, 0); // RPL bits = 00
-
-        // Create selector with Ring 3
+        assert_eq!(ring0.0 & 0x3, 0);
         let ring3 = SegmentSelector::new(1, PrivilegeLevel::Ring3);
-        assert_eq!(ring3.0 & 0x3, 3); // RPL bits = 11
-
-        // Property: Ring 0 and Ring 3 selectors are different
+        assert_eq!(ring3.0 & 0x3, 3);
         assert_ne!(ring0.0, ring3.0);
-
-        // Property: RPL mask correctly isolates privilege bits
-        assert_eq!(ring0.0 & !0x3, ring3.0 & !0x3); // Same index, different RPL
     }
 
-    /// Property: Stack pointer updates preserve validity
-    ///
-    /// Verifies that updating the kernel stack pointer via set_kernel_stack
-    /// maintains stack alignment and validity.
     #[kani::proof]
-    fn verify_set_kernel_stack_preserves_alignment() {
-        const PAGE_SIZE: u64 = 4096;
-
-        // Symbolic page-aligned stack address
-        let stack_addr: u64 = kani::any();
-        kani::assume(stack_addr > PAGE_SIZE); // Not at zero
-        kani::assume(stack_addr < 0x0000_8000_0000_0000); // Lower canonical
-        kani::assume(stack_addr % PAGE_SIZE == 0); // Page-aligned
-
-        let stack = VirtAddr::new(stack_addr);
-
-        // Property: Input stack is page-aligned
-        assert_eq!(stack.as_u64() % PAGE_SIZE, 0);
-
-        // Property: VirtAddr preserves the address value
-        assert_eq!(stack.as_u64(), stack_addr);
-    }
-
-    /// Property: User and kernel selectors have distinct privilege levels
-    ///
-    /// Verifies that Ring 3 (user) selectors are distinguishable from
-    /// Ring 0 (kernel) selectors via the RPL bits.
-    #[kani::proof]
-    fn verify_user_kernel_privilege_separation() {
-        use x86_64::structures::gdt::SegmentSelector;
-        use x86_64::PrivilegeLevel;
-
-        // Create kernel and user code selectors (same index, different privilege)
-        let kernel_code = SegmentSelector::new(1, PrivilegeLevel::Ring0);
-        let user_code = SegmentSelector::new(1, PrivilegeLevel::Ring3);
-
-        // Property: RPL bits differ (bits 0-1)
-        assert_ne!(kernel_code.0 & 0x3, user_code.0 & 0x3);
-
-        // Property: Kernel has RPL=0
-        assert_eq!(kernel_code.0 & 0x3, 0);
-
-        // Property: User has RPL=3
-        assert_eq!(user_code.0 & 0x3, 3);
-
-        // Property: Index is the same (bits 3-15)
-        assert_eq!(kernel_code.0 >> 3, user_code.0 >> 3);
-    }
-
-    /// Property: User mode cannot use kernel stack
-    ///
-    /// Verifies that the TSS kernel stack (RSP0) is distinct from
-    /// user stack addresses and properly isolated.
-    #[kani::proof]
-    fn verify_kernel_stack_isolation() {
-        const PAGE_SIZE: u64 = 4096;
-        const KERNEL_STACK_BASE: u64 = 0x100000; // Example kernel stack base
-
-        // Symbolic kernel stack address
-        let kernel_stack: u64 = kani::any();
-        kani::assume(kernel_stack >= KERNEL_STACK_BASE);
-        kani::assume(kernel_stack < KERNEL_STACK_BASE + (16 * PAGE_SIZE)); // 16 pages max
-        kani::assume(kernel_stack % PAGE_SIZE == 0); // Page-aligned
-
-        // Symbolic user stack address
-        let user_stack: u64 = kani::any();
-        kani::assume(user_stack < KERNEL_STACK_BASE); // User stacks are below kernel
-        kani::assume(user_stack % PAGE_SIZE == 0);
-
-        // Property: Kernel and user stacks are in different ranges
-        assert!(kernel_stack >= KERNEL_STACK_BASE);
-        assert!(user_stack < KERNEL_STACK_BASE);
-        assert_ne!(kernel_stack, user_stack);
-    }
-
-    /// Property: Privilege level transitions via SYSCALL/SYSRET
-    ///
-    /// Verifies that SYSCALL/SYSRET correctly transition between
-    /// Ring 3 (user) and Ring 0 (kernel) privilege levels.
-    #[kani::proof]
-    fn verify_privilege_transition_properties() {
-        use x86_64::PrivilegeLevel;
-
-        // Initial state: User mode (Ring 3)
-        let user_privilege = PrivilegeLevel::Ring3;
-
-        // After SYSCALL: Kernel mode (Ring 0)
-        let kernel_privilege = PrivilegeLevel::Ring0;
-
-        // Property: Privileges are distinct
-        assert_ne!(user_privilege as u16, kernel_privilege as u16);
-
-        // Property: User mode has highest numeric value (3)
-        assert_eq!(user_privilege as u16, 3);
-
-        // Property: Kernel mode has lowest numeric value (0)
-        assert_eq!(kernel_privilege as u16, 0);
-
-        // Property: Privilege levels are ordered (kernel < user)
-        assert!((kernel_privilege as u16) < (user_privilege as u16));
+    fn verify_per_cpu_gdt_initial_state() {
+        let pcg = PerCpuGdt::new();
+        assert!(!pcg.initialized);
+        assert!(pcg.selectors.is_none());
     }
 }

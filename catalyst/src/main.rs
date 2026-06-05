@@ -56,6 +56,8 @@ mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
 mod acpi;
 mod per_cpu;
+mod smp;
+mod ap_trampoline;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -292,12 +294,18 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     unsafe { x86_64::instructions::interrupts::enable(); }
     emit_coverage();
 
+    // Start Application Processors (if more than 1 CPU)
+    smp::start_aps();
+
     scheduler::reset_to_idle();
     load_user_programs(boot_info);
 
     log_info!("Starting scheduler (");
     kprint::print_u64(scheduler::get_ready_queue_count() as u64);
     log_info!(" processes)\n\r");
+
+    // Let APs start picking up processes
+    smp::enable_scheduling();
 
     // Start scheduler and switch to first process
     // This never returns - processes run forever or call SYS_EXIT

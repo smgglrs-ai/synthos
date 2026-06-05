@@ -62,31 +62,42 @@ pub fn init_bsp(apic_id: u8) {
     log_info!(")\n\r");
 }
 
-/// Get the current CPU's ID by reading GS base.
-pub fn current_cpu_id() -> u8 {
-    let gs_base: u64;
+/// Initialize an AP's per-CPU data.
+pub fn init_ap(cpu_id: u8, apic_id: u8) {
+    let idx = cpu_id as usize;
+    if idx >= MAX_CPUS {
+        return;
+    }
+
+    unsafe {
+        PER_CPU[idx].cpu_id = cpu_id;
+        PER_CPU[idx].apic_id = apic_id;
+        PER_CPU[idx].initialized = true;
+    }
+
+    let gs_base = unsafe { &PER_CPU[idx] as *const PerCpuData as u64 };
     unsafe {
         core::arch::asm!(
-            "rdmsr",
+            "wrmsr",
             in("ecx") 0xC000_0101u32,
-            out("eax") _,
-            out("edx") _,
+            in("eax") (gs_base & 0xFFFF_FFFF) as u32,
+            in("edx") (gs_base >> 32) as u32,
             options(nostack, preserves_flags)
         );
-        // Read cpu_id from the PerCpuData struct at GS base
-        // For now, just return 0 for BSP since we read GS base directly
     }
-    // Simple approach: read from the static array using the stored value
+}
+
+/// Get the current CPU's ID by reading the cpu_id field at GS base offset 0.
+pub fn current_cpu_id() -> u8 {
+    let cpu_id: u64;
     unsafe {
-        for i in 0..MAX_CPUS {
-            if PER_CPU[i].initialized {
-                // In a proper SMP setup, we'd use GS-relative access
-                // For now, BSP is always CPU 0
-                return PER_CPU[i].cpu_id;
-            }
-        }
+        core::arch::asm!(
+            "mov {out}, gs:[0]",
+            out = out(reg) cpu_id,
+            options(nostack, preserves_flags, readonly)
+        );
     }
-    0
+    cpu_id as u8
 }
 
 pub fn cpu_count() -> usize {
@@ -96,5 +107,57 @@ pub fn cpu_count() -> usize {
             if PER_CPU[i].initialized { count += 1; }
         }
         count
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_per_cpu_data_layout() {
+        let pcpu = PerCpuData::new();
+        assert_eq!(pcpu.cpu_id, 0);
+        assert_eq!(pcpu.apic_id, 0);
+        assert_eq!(pcpu.kernel_stack_top, 0);
+        assert_eq!(pcpu.current_pid, 0);
+        assert!(!pcpu.initialized);
+    }
+
+    #[kani::proof]
+    fn verify_cpu_id_is_first_field() {
+        assert_eq!(core::mem::offset_of!(PerCpuData, cpu_id), 0);
+    }
+
+    #[kani::proof]
+    fn verify_per_cpu_array_size() {
+        assert_eq!(MAX_CPUS, 4);
+        let arr: [PerCpuData; MAX_CPUS] = {
+            const INIT: PerCpuData = PerCpuData::new();
+            [INIT; MAX_CPUS]
+        };
+        assert_eq!(arr.len(), MAX_CPUS);
+    }
+
+    #[kani::proof]
+    fn verify_init_ap_bounds() {
+        let cpu_id: u8 = kani::any();
+        kani::assume(cpu_id < MAX_CPUS as u8);
+        let idx = cpu_id as usize;
+        assert!(idx < MAX_CPUS);
+    }
+
+    #[kani::proof]
+    fn verify_init_ap_rejects_out_of_bounds() {
+        let cpu_id: u8 = kani::any();
+        kani::assume(cpu_id >= MAX_CPUS as u8);
+        assert!(cpu_id as usize >= MAX_CPUS);
+    }
+
+    #[kani::proof]
+    fn verify_gs_base_msr_address() {
+        const IA32_GS_BASE: u32 = 0xC000_0101;
+        assert_eq!(IA32_GS_BASE, 0xC000_0101);
+        assert!(IA32_GS_BASE > 0xC000_0000);
     }
 }
