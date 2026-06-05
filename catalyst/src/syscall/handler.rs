@@ -279,6 +279,11 @@ extern "C" fn syscall_dispatcher(
         SYS_IRQ_REGISTER => super::irq_syscalls::sys_irq_register(arg1),
         SYS_IRQ_ACK => super::irq_syscalls::sys_irq_ack(arg1),
         SYS_IRQ_WAIT => super::irq_syscalls::sys_irq_wait(),
+        SYS_OPEN => super::fs_syscalls::sys_open(arg1, arg2, arg3),
+        SYS_READ => super::fs_syscalls::sys_read(arg1, arg2, arg3),
+        SYS_WRITE => super::fs_syscalls::sys_write(arg1, arg2, arg3),
+        SYS_CLOSE => super::fs_syscalls::sys_close(arg1),
+        SYS_STAT => super::fs_syscalls::sys_stat(arg1, arg2, arg3),
         _ => ERR_INVALID_SYSCALL,
     }
 }
@@ -535,6 +540,11 @@ mod verification {
         kani::assume(syscall_num != SYS_IRQ_ACK);
         kani::assume(syscall_num != SYS_IRQ_WAIT);
         kani::assume(syscall_num != SYS_SPAWN);
+        kani::assume(syscall_num != SYS_OPEN);
+        kani::assume(syscall_num != SYS_READ);
+        kani::assume(syscall_num != SYS_WRITE);
+        kani::assume(syscall_num != SYS_CLOSE);
+        kani::assume(syscall_num != SYS_STAT);
 
         // Call dispatcher with symbolic arguments
         let arg1: u64 = kani::any();
@@ -600,6 +610,11 @@ mod verification {
             || syscall_num == SYS_IRQ_ACK
             || syscall_num == SYS_IRQ_WAIT
             || syscall_num == SYS_SPAWN
+            || syscall_num == SYS_OPEN
+            || syscall_num == SYS_READ
+            || syscall_num == SYS_WRITE
+            || syscall_num == SYS_CLOSE
+            || syscall_num == SYS_STAT
         );
 
         // Symbolic arguments
@@ -788,6 +803,11 @@ mod verification {
             || syscall_num == SYS_CAP_REVOKE
             || syscall_num == SYS_CAP_IDENTIFY
             || syscall_num == SYS_GET_INFO
+            || syscall_num == SYS_OPEN
+            || syscall_num == SYS_READ
+            || syscall_num == SYS_WRITE
+            || syscall_num == SYS_CLOSE
+            || syscall_num == SYS_STAT
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);

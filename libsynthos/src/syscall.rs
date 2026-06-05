@@ -29,6 +29,13 @@ pub const SYS_CAP_GRANT: u64 = 0x51;
 pub const SYS_CAP_REVOKE: u64 = 0x52;
 pub const SYS_CAP_IDENTIFY: u64 = 0x53;
 
+/// Filesystem (0x80-0x8F)
+pub const SYS_OPEN: u64 = 0x80;
+pub const SYS_READ: u64 = 0x81;
+pub const SYS_WRITE: u64 = 0x82;
+pub const SYS_CLOSE: u64 = 0x83;
+pub const SYS_STAT: u64 = 0x84;
+
 /// Debug/Info (0xF0-0xFF)
 pub const SYS_DEBUG_PRINT: u64 = 0xF0;
 

@@ -54,6 +54,7 @@ mod loader;
 mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
+mod ramfs;
 mod acpi;
 mod per_cpu;
 mod smp;
@@ -258,6 +259,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
 
     ipc::init();
+    ramfs::init();
     scheduler::init();
     acpi::init(boot_info.acpi_rsdp_addr);
 

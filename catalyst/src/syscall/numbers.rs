@@ -40,6 +40,13 @@ pub const SYS_IRQ_REGISTER: u64 = 0x72;
 pub const SYS_IRQ_ACK: u64 = 0x73;
 pub const SYS_IRQ_WAIT: u64 = 0x74;
 
+/// Filesystem (0x80-0x8F)
+pub const SYS_OPEN: u64 = 0x80;
+pub const SYS_READ: u64 = 0x81;
+pub const SYS_WRITE: u64 = 0x82;
+pub const SYS_CLOSE: u64 = 0x83;
+pub const SYS_STAT: u64 = 0x84;
+
 /// SYS_GET_INFO subcommands
 pub const INFO_REGISTER_SERVICE: u64 = 0x01;
 pub const INFO_LOOKUP_SERVICE: u64 = 0x02;
@@ -79,6 +86,11 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_IRQ_REGISTER => "irq_register",
         SYS_IRQ_ACK => "irq_ack",
         SYS_SPAWN => "spawn",
+        SYS_OPEN => "open",
+        SYS_READ => "read",
+        SYS_WRITE => "write",
+        SYS_CLOSE => "close",
+        SYS_STAT => "stat",
         _ => "unknown",
     }
 }

@@ -70,15 +70,16 @@ via section headers (no relocations needed because of static relocation model).
 | 0x30-0x33 | map, unmap, grant, revoke |
 | 0x50-0x53 | cap_derive, cap_grant, cap_revoke, cap_identify |
 | 0x70-0x74 | io_in, io_out, irq_register, irq_ack, irq_wait |
+| 0x80-0x84 | open, read, write, close, stat |
 | 0xF0-0xF2 | debug_print, get_time, get_info (subcommands: register_service, lookup_service, request_io_ports) |
 
 All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
 
 ## What Works
-- UEFI bootloader loads signed Polymer kernel + 12 user programs from ESP
+- UEFI bootloader loads signed Polymer kernel + 13 user programs from ESP
 - **Secure Boot trust chain**: UEFI (RSA) → bootloader → Dilithium2 (PQ) → kernel
 - Kernel boots, initializes interrupts (APIC timer at 10 Hz), paging, IPC, scheduler
-- 12 user processes with preemptive multitasking (timer-driven context switching)
+- 13 user processes with preemptive multitasking (timer-driven context switching)
 - IPC ping-pong: send "ping", yield, receive "pong" — full round-trip works
 - Voluntary context switch (SYS_YIELD) with callee-saved register preservation
 - Per-process page tables with kernel memory isolation (Phase 8)
@@ -101,27 +102,32 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
 - **Contiguous frame allocation** — alloc_contiguous(n)/free_contiguous for multi-page kernel structures (Phase 19)
 - **16KB per-process kernel stacks** — 4 contiguous pages, unblocks complex syscall handlers (Phase 19)
+- **RAM filesystem** — in-kernel ramfs with create/open/read/write/close/stat syscalls (Phase 16)
+- **File descriptors** — per-process FD table, O_RDONLY/O_WRONLY/O_RDWR/O_CREATE/O_TRUNC flags (Phase 16)
+- **fs_test** — end-to-end test: create, write, close, re-open, read-back verify, stat, truncate (Phase 16)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
-- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 12 programs)
+- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 13 programs)
 - Secure Boot test: `./scripts/secureboot/test-secureboot.sh` (full chain verification)
 
 ## What Doesn't Work / Known Issues
 - **Memory monomer** — stub code in workspace, not functional
-- **No storage access** — all programs loaded from ESP by bootloader at boot time
+- **No persistent storage** — RAM filesystem is volatile (cleared on reboot), programs still loaded from ESP
 - ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
 
 ## Formal Verification
-- **Kani harnesses** — 158 verified in catalyst-verified (including 6 isolation proofs)
+- **Kani harnesses** — 166 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
   - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
   - Phase 19 added 10 proofs: contiguous allocation (8 in allocator), address arithmetic (2 in memory.rs)
-- **TLA+ specs** — 18 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 16 added 8 proofs: file capacity (1), duplicate names (1), FD isolation (1), read/write consistency (1), close invalidation (1), permissions (1), empty name (1), FD capacity (1)
+- **TLA+ specs** — 19 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
-- **Refinement mappings** — 4 documented in `formal/refinement/`
+  - Phase 16 added 1 spec: RAMFilesystem (file ops, FD validity, capacity bounds)
+- **Refinement mappings** — 5 documented in `formal/refinement/`
 
 ## Debugging
 - Boot hangs silently? Check serial output with `--features debug-log`
