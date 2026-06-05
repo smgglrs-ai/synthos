@@ -61,6 +61,9 @@ impl ProcessContext {
 /// Ticks before a waiting process gets priority boost
 const AGING_THRESHOLD: usize = 50;
 
+/// Number of pages for per-process kernel stacks (16KB)
+pub const KERNEL_STACK_PAGES: usize = 4;
+
 /// Process table entry
 #[derive(Debug, Clone, Copy)]
 struct ProcessEntry {
@@ -77,6 +80,8 @@ struct ProcessEntry {
     cr3: Option<u64>,
     /// Top of per-process kernel stack used for SYSCALL and TSS RSP0
     kernel_stack_top: Option<u64>,
+    /// Physical address of first frame of per-process kernel stack
+    kernel_stack_base: Option<u64>,
     /// Ticks spent waiting in the ready queue without being scheduled
     ticks_waiting: usize,
     /// Number of frames allocated via SYS_MAP auto-allocation
@@ -93,6 +98,7 @@ impl ProcessEntry {
             stack_base: None,
             cr3: None,
             kernel_stack_top: None,
+            kernel_stack_base: None,
             ticks_waiting: 0,
             allocated_frames: 0,
         }
@@ -467,9 +473,9 @@ pub fn should_yield() -> bool {
 }
 
 /// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
-pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>)> {
+pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>, Option<u64>)> {
     let mut sched = SCHEDULER.lock();
-    sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top))
+    sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top, e.kernel_stack_base))
 }
 
 /// Find the next available PID (not currently active)
@@ -509,6 +515,7 @@ pub fn mark_dead(pid: ProcessId) {
         entry.stack_base = None;
         entry.cr3 = None;
         entry.kernel_stack_top = None;
+        entry.kernel_stack_base = None;
     }
 }
 
@@ -790,16 +797,18 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         STACK_MAX_PAGES as u16,
     );
 
-    // Allocate per-process kernel stack (1 page) for SYSCALL entry and TSS RSP0
-    let kernel_stack_frame = memory::allocate_frame()
-        .map_err(|_| "Failed to allocate kernel stack frame")?;
-    let kernel_stack_top_addr = kernel_stack_frame.as_usize() as u64 + PAGE_SIZE as u64;
+    // Allocate per-process kernel stack (4 pages, 16KB) for SYSCALL entry and TSS RSP0
+    let kernel_stack_frame = memory::allocate_contiguous_frames(KERNEL_STACK_PAGES)
+        .map_err(|_| "Failed to allocate kernel stack frames")?;
+    let kernel_stack_base_addr = kernel_stack_frame.as_usize() as u64;
+    let kernel_stack_top_addr = kernel_stack_base_addr + (KERNEL_STACK_PAGES as u64 * PAGE_SIZE as u64);
 
     // Update scheduler entry with stack info and context
     let mut sched = SCHEDULER.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.stack_base = Some(stack_base);
         entry.kernel_stack_top = Some(kernel_stack_top_addr);
+        entry.kernel_stack_base = Some(kernel_stack_base_addr);
 
         // RSP starts at top of the full reserved region
         let stack_top = VirtAddr::new(stack_region_top as usize);

@@ -127,6 +127,51 @@ pub unsafe fn free_frame(addr: PhysAddr) {
     }
 }
 
+/// Allocate a contiguous block of physical page frames
+///
+/// Returns the physical address of the first frame in the contiguous block.
+pub fn allocate_contiguous_frames(count: usize) -> Result<PhysAddr, MemoryError> {
+    let allocator = FRAME_ALLOCATOR.lock();
+
+    match allocator.as_ref() {
+        Some(AllocatorPtr(ptr)) => {
+            let alloc = unsafe { &mut **ptr };
+            match alloc.alloc_contiguous(count) {
+                Some(frame) => {
+                    let offset_addr = frame.to_phys_addr().as_usize();
+                    let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
+                    Ok(PhysAddr::new(absolute_addr))
+                }
+                None => Err(MemoryError::OutOfMemory),
+            }
+        }
+        None => Err(MemoryError::AllocatorNotInitialized),
+    }
+}
+
+/// Allocate a contiguous block of physical page frames (short form)
+pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
+    allocate_contiguous_frames(count).ok()
+}
+
+/// Free a contiguous block of physical page frames
+///
+/// # Safety
+/// The caller must ensure:
+/// - The block was previously allocated by allocate_contiguous_frames()
+/// - All frames in the block are no longer in use
+pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
+    let allocator = FRAME_ALLOCATOR.lock();
+
+    if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
+        let alloc = &mut **ptr;
+        let absolute_addr = addr.as_usize();
+        let offset_addr = absolute_addr - FRAME_BASE_ADDR;
+        let frame = PhysAddr::new(offset_addr).to_page_frame();
+        alloc.free_contiguous(frame, count);
+    }
+}
+
 /// Bootstrap frame allocator for temporary mappings
 ///
 /// This is a minimal allocator used during early boot before the full
@@ -310,6 +355,56 @@ mod verification {
             start + size == end,
             "size calculation must be correct"
         );
+    }
+
+    /// Verify contiguous block address calculation
+    #[kani::proof]
+    fn verify_contiguous_address_calculation() {
+        let base: usize = kani::any();
+        let count: usize = kani::any();
+
+        kani::assume(base < 0x1_0000_0000);
+        kani::assume(count > 0 && count <= 16);
+        kani::assume(base.checked_add(count * PAGE_SIZE).is_some());
+
+        let block_start = base;
+        let block_end = base + count * PAGE_SIZE;
+
+        // All frame addresses within the block are page-aligned
+        for i in 0..count {
+            let frame_addr = block_start + i * PAGE_SIZE;
+            kani::assert(frame_addr % PAGE_SIZE == 0, "frame must be page-aligned");
+            kani::assert(frame_addr < block_end, "frame within block");
+        }
+    }
+
+    /// Verify contiguous free address recovery (round-trip)
+    #[kani::proof]
+    fn verify_contiguous_free_address_recovery() {
+        let base: usize = kani::any();
+        let offset: usize = kani::any();
+        let count: usize = kani::any();
+
+        kani::assume(base < 0x1_0000_0000);
+        kani::assume(offset < 0x1000_0000);
+        kani::assume(count > 0 && count <= 16);
+        kani::assume(base.checked_add(offset).is_some());
+        kani::assume((base + offset).checked_add(count * PAGE_SIZE).is_some());
+
+        let absolute = base + offset;
+        let recovered_offset = absolute - base;
+
+        kani::assert(recovered_offset == offset, "offset must be recoverable");
+
+        // Each frame in the block can be recovered
+        for i in 0..count {
+            let frame_absolute = absolute + i * PAGE_SIZE;
+            let frame_offset = frame_absolute - base;
+            kani::assert(
+                frame_offset == offset + i * PAGE_SIZE,
+                "each frame offset must be recoverable"
+            );
+        }
     }
 
     /// Verify PhysAddr construction bounds

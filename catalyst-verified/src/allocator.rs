@@ -147,6 +147,109 @@ impl PageFrameAllocator {
     pub fn allocated_count(&self) -> usize {
         self.num_frames - self.free_count()
     }
+
+    /// Check if a contiguous range of frames is free
+    pub fn is_range_free(&self, start: usize, count: usize) -> bool {
+        if count == 0 || start + count > self.num_frames {
+            return false;
+        }
+        for i in start..start + count {
+            let word_idx = i / 64;
+            let bit_idx = i % 64;
+            if (self.bitmap[word_idx] & (1u64 << bit_idx)) != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Allocate a contiguous block of page frames
+    /// Returns the first frame of the block, or None if no contiguous run exists
+    pub fn alloc_contiguous(&mut self, count: usize) -> Option<PageFrame> {
+        if count == 0 {
+            return None;
+        }
+        if count == 1 {
+            return self.alloc();
+        }
+        if count > self.num_frames {
+            return None;
+        }
+
+        // Search from next_free to end
+        if let Some(start) = self.find_contiguous_run(self.next_free, self.num_frames, count) {
+            self.mark_range_allocated(start, count);
+            self.next_free = start + count;
+            return Some(PageFrame::new(start));
+        }
+
+        // Wrap around: search from 0 to next_free
+        if self.next_free > 0 {
+            let limit = if self.next_free + count - 1 < self.num_frames {
+                self.next_free + count - 1
+            } else {
+                self.num_frames
+            };
+            if let Some(start) = self.find_contiguous_run(0, limit, count) {
+                self.mark_range_allocated(start, count);
+                self.next_free = start + count;
+                return Some(PageFrame::new(start));
+            }
+        }
+
+        None
+    }
+
+    /// Free a contiguous block of page frames
+    pub fn free_contiguous(&mut self, frame: PageFrame, count: usize) {
+        let frame_num = frame.as_usize();
+        for i in 0..count {
+            let idx = frame_num + i;
+            if idx >= self.num_frames {
+                break;
+            }
+            let word_idx = idx / 64;
+            let bit_idx = idx % 64;
+            self.bitmap[word_idx] &= !(1u64 << bit_idx);
+        }
+        if frame_num < self.next_free {
+            self.next_free = frame_num;
+        }
+    }
+
+    /// Find a contiguous run of `count` free frames in [from, limit)
+    fn find_contiguous_run(&self, from: usize, limit: usize, count: usize) -> Option<usize> {
+        if limit < count {
+            return None;
+        }
+        let max_start = limit - count;
+        let mut candidate = from;
+
+        while candidate <= max_start {
+            // Word-level skip: if the word containing `candidate` is fully allocated,
+            // jump to the next word boundary
+            let word_idx = candidate / 64;
+            if self.bitmap[word_idx] == u64::MAX {
+                candidate = (word_idx + 1) * 64;
+                continue;
+            }
+
+            if self.is_range_free(candidate, count) {
+                return Some(candidate);
+            }
+            candidate += 1;
+        }
+        None
+    }
+
+    /// Mark a range of frames as allocated
+    fn mark_range_allocated(&mut self, start: usize, count: usize) {
+        for i in start..start + count {
+            let word_idx = i / 64;
+            let bit_idx = i % 64;
+            self.bitmap[word_idx] |= 1u64 << bit_idx;
+        }
+    }
 }
 
 // ============================================================================
@@ -380,6 +483,162 @@ mod verification {
             assert!(f3.is_some());
         }
     }
+
+    // ========== Contiguous Allocation Verification ==========
+
+    /// Verify: alloc_contiguous returns sequential frames
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_alloc_contiguous_returns_contiguous() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        if let Some(start) = allocator.alloc_contiguous(4) {
+            let base = start.as_usize();
+            // All 4 frames must be sequential and allocated
+            for i in 0..4 {
+                assert!(allocator.is_allocated(PageFrame::new(base + i)));
+            }
+        }
+    }
+
+    /// Verify: alloc_contiguous marks all frames as allocated
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_alloc_contiguous_marks_all_allocated() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        let result = allocator.alloc_contiguous(4);
+        assert!(result.is_some());
+
+        let start = result.unwrap().as_usize();
+        assert_eq!(allocator.allocated_count(), 4);
+
+        for i in 0..4 {
+            assert!(allocator.is_allocated(PageFrame::new(start + i)));
+        }
+    }
+
+    /// Verify: alloc_contiguous does not overlap with existing allocations
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_alloc_contiguous_no_overlap() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        // Allocate frame 0 individually
+        let single = allocator.alloc().unwrap();
+        let single_idx = single.as_usize();
+
+        // Now allocate 4 contiguous
+        if let Some(start) = allocator.alloc_contiguous(4) {
+            let base = start.as_usize();
+            // Contiguous block must not include the single frame
+            assert!(single_idx < base || single_idx >= base + 4);
+        }
+    }
+
+    /// Verify: alloc_contiguous returns None when insufficient contiguous space
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_alloc_contiguous_exhaustion() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Allocate all 4 individually
+        for _ in 0..4 {
+            allocator.alloc();
+        }
+
+        // Contiguous allocation should fail
+        assert!(allocator.alloc_contiguous(2).is_none());
+    }
+
+    /// Verify: alloc_contiguous fails when free frames exist but are not contiguous
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_alloc_contiguous_fragmentation() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Allocate frames 0,1,2,3
+        let f0 = allocator.alloc().unwrap();
+        let _f1 = allocator.alloc().unwrap();
+        let f2 = allocator.alloc().unwrap();
+        let _f3 = allocator.alloc().unwrap();
+
+        // Free 0 and 2 (non-contiguous holes)
+        allocator.free(f0);
+        allocator.free(f2);
+
+        assert_eq!(allocator.free_count(), 2);
+        // Cannot allocate 2 contiguous despite 2 free frames
+        assert!(allocator.alloc_contiguous(2).is_none());
+    }
+
+    /// Verify: free_contiguous frees all frames in the range
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_free_contiguous_frees_all() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        let start = allocator.alloc_contiguous(4).unwrap();
+        assert_eq!(allocator.allocated_count(), 4);
+
+        allocator.free_contiguous(start, 4);
+        assert_eq!(allocator.allocated_count(), 0);
+
+        for i in 0..4 {
+            assert!(!allocator.is_allocated(PageFrame::new(start.as_usize() + i)));
+        }
+    }
+
+    /// Verify: free_contiguous updates next_free hint
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_free_contiguous_updates_hint() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        // Allocate two contiguous blocks
+        let block1 = allocator.alloc_contiguous(2).unwrap();
+        let block2 = allocator.alloc_contiguous(2).unwrap();
+
+        // Free the first block
+        allocator.free_contiguous(block1, 2);
+
+        // next_free should point to freed block (earlier position)
+        assert!(allocator.next_free <= block1.as_usize());
+
+        // Re-allocate should reuse the freed space
+        let block3 = allocator.alloc_contiguous(2).unwrap();
+        assert_eq!(block3.as_usize(), block1.as_usize());
+
+        // block2 still allocated
+        for i in 0..2 {
+            assert!(allocator.is_allocated(PageFrame::new(block2.as_usize() + i)));
+        }
+    }
+
+    /// Verify: free+allocated = total after mixed single and contiguous ops
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_mixed_alloc_free_count_invariant() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        // Mix single and contiguous operations
+        let s1 = allocator.alloc();
+        let c1 = allocator.alloc_contiguous(3);
+        let s2 = allocator.alloc();
+
+        // Invariant holds after allocations
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 8);
+
+        // Free some
+        if let Some(f) = s1 { allocator.free(f); }
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 8);
+
+        if let Some(f) = c1 { allocator.free_contiguous(f, 3); }
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 8);
+
+        if let Some(f) = s2 { allocator.free(f); }
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 8);
+    }
 }
 
 #[cfg(test)]
@@ -479,6 +738,113 @@ mod tests {
 
         assert_eq!(allocator.free_count(), 14);
         assert_eq!(allocator.allocated_count(), 2);
+    }
+
+    #[test]
+    fn test_alloc_contiguous_basic() {
+        let mut allocator = PageFrameAllocator::new(16);
+
+        let start = allocator.alloc_contiguous(4).unwrap();
+        let base = start.as_usize();
+
+        // All 4 frames contiguous and allocated
+        for i in 0..4 {
+            assert!(allocator.is_allocated(PageFrame::new(base + i)));
+        }
+        assert_eq!(allocator.allocated_count(), 4);
+    }
+
+    #[test]
+    fn test_alloc_contiguous_exhaustion() {
+        let mut allocator = PageFrameAllocator::new(4);
+
+        // Allocate all as contiguous
+        let block = allocator.alloc_contiguous(4);
+        assert!(block.is_some());
+
+        // No more space
+        assert!(allocator.alloc_contiguous(1).is_none());
+        assert!(allocator.alloc().is_none());
+    }
+
+    #[test]
+    fn test_alloc_contiguous_fragmentation() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        // Allocate every other frame: 0, skip 1, 2, skip 3, ...
+        let f0 = allocator.alloc().unwrap(); // frame 0
+        let f1 = allocator.alloc().unwrap(); // frame 1
+        let f2 = allocator.alloc().unwrap(); // frame 2
+        let f3 = allocator.alloc().unwrap(); // frame 3
+
+        // Free odd frames
+        allocator.free(f1);
+        allocator.free(f3);
+
+        // 2 free frames but not contiguous
+        assert_eq!(allocator.free_count(), 2);
+        assert!(allocator.alloc_contiguous(2).is_none());
+
+        // Single allocation should still work
+        assert!(allocator.alloc().is_some());
+
+        // Clean up
+        allocator.free(f0);
+        allocator.free(f2);
+    }
+
+    #[test]
+    fn test_free_contiguous() {
+        let mut allocator = PageFrameAllocator::new(16);
+
+        let block = allocator.alloc_contiguous(4).unwrap();
+        assert_eq!(allocator.allocated_count(), 4);
+
+        allocator.free_contiguous(block, 4);
+        assert_eq!(allocator.allocated_count(), 0);
+
+        // Can re-allocate
+        let block2 = allocator.alloc_contiguous(4).unwrap();
+        assert_eq!(block2.as_usize(), block.as_usize());
+    }
+
+    #[test]
+    fn test_mixed_alloc_and_contiguous() {
+        let mut allocator = PageFrameAllocator::new(16);
+
+        // Single alloc
+        let s1 = allocator.alloc().unwrap();
+        // Contiguous alloc
+        let c1 = allocator.alloc_contiguous(4).unwrap();
+        // Another single
+        let s2 = allocator.alloc().unwrap();
+        // Another contiguous
+        let c2 = allocator.alloc_contiguous(3).unwrap();
+
+        assert_eq!(allocator.allocated_count(), 1 + 4 + 1 + 3);
+        assert_eq!(allocator.free_count() + allocator.allocated_count(), 16);
+
+        // Free contiguous blocks
+        allocator.free_contiguous(c1, 4);
+        allocator.free_contiguous(c2, 3);
+        assert_eq!(allocator.allocated_count(), 2); // s1 and s2 remain
+
+        allocator.free(s1);
+        allocator.free(s2);
+        assert_eq!(allocator.allocated_count(), 0);
+    }
+
+    #[test]
+    fn test_alloc_contiguous_zero_and_one() {
+        let mut allocator = PageFrameAllocator::new(8);
+
+        // count=0 returns None
+        assert!(allocator.alloc_contiguous(0).is_none());
+
+        // count=1 behaves like alloc()
+        let f = allocator.alloc_contiguous(1);
+        assert!(f.is_some());
+        assert!(allocator.is_allocated(f.unwrap()));
     }
 
     #[test]

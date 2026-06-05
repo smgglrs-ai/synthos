@@ -147,12 +147,8 @@ fn install_trampoline() {
 }
 
 fn allocate_ap_stack() -> Option<u64> {
-    let first_frame = crate::memory::alloc_frame()?;
-    let base = first_frame.as_usize() as u64;
-    for _ in 1..AP_STACK_PAGES {
-        crate::memory::alloc_frame()?;
-    }
-    Some(base)
+    let base = crate::memory::alloc_contiguous(AP_STACK_PAGES)?;
+    Some(base.as_usize() as u64)
 }
 
 // ============================================================================
@@ -290,19 +286,13 @@ fn ap_schedule_loop() -> ! {
 
 fn allocate_ap_kernel_stack() -> u64 {
     const KSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_frame().expect("AP kernel stack");
-    for _ in 1..KSTACK_PAGES {
-        crate::memory::alloc_frame().expect("AP kernel stack pages");
-    }
+    let base = crate::memory::alloc_contiguous(KSTACK_PAGES).expect("AP kernel stack");
     base.as_usize() as u64 + (KSTACK_PAGES * 4096) as u64
 }
 
 fn allocate_ap_fault_stack() -> u64 {
     const FSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_frame().expect("AP fault stack");
-    for _ in 1..FSTACK_PAGES {
-        crate::memory::alloc_frame().expect("AP fault stack pages");
-    }
+    let base = crate::memory::alloc_contiguous(FSTACK_PAGES).expect("AP fault stack");
     base.as_usize() as u64 + (FSTACK_PAGES * 4096) as u64
 }
 

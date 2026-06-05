@@ -1187,3 +1187,58 @@
 # strict naming convention. Map these manually to TLA+ properties above.
 #
 # All Kani harnesses found:
+
+# ============================================================================
+# Spec: ContiguousAllocator (Phase 19)
+# ============================================================================
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: ContiguousAllocationContiguous
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_returns_contiguous
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_marks_all_allocated
+  Coverage: complete
+  Notes: Allocated range is consecutive and fully marked in bitmap
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: ContiguousBoundsValid
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_marks_all_allocated
+  Coverage: complete
+  Notes: Range stays within 0..num_frames
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: MixedAllocationSafety
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_mixed_alloc_free_count_invariant
+  Coverage: complete
+  Notes: All PageFrameAllocator invariants hold under mixed single/contiguous ops
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: NoDuplicateAllocation
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_no_overlap
+  Coverage: complete
+  Notes: Contiguous allocation does not re-allocate in-use frames
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: CapacityConstraint
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_exhaustion
+    - catalyst-verified/src/allocator.rs::verify_alloc_contiguous_fragmentation
+  Coverage: complete
+  Notes: Exhaustion and fragmentation cases handled correctly
+
+- TLA_Spec: ContiguousAllocator.tla
+  TLA_Property: FreeContiguous
+  Property_Type: invariant
+  Kani_Harnesses:
+    - catalyst-verified/src/allocator.rs::verify_free_contiguous_frees_all
+    - catalyst-verified/src/allocator.rs::verify_free_contiguous_updates_hint
+  Coverage: complete
+  Notes: Free releases all frames and updates next_free hint

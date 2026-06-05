@@ -319,7 +319,7 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
         None => return,
     };
 
-    let (stack_base, cr3, kernel_stack_top) = resources;
+    let (stack_base, cr3, _kernel_stack_top, kernel_stack_base) = resources;
 
     // Free user stack frames (4 pages) by translating virtual to physical
     if let (Some(sb), Some(process_cr3)) = (stack_base, cr3) {
@@ -331,10 +331,10 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
         }
     }
 
-    // Free per-process kernel stack (1 page)
-    if let Some(kstack_top) = kernel_stack_top {
-        let kstack_phys = PhysAddr::new((kstack_top as usize) - PAGE_SIZE);
-        unsafe { crate::memory::free_frame(kstack_phys); }
+    // Free per-process kernel stack (4 pages, contiguous)
+    if let Some(kstack_base) = kernel_stack_base {
+        let kstack_phys = PhysAddr::new(kstack_base as usize);
+        unsafe { crate::memory::free_contiguous_frames(kstack_phys, crate::scheduler::KERNEL_STACK_PAGES); }
     }
 
     // Free page table frames (PML4, PDPT0, PD0)

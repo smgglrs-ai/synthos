@@ -99,6 +99,8 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **SMP scheduling** — APs pick processes from shared ready queue, per-CPU current/quantum tracking (Phase 18E)
 - **TLB shootdown** — IPI vector 0xFE flushes remote TLBs on process exit and page table changes (Phase 18F)
 - **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
+- **Contiguous frame allocation** — alloc_contiguous(n)/free_contiguous for multi-page kernel structures (Phase 19)
+- **16KB per-process kernel stacks** — 4 contiguous pages, unblocks complex syscall handlers (Phase 19)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
 - Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 12 programs)
@@ -107,16 +109,19 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 ## What Doesn't Work / Known Issues
 - **Memory monomer** — stub code in workspace, not functional
 - **No storage access** — all programs loaded from ESP by bootloader at boot time
+- ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
 
 ## Formal Verification
-- **Kani harnesses** — 148 verified in catalyst-verified (including 6 isolation proofs)
+- **Kani harnesses** — 158 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
   - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
-- **TLA+ specs** — 17 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 19 added 10 proofs: contiguous allocation (8 in allocator), address arithmetic (2 in memory.rs)
+- **TLA+ specs** — 18 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
-- **Refinement mappings** — 3 documented in `formal/refinement/`
+  - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
+- **Refinement mappings** — 4 documented in `formal/refinement/`
 
 ## Debugging
 - Boot hangs silently? Check serial output with `--features debug-log`

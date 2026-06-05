@@ -266,19 +266,13 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     per_cpu::init_bsp(bsp_apic_id);
 
     const KERNEL_STACK_PAGES: usize = 4;
-    let kernel_stack_bottom = memory::alloc_frame()
+    let kernel_stack_bottom = memory::alloc_contiguous(KERNEL_STACK_PAGES)
         .expect("Failed to allocate kernel stack");
-    for _ in 1..KERNEL_STACK_PAGES {
-        memory::alloc_frame().expect("Failed to allocate kernel stack pages");
-    }
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
 
     const FAULT_STACK_PAGES: usize = 4;
-    let fault_stack_bottom = memory::alloc_frame()
+    let fault_stack_bottom = memory::alloc_contiguous(FAULT_STACK_PAGES)
         .expect("Failed to allocate fault stack");
-    for _ in 1..FAULT_STACK_PAGES {
-        memory::alloc_frame().expect("Failed to allocate fault stack pages");
-    }
     let fault_stack_top = fault_stack_bottom.as_usize() + (FAULT_STACK_PAGES * 4096);
 
     syscall::init_syscall_stack();
