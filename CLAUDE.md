@@ -94,6 +94,10 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Dynamic process creation** — SYS_SPAWN creates processes from BootInfo program table (Phase 14)
 - **ACPI CPU topology** — MADT parsing discovers CPU count and APIC IDs (Phase 18A)
 - **Per-CPU data** — GS base MSR points to per-CPU state, BSP initialized (Phase 18B)
+- **AP startup** — INIT-SIPI-SIPI wakes APs, 16→32→64-bit trampoline, per-CPU APIC init (Phase 18C)
+- **Per-CPU GDT/TSS** — each CPU has own GDT+TSS with per-CPU RSP0/IST stacks, SYSCALL MSRs (Phase 18D)
+- **SMP scheduling** — APs pick processes from shared ready queue, per-CPU current/quantum tracking (Phase 18E)
+- **TLB shootdown** — IPI vector 0xFE flushes remote TLBs on process exit and page table changes (Phase 18F)
 - **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
@@ -108,8 +112,10 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Kani harnesses** — 148 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
-- **TLA+ specs** — 15 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
+- **TLA+ specs** — 17 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
+  - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
 - **Refinement mappings** — 3 documented in `formal/refinement/`
 
 ## Debugging
