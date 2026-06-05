@@ -66,6 +66,8 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         crate::serial_println!("SYS_SPAWN: Failed to register with IPC");
     }
 
+    crate::process_pools::init(new_pid);
+
     // Grant initial memory capability
     if let Err(_) = crate::ipc::grant_initial_capability(new_pid) {
         crate::serial_println!("SYS_SPAWN: Failed to grant capability");

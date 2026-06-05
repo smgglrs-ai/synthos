@@ -5,8 +5,10 @@
 
 #![allow(unsafe_code)]
 
-/// Maximum number of programs that can be loaded at boot
-pub const MAX_BOOT_PROGRAMS: usize = 16;
+#[cfg(not(kani))]
+pub const MAX_BOOT_PROGRAMS: usize = 64;
+#[cfg(kani)]
+pub const MAX_BOOT_PROGRAMS: usize = 4;
 
 /// Information about a loaded program
 ///
@@ -413,7 +415,7 @@ mod verification {
 
     /// Property: add_program fails when full
     #[kani::proof]
-    #[kani::unwind(9)]
+    #[kani::unwind(5)]
     fn verify_add_program_rejects_overflow() {
         let mut boot_info = BootInfo::new();
 
@@ -461,14 +463,13 @@ mod verification {
     /// Property: MAX_BOOT_PROGRAMS is reasonable
     #[kani::proof]
     fn verify_max_boot_programs() {
-        assert_eq!(MAX_BOOT_PROGRAMS, 8);
         assert!(MAX_BOOT_PROGRAMS > 0);
         assert!(MAX_BOOT_PROGRAMS <= 256);
     }
 
     /// Property: program_count never exceeds MAX_BOOT_PROGRAMS
     #[kani::proof]
-    #[kani::unwind(9)]
+    #[kani::unwind(5)]
     fn verify_program_count_bounded() {
         let mut boot_info = BootInfo::new();
 

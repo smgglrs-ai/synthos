@@ -7,8 +7,15 @@
 use catalyst_verified::ProcessId;
 use spin::Mutex;
 
-const MAX_PROCESSES: usize = 16;
-const MAX_VMAS_PER_PROCESS: usize = 8;
+#[cfg(not(kani))]
+const MAX_PROCESSES: usize = 64;
+#[cfg(kani)]
+const MAX_PROCESSES: usize = 4;
+
+#[cfg(not(kani))]
+const MAX_VMAS_PER_PROCESS: usize = 16;
+#[cfg(kani)]
+const MAX_VMAS_PER_PROCESS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VmaType {
@@ -44,20 +51,60 @@ impl Vma {
 }
 
 struct VmaTableInner {
-    vmas: [[Vma; MAX_VMAS_PER_PROCESS]; MAX_PROCESSES],
+    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
+    entries: [[Vma; MAX_VMAS_PER_PROCESS]; MAX_PROCESSES],
 }
 
 impl VmaTableInner {
     const fn new() -> Self {
+        const SLOT_SIZE: usize = core::mem::size_of::<Vma>();
+        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
+            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
         const INIT_VMA: Vma = Vma::empty();
         const INIT_ROW: [Vma; MAX_VMAS_PER_PROCESS] = [INIT_VMA; MAX_VMAS_PER_PROCESS];
         VmaTableInner {
-            vmas: [INIT_ROW; MAX_PROCESSES],
+            pools: [EMPTY_POOL; MAX_PROCESSES],
+            entries: [INIT_ROW; MAX_PROCESSES],
         }
     }
 }
 
 static VMA_TABLE: Mutex<VmaTableInner> = Mutex::new(VmaTableInner::new());
+
+pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES {
+        return Err("PID out of range");
+    }
+    let frame = crate::memory::allocate_frame()
+        .map_err(|_| "VMA pool: out of memory")?;
+    let mut table = VMA_TABLE.lock();
+    table.pools[idx].add_page(frame.as_usize() as u64);
+    Ok(())
+}
+
+pub fn cleanup_vmas(pid: ProcessId) {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES {
+        return;
+    }
+
+    let mut table = VMA_TABLE.lock();
+    let mut pages = [0u64; 4];
+    let count = table.pools[idx].destroy(&mut pages);
+    for i in 0..count {
+        if pages[i] != 0 {
+            unsafe {
+                crate::memory::free_frame(
+                    catalyst_verified::PhysAddr::new(pages[i] as usize)
+                );
+            }
+        }
+    }
+    for entry in &mut table.entries[idx] {
+        *entry = Vma::empty();
+    }
+}
 
 pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_pages: u16) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
@@ -66,22 +113,24 @@ pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_page
     }
 
     let mut table = VMA_TABLE.lock();
-    for slot in &mut table.vmas[idx] {
-        if !slot.active {
-            slot.start = start;
-            slot.end = end;
-            slot.vma_type = vma_type;
-            slot.mapped_pages = 0;
-            slot.max_pages = max_pages;
-            slot.active = true;
-            return Ok(());
-        }
+    let handle = table.pools[idx].allocate()
+        .ok_or("VMA table full for process")?;
+    let slot = handle.index();
+    if slot >= MAX_VMAS_PER_PROCESS {
+        table.pools[idx].free(handle);
+        return Err("VMA table full for process");
     }
-    Err("VMA table full for process")
+    table.entries[idx][slot] = Vma {
+        start,
+        end,
+        vma_type,
+        mapped_pages: 0,
+        max_pages,
+        active: true,
+    };
+    Ok(())
 }
 
-/// Look up VMA containing the given address. Uses try_lock() to avoid
-/// deadlocking if called from a page fault while the scheduler lock is held.
 pub fn find_vma_try(pid: ProcessId, addr: u64) -> Option<Vma> {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES {
@@ -89,15 +138,14 @@ pub fn find_vma_try(pid: ProcessId, addr: u64) -> Option<Vma> {
     }
 
     let table = VMA_TABLE.try_lock()?;
-    for vma in &table.vmas[idx] {
-        if vma.contains(addr) {
-            return Some(*vma);
+    for entry in &table.entries[idx] {
+        if entry.contains(addr) {
+            return Some(*entry);
         }
     }
     None
 }
 
-/// Record that a page within a VMA has been mapped (demand-paged).
 pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES {
@@ -105,10 +153,10 @@ pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
     }
 
     if let Some(mut table) = VMA_TABLE.try_lock() {
-        for vma in &mut table.vmas[idx] {
-            if vma.contains(addr) {
-                if vma.mapped_pages < vma.max_pages {
-                    vma.mapped_pages += 1;
+        for entry in &mut table.entries[idx] {
+            if entry.contains(addr) {
+                if entry.mapped_pages < entry.max_pages {
+                    entry.mapped_pages += 1;
                     return true;
                 }
                 return false;
@@ -119,13 +167,5 @@ pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
 }
 
 pub fn remove_vmas_for_pid(pid: ProcessId) {
-    let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
-        return;
-    }
-
-    let mut table = VMA_TABLE.lock();
-    for vma in &mut table.vmas[idx] {
-        vma.active = false;
-    }
+    cleanup_vmas(pid);
 }

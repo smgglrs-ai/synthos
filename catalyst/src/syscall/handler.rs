@@ -342,6 +342,9 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
         unsafe { crate::memory::free_contiguous_frames(kstack_phys, crate::scheduler::KERNEL_STACK_PAGES); }
     }
 
+    // Apoptotic cleanup — returns all per-process pool backing pages
+    crate::process_pools::cleanup(pid);
+
     // Free page table frames (PML4, PDPT0, PD0)
     if let Some(process_cr3) = cr3 {
         unsafe { crate::paging::free_process_page_tables(process_cr3); }

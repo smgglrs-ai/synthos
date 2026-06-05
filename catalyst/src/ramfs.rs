@@ -1,11 +1,23 @@
 use catalyst_verified::ProcessId;
 use spin::Mutex;
 
-const MAX_FILES: usize = 32;
+#[cfg(not(kani))]
+const MAX_FILES: usize = 128;
+#[cfg(kani)]
+const MAX_FILES: usize = 4;
+
 const MAX_NAME_LEN: usize = 32;
 const MAX_PAGES_PER_FILE: usize = 16;
-const MAX_FDS_PER_PROCESS: usize = 8;
-const MAX_PROCESSES: usize = 16;
+
+#[cfg(not(kani))]
+const MAX_FDS_PER_PROCESS: usize = 16;
+#[cfg(kani)]
+const MAX_FDS_PER_PROCESS: usize = 4;
+
+#[cfg(not(kani))]
+const MAX_PROCESSES: usize = 64;
+#[cfg(kani)]
+const MAX_PROCESSES: usize = 4;
 const PAGE_SIZE: usize = 4096;
 
 pub const O_RDONLY: u32 = 1;
@@ -225,13 +237,18 @@ impl FdEntry {
 }
 
 struct FdTable {
-    fds: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
+    entries: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
 }
 
 impl FdTable {
     const fn new() -> Self {
+        const SLOT_SIZE: usize = core::mem::size_of::<FdEntry>();
+        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
+            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
         FdTable {
-            fds: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+            pools: [EMPTY_POOL; MAX_PROCESSES],
+            entries: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
         }
     }
 
@@ -240,20 +257,50 @@ impl FdTable {
         if idx >= MAX_PROCESSES { None } else { Some(idx) }
     }
 
-    fn alloc_fd(&mut self, pid: ProcessId, file_index: usize, flags: u32) -> Result<u32, FsError> {
+    fn init_process(&mut self, pid: ProcessId) -> Result<(), FsError> {
         let pidx = Self::pid_index(pid).ok_or(FsError::InvalidArgument)?;
-        for i in 0..MAX_FDS_PER_PROCESS {
-            if !self.fds[pidx][i].active {
-                self.fds[pidx][i] = FdEntry {
-                    active: true,
-                    file_index,
-                    offset: 0,
-                    flags,
-                };
-                return Ok(i as u32);
+        let frame = crate::memory::allocate_frame()
+            .map_err(|_| FsError::OutOfMemory)?;
+        self.pools[pidx].add_page(frame.as_usize() as u64);
+        Ok(())
+    }
+
+    fn cleanup_process(&mut self, pid: ProcessId) {
+        let pidx = match Self::pid_index(pid) {
+            Some(idx) => idx,
+            None => return,
+        };
+        let mut pages = [0u64; 4];
+        let count = self.pools[pidx].destroy(&mut pages);
+        for i in 0..count {
+            if pages[i] != 0 {
+                unsafe {
+                    crate::memory::free_frame(
+                        catalyst_verified::PhysAddr::new(pages[i] as usize)
+                    );
+                }
             }
         }
-        Err(FsError::OutOfFds)
+        for i in 0..MAX_FDS_PER_PROCESS {
+            self.entries[pidx][i] = FdEntry::empty();
+        }
+    }
+
+    fn alloc_fd(&mut self, pid: ProcessId, file_index: usize, flags: u32) -> Result<u32, FsError> {
+        let pidx = Self::pid_index(pid).ok_or(FsError::InvalidArgument)?;
+        let handle = self.pools[pidx].allocate().ok_or(FsError::OutOfFds)?;
+        let fdx = handle.index();
+        if fdx >= MAX_FDS_PER_PROCESS {
+            self.pools[pidx].free(handle);
+            return Err(FsError::OutOfFds);
+        }
+        self.entries[pidx][fdx] = FdEntry {
+            active: true,
+            file_index,
+            offset: 0,
+            flags,
+        };
+        Ok(fdx as u32)
     }
 
     fn get_fd(&self, pid: ProcessId, fd: u32) -> Result<&FdEntry, FsError> {
@@ -262,10 +309,11 @@ impl FdTable {
         if fdx >= MAX_FDS_PER_PROCESS {
             return Err(FsError::InvalidFd);
         }
-        if !self.fds[pidx][fdx].active {
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(fdx);
+        if !self.pools[pidx].is_allocated(handle) {
             return Err(FsError::InvalidFd);
         }
-        Ok(&self.fds[pidx][fdx])
+        Ok(&self.entries[pidx][fdx])
     }
 
     fn get_fd_mut(&mut self, pid: ProcessId, fd: u32) -> Result<&mut FdEntry, FsError> {
@@ -274,10 +322,11 @@ impl FdTable {
         if fdx >= MAX_FDS_PER_PROCESS {
             return Err(FsError::InvalidFd);
         }
-        if !self.fds[pidx][fdx].active {
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(fdx);
+        if !self.pools[pidx].is_allocated(handle) {
             return Err(FsError::InvalidFd);
         }
-        Ok(&mut self.fds[pidx][fdx])
+        Ok(&mut self.entries[pidx][fdx])
     }
 
     fn close_fd(&mut self, pid: ProcessId, fd: u32) -> Result<(), FsError> {
@@ -286,10 +335,12 @@ impl FdTable {
         if fdx >= MAX_FDS_PER_PROCESS {
             return Err(FsError::InvalidFd);
         }
-        if !self.fds[pidx][fdx].active {
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(fdx);
+        if !self.pools[pidx].is_allocated(handle) {
             return Err(FsError::InvalidFd);
         }
-        self.fds[pidx][fdx].active = false;
+        self.pools[pidx].free(handle);
+        self.entries[pidx][fdx] = FdEntry::empty();
         Ok(())
     }
 }
@@ -303,6 +354,16 @@ pub fn init() {
     log_info!(" files, ");
     crate::kprint::print_u64((MAX_PAGES_PER_FILE * PAGE_SIZE / 1024) as u64);
     log_info!("KB max per file)\n\r");
+}
+
+pub fn init_process_fds(pid: ProcessId) -> Result<(), FsError> {
+    let mut fdt = FD_TABLE.lock();
+    fdt.init_process(pid)
+}
+
+pub fn cleanup_fds(pid: ProcessId) {
+    let mut fdt = FD_TABLE.lock();
+    fdt.cleanup_process(pid);
 }
 
 pub fn open(pid: ProcessId, name: &[u8], flags: u32) -> Result<u32, FsError> {

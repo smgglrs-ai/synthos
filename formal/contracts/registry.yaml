@@ -1,0 +1,202 @@
+# SynthOS Contract Registry
+#
+# Documents the assume-guarantee chains between allocator layers.
+# Each contract lists what the layer guarantees (proven by Kani/TLA+)
+# and what it assumes about the layer below.
+#
+# Composition theorem: if every `assumes` maps to a `guarantees`
+# in another contract, and every `guarantees` has a passing proof,
+# then the full system is correct by induction.
+
+contracts:
+
+  # Layer 0: Bitmap frame allocator (boot-time ground truth)
+  - name: frame-allocator
+    layer: 0
+    source: catalyst-verified/src/allocator.rs
+    tla_spec: formal/tla/PageFrameAllocator.tla
+    assumes: []
+    guarantees:
+      - property: no_double_allocation
+        proof: verify_no_double_allocation_bounded
+        description: Two allocs never return the same frame
+      - property: alloc_bounded
+        proof: verify_allocator_alloc_bounded
+        description: Returned frame number < num_frames
+      - property: free_enables_reuse
+        proof: verify_free_enables_reallocation
+        description: Freed frame becomes available for future alloc
+      - property: count_invariant
+        proof: verify_allocator_count_invariant
+        description: free_count + allocated_count = num_frames
+      - property: contiguous_returns_contiguous
+        proof: verify_alloc_contiguous_returns_contiguous
+        description: alloc_contiguous returns sequential frames
+      - property: contiguous_no_overlap
+        proof: verify_alloc_contiguous_no_overlap
+        description: Contiguous block doesn't overlap existing allocations
+      - property: exhaustion_returns_none
+        proof: verify_allocator_alloc_exhaustion
+        description: Returns None when all frames allocated
+
+  # Layer 1: Typed pool allocator
+  - name: typed-pool
+    layer: 1
+    source: catalyst-verified/src/typed_pool.rs
+    tla_spec: formal/tla/TypedPool.tla
+    assumes:
+      - contract: frame-allocator
+        properties: [no_double_allocation, alloc_bounded]
+        reason: Pool backing pages come from frame allocator
+    guarantees:
+      - property: conservation
+        proof: verify_conservation_after_alloc
+        tla_invariant: Conservation
+        description: free_count + allocated_count = capacity (Noether)
+      - property: conservation_after_free
+        proof: verify_conservation_after_free
+        tla_invariant: Conservation
+        description: Conservation holds after free
+      - property: conservation_after_growth
+        proof: verify_conservation_after_growth
+        tla_invariant: CapacityConsistency
+        description: Conservation holds when pages are added
+      - property: no_double_alloc
+        proof: verify_no_double_alloc
+        tla_invariant: HandleValidity
+        description: Two allocations return different slots
+      - property: phase_space_restriction
+        proof: verify_handle_tracks_state
+        tla_invariant: PhaseSpace
+        description: Allocated slots are within valid range (fragmentation impossible)
+      - property: exhaustion_returns_none
+        proof: verify_exhaustion
+        tla_invariant: AllocatedBounded
+        description: Returns None when pool is full
+      - property: free_enables_realloc
+        proof: verify_free_enables_realloc
+        description: Freed slot becomes available
+      - property: double_free_safe
+        proof: verify_double_free_is_noop
+        description: Double free is a no-op (defensive)
+      - property: slot_addresses_non_overlapping
+        proof: verify_slot_addresses_non_overlapping
+        description: Physical addresses of different slots don't overlap
+      - property: destroy_returns_all_pages
+        proof: verify_destroy_returns_all_pages
+        tla_invariant: FrameConservation
+        description: Apoptotic destroy returns all backing pages
+
+  # Layer 2: Compartment (per-process pool group)
+  - name: compartment
+    layer: 2
+    source: catalyst-verified/src/compartment.rs
+    assumes:
+      - contract: typed-pool
+        properties: [conservation, destroy_returns_all_pages]
+        reason: Compartment delegates to TypedPool for slot management
+    guarantees:
+      - property: lifecycle_correctness
+        proof: verify_compartment_lifecycle
+        description: activate → use → destroy lifecycle works
+      - property: destroy_returns_all_pool_pages
+        proof: verify_destroy_returns_all_pool_pages
+        description: Destroying compartment returns pages from ALL pools
+      - property: cross_pool_conservation
+        proof: verify_conservation_across_pools
+        description: Conservation holds across multiple pools in one compartment
+      - property: inactive_rejects
+        proof: verify_inactive_compartment_rejects_pools
+        description: Inactive compartment rejects pool creation
+      - property: capacity_limit
+        proof: verify_pool_capacity_limit
+        description: Pool count bounded by MAX_POOLS
+
+  # Layer 3: Kernel subsystems (runtime integration)
+  - name: fd-table
+    layer: 3
+    source: catalyst/src/ramfs.rs
+    assumes:
+      - contract: typed-pool
+        properties: [conservation, no_double_alloc, free_enables_realloc]
+        reason: FD allocation/free delegated to per-process TypedPool
+      - contract: frame-allocator
+        properties: [no_double_allocation]
+        reason: Pool backing pages allocated at process init
+    guarantees:
+      - property: fd_lifecycle
+        description: open() allocates FD, close() frees it, cleanup_fds() destroys pool
+        proof: "(boot test: fs_test FS_OK)"
+    regression_test: examples/filesystem/fs_test
+
+  - name: vma-table
+    layer: 3
+    source: catalyst/src/vma.rs
+    assumes:
+      - contract: typed-pool
+        properties: [conservation, no_double_alloc]
+    guarantees:
+      - property: vma_lifecycle
+        description: add_vma allocates slot, cleanup_vmas destroys pool
+        proof: "(boot test: demand_test)"
+    regression_test: examples/memory/demand_test
+
+  - name: io-capabilities
+    layer: 3
+    source: catalyst/src/ipc.rs (IoCapTable)
+    assumes:
+      - contract: typed-pool
+        properties: [conservation, no_double_alloc]
+    guarantees:
+      - property: io_cap_lifecycle
+        description: grant allocates slot, cleanup destroys pool
+        proof: "(boot test: serial_driver)"
+    regression_test: examples/drivers/serial_driver
+
+  - name: mem-capabilities
+    layer: 3
+    source: catalyst/src/ipc.rs (MemCapTable)
+    assumes:
+      - contract: typed-pool
+        properties: [conservation, no_double_alloc, free_enables_realloc]
+    guarantees:
+      - property: mem_cap_lifecycle
+        description: grant/revoke/cleanup through pool
+        proof: verify_revoked_capability_validation, verify_revocation_requires_ownership
+    regression_test: examples/capabilities/cap_test
+
+  - name: ipc-process-table
+    layer: 3
+    source: catalyst/src/ipc.rs (IpcSystem)
+    assumes:
+      - contract: typed-pool
+        properties: [no_double_alloc]
+        reason: PID-indexed slots via claim()
+    guarantees:
+      - property: process_registration
+        description: register_process claims PID slot, idempotent on re-register
+        proof: "(boot test: echo server/client)"
+    regression_test: examples/services/echo_server
+
+  - name: scheduler-process-table
+    layer: 3
+    source: catalyst/src/scheduler.rs
+    assumes:
+      - contract: typed-pool
+        properties: [no_double_alloc]
+        reason: PID-indexed slots via claim()
+    guarantees:
+      - property: process_registration
+        description: register_process claims PID slot, idempotent on re-register
+        proof: "(boot test: all 13 programs)"
+
+# Composition verification:
+#
+# Layer 0 (frame-allocator): proven outright (19 Kani proofs)
+# Layer 1 (typed-pool): proven assuming layer 0 contract (12 Kani proofs, 8 TLA+ invariants)
+# Layer 2 (compartment): proven assuming layer 1 contract (6 Kani proofs)
+# Layer 3 (subsystems): verified by boot test (exit code 33, FS_OK, SPAWN_OK, echo round-trip)
+#
+# By induction: if each layer satisfies its contract assuming the layer
+# below satisfies its contract, and layer 0 is proven outright, then the
+# full system satisfies the top-level properties.

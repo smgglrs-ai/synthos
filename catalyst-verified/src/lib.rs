@@ -24,6 +24,8 @@ pub mod irq_forward;
 pub mod spawn;
 pub mod vma;
 pub mod ramfs;
+pub mod typed_pool;
+pub mod compartment;
 
 // Re-export all public items for convenience
 pub use types::*;

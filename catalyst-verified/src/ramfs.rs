@@ -6,7 +6,7 @@
 use crate::types::ProcessId;
 
 #[cfg(not(kani))]
-const MAX_FILES: usize = 32;
+const MAX_FILES: usize = 128;
 #[cfg(kani)]
 const MAX_FILES: usize = 4;
 
@@ -16,12 +16,12 @@ const MAX_NAME_LEN: usize = 32;
 const MAX_NAME_LEN: usize = 8;
 
 #[cfg(not(kani))]
-const MAX_FDS_PER_PROCESS: usize = 8;
+const MAX_FDS_PER_PROCESS: usize = 16;
 #[cfg(kani)]
 const MAX_FDS_PER_PROCESS: usize = 4;
 
 #[cfg(not(kani))]
-const MAX_PROCESSES: usize = 16;
+const MAX_PROCESSES: usize = 64;
 #[cfg(kani)]
 const MAX_PROCESSES: usize = 4;
 

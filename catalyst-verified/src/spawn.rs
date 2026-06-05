@@ -5,10 +5,10 @@
 
 use crate::types::ProcessId;
 
-pub const MAX_PROGRAMS: usize = 16;
+pub const MAX_PROGRAMS: usize = 64;
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 16;
+pub const MAX_PROCESSES: usize = 64;
 #[cfg(kani)]
 pub const MAX_PROCESSES: usize = 4;
 

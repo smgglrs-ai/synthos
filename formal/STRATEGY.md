@@ -75,6 +75,14 @@ To address these limitations, we are shifting our formal methods approach to the
     table flags respect capability permissions across 3.4B state transitions.
     This is the largest cross-subsystem proof (55.3M distinct states).
 
+**Phase 21 Addition (June 2026):**
+*   **Contract Registry:** `formal/contracts/registry.yaml` formalizes assume-guarantee
+    chains across 4 allocator layers (frame allocator → typed pool → compartment → subsystems).
+    37 proven properties with explicit dependency tracking. This realizes the compositional
+    verification goal of Pillar 4 for the memory management stack.
+*   **TypedPool spec:** `TypedPool.tla` verified 8 invariants across 13,089 states. Conservation,
+    phase-space restriction, and frame conservation proven across all reachable states.
+
 **Remaining Gap:**
 *   **Scheduler + IPC:** Verify IPC blocking correctly integrates with scheduler.
     *   *Property:* "A process blocked on `IPC.Receive` is eventually marked `Runnable` by the Scheduler when `IPC.Send` occurs."

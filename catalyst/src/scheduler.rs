@@ -17,8 +17,10 @@
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use spin::Mutex;
 
-/// Maximum number of processes (Phase 2 limitation)
-pub const MAX_PROCESSES: usize = 16;
+#[cfg(not(kani))]
+pub const MAX_PROCESSES: usize = 64;
+#[cfg(kani)]
+pub const MAX_PROCESSES: usize = 4;
 
 /// Default time quantum (in ticks)
 pub const DEFAULT_QUANTUM: TimeQuantum = 10;
@@ -174,22 +176,20 @@ impl ReadyQueue {
 /// Scheduler state
 /// Matches TLA+ specification variables (extended for SMP)
 pub struct Scheduler {
-    /// Process table (state variable from TLA+)
+    pool: catalyst_verified::typed_pool::TypedPool,
     processes: [ProcessEntry; MAX_PROCESSES],
-    /// Ready queue (ready_queue variable from TLA+, shared across CPUs)
     ready_queue: ReadyQueue,
-    /// Currently running process per CPU
     per_cpu_current: [Option<ProcessId>; crate::acpi::MAX_CPUS],
-    /// Remaining time quantum per CPU
     per_cpu_quantum: [TimeQuantum; crate::acpi::MAX_CPUS],
-    /// Time quantum to assign to new processes
     quantum: TimeQuantum,
 }
 
 impl Scheduler {
     pub const fn new() -> Self {
+        const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
         const INIT: ProcessEntry = ProcessEntry::new();
         Scheduler {
+            pool: catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE),
             processes: [INIT; MAX_PROCESSES],
             ready_queue: ReadyQueue::new(),
             per_cpu_current: [None; crate::acpi::MAX_CPUS],
@@ -198,44 +198,65 @@ impl Scheduler {
         }
     }
 
+    pub fn init_pool(&mut self) {
+        if let Ok(frame) = crate::memory::allocate_frame() {
+            self.pool.add_page(frame.as_usize() as u64);
+        }
+    }
+
     fn cpu() -> usize {
         crate::per_cpu::current_cpu_id() as usize
     }
 
-    /// Find process entry by PID
     fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
-        self.processes.iter_mut().find(|e| e.active && e.pid == pid)
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return None;
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            Some(&mut self.processes[idx])
+        } else {
+            None
+        }
     }
 
-    /// Clear all processes and reset scheduler state
-    /// Used to prepare for user process execution after tests
     pub fn clear_all_processes(&mut self) {
-        for entry in &mut self.processes {
-            entry.active = false;
+        for i in 0..MAX_PROCESSES {
+            if self.processes[i].active {
+                let handle = catalyst_verified::typed_pool::SlotHandle::from_index(i);
+                if self.pool.is_allocated(handle) {
+                    self.pool.free(handle);
+                }
+                self.processes[i].active = false;
+            }
         }
         self.ready_queue = ReadyQueue::new();
         self.per_cpu_current = [None; crate::acpi::MAX_CPUS];
         self.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     }
 
-    /// Register a new process
-    /// Initial state: Runnable (added to ready queue)
     pub fn register_process(&mut self, pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
-        for entry in &mut self.processes {
-            if !entry.active {
-                entry.pid = pid;
-                entry.state = ProcessState::Runnable;
-                entry.active = true;
-                entry.cr3 = Some(cr3);
-
-                // Add to ready queue
-                self.ready_queue.enqueue(pid)
-                    .map_err(|_| "Ready queue full")?;
-
-                return Ok(());
-            }
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return Err("PID out of range");
         }
-        Err("Process table full")
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            return Ok(());
+        }
+        if !self.pool.is_allocated(handle) {
+            self.pool.claim(idx).ok_or("Process slot already in use")?;
+        }
+        self.processes[idx].pid = pid;
+        self.processes[idx].state = ProcessState::Runnable;
+        self.processes[idx].active = true;
+        self.processes[idx].cr3 = Some(cr3);
+
+        self.ready_queue.enqueue(pid)
+            .map_err(|_| "Ready queue full")?;
+
+        Ok(())
     }
 
     /// Schedule next process from ready queue for the calling CPU.
@@ -389,8 +410,9 @@ pub fn init() {
         );
     }
 
-    // Register kernel process (PID 0)
+    // Initialize process pool and register kernel process (PID 0)
     let mut sched = SCHEDULER.lock();
+    sched.init_pool();
     let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
     drop(sched); // Explicit drop to ensure lock is released
 

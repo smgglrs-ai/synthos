@@ -8,7 +8,7 @@ use crate::types::ProcessId;
 pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 16;
+pub const MAX_PROCESSES: usize = 64;
 #[cfg(kani)]
 pub const MAX_PROCESSES: usize = 4;
 

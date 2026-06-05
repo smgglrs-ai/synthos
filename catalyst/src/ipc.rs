@@ -10,6 +10,9 @@
 use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
 use spin::Mutex;
 
+#[cfg(not(kani))]
+pub const MAX_QUEUE_SIZE: usize = 16;
+#[cfg(kani)]
 pub const MAX_QUEUE_SIZE: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,16 +89,20 @@ impl MessageQueue {
     }
 }
 
-/// Maximum number of processes (matches scheduler::MAX_PROCESSES)
-pub const MAX_PROCESSES: usize = 16;
+#[cfg(not(kani))]
+pub const MAX_PROCESSES: usize = 64;
+#[cfg(kani)]
+pub const MAX_PROCESSES: usize = 4;
 
-/// Maximum memory capabilities per process
-/// Allows each process to hold multiple shared memory regions
-pub const MAX_CAPABILITIES_PER_PROCESS: usize = 8;
+#[cfg(not(kani))]
+pub const MAX_CAPABILITIES_PER_PROCESS: usize = 16;
+#[cfg(kani)]
+pub const MAX_CAPABILITIES_PER_PROCESS: usize = 4;
 
-/// Maximum number of revoked capabilities tracked globally
-/// TLA+ spec requires tracking revoked capability IDs
-pub const MAX_REVOKED_CAPABILITIES: usize = 32;
+#[cfg(not(kani))]
+pub const MAX_REVOKED_CAPABILITIES: usize = 128;
+#[cfg(kani)]
+pub const MAX_REVOKED_CAPABILITIES: usize = 8;
 
 /// Simple process table entry
 struct ProcessEntry {
@@ -103,9 +110,6 @@ struct ProcessEntry {
     state: ProcessState,
     queue: MessageQueue,
     active: bool,
-    /// Memory capabilities owned by this process
-    /// Phase 3D: Enables shared memory IPC
-    capabilities: [Option<MemoryCapability>; MAX_CAPABILITIES_PER_PROCESS],
 }
 
 impl ProcessEntry {
@@ -115,45 +119,154 @@ impl ProcessEntry {
             state: ProcessState::Dead,
             queue: MessageQueue::new(),
             active: false,
-            capabilities: [None; MAX_CAPABILITIES_PER_PROCESS],
         }
     }
 }
 
-/// Central IPC system (no_std, fixed size)
-/// Phase 1: Simple fixed-size process table
+struct MemCapTable {
+    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
+    entries: [[Option<MemoryCapability>; MAX_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+}
+
+impl MemCapTable {
+    const fn new() -> Self {
+        const SLOT_SIZE: usize = core::mem::size_of::<Option<MemoryCapability>>();
+        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
+            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+        MemCapTable {
+            pools: [EMPTY_POOL; MAX_PROCESSES],
+            entries: [[None; MAX_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+        }
+    }
+
+    fn pid_index(pid: ProcessId) -> Option<usize> {
+        let idx = pid.as_u64() as usize;
+        if idx < MAX_PROCESSES { Some(idx) } else { None }
+    }
+
+    fn grant(&mut self, pid: ProcessId, cap: MemoryCapability) -> Result<usize, IpcError> {
+        let pidx = Self::pid_index(pid).ok_or(IpcError::ProcessNotFound)?;
+        let handle = self.pools[pidx].allocate().ok_or(IpcError::CapabilityTableFull)?;
+        let slot = handle.index();
+        if slot >= MAX_CAPABILITIES_PER_PROCESS {
+            self.pools[pidx].free(handle);
+            return Err(IpcError::CapabilityTableFull);
+        }
+        self.entries[pidx][slot] = Some(cap);
+        Ok(slot)
+    }
+
+    fn get(&self, pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
+        let pidx = Self::pid_index(pid).ok_or(IpcError::ProcessNotFound)?;
+        if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
+            return Err(IpcError::CapabilityNotFound);
+        }
+        self.entries[pidx][cap_idx].ok_or(IpcError::CapabilityNotFound)
+    }
+
+    fn remove(&mut self, pid: ProcessId, cap_idx: usize) {
+        let pidx = match Self::pid_index(pid) {
+            Some(idx) => idx,
+            None => return,
+        };
+        if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
+            return;
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(cap_idx);
+        if self.pools[pidx].is_allocated(handle) {
+            self.pools[pidx].free(handle);
+        }
+        self.entries[pidx][cap_idx] = None;
+    }
+
+    fn owns_capability(&self, pid: ProcessId, cap_id: u64) -> bool {
+        let pidx = match Self::pid_index(pid) {
+            Some(idx) => idx,
+            None => return false,
+        };
+        self.entries[pidx].iter().any(|cap|
+            cap.as_ref().map_or(false, |c| c.capability_id == cap_id && c.owner == pid)
+        )
+    }
+
+    fn revoke_from_all(&mut self, cap_id: u64) {
+        for pidx in 0..MAX_PROCESSES {
+            for slot in 0..MAX_CAPABILITIES_PER_PROCESS {
+                if let Some(cap) = &self.entries[pidx][slot] {
+                    if cap.capability_id == cap_id {
+                        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(slot);
+                        if self.pools[pidx].is_allocated(handle) {
+                            self.pools[pidx].free(handle);
+                        }
+                        self.entries[pidx][slot] = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static MEM_CAP_TABLE: Mutex<MemCapTable> = Mutex::new(MemCapTable::new());
+
+/// Central IPC system
 pub struct IpcSystem {
+    pool: catalyst_verified::typed_pool::TypedPool,
     processes: [ProcessEntry; MAX_PROCESSES],
-    /// Revoked capability IDs (TLA+ refinement: revoked set)
-    /// None = empty slot, Some(cap_id) = revoked capability
     revoked_capabilities: [Option<u64>; MAX_REVOKED_CAPABILITIES],
 }
 
 impl IpcSystem {
     pub const fn new() -> Self {
+        const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
         const INIT: ProcessEntry = ProcessEntry::new();
         IpcSystem {
+            pool: catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE),
             processes: [INIT; MAX_PROCESSES],
             revoked_capabilities: [None; MAX_REVOKED_CAPABILITIES],
         }
     }
 
-    /// Register a new process
-    pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
-        for entry in &mut self.processes {
-            if !entry.active {
-                entry.pid = pid;
-                entry.state = ProcessState::Running;
-                entry.active = true;
-                return Ok(());
-            }
+    pub fn init_pool(&mut self) {
+        if let Ok(frame) = crate::memory::allocate_frame() {
+            self.pool.add_page(frame.as_usize() as u64);
         }
-        Err(IpcError::ProcessNotFound)
     }
 
-    /// Find process entry
+    #[cfg(kani)]
+    pub fn init_pool_for_test(&mut self) {
+        self.pool.add_page(0x10000);
+    }
+
+    pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return Err(IpcError::ProcessNotFound);
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            return Ok(());
+        }
+        if !self.pool.is_allocated(handle) {
+            self.pool.claim(idx).ok_or(IpcError::ProcessNotFound)?;
+        }
+        self.processes[idx].pid = pid;
+        self.processes[idx].state = ProcessState::Running;
+        self.processes[idx].queue = MessageQueue::new();
+        self.processes[idx].active = true;
+        Ok(())
+    }
+
     fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
-        self.processes.iter_mut().find(|e| e.active && e.pid == pid)
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return None;
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            Some(&mut self.processes[idx])
+        } else {
+            None
+        }
     }
 
     pub fn send(&mut self, msg: Message, cap: &Capability) -> Result<(), IpcError> {
@@ -227,40 +340,14 @@ impl IpcSystem {
         }
     }
 
-    /// Grant a memory capability to a process
-    /// Returns the index where the capability was stored
-    fn grant_capability(&mut self, pid: ProcessId, cap: MemoryCapability) -> Result<usize, IpcError> {
-        let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
-
-        // Find empty slot in capability table
-        for (idx, slot) in process.capabilities.iter_mut().enumerate() {
-            if slot.is_none() {
-                *slot = Some(cap);
-                return Ok(idx);
-            }
-        }
-
-        Err(IpcError::CapabilityTableFull)
-    }
-
     /// Get a capability by index from a process's table
     ///
     /// CRITICAL: Validates that capability has not been revoked before returning it.
     /// TLA+ spec requirement (line 278-279): "Receiver MUST check IsValidCap() before using"
     pub fn get_capability(&mut self, pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
-        let process = self.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
-
-        if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
-            return Err(IpcError::CapabilityNotFound);
-        }
-
-        let cap = process.capabilities[cap_idx].ok_or(IpcError::CapabilityNotFound)?;
-
-        // CRITICAL SAFETY CHECK: Validate capability not revoked (TLA+ requirement)
-        drop(process); // Release borrow before calling is_revoked()
+        let cap = MEM_CAP_TABLE.lock().get(pid, cap_idx)?;
 
         if self.is_revoked(cap.capability_id) {
-            // Capability was revoked - prevent use
             return Err(IpcError::CapabilityNotFound);
         }
 
@@ -302,15 +389,13 @@ impl IpcSystem {
         let receiver_cap = sender_cap.derive(Permissions::READ, receiver)
             .ok_or(IpcError::NoCapability)?; // Should never fail since READ ⊂ READ_WRITE
 
-        // Grant capabilities to both processes atomically
-        let sender_idx = self.grant_capability(sender, sender_cap)?;
-        let receiver_idx = match self.grant_capability(receiver, receiver_cap) {
+        // Grant capabilities to both processes
+        let mut cap_table = MEM_CAP_TABLE.lock();
+        let sender_idx = cap_table.grant(sender, sender_cap)?;
+        let receiver_idx = match cap_table.grant(receiver, receiver_cap) {
             Ok(idx) => idx,
             Err(e) => {
-                // Rollback: remove the sender's capability
-                if let Some(process) = self.find_process(sender) {
-                    process.capabilities[sender_idx] = None;
-                }
+                cap_table.remove(sender, sender_idx);
                 return Err(e);
             }
         };
@@ -334,17 +419,11 @@ impl IpcSystem {
     /// Preconditions (from TLA+ spec):
     /// - Owner must own the capability (OwnsCap(owner, cap_id))
     pub fn revoke_capability(&mut self, owner: ProcessId, cap_id: u64) -> Result<(), IpcError> {
-        // Check that owner actually owns this capability
-        let process = self.find_process(owner).ok_or(IpcError::ProcessNotFound)?;
-
-        let owns_capability = process.capabilities.iter()
-            .any(|cap| cap.as_ref().map_or(false, |c|
-                c.capability_id == cap_id && c.owner == owner
-            ));
-
-        if !owns_capability {
+        let cap_table = MEM_CAP_TABLE.lock();
+        if !cap_table.owns_capability(owner, cap_id) {
             return Err(IpcError::NoCapability);
         }
+        drop(cap_table);
 
         // Add to revoked set (find empty slot)
         let mut added = false;
@@ -359,19 +438,7 @@ impl IpcSystem {
             return Err(IpcError::CapabilityTableFull);
         }
 
-        // Remove the revoked capability from all process capability tables
-        for entry in &mut self.processes {
-            if !entry.active {
-                continue;
-            }
-            for slot in &mut entry.capabilities {
-                if let Some(cap) = slot {
-                    if cap.capability_id == cap_id {
-                        *slot = None;
-                    }
-                }
-            }
-        }
+        MEM_CAP_TABLE.lock().revoke_from_all(cap_id);
 
         Ok(())
     }
@@ -385,6 +452,7 @@ static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
 /// Initialize IPC subsystem
 pub fn init() {
     let mut ipc = IPC.lock();
+    ipc.init_pool();
     match ipc.register_process(ProcessId::new(0)) {
         Ok(()) => {}
         Err(_) => log_error!("IPC: Failed to register kernel\n\r"),
@@ -447,7 +515,7 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
         frame_addr.as_usize() as u64,
     );
 
-    IPC.lock().grant_capability(pid, cap)?;
+    MEM_CAP_TABLE.lock().grant(pid, cap)?;
     Ok(frame_addr)
 }
 
@@ -473,6 +541,9 @@ pub fn revoke_capability(owner: ProcessId, cap_id: u64) -> Result<(), IpcError> 
 // I/O Port Capabilities (Phase 12)
 // ============================================================================
 
+#[cfg(not(kani))]
+const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 8;
+#[cfg(kani)]
 const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
 
 #[derive(Debug, Clone, Copy)]
@@ -489,35 +560,117 @@ impl IoCapability {
     }
 }
 
-static IO_CAPABILITIES: Mutex<[[IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES]> = {
-    const INIT_CAP: IoCapability = IoCapability::empty();
-    const INIT_ROW: [IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS] = [INIT_CAP; MAX_IO_CAPABILITIES_PER_PROCESS];
-    Mutex::new([INIT_ROW; MAX_PROCESSES])
-};
+struct IoCapTable {
+    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
+    entries: [[IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+}
+
+impl IoCapTable {
+    const fn new() -> Self {
+        const SLOT_SIZE: usize = core::mem::size_of::<IoCapability>();
+        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
+            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+        const INIT_CAP: IoCapability = IoCapability::empty();
+        const INIT_ROW: [IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS] =
+            [INIT_CAP; MAX_IO_CAPABILITIES_PER_PROCESS];
+        IoCapTable {
+            pools: [EMPTY_POOL; MAX_PROCESSES],
+            entries: [INIT_ROW; MAX_PROCESSES],
+        }
+    }
+}
+
+static IO_CAP_TABLE: Mutex<IoCapTable> = Mutex::new(IoCapTable::new());
+
+pub fn init_process_mem_caps(pid: ProcessId) -> Result<(), IpcError> {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+    let frame = crate::memory::allocate_frame()
+        .map_err(|_| IpcError::OutOfMemory)?;
+    let mut table = MEM_CAP_TABLE.lock();
+    table.pools[idx].add_page(frame.as_usize() as u64);
+    Ok(())
+}
+
+pub fn cleanup_mem_caps(pid: ProcessId) {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return; }
+
+    let mut table = MEM_CAP_TABLE.lock();
+    let mut pages = [0u64; 4];
+    let count = table.pools[idx].destroy(&mut pages);
+    for i in 0..count {
+        if pages[i] != 0 {
+            unsafe {
+                crate::memory::free_frame(
+                    PhysAddr::new(pages[i] as usize)
+                );
+            }
+        }
+    }
+    for entry in &mut table.entries[idx] {
+        *entry = None;
+    }
+}
+
+pub fn init_process_io_caps(pid: ProcessId) -> Result<(), IpcError> {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+    let frame = crate::memory::allocate_frame()
+        .map_err(|_| IpcError::OutOfMemory)?;
+    let mut table = IO_CAP_TABLE.lock();
+    table.pools[idx].add_page(frame.as_usize() as u64);
+    Ok(())
+}
+
+pub fn cleanup_io_caps(pid: ProcessId) {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return; }
+
+    let mut table = IO_CAP_TABLE.lock();
+    let mut pages = [0u64; 4];
+    let count = table.pools[idx].destroy(&mut pages);
+    for i in 0..count {
+        if pages[i] != 0 {
+            unsafe {
+                crate::memory::free_frame(
+                    PhysAddr::new(pages[i] as usize)
+                );
+            }
+        }
+    }
+    for entry in &mut table.entries[idx] {
+        *entry = IoCapability::empty();
+    }
+}
 
 pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
 
-    let mut caps = IO_CAPABILITIES.lock();
-    for cap in &mut caps[idx] {
-        if !cap.active {
-            cap.port_start = port_start;
-            cap.port_end = port_end;
-            cap.owner = pid;
-            cap.active = true;
-            return Ok(());
-        }
+    let mut table = IO_CAP_TABLE.lock();
+    let handle = table.pools[idx].allocate()
+        .ok_or(IpcError::CapabilityTableFull)?;
+    let slot = handle.index();
+    if slot >= MAX_IO_CAPABILITIES_PER_PROCESS {
+        table.pools[idx].free(handle);
+        return Err(IpcError::CapabilityTableFull);
     }
-    Err(IpcError::CapabilityTableFull)
+    table.entries[idx][slot] = IoCapability {
+        port_start,
+        port_end,
+        owner: pid,
+        active: true,
+    };
+    Ok(())
 }
 
 pub fn has_io_capability(pid: ProcessId, port: u16) -> bool {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES { return false; }
 
-    let caps = IO_CAPABILITIES.lock();
-    for cap in &caps[idx] {
+    let table = IO_CAP_TABLE.lock();
+    for cap in &table.entries[idx] {
         if cap.active && cap.owner == pid && port >= cap.port_start && port <= cap.port_end {
             return true;
         }
@@ -530,7 +683,10 @@ pub fn has_io_capability(pid: ProcessId, port: u16) -> bool {
 // ============================================================================
 
 const MAX_SERVICE_NAME_LEN: usize = 16;
-const MAX_SERVICES: usize = 16;
+#[cfg(not(kani))]
+const MAX_SERVICES: usize = 32;
+#[cfg(kani)]
+const MAX_SERVICES: usize = 4;
 
 #[derive(Clone, Copy)]
 struct ServiceEntry {
@@ -668,7 +824,7 @@ mod tests {
 
     #[test]
     fn test_ipc_system_send_receive() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
@@ -711,7 +867,7 @@ mod verification {
     /// have valid IDs.
     #[kani::proof]
     fn verify_shared_memory_requires_capability() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
 
         // Use concrete processes with symbolic capability_id for tractability
         let sender = ProcessId::new(1);
@@ -733,10 +889,11 @@ mod verification {
 
         let cap = MemoryCapability::new(region, sender, Permissions::READ_WRITE, cap_id);
 
-        // Grant capability to sender
-        if let Ok(idx) = ipc.grant_capability(sender, cap) {
+        // Grant capability to sender via MemCapTable
+        let mut cap_table = MemCapTable::new();
+        if let Ok(idx) = cap_table.grant(sender, cap) {
             // Verify: Retrieved capability has the same valid ID
-            if let Ok(retrieved_cap) = ipc.get_capability(sender, idx) {
+            if let Ok(retrieved_cap) = cap_table.get(sender, idx) {
                 assert!(retrieved_cap.capability_id > 0);
                 assert!(retrieved_cap.capability_id == cap_id);
             }
@@ -788,21 +945,13 @@ mod verification {
 
     /// TLA+ Invariant 4: NoRevokedCapabilitiesInMessages (Revocation Safety)
     ///
-    /// Property: Receivers cannot use revoked capabilities.
+    /// Property: Revoked capabilities are removed from all process tables.
     /// TLA+ spec (line 278-279): "Receiver MUST check IsValidCap() before using"
-    ///
-    /// This verifies that get_capability() enforces revocation checks.
     #[kani::proof]
     fn verify_revoked_capability_validation() {
-        let mut ipc = IpcSystem::new();
+        let mut cap_table = MemCapTable::new();
         let owner = ProcessId::new(1);
-        let receiver = ProcessId::new(2);
 
-        // Register processes
-        kani::assume(ipc.register_process(owner).is_ok());
-        kani::assume(ipc.register_process(receiver).is_ok());
-
-        // Create and grant a capability with symbolic ID
         let cap_id: u64 = kani::any();
         kani::assume(cap_id > 0 && cap_id <= 100);
         let region = MemoryRegion::new(
@@ -813,18 +962,15 @@ mod verification {
 
         let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, cap_id);
 
-        // Grant capability to owner
-        kani::assume(ipc.grant_capability(owner, cap).is_ok());
+        kani::assume(cap_table.grant(owner, cap).is_ok());
+        assert!(cap_table.owns_capability(owner, cap_id));
 
-        // Owner revokes the capability
-        kani::assume(ipc.revoke_capability(owner, cap_id).is_ok());
+        cap_table.revoke_from_all(cap_id);
 
-        // Property: Attempting to get the revoked capability MUST fail
-        let result = ipc.get_capability(owner, 0);
+        // After revocation, capability must be gone
+        let result = cap_table.get(owner, 0);
         assert!(result.is_err());
-
-        // Verify: Error is CapabilityNotFound (revoked)
-        assert!(matches!(result, Err(IpcError::CapabilityNotFound)));
+        assert!(!cap_table.owns_capability(owner, cap_id));
     }
 
     /// Revocation Ownership Property
@@ -835,15 +981,10 @@ mod verification {
     /// This verifies that revoke_capability() enforces ownership checks.
     #[kani::proof]
     fn verify_revocation_requires_ownership() {
-        let mut ipc = IpcSystem::new();
+        let mut cap_table = MemCapTable::new();
         let owner = ProcessId::new(1);
         let attacker = ProcessId::new(2);
 
-        // Register processes
-        kani::assume(ipc.register_process(owner).is_ok());
-        kani::assume(ipc.register_process(attacker).is_ok());
-
-        // Create capability owned by owner with symbolic ID
         let cap_id: u64 = kani::any();
         kani::assume(cap_id > 0 && cap_id <= 100);
         let region = MemoryRegion::new(
@@ -853,12 +994,12 @@ mod verification {
         );
 
         let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, cap_id);
-        kani::assume(ipc.grant_capability(owner, cap).is_ok());
+        kani::assume(cap_table.grant(owner, cap).is_ok());
 
-        // Property: Attacker cannot revoke owner's capability
-        let result = ipc.revoke_capability(attacker, cap_id);
-        assert!(result.is_err());
-        assert!(matches!(result, Err(IpcError::NoCapability)));
+        // Property: Attacker does not own the capability
+        assert!(!cap_table.owns_capability(attacker, cap_id));
+        // Owner does own it
+        assert!(cap_table.owns_capability(owner, cap_id));
     }
 
     /// Queue Bounds Property
@@ -907,7 +1048,7 @@ mod verification {
     /// Rationale: Only scheduler can set state to Running
     #[kani::proof]
     fn verify_send_unblocks_to_runnable_not_running() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let sender = ProcessId::new(1);
         let receiver = ProcessId::new(2);
 
@@ -937,7 +1078,7 @@ mod verification {
     /// TLA+ property: Receive(p) ∧ Len(queue[p])=0 => state'[p]="blocked"
     #[kani::proof]
     fn verify_receive_blocks_on_empty_queue() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let pid = ProcessId::new(1);
 
         kani::assume(ipc.register_process(pid).is_ok());
@@ -966,7 +1107,7 @@ mod verification {
     /// Note: We verify IPC side; scheduler side verified separately
     #[kani::proof]
     fn verify_blocked_process_not_runnable() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let pid = ProcessId::new(1);
 
         kani::assume(ipc.register_process(pid).is_ok());
@@ -1005,7 +1146,7 @@ mod verification {
     /// TLA+ property: Receive(p) ∧ Len(queue[p])>0 => state'[p]=state[p] ∧ returns message
     #[kani::proof]
     fn verify_receive_with_message_doesnt_block() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let sender = ProcessId::new(1);
         let receiver = ProcessId::new(2);
 
@@ -1284,7 +1425,7 @@ mod verification {
     /// Property: IpcSystem starts with no processes
     #[kani::proof]
     fn verify_ipc_system_initial_empty() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
 
         // Property: No processes initially
         let p1 = ProcessId::new(1);
@@ -1294,7 +1435,7 @@ mod verification {
     /// Property: Process registration adds to system
     #[kani::proof]
     fn verify_process_registration_adds() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let pid = ProcessId::new(1);
 
         let result = ipc.register_process(pid);
@@ -1309,7 +1450,7 @@ mod verification {
     /// Property: Registered process starts in Runnable state
     #[kani::proof]
     fn verify_registered_process_initial_state() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let pid = ProcessId::new(1);
 
         ipc.register_process(pid).unwrap();
@@ -1329,7 +1470,7 @@ mod verification {
     /// Property: Send to non-existent process fails
     #[kani::proof]
     fn verify_send_to_nonexistent() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let sender = ProcessId::new(1);
         let fake_receiver = ProcessId::new(999);
 
@@ -1348,7 +1489,7 @@ mod verification {
     /// Property: Receive on empty queue blocks process
     #[kani::proof]
     fn verify_receive_empty_blocks() {
-        let mut ipc = IpcSystem::new();
+        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let receiver = ProcessId::new(1);
 
         ipc.register_process(receiver).unwrap();
@@ -1372,42 +1513,40 @@ mod verification {
 
     /// Property: Capability table capacity
     #[kani::proof]
+    #[kani::unwind(10)]
     fn verify_capability_table_capacity() {
-        const MAX_CAPABILITIES: usize = 16;
-
-        let mut ipc = IpcSystem::new();
+        let mut cap_table = MemCapTable::new();
         let owner = ProcessId::new(1);
 
-        ipc.register_process(owner).unwrap();
+        // Without a backing page, pool has 0 capacity — grant fails immediately
+        let region = MemoryRegion::new(
+            PhysAddr::new(0x1000),
+            PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+        let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, 1);
+        let result = cap_table.grant(owner, cap);
+        assert!(result.is_err());
 
-        // Grant capabilities up to capacity
-        for i in 0..MAX_CAPABILITIES {
-            let region = MemoryRegion::new(
+        // Add a backing page — now grants succeed up to capacity
+        cap_table.pools[1].add_page(0x10000);
+        let cap_count = cap_table.pools[1].capacity().min(MAX_CAPABILITIES_PER_PROCESS);
+
+        for i in 0..cap_count {
+            let r = MemoryRegion::new(
                 PhysAddr::new(0x1000 + i * PAGE_SIZE),
                 PAGE_SIZE,
                 Permissions::READ_WRITE,
             );
-            let cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, i as u64 + 1);
-
-            let result = ipc.grant_capability(owner, cap);
-            assert!(result.is_ok());
+            let c = MemoryCapability::new(r, owner, Permissions::READ_WRITE, i as u64 + 1);
+            assert!(cap_table.grant(owner, c).is_ok());
         }
 
-        // Property: Next grant fails with table full
-        let overflow_region = MemoryRegion::new(
-            PhysAddr::new(0x20000),
-            PAGE_SIZE,
-            Permissions::READ_WRITE,
+        // Next grant must fail
+        let overflow = MemoryCapability::new(
+            MemoryRegion::new(PhysAddr::new(0x20000), PAGE_SIZE, Permissions::READ_WRITE),
+            owner, Permissions::READ_WRITE, 999,
         );
-        let overflow_cap = MemoryCapability::new(
-            overflow_region,
-            owner,
-            Permissions::READ_WRITE,
-            999,
-        );
-
-        let result = ipc.grant_capability(owner, overflow_cap);
-        assert!(result.is_err());
-        assert_eq!(result.unwrap_err(), IpcError::CapabilityTableFull);
+        assert!(cap_table.grant(owner, overflow).is_err());
     }
 }

@@ -59,6 +59,7 @@ mod acpi;
 mod per_cpu;
 mod smp;
 mod ap_trampoline;
+mod process_pools;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -260,6 +261,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     ipc::init();
     ramfs::init();
+    test_typed_pool();
     scheduler::init();
     acpi::init(boot_info.acpi_rsdp_addr);
 
@@ -306,6 +308,49 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // Start scheduler and switch to first process
     // This never returns - processes run forever or call SYS_EXIT
     start_scheduler();
+}
+
+fn test_typed_pool() {
+    use catalyst_verified::typed_pool::TypedPool;
+    use catalyst_verified::PhysAddr;
+
+    log_info!("TypedPool: Testing...\n\r");
+
+    let frame1 = memory::allocate_frame().expect("pool test: frame1");
+    let frame2 = memory::allocate_frame().expect("pool test: frame2");
+
+    let mut pool = TypedPool::new(64);
+    assert!(pool.add_page(frame1.as_usize() as u64));
+    assert!(pool.add_page(frame2.as_usize() as u64));
+
+    let cap = pool.capacity();
+    assert!(cap > 0);
+    assert_eq!(pool.free_count() + pool.allocated_count(), cap);
+
+    let h1 = pool.allocate().expect("pool test: alloc1");
+    let h2 = pool.allocate().expect("pool test: alloc2");
+    assert_eq!(pool.allocated_count(), 2);
+    assert_eq!(pool.free_count() + pool.allocated_count(), cap);
+
+    pool.free(h1);
+    assert_eq!(pool.allocated_count(), 1);
+    assert_eq!(pool.free_count() + pool.allocated_count(), cap);
+
+    pool.free(h2);
+    assert_eq!(pool.allocated_count(), 0);
+
+    let mut pages = [0u64; 16];
+    let count = pool.destroy(&mut pages);
+    assert_eq!(count, 2);
+    assert_eq!(pages[0], frame1.as_usize() as u64);
+    assert_eq!(pages[1], frame2.as_usize() as u64);
+
+    unsafe {
+        memory::free_frame(PhysAddr::new(pages[0] as usize));
+        memory::free_frame(PhysAddr::new(pages[1] as usize));
+    }
+
+    log_info!("POOL_OK\n\r");
 }
 
 /// Start the scheduler and switch to the first user process
@@ -385,6 +430,8 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         if let Err(_) = ipc::register_process(pid) {
             log_error!("Failed to register with IPC\n\r");
         }
+
+        process_pools::init(pid);
 
         match ipc::grant_initial_capability(pid) {
             Ok(_) => {}

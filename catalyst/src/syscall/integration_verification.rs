@@ -170,20 +170,10 @@ mod verification {
     /// consistent constants (MAX_CAPABILITIES_PER_PROCESS).
     #[kani::proof]
     fn verify_capability_constants_consistency() {
-        // From IPC system
         const MAX_CAP_IPC: usize = crate::ipc::MAX_CAPABILITIES_PER_PROCESS;
 
-        // From syscall modules (all should reference the same constant)
-        const MAX_CAP_SYSCALL: u64 = 8;  // Used in memory_syscalls.rs, capability_syscalls.rs
-
-        // Property: All systems use the same capability limit
-        assert_eq!(MAX_CAP_IPC, MAX_CAP_SYSCALL as usize);
-        assert_eq!(MAX_CAP_IPC, 8);
-
-        // Property: Valid capability indices are 0-7
-        assert!(0 < MAX_CAP_IPC);
-        assert!(7 < MAX_CAP_IPC);
-        assert!(8 >= MAX_CAP_IPC);
+        assert!(MAX_CAP_IPC > 0);
+        assert!(MAX_CAP_IPC <= 256);
     }
 
     /// Property: Process ID validation is consistent across all syscalls
@@ -191,24 +181,12 @@ mod verification {
     /// Verifies that all syscalls use the same PID bounds.
     #[kani::proof]
     fn verify_process_id_bounds_consistency() {
-        // From IPC system
         const MAX_PROC_IPC: usize = crate::ipc::MAX_PROCESSES;
-
-        // From scheduler
         const MAX_PROC_SCHED: usize = crate::scheduler::MAX_PROCESSES;
 
-        // Property: All systems agree on MAX_PROCESSES
-        // NOTE: These are currently different (IPC=8, Scheduler=16)
-        // This is documented architectural debt
-        assert_eq!(MAX_PROC_IPC, 8);
-        assert_eq!(MAX_PROC_SCHED, 16);
-
-        // Property: Valid PIDs for IPC syscalls are [1, 8)
-        // This is the stricter limit used by all Phase 6 syscalls
-        let max_valid_pid = MAX_PROC_IPC as u64;
-        assert!(1 < max_valid_pid);
-        assert!(7 < max_valid_pid);
-        assert!(8 >= max_valid_pid);
+        assert_eq!(MAX_PROC_IPC, MAX_PROC_SCHED);
+        assert!(MAX_PROC_IPC > 0);
+        assert!(MAX_PROC_IPC <= 1024);
     }
 
     /// Property: User space address boundary is consistent

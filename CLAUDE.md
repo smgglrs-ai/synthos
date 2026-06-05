@@ -34,7 +34,7 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 
 ### Components
 - **Catalyst** — microkernel: scheduler, IPC, paging, syscalls, interrupt handling
-- **Catalyst-verified** — pure safe Rust: verified algorithms (allocator, types, capabilities)
+- **Catalyst-verified** — pure safe Rust: verified algorithms (allocator, typed pool, compartment, types, capabilities)
 - **Polymer-format** — custom binary format spec (no_std parser)
 - **Polymer-link** — host tool: ELF → .poly converter with Dilithium2 signing
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables
@@ -56,6 +56,8 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Post-quantum signatures** — Dilithium2 via patched pqcrypto crate
 - **Capability-native** — 16 syscalls with capability-based access control
 - **Direct serial I/O** — kernel uses port 0x3F8 directly (no UEFI ConOut after boot)
+- **Typed pool allocator** — cross-disciplinary design (thermodynamics/biology/Noether), not buddy/slab from Linux legacy
+- **Process pool lifecycle** — per-process pools initialized at spawn, destroyed atomically at exit (apoptosis)
 
 ### Memory Layout
 The kernel uses a custom linker script (`catalyst/linker.ld`) with base at 0x200000.
@@ -105,6 +107,11 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **RAM filesystem** — in-kernel ramfs with create/open/read/write/close/stat syscalls (Phase 16)
 - **File descriptors** — per-process FD table, O_RDONLY/O_WRONLY/O_RDWR/O_CREATE/O_TRUNC flags (Phase 16)
 - **fs_test** — end-to-end test: create, write, close, re-open, read-back verify, stat, truncate (Phase 16)
+- **Scaled resource limits** — 64 processes, 16-msg IPC queues, 16 capabilities/FDs/VMAs per process, 128 files (Phase 20)
+- **Typed pool allocator** — conservation-by-construction (Noether), zero fragmentation (thermodynamics), apoptotic cleanup (biology) (Phase 21)
+- **6 subsystems pool-backed** — FD table, VMA table, IO capabilities, memory capabilities, IPC process table, scheduler process table (Phase 21)
+- **Per-process pool lifecycle** — `process_pools::init(pid)` / `process_pools::cleanup(pid)` on spawn/exit (Phase 21)
+- **Contract registry** — formal assume-guarantee chains across allocator layers in `formal/contracts/registry.yaml` (Phase 21)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
 - Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 13 programs)
@@ -116,18 +123,21 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
 
 ## Formal Verification
-- **Kani harnesses** — 166 verified in catalyst-verified (including 6 isolation proofs)
+- **Kani harnesses** — 184 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
   - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
   - Phase 19 added 10 proofs: contiguous allocation (8 in allocator), address arithmetic (2 in memory.rs)
   - Phase 16 added 8 proofs: file capacity (1), duplicate names (1), FD isolation (1), read/write consistency (1), close invalidation (1), permissions (1), empty name (1), FD capacity (1)
-- **TLA+ specs** — 19 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 21 added 18 proofs: typed pool conservation/phase-space/handles (12), compartment lifecycle/apoptosis (6)
+- **TLA+ specs** — 20 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
   - Phase 16 added 1 spec: RAMFilesystem (file ops, FD validity, capacity bounds)
-- **Refinement mappings** — 5 documented in `formal/refinement/`
+  - Phase 21 added 1 spec: TypedPool (13,089 states, 8 invariants: Conservation, PhaseSpace, FrameConservation)
+- **Refinement mappings** — 6 documented in `formal/refinement/`
+- **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 4 layers)
 
 ## Debugging
 - Boot hangs silently? Check serial output with `--features debug-log`

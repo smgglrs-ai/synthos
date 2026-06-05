@@ -7,8 +7,7 @@ use super::numbers::*;
 use catalyst_verified::memory::Permissions;
 use catalyst_verified::types::ProcessId;
 
-/// Maximum capabilities per process (from IPC system)
-const MAX_CAPABILITIES_PER_PROCESS: u64 = 8;
+const MAX_CAPABILITIES_PER_PROCESS: u64 = crate::ipc::MAX_CAPABILITIES_PER_PROCESS as u64;
 
 /// SYS_CAP_DERIVE (0x50): Derive a new capability with reduced permissions
 ///

@@ -11,8 +11,10 @@ use catalyst_verified::{ProcessId, PAGE_SIZE};
 use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
 use x86_64::VirtAddr;
 
-/// Per-process frame allocation limit for auto-allocation via SYS_MAP
-pub const MAX_FRAMES_PER_PROCESS: usize = 32;
+#[cfg(not(kani))]
+pub const MAX_FRAMES_PER_PROCESS: usize = 128;
+#[cfg(kani)]
+pub const MAX_FRAMES_PER_PROCESS: usize = 8;
 
 /// SYS_MAP - Map a physical page to virtual address
 ///
