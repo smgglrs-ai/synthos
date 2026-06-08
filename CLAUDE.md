@@ -88,7 +88,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Per-process kernel stacks** — dedicated SYSCALL/TSS stack per process (Phase 9)
 - **Process cleanup on exit** — SYS_EXIT frees stack frames, kernel stack, and page tables (Phase 9)
 - **Memory/capability syscalls tested end-to-end** — SYS_MAP/UNMAP, identify/derive/grant/revoke (Phase 9)
-- **User-space heap allocator** — bump allocator backed by SYS_MAP auto-allocation (Phase 10)
+- **User-space size-class pool allocator** — 8 size classes (32B–4096B), bitmap-based slot tracking, real deallocation, zero fragmentation by construction (Phase 22)
 - **Service registry** — register/lookup services by name via SYS_GET_INFO subcommands (Phase 11)
 - **Echo server/client** — IPC service discovery + message exchange end-to-end (Phase 11)
 - **User-space I/O port access** — capability-checked SYS_IO_IN/OUT for drivers (Phase 12)
@@ -123,13 +123,14 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
 
 ## Formal Verification
-- **Kani harnesses** — 184 verified in catalyst-verified (including 6 isolation proofs)
+- **Kani harnesses** — 195 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
   - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
   - Phase 19 added 10 proofs: contiguous allocation (8 in allocator), address arithmetic (2 in memory.rs)
   - Phase 16 added 8 proofs: file capacity (1), duplicate names (1), FD isolation (1), read/write consistency (1), close invalidation (1), permissions (1), empty name (1), FD capacity (1)
   - Phase 21 added 18 proofs: typed pool conservation/phase-space/handles (12), compartment lifecycle/apoptosis (6)
+  - Phase 22 added 11 proofs: size-class routing (1), per-class conservation (1), cross-class conservation (1), cross-class isolation (1), free-enables-realloc (1), alignment (2: small+large class), double-free (1), exhaustion (1), growth-bounded (1), large-alloc independence (1)
 - **TLA+ specs** — 20 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
@@ -137,7 +138,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 16 added 1 spec: RAMFilesystem (file ops, FD validity, capacity bounds)
   - Phase 21 added 1 spec: TypedPool (13,089 states, 8 invariants: Conservation, PhaseSpace, FrameConservation)
 - **Refinement mappings** — 6 documented in `formal/refinement/`
-- **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 4 layers)
+- **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5)
 
 ## Debugging
 - Boot hangs silently? Check serial output with `--features debug-log`

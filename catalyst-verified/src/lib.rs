@@ -26,6 +26,7 @@ pub mod vma;
 pub mod ramfs;
 pub mod typed_pool;
 pub mod compartment;
+pub mod size_class_allocator;
 
 // Re-export all public items for convenience
 pub use types::*;

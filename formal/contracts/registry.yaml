@@ -39,6 +39,43 @@ contracts:
         proof: verify_allocator_alloc_exhaustion
         description: Returns None when all frames allocated
 
+  # Layer 0.5: User-space size-class pool allocator
+  - name: size-class-allocator
+    layer: 0.5
+    source: catalyst-verified/src/size_class_allocator.rs
+    assumes:
+      - contract: frame-allocator
+        properties: [no_double_allocation, alloc_bounded]
+        reason: Backing pages come from kernel via SYS_MAP (frame allocator)
+    guarantees:
+      - property: conservation_per_class
+        proof: verify_conservation_per_class
+        description: free + allocated = capacity per size class (Noether)
+      - property: cross_class_conservation
+        proof: verify_cross_class_conservation
+        description: Conservation holds across all size classes
+      - property: cross_class_no_overlap
+        proof: verify_no_cross_class_overlap
+        description: Different size classes return non-overlapping addresses
+      - property: free_enables_realloc
+        proof: verify_free_enables_realloc
+        description: Freed slot becomes available for reallocation
+      - property: alignment_correct
+        proof: verify_alignment_respected
+        description: Slot addresses aligned to slot size
+      - property: double_free_safe
+        proof: verify_double_free_safe
+        description: Double free is a no-op (defensive)
+      - property: exhaustion_returns_none
+        proof: verify_exhaustion_returns_none
+        description: Returns None when pool is full
+      - property: growth_bounded
+        proof: verify_growth_bounded
+        description: Pages per class bounded by MAX_PAGES_PER_CLASS
+      - property: size_class_routing
+        proof: verify_size_class_selection
+        description: Allocation routed to smallest fitting class
+
   # Layer 1: Typed pool allocator
   - name: typed-pool
     layer: 1
@@ -192,10 +229,11 @@ contracts:
 
 # Composition verification:
 #
-# Layer 0 (frame-allocator): proven outright (19 Kani proofs)
-# Layer 1 (typed-pool): proven assuming layer 0 contract (12 Kani proofs, 8 TLA+ invariants)
-# Layer 2 (compartment): proven assuming layer 1 contract (6 Kani proofs)
-# Layer 3 (subsystems): verified by boot test (exit code 33, FS_OK, SPAWN_OK, echo round-trip)
+# Layer 0   (frame-allocator):       proven outright (19 Kani proofs)
+# Layer 0.5 (size-class-allocator):  proven assuming layer 0 (10 Kani proofs)
+# Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants)
+# Layer 2   (compartment):           proven assuming layer 1 (6 Kani proofs)
+# Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
 #
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the

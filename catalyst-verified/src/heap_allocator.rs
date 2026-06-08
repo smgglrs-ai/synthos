@@ -1,8 +1,9 @@
-//! Verified bump allocator model
+//! Legacy bump allocator model (superseded by size_class_allocator)
 //!
-//! Pure-logic model of the user-space bump allocator from libsynthos/src/alloc.rs.
-//! The real allocator uses syscalls for page allocation; this model replaces that
-//! with a simple "pages available" counter to verify the allocation logic.
+//! Pure-logic model of the original bump allocator. The runtime implementation
+//! in libsynthos/src/alloc.rs has been replaced by a size-class pool allocator.
+//! This model is retained for reference and its Kani proofs remain valid as
+//! independent verification of bump allocation properties.
 
 const PAGE_SIZE: usize = 4096;
 const HEAP_START: usize = 0x50_0000;
