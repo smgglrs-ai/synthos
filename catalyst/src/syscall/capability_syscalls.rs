@@ -68,8 +68,8 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
     // Convert new_perms to Permissions
     let new_permissions = Permissions::from_bits(new_perms as u8);
 
-    // Derive new capability with reduced permissions
-    let _derived_cap = match source_cap.derive(new_permissions, target) {
+    // Derive new capability with reduced permissions for target
+    let derived_cap = match source_cap.derive(new_permissions, target) {
         Some(cap) => cap,
         None => {
             crate::serial_println!(
@@ -80,15 +80,14 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
         }
     };
 
-    // Store derived capability in target process's capability table
-    // Use IPC's share_memory to create capability pair (reuses existing infrastructure)
-    match crate::ipc::share_memory(current_pid, target) {
-        Ok((_sender_idx, receiver_idx, _cap_id)) => {
+    // Grant the derived capability to the target process
+    match crate::ipc::grant_capability(target, derived_cap) {
+        Ok(target_idx) => {
             crate::serial_println!(
                 "SYS_CAP_DERIVE: Successfully derived capability, target cap_idx={}",
-                receiver_idx
+                target_idx
             );
-            receiver_idx as u64
+            target_idx as u64
         }
         Err(_) => {
             crate::serial_println!("SYS_CAP_DERIVE: Failed to store derived capability");
@@ -141,14 +140,31 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    // Use IPC's share_memory to grant capability
-    match crate::ipc::share_memory(granter, target) {
-        Ok((_sender_idx, receiver_idx, _cap_id)) => {
+    // Get the capability to grant
+    let source_cap = match crate::ipc::get_capability(granter, cap_idx as usize) {
+        Ok(cap) => cap,
+        Err(_) => {
+            crate::serial_println!("SYS_CAP_GRANT: Failed to get capability at index {}", cap_idx);
+            return ERR_INVALID_CAPABILITY;
+        }
+    };
+
+    // Create a copy with the target as new owner (same region, permissions, and cap_id)
+    let granted_cap = catalyst_verified::MemoryCapability::new(
+        source_cap.region,
+        target,
+        source_cap.permissions,
+        source_cap.capability_id,
+    );
+
+    // Grant to target process
+    match crate::ipc::grant_capability(target, granted_cap) {
+        Ok(target_idx) => {
             crate::serial_println!(
                 "SYS_CAP_GRANT: Successfully granted capability, target cap_idx={}",
-                receiver_idx
+                target_idx
             );
-            receiver_idx as u64
+            target_idx as u64
         }
         Err(_) => {
             crate::serial_println!("SYS_CAP_GRANT: Failed to grant capability");

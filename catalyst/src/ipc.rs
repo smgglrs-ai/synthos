@@ -519,6 +519,24 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
     Ok(frame_addr)
 }
 
+/// Mark a process as blocked in the IPC state table.
+/// Used by SYS_CALL to ensure the IPC send path will unblock the process.
+pub fn set_blocked(pid: ProcessId) {
+    let mut ipc = IPC.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES {
+        ipc.processes[idx].state = ProcessState::Blocked;
+    }
+}
+
+/// Grant a specific capability to a target process
+///
+/// Unlike share_memory() which allocates a fresh frame, this grants an existing
+/// MemoryCapability directly. Used by SYS_CAP_DERIVE and SYS_CAP_GRANT.
+pub fn grant_capability(target: ProcessId, cap: catalyst_verified::MemoryCapability) -> Result<usize, IpcError> {
+    MEM_CAP_TABLE.lock().grant(target, cap)
+}
+
 /// Revoke a memory capability
 ///
 /// Prevents future use of the capability. Messages already in flight

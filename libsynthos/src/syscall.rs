@@ -22,6 +22,7 @@ pub const SYS_MAP: u64 = 0x30;
 pub const SYS_UNMAP: u64 = 0x31;
 pub const SYS_GRANT: u64 = 0x32;
 pub const SYS_REVOKE: u64 = 0x33;
+pub const SYS_SHM_CREATE: u64 = 0x34;
 
 /// Capability Management (0x50-0x5F)
 pub const SYS_CAP_DERIVE: u64 = 0x50;

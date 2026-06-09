@@ -3,7 +3,6 @@ members = [
     "catalyst",
     "catalyst-verified",
     "interfaces",
-    "monomers/memory",
 ]
 exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify", "libsynthos", "examples"]
 resolver = "2"

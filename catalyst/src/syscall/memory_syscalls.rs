@@ -314,21 +314,32 @@ pub fn sys_grant(target_pid: u64, cap_idx: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    // Use share_memory for MVP - creates sender/receiver capability pair
-    // TODO Phase 6C: Add proper capability derivation and transfer
-    match crate::ipc::share_memory(granter, target) {
-        Ok((_sender_idx, receiver_idx, _phys_addr)) => {
+    // Get the capability to grant
+    let source_cap = match crate::ipc::get_capability(granter, cap_idx as usize) {
+        Ok(cap) => cap,
+        Err(_) => {
+            crate::serial_println!("SYS_GRANT: Capability not found at index {}", cap_idx);
+            return ERR_INVALID_CAPABILITY;
+        }
+    };
+
+    // Create a copy with target as owner
+    let granted_cap = catalyst_verified::MemoryCapability::new(
+        source_cap.region,
+        target,
+        source_cap.permissions,
+        source_cap.capability_id,
+    );
+
+    match crate::ipc::grant_capability(target, granted_cap) {
+        Ok(target_idx) => {
             crate::serial_println!("SYS_GRANT: Granted capability at index {} to PID {}",
-                receiver_idx, target_pid);
-            receiver_idx as u64  // Return index in target's table
+                target_idx, target_pid);
+            target_idx as u64
         }
         Err(crate::ipc::IpcError::CapabilityTableFull) => {
             crate::serial_println!("SYS_GRANT: Target capability table full");
             ERR_OUT_OF_RESOURCES
-        }
-        Err(crate::ipc::IpcError::ProcessNotFound) => {
-            crate::serial_println!("SYS_GRANT: Target process not found");
-            ERR_INVALID_ARGUMENT
         }
         Err(e) => {
             crate::serial_println!("SYS_GRANT: IPC error: {:?}", e);
@@ -377,6 +388,144 @@ pub fn sys_revoke(cap_id: u64) -> u64 {
             ERR_INVALID_ARGUMENT
         }
     }
+}
+
+const MAX_SHM_PAGES: u64 = 16;
+
+/// SYS_SHM_CREATE - Create a shared memory region with a backing capability
+///
+/// Allocates contiguous physical frames, maps them into the caller's address space,
+/// and creates a MemoryCapability covering the region. The capability can then be
+/// derived (SYS_CAP_DERIVE) and granted to other processes for shared access.
+///
+/// Arguments:
+/// - arg1: virt_addr (page-aligned virtual address to map the region)
+/// - arg2: num_pages (number of 4KB pages, 1-16)
+///
+/// Returns:
+/// - Success: (cap_idx << 48) | phys_base_addr
+/// - Error: ERR_INVALID_ARGUMENT, ERR_OUT_OF_RESOURCES
+pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
+    crate::serial_println!("SYS_SHM_CREATE: virt={:#x}, pages={}", virt_addr, num_pages);
+
+    let pid = match crate::scheduler::current() {
+        Some(pid) => pid,
+        None => {
+            crate::serial_println!("SYS_SHM_CREATE: No current process");
+            return ERR_INVALID_ARGUMENT;
+        }
+    };
+
+    if virt_addr % PAGE_SIZE as u64 != 0 {
+        crate::serial_println!("SYS_SHM_CREATE: Unaligned virtual address");
+        return ERR_INVALID_ARGUMENT;
+    }
+
+    if num_pages == 0 || num_pages > MAX_SHM_PAGES {
+        crate::serial_println!("SYS_SHM_CREATE: Invalid page count {}", num_pages);
+        return ERR_INVALID_ARGUMENT;
+    }
+
+    // Check frame limit
+    let frame_count = crate::scheduler::get_allocated_frame_count(pid);
+    if frame_count + num_pages as usize > MAX_FRAMES_PER_PROCESS {
+        crate::serial_println!("SYS_SHM_CREATE: Would exceed frame limit");
+        return ERR_OUT_OF_RESOURCES;
+    }
+
+    // Allocate contiguous physical frames
+    let phys_base = match crate::memory::alloc_contiguous(num_pages as usize) {
+        Some(addr) => addr,
+        None => {
+            crate::serial_println!("SYS_SHM_CREATE: Contiguous allocation failed");
+            return ERR_OUT_OF_RESOURCES;
+        }
+    };
+
+    // Map each page into caller's page tables
+    let page_flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE
+        | PageTableFlags::NO_EXECUTE;
+
+    for i in 0..num_pages as usize {
+        let page_vaddr = virt_addr + (i * PAGE_SIZE) as u64;
+        let page_phys = phys_base.as_usize() + i * PAGE_SIZE;
+
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_vaddr));
+        let frame = PhysFrame::<Size4KiB>::containing_address(
+            x86_64::PhysAddr::new(page_phys as u64),
+        );
+
+        unsafe {
+            let mut allocator = crate::paging::CatalystFrameAllocator;
+            if let Err(e) = crate::paging::map_page_current_cr3(
+                page, frame, page_flags, &mut allocator,
+            ) {
+                crate::serial_println!("SYS_SHM_CREATE: map_page error at vaddr {:#x}: {:?}", page_vaddr, e);
+                // Rollback: unmap already-mapped pages and free frames
+                for j in 0..i {
+                    let rollback_vaddr = virt_addr + (j * PAGE_SIZE) as u64;
+                    let rollback_page = Page::<Size4KiB>::containing_address(
+                        VirtAddr::new(rollback_vaddr),
+                    );
+                    let _ = crate::paging::unmap_page(rollback_page);
+                }
+                crate::memory::free_contiguous_frames(phys_base, num_pages as usize);
+                crate::serial_println!("SYS_SHM_CREATE: Mapping failed at page {}", i);
+                return ERR_OUT_OF_RESOURCES;
+            }
+
+            // Zero the page
+            core::ptr::write_bytes(page_vaddr as *mut u8, 0, PAGE_SIZE);
+
+            crate::paging::tlb::flush_page(
+                catalyst_verified::VirtAddr::new(page_vaddr as usize),
+            );
+        }
+    }
+
+    // Track frame allocation
+    for _ in 0..num_pages {
+        crate::scheduler::increment_allocated_frame_count(pid);
+    }
+
+    // Create capability covering the full contiguous region
+    let region = catalyst_verified::memory::MemoryRegion::new(
+        phys_base,
+        num_pages as usize * PAGE_SIZE,
+        catalyst_verified::memory::Permissions::READ_WRITE,
+    );
+
+    let cap = catalyst_verified::MemoryCapability::new(
+        region,
+        pid,
+        catalyst_verified::memory::Permissions::READ_WRITE,
+        phys_base.as_usize() as u64,
+    );
+
+    let cap_idx = match crate::ipc::grant_capability(pid, cap) {
+        Ok(idx) => idx,
+        Err(_) => {
+            crate::serial_println!("SYS_SHM_CREATE: Capability table full");
+            // Rollback mappings and frames
+            for i in 0..num_pages as usize {
+                let page_vaddr = virt_addr + (i * PAGE_SIZE) as u64;
+                let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_vaddr));
+                unsafe { let _ = crate::paging::unmap_page(page); }
+            }
+            unsafe { crate::memory::free_contiguous_frames(phys_base, num_pages as usize); }
+            return ERR_OUT_OF_RESOURCES;
+        }
+    };
+
+    crate::serial_println!(
+        "SYS_SHM_CREATE: Created {} pages at phys {:#x}, cap_idx={}",
+        num_pages, phys_base.as_usize(), cap_idx
+    );
+
+    // Pack return value: cap_idx in upper 16 bits, phys_base in lower 48
+    ((cap_idx as u64) << 48) | (phys_base.as_usize() as u64 & 0x0000_FFFF_FFFF_FFFF)
 }
 
 #[cfg(kani)]

@@ -250,7 +250,7 @@ extern "C" fn syscall_dispatcher(
     arg2: u64,
     arg3: u64,
     arg4: u64,
-    _arg5: u64,
+    arg5: u64,
     _arg6: u64,
 ) -> u64 {
     unsafe { x86_64::instructions::interrupts::enable(); }
@@ -263,12 +263,13 @@ extern "C" fn syscall_dispatcher(
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3, arg4),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
-        SYS_CALL => super::ipc_syscalls::sys_call(arg1, arg2, arg3, arg4),
+        SYS_CALL => super::ipc_syscalls::sys_call(arg1, arg2, arg3, arg4, arg5),
         SYS_REPLY => super::ipc_syscalls::sys_reply(arg1, arg2, arg3, arg4),
         SYS_MAP => super::memory_syscalls::sys_map(arg1, arg2, arg3, arg4),
         SYS_UNMAP => super::memory_syscalls::sys_unmap(arg1, arg2),
         SYS_GRANT => super::memory_syscalls::sys_grant(arg1, arg2),
         SYS_REVOKE => super::memory_syscalls::sys_revoke(arg1),
+        SYS_SHM_CREATE => super::memory_syscalls::sys_shm_create(arg1, arg2),
         SYS_CAP_DERIVE => super::capability_syscalls::sys_cap_derive(arg1, arg2, arg3),
         SYS_CAP_GRANT => super::capability_syscalls::sys_cap_grant(arg1, arg2),
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),

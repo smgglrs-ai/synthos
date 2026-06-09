@@ -69,7 +69,7 @@ via section headers (no relocations needed because of static relocation model).
 |-------|----------|
 | 0x00-0x04 | exit, yield, sleep, get_pid, spawn |
 | 0x10-0x13 | send, receive, call, reply |
-| 0x30-0x33 | map, unmap, grant, revoke |
+| 0x30-0x34 | map, unmap, grant, revoke, shm_create |
 | 0x50-0x53 | cap_derive, cap_grant, cap_revoke, cap_identify |
 | 0x70-0x74 | io_in, io_out, irq_register, irq_ack, irq_wait |
 | 0x80-0x84 | open, read, write, close, stat |
@@ -112,18 +112,23 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **6 subsystems pool-backed** — FD table, VMA table, IO capabilities, memory capabilities, IPC process table, scheduler process table (Phase 21)
 - **Per-process pool lifecycle** — `process_pools::init(pid)` / `process_pools::cleanup(pid)` on spawn/exit (Phase 21)
 - **Contract registry** — formal assume-guarantee chains across allocator layers in `formal/contracts/registry.yaml` (Phase 21)
+- **Shared memory** — user-space memory server with CREATE/ATTACH/DETACH/DESTROY protocol (Phase 23)
+- **SYS_SHM_CREATE** — contiguous frame allocation + capability creation in one syscall (Phase 23)
+- **Cross-process memory sharing** — writer creates region, reader attaches and reads same physical frames via capability derivation (Phase 23)
+- **Capability syscalls fixed** — SYS_CAP_DERIVE/SYS_CAP_GRANT now properly derive and grant capabilities (Phase 23)
+- **SYS_CALL blocking fixed** — synchronous IPC call properly blocks, context-switches, and resumes (Phase 23)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
-- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 13 programs)
+- Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, runs 16 programs)
 - Secure Boot test: `./scripts/secureboot/test-secureboot.sh` (full chain verification)
 
 ## What Doesn't Work / Known Issues
-- **Memory monomer** — stub code in workspace, not functional
+- ~~**Memory monomer**~~ — **REPLACED in Phase 23**: dead stub deleted, replaced by user-space shared memory server
 - **No persistent storage** — RAM filesystem is volatile (cleared on reboot), programs still loaded from ESP
 - ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
 
 ## Formal Verification
-- **Kani harnesses** — 195 verified in catalyst-verified (including 6 isolation proofs)
+- **Kani harnesses** — 206 verified in catalyst-verified (including 6 isolation proofs)
   - Phase 14.5 added 23 proofs: heap allocator (5), service registry (5), I/O capabilities (4), IRQ forwarding (5), spawn lifecycle (4)
   - Phase 15 added 3 proofs: VMA bounds, capacity, demand-page containment
   - Phase 18.5 added 35 proofs: per-CPU data (6), trampoline layout/GDT encoding (10), IPI encoding/synchronization (11), SMP scheduler isolation (8)
@@ -131,14 +136,16 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 16 added 8 proofs: file capacity (1), duplicate names (1), FD isolation (1), read/write consistency (1), close invalidation (1), permissions (1), empty name (1), FD capacity (1)
   - Phase 21 added 18 proofs: typed pool conservation/phase-space/handles (12), compartment lifecycle/apoptosis (6)
   - Phase 22 added 11 proofs: size-class routing (1), per-class conservation (1), cross-class conservation (1), cross-class isolation (1), free-enables-realloc (1), alignment (2: small+large class), double-free (1), exhaustion (1), growth-bounded (1), large-alloc independence (1)
-- **TLA+ specs** — 20 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 23 added 11 proofs: capability range (2: single+multi page), derived subset (1), handle uniqueness (1), refcount conservation (1), destroy safety (1), region preservation (1), packed return value (1), page count bounds (1), region capacity (1), invalid handle rejection (1)
+- **TLA+ specs** — 21 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
   - Phase 16 added 1 spec: RAMFilesystem (file ops, FD validity, capacity bounds)
   - Phase 21 added 1 spec: TypedPool (13,089 states, 8 invariants: Conservation, PhaseSpace, FrameConservation)
+  - Phase 23 added 1 spec: SharedMemory (5,633,608 states, 7 invariants: RefcountNonNeg, DestroyRequiresZeroRefcount, OwnerRetainsPerms, AttachImpliesActive, RegionConservation, HandleMonotonicity, TypeOK)
 - **Refinement mappings** — 6 documented in `formal/refinement/`
-- **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5)
+- **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5 and shared memory at layer 4)
 
 ## Debugging
 - Boot hangs silently? Check serial output with `--features debug-log`

@@ -225,7 +225,41 @@ contracts:
     guarantees:
       - property: process_registration
         description: register_process claims PID slot, idempotent on re-register
-        proof: "(boot test: all 13 programs)"
+        proof: "(boot test: all 16 programs)"
+
+  - name: shared-memory
+    layer: 4
+    source: catalyst/src/syscall/memory_syscalls.rs (sys_shm_create), examples/services/shm_server
+    tla_spec: formal/tla/SharedMemory.tla
+    assumes:
+      - contract: frame-allocator
+        properties: [no_double_allocation, contiguous_returns_contiguous]
+        reason: SHM_CREATE uses alloc_contiguous for physical frames
+      - contract: mem-capabilities
+        properties: [mem_cap_lifecycle]
+        reason: Capabilities granted/derived through MemCapTable
+    guarantees:
+      - property: shm_region_conservation
+        proof: verify_shm_create_capability_range
+        tla_invariant: RegionConservation
+        description: Physical frames allocated on create, freed on destroy
+      - property: shm_capability_correctness
+        proof: verify_derived_cap_subset
+        tla_invariant: OwnerRetainsPerms
+        description: Derived capabilities never exceed source permissions
+      - property: shm_refcount_safety
+        proof: verify_refcount_conservation
+        tla_invariant: RefcountNonNeg
+        description: Refcount tracks attachments, never goes negative
+      - property: shm_handle_uniqueness
+        proof: verify_handle_uniqueness
+        tla_invariant: HandleMonotonicity
+        description: Each region gets a unique handle
+      - property: shm_destroy_safety
+        proof: verify_destroy_requires_zero_refcount
+        tla_invariant: DestroyRequiresZeroRefcount
+        description: Destroy only succeeds when all clients have detached
+    regression_test: examples/shm/shm_writer + examples/shm/shm_reader
 
 # Composition verification:
 #
@@ -234,6 +268,7 @@ contracts:
 # Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants)
 # Layer 2   (compartment):           proven assuming layer 1 (6 Kani proofs)
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
+# Layer 4   (shared-memory):         proven assuming layers 0+1 (10 Kani proofs, 7 TLA+ invariants)
 #
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the

@@ -41,3 +41,19 @@ pub fn revoke(cap_id: u64) -> Result<(), SyscallError> {
     };
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
 }
+
+/// Create a shared memory region with contiguous physical frames and a capability.
+///
+/// Returns (cap_idx, phys_base_addr) on success.
+pub fn shm_create(virt_addr: u64, num_pages: u64) -> Result<(usize, u64), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(syscall::SYS_SHM_CREATE, virt_addr, num_pages, 0, 0, 0, 0)
+    };
+    if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
+        Err(SyscallError::from_code(ret))
+    } else {
+        let cap_idx = (ret >> 48) as usize;
+        let phys_base = ret & 0x0000_FFFF_FFFF_FFFF;
+        Ok((cap_idx, phys_base))
+    }
+}

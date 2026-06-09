@@ -148,6 +148,18 @@ if [ -f "$PROJECT_ROOT/examples/filesystem/fs_test/fs_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/filesystem/fs_test/fs_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_TEST.POLY"
     echo "  Copied fs_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/services/shm_server/shm_server.poly" ]; then
+    cp "$PROJECT_ROOT/examples/services/shm_server/shm_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_SRV.POLY"
+    echo "  Copied shm_server.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/shm/shm_writer/shm_writer.poly" ]; then
+    cp "$PROJECT_ROOT/examples/shm/shm_writer/shm_writer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_WRITE.POLY"
+    echo "  Copied shm_writer.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" ]; then
+    cp "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_READ.POLY"
+    echo "  Copied shm_reader.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

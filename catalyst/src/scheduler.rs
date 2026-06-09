@@ -349,7 +349,6 @@ impl Scheduler {
     /// Unblock a process (make it runnable)
     /// Implements TLA+ Unblock(p) action
     pub fn unblock(&mut self, pid: ProcessId) -> Result<(), &'static str> {
-        // TLA+ precondition: state[p] = "blocked"
         if let Some(entry) = self.find_process(pid) {
             if !entry.state.is_blocked() {
                 return Err("Process is not blocked");
@@ -359,12 +358,10 @@ impl Scheduler {
             self.ready_queue.enqueue(pid)
                 .map_err(|_| "Ready queue full")?;
 
-            #[cfg(feature = "debug-log")]
-            {
-                crate::kprint::print_str("Scheduler: Process ");
-                crate::kprint::print_process_id(pid);
-                crate::kprint::print_str(" unblocked\n\r");
-            }
+            log_info!("Scheduler: Process ");
+            #[cfg(any(feature = "debug-log", feature = "trace-log"))]
+            crate::kprint::print_process_id(pid);
+            log_info!(" unblocked\n\r");
             Ok(())
         } else {
             Err("Process not found")

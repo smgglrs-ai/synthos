@@ -212,10 +212,10 @@ fn validate_user_pointer(ptr: u64, len: usize) -> Result<(), u64> {
 ///
 /// Note: This is a BLOCKING call. The caller will be descheduled until
 /// the target sends a reply via SYS_REPLY.
-pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) -> u64 {
+pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, reply_ptr: u64) -> u64 {
     crate::serial_println!(
-        "SYS_CALL: target={}, data=({:#x}, {:#x}), reply_ptr={:#x}",
-        target_pid, data_low, data_high, reply_ptr
+        "SYS_CALL: target={}, len={}, data=({:#x}, {:#x}), reply_ptr={:#x}",
+        target_pid, data_len, data_low, data_high, reply_ptr
     );
 
     // Validate reply pointer
@@ -246,6 +246,7 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
     let mut msg = Message::new(caller, target);
     msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
     msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
+    msg.len = core::cmp::min(data_len as usize, 8);
 
     // Create temporary IPC capability (Phase 6A MVP)
     let cap = Capability::new(caller, target);
@@ -261,47 +262,50 @@ pub fn sys_call(target_pid: u64, data_low: u64, data_high: u64, reply_ptr: u64) 
         }
     }
 
-    // Block caller waiting for reply
+    // Block caller and save context so it resumes at the receive() check.
+    // Save the reply_ptr in the process context so we can retrieve it after unblock.
+    // We store reply_ptr in the context's rdi register (re-used after context switch).
     #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocking PID {} waiting for reply", caller.as_u64());
-    match crate::scheduler::block(caller) {
-        Ok(()) => {
-            // Process is now blocked. When SYS_REPLY unblocks us, we'll resume here.
-            // The scheduler will re-run this syscall, and we'll check for the reply.
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocked successfully, checking for reply");
 
-            // Try to receive the reply
-            match crate::ipc::receive(caller) {
-                Ok(Some(reply)) => {
-                    crate::serial_println!(
-                        "SYS_CALL: Got reply from PID {}, writing to user memory",
-                        reply.from.as_u64()
-                    );
+    if let Err(e) = crate::scheduler::block(caller) {
+        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
+        return ERR_INVALID_ARGUMENT;
+    }
 
-                    // Write reply to user memory
-                    unsafe {
-                        let ptr = reply_ptr as *mut u64;
-                        core::ptr::write(ptr, reply.from.as_u64());
-                        core::ptr::write(ptr.add(1), reply.to.as_u64());
-                        core::ptr::write(ptr.add(2), reply.len as u64);
-                        core::ptr::copy_nonoverlapping(reply.data.as_ptr(), (reply_ptr + 24) as *mut u8, 64);
-                    }
+    // Also mark blocked in IPC table so send() will call unblock() on reply
+    crate::ipc::set_blocked(caller);
 
-                    0  // Success
-                }
-                Ok(None) => {
-                    // No reply yet - should retry (but this shouldn't happen after unblock)
-                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: No reply available after unblock (unexpected)");
-                    ERR_OUT_OF_RESOURCES
-                }
-                Err(e) => {
-                    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Receive error: {:?}", e);
-                    ERR_INVALID_ARGUMENT
-                }
-            }
+    // Save current context with return value pointing to a "check for reply" state.
+    // When unblocked, the syscall will be re-entered (RIP points to syscall instruction).
+    // We use the SYS_RECEIVE path instead: save context with rax=SYS_RECEIVE and
+    // rdi=reply_ptr so the re-entry receives and copies the reply.
+    //
+    // Simpler approach: use the existing SYS_RECEIVE blocking mechanism.
+    // SYS_RECEIVE already handles "block if no message, unblock when message arrives".
+    // After sending, we transition to a receive on the same syscall:
+    let mut ctx = crate::scheduler::ProcessContext::new(
+        catalyst_verified::VirtAddr::new(0),
+        catalyst_verified::VirtAddr::new(0),
+    );
+    unsafe { super::handler::save_user_context_to(&mut ctx); }
+
+    // Set the saved context so that when rescheduled, the process re-enters
+    // the syscall instruction with SYS_RECEIVE (rax) and reply_ptr (rdi).
+    // ctx.rip points to the instruction AFTER syscall (saved by SYSCALL as RCX).
+    // Subtract 2 to re-execute the `syscall` instruction (opcode 0F 05 = 2 bytes).
+    ctx.rip -= 2;
+    ctx.rax = 0x11; // SYS_RECEIVE
+    ctx.rdi = reply_ptr; // reply buffer pointer
+    crate::scheduler::update_context(caller, ctx);
+
+    // Switch to next process
+    match crate::scheduler::schedule() {
+        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
+            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
-        Err(e) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
-            ERR_INVALID_ARGUMENT
+        _ => {
+            // No other process available — spin until timer reschedules
+            loop { x86_64::instructions::hlt(); }
         }
     }
 }
@@ -346,9 +350,6 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) 
     match crate::ipc::send(msg, &cap) {
         Ok(()) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Reply sent to PID {}", caller_pid);
-
-            // The ipc::send() already calls scheduler::unblock() for blocked receivers,
-            // so the caller should be unblocked automatically
             0  // Success
         }
         Err(e) => {

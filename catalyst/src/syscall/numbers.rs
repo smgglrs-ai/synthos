@@ -21,6 +21,7 @@ pub const SYS_MAP: u64 = 0x30;            // Map memory (requires Memory capabil
 pub const SYS_UNMAP: u64 = 0x31;          // Unmap memory
 pub const SYS_GRANT: u64 = 0x32;          // Grant memory capability
 pub const SYS_REVOKE: u64 = 0x33;         // Revoke memory capability
+pub const SYS_SHM_CREATE: u64 = 0x34;     // Create shared memory region with capability
 
 /// Capability Management (0x50-0x6F)
 pub const SYS_CAP_DERIVE: u64 = 0x50;     // Derive new capability
@@ -74,6 +75,7 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_UNMAP => "unmap",
         SYS_GRANT => "grant",
         SYS_REVOKE => "revoke",
+        SYS_SHM_CREATE => "shm_create",
         SYS_CAP_DERIVE => "cap_derive",
         SYS_CAP_GRANT => "cap_grant",
         SYS_CAP_REVOKE => "cap_revoke",

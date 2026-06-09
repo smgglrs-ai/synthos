@@ -464,7 +464,25 @@ where
             use x86_64::structures::paging::mapper::MapToError;
             match err {
                 MapToError::FrameAllocationFailed => Err(PagingError::FrameAllocFailed),
-                MapToError::ParentEntryHugePage => Err(PagingError::MapFailed),
+                MapToError::ParentEntryHugePage => {
+                    split_huge_page(page, frame_allocator)?;
+                    // After splitting, the old identity mapping is preserved as 4KB entries.
+                    // Unmap the specific page so we can remap it to the new frame.
+                    let level_4_table = active_level_4_table(phys_offset);
+                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    if let Ok((_old_frame, flush)) = mapper.unmap(page) {
+                        flush.flush();
+                    }
+                    let level_4_table = active_level_4_table(phys_offset);
+                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    match mapper.map_to(page, frame, flags, frame_allocator) {
+                        Ok(flush) => {
+                            flush.flush();
+                            Ok(())
+                        }
+                        Err(_) => Err(PagingError::MapFailed),
+                    }
+                }
                 MapToError::PageAlreadyMapped(_) => Err(PagingError::MapFailed),
             }
         }
