@@ -172,6 +172,14 @@ extern "C" fn syscall_entry() -> ! {
         // Step 2: Switch to dedicated kernel stack
         "mov rsp, qword ptr [{syscall_stack_top}]",
 
+        // Step 2.5: Push user RSP on per-process kernel stack so it
+        // survives preemption (the USER_RSP global can be overwritten
+        // if another process makes a syscall while we're preempted).
+        // Also push alignment padding so total pushes stay even (10),
+        // keeping RSP 16-byte aligned before the call instruction.
+        "push qword ptr [{user_rsp}]",
+        "sub rsp, 8",
+
         // Step 3: Save all caller-saved registers we need to preserve
         "push r11",      // RFLAGS
         "push rcx",      // User RIP
@@ -209,8 +217,10 @@ extern "C" fn syscall_entry() -> ! {
         "pop rcx",       // User RIP
         "pop r11",       // RFLAGS
 
-        // Step 6: Restore user stack pointer
-        "mov rsp, qword ptr [{user_rsp}]",
+        // Step 6: Restore user stack pointer from kernel stack (not
+        // the global, which may have been overwritten by preemption)
+        "add rsp, 8",
+        "pop rsp",
 
         // Step 7: Return to user mode
         "sysretq",
