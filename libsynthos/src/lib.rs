@@ -31,6 +31,7 @@ pub mod io;       // I/O port access (port_in, port_out)
 pub mod irq;      // IRQ handling (register, wait, ack)
 pub mod fs;       // Filesystem (open, read, write, close, stat)
 pub mod shm;      // Shared memory (create, attach, detach, destroy)
+pub mod programs;  // Program discovery (count, name)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

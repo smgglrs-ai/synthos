@@ -238,6 +238,24 @@ fn efi_main() -> Status {
             }
         );
 
+        // Mark kernel physical frames as allocated so alloc_frame never
+        // returns a frame that overlaps with kernel code/data/BSS.
+        {
+            let page_size = 4096u64;
+            let first_frame = (phys_min - region_start) / page_size;
+            let last_frame = (phys_max - region_start + page_size - 1) / page_size;
+            for f in first_frame..last_frame {
+                (*allocator_ptr).mark_used(catalyst_verified::PageFrame::new(f as usize));
+            }
+            serial::write_str("  Kernel frames reserved: ");
+            serial::write_u64(last_frame - first_frame);
+            serial::write_str(" (");
+            serial::write_hex(phys_min);
+            serial::write_str("-");
+            serial::write_hex(phys_max);
+            serial::write_str(")\n");
+        }
+
         // Find ACPI RSDP from UEFI configuration table
         let rsdp_addr: u64 = uefi::system::with_config_table(|entries| {
             use uefi::table::cfg::ConfigTableEntry;
@@ -284,12 +302,15 @@ fn efi_main() -> Status {
     serial::write_str("Loading user programs...\n");
     let boot_info = unsafe { &mut *(boot_info_ptr as *mut BootInfo) };
     let user_programs = filesystem::get_user_programs();
-    for (pid, path) in user_programs {
+    for (pid, path, name) in user_programs {
         match filesystem::load_user_program(path) {
             Ok(program_data) => {
                 match memory::load_user_program_binary(&program_data) {
                     Ok((phys_addr, size)) => {
-                        if let Err(_) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid) {
+                        let mut name_buf = [0u8; 16];
+                        let copy_len = if name.len() > 15 { 15 } else { name.len() };
+                        name_buf[..copy_len].copy_from_slice(&name[..copy_len]);
+                        if let Err(_) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid, name_buf) {
                             serial::write_str("  WARN: Failed to add program to BootInfo\n");
                         } else {
                             serial::write_str("  Loaded PID ");

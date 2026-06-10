@@ -52,6 +52,8 @@ pub const SYS_STAT: u64 = 0x84;
 pub const INFO_REGISTER_SERVICE: u64 = 0x01;
 pub const INFO_LOOKUP_SERVICE: u64 = 0x02;
 pub const INFO_REQUEST_IO_PORTS: u64 = 0x03;
+pub const INFO_PROGRAM_COUNT: u64 = 0x10;
+pub const INFO_PROGRAM_NAME: u64 = 0x11;
 
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;

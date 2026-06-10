@@ -85,19 +85,16 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         Ok(entry_point) => {
             match crate::scheduler::allocate_user_stack(new_pid, entry_point) {
                 Ok(()) => {
-                    crate::serial_println!("SYS_SPAWN: Created PID {} from program {}",
-                        new_pid.as_u64(), idx);
+                    log_info!("SYS_SPAWN: Created PID ");
+                    crate::kprint::print_u64(new_pid.as_u64());
+                    log_info!(" from program ");
+                    crate::kprint::print_u64(idx as u64);
+                    log_info!("\n\r");
                     new_pid.as_u64()
                 }
-                Err(e) => {
-                    crate::serial_println!("SYS_SPAWN: Stack allocation failed: {}", e);
-                    ERR_OUT_OF_RESOURCES
-                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
             }
         }
-        Err(_) => {
-            crate::serial_println!("SYS_SPAWN: Binary load failed");
-            ERR_OUT_OF_RESOURCES
-        }
+        Err(_) => ERR_OUT_OF_RESOURCES,
     }
 }

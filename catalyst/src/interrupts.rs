@@ -383,6 +383,8 @@ extern "x86-interrupt" fn page_fault_handler(
             crate::kprint::print_u64(pid.as_u64());
             log_info!(" addr=");
             crate::kprint::print_hex(fault_addr);
+            log_info!(" rip=");
+            crate::kprint::print_hex(rip);
             log_info!("\n\r");
 
             let _ = crate::scheduler::block(pid);

@@ -160,6 +160,10 @@ if [ -f "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" ]; then
     cp "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_READ.POLY"
     echo "  Copied shm_reader.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
+    cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
+    echo "  Copied primer.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

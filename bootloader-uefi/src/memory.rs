@@ -269,8 +269,9 @@ pub fn add_program_to_boot_info(
     program_phys_addr: u64,
     program_size: u64,
     pid: u64,
+    name: [u8; 16],
 ) -> Result<(), &'static str> {
-    if boot_info.add_program(program_phys_addr, program_size, pid) {
+    if boot_info.add_program(program_phys_addr, program_size, pid, name) {
         Ok(())
     } else {
         Err("BootInfo program array full")

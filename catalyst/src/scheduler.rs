@@ -524,6 +524,17 @@ pub fn increment_allocated_frame_count(pid: ProcessId) {
     }
 }
 
+/// Get kernel CR3 (PID 0's page tables, never freed)
+pub fn get_kernel_cr3() -> u64 {
+    SCHEDULER.lock().processes[0].cr3.unwrap_or(0)
+}
+
+/// Count active (non-dead) processes across all states
+pub fn active_process_count() -> usize {
+    let sched = SCHEDULER.lock();
+    sched.processes.iter().filter(|e| e.active).count()
+}
+
 /// Mark a process as dead and clear its entry for reuse
 pub fn mark_dead(pid: ProcessId) {
     let mut sched = SCHEDULER.lock();

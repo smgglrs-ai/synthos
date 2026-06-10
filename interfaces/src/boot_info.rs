@@ -23,11 +23,11 @@ pub struct ProgramInfo {
     /// Size of the binary in bytes
     pub size: u64,
 
-    /// Process ID to assign to this program (1-15)
+    /// Process ID to assign to this program (1-15, 0 = spawn-only)
     pub pid: u64,
 
-    /// Reserved for future use (padding to 32 bytes)
-    _reserved: u64,
+    /// Null-terminated program name (max 15 chars + null)
+    pub name: [u8; 16],
 }
 
 /// Kernel address layout
@@ -105,29 +105,21 @@ impl MemoryRegions {
 }
 
 impl ProgramInfo {
-    /// Create a new ProgramInfo
-    pub const fn new(phys_addr: u64, size: u64, pid: u64) -> Self {
-        ProgramInfo {
-            phys_addr,
-            size,
-            pid,
-            _reserved: 0,
-        }
+    pub const fn new(phys_addr: u64, size: u64, pid: u64, name: [u8; 16]) -> Self {
+        ProgramInfo { phys_addr, size, pid, name }
     }
 
-    /// Create a zeroed (unused) ProgramInfo
     pub const fn zeroed() -> Self {
-        ProgramInfo {
-            phys_addr: 0,
-            size: 0,
-            pid: 0,
-            _reserved: 0,
-        }
+        ProgramInfo { phys_addr: 0, size: 0, pid: 0, name: [0; 16] }
     }
 
-    /// Check if this program info is valid (non-zero)
     pub fn is_valid(&self) -> bool {
         self.phys_addr != 0 && self.size != 0 && self.pid != 0
+    }
+
+    pub fn name_str(&self) -> &[u8] {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(16);
+        &self.name[..len]
     }
 }
 
@@ -241,12 +233,12 @@ impl BootInfo {
     /// # Returns
     ///
     /// `true` if added successfully, `false` if the program array is full
-    pub fn add_program(&mut self, phys_addr: u64, size: u64, pid: u64) -> bool {
+    pub fn add_program(&mut self, phys_addr: u64, size: u64, pid: u64, name: [u8; 16]) -> bool {
         if self.program_count >= MAX_BOOT_PROGRAMS as u32 {
             return false;
         }
 
-        self.programs[self.program_count as usize] = ProgramInfo::new(phys_addr, size, pid);
+        self.programs[self.program_count as usize] = ProgramInfo::new(phys_addr, size, pid, name);
         self.program_count += 1;
         true
     }
@@ -265,7 +257,7 @@ impl Default for BootInfo {
 
 // Compile-time size checks
 const _: () = {
-    assert!(core::mem::size_of::<ProgramInfo>() == 32, "ProgramInfo must be 32 bytes");
+    assert!(core::mem::size_of::<ProgramInfo>() == 40, "ProgramInfo must be 40 bytes");
     // BootInfo size calculation:
     // - physical_memory_offset: Option<u64> = 16 bytes (8-byte discriminant + 8-byte value)
     // - memory_regions: MemoryRegions = 16 bytes (pointer + len)

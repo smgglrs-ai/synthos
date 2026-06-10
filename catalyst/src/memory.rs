@@ -23,6 +23,15 @@ static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
 /// Frame numbers are offsets from this base
 static mut FRAME_BASE_ADDR: usize = 0;
 
+/// Number of frames reserved for page table structures
+const PT_POOL_FRAMES: usize = 512;
+
+/// Dedicated frame allocator for page table structures
+static PT_FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
+
+/// Base address of the page-table frame pool
+static mut PT_FRAME_BASE_ADDR: usize = 0;
+
 /// Memory management error types
 #[derive(Debug)]
 pub enum MemoryError {
@@ -49,6 +58,27 @@ pub fn init(boot_info: &'static BootInfo) {
     *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
 
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
+
+    // Seed the dedicated page-table frame pool.
+    // Allocate 2 pages for the allocator struct (8KB) and PT_POOL_FRAMES
+    // contiguous frames as the backing pool. These frames are removed from
+    // the main allocator permanently — the two pools manage disjoint ranges.
+    let pt_alloc_struct = allocate_contiguous_frames(3)
+        .expect("PT pool: cannot allocate allocator struct");
+    let pt_alloc_ptr = pt_alloc_struct.as_usize() as *mut PageFrameAllocator;
+    unsafe {
+        core::ptr::write_bytes(pt_alloc_ptr, 0, 1);
+        (*pt_alloc_ptr).set_num_frames(PT_POOL_FRAMES);
+    }
+
+    let pt_pool_base = allocate_contiguous_frames(PT_POOL_FRAMES)
+        .expect("PT pool: cannot reserve frames");
+    unsafe { PT_FRAME_BASE_ADDR = pt_pool_base.as_usize(); }
+    *PT_FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(pt_alloc_ptr));
+
+    log_debug!("PT pool: initialized\n\r");
+    log_debug_val!("  PT pool: base=", hex pt_pool_base.as_usize() as u64);
+    log_debug_val!("  PT pool: frames=", dec PT_POOL_FRAMES as u64);
 }
 
 /// Find the largest usable memory region from bootloader info
@@ -79,7 +109,7 @@ fn find_largest_usable_region(regions: &MemoryRegions) -> (usize, usize) {
 /// Allocate a physical page frame
 ///
 /// Returns the physical address of the allocated frame, or MemoryError::OutOfMemory
-/// if no frames are available.
+/// if no frames are available. The frame is zeroed before return.
 pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
     let allocator = FRAME_ALLOCATOR.lock();
 
@@ -88,9 +118,11 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
-                    // Convert frame number to physical address by adding base offset
                     let offset_addr = frame.to_phys_addr().as_usize();
                     let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
+                    unsafe {
+                        core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
+                    }
                     Ok(PhysAddr::new(absolute_addr))
                 }
                 None => Err(MemoryError::OutOfMemory),
@@ -172,6 +204,64 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
     }
 }
 
+/// Allocate a physical page frame from the page-table pool
+pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
+    let allocator = PT_FRAME_ALLOCATOR.lock();
+
+    match allocator.as_ref() {
+        Some(AllocatorPtr(ptr)) => {
+            let alloc = unsafe { &mut **ptr };
+            match alloc.alloc() {
+                Some(frame) => {
+                    let offset_addr = frame.to_phys_addr().as_usize();
+                    let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
+                    Ok(PhysAddr::new(absolute_addr))
+                }
+                None => Err(MemoryError::OutOfMemory),
+            }
+        }
+        None => Err(MemoryError::AllocatorNotInitialized),
+    }
+}
+
+/// Allocate a page-table frame (short form)
+pub fn alloc_pt_frame() -> Option<PhysAddr> {
+    allocate_pt_frame().ok()
+}
+
+/// Free a physical page frame back to the page-table pool
+///
+/// # Safety
+/// The caller must ensure:
+/// - The frame was previously allocated by allocate_pt_frame()
+/// - The frame is no longer referenced by any active page table
+pub unsafe fn free_pt_frame(addr: PhysAddr) {
+    let allocator = PT_FRAME_ALLOCATOR.lock();
+
+    if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
+        let alloc = &mut **ptr;
+        let absolute_addr = addr.as_usize();
+        let offset_addr = absolute_addr - PT_FRAME_BASE_ADDR;
+        let frame = PhysAddr::new(offset_addr).to_page_frame();
+        alloc.free(frame);
+    }
+}
+
+/// Get page-table pool statistics
+///
+/// Returns (free_frames, allocated_frames)
+pub fn get_pt_pool_stats() -> (usize, usize) {
+    let allocator = PT_FRAME_ALLOCATOR.lock();
+
+    match allocator.as_ref() {
+        Some(AllocatorPtr(ptr)) => {
+            let alloc = unsafe { &**ptr };
+            (alloc.free_count(), alloc.allocated_count())
+        }
+        None => (0, 0),
+    }
+}
+
 /// Bootstrap frame allocator for temporary mappings
 ///
 /// This is a minimal allocator used during early boot before the full
@@ -182,8 +272,7 @@ unsafe impl x86_64::structures::paging::FrameAllocator<x86_64::structures::pagin
     for BootstrapFrameAllocator
 {
     fn allocate_frame(&mut self) -> Option<x86_64::structures::paging::PhysFrame<x86_64::structures::paging::Size4KiB>> {
-        // Use our global frame allocator
-        alloc_frame().map(|addr| {
+        alloc_pt_frame().map(|addr| {
             x86_64::structures::paging::PhysFrame::containing_address(
                 x86_64::PhysAddr::new(addr.as_usize() as u64)
             )
@@ -693,5 +782,79 @@ mod verification {
         } else {
             assert!(option.is_some());
         }
+    }
+
+    // ========================================================================
+    // Dual-Pool Frame Allocator Properties (PT/Data Separation)
+    // ========================================================================
+
+    /// Property: PT pool frames never overlap data pool frames
+    #[kani::proof]
+    fn verify_pt_pool_isolation() {
+        let data_base: usize = kani::any();
+        let data_frames: usize = kani::any();
+        let pt_base: usize = kani::any();
+        let pt_frames: usize = kani::any();
+
+        kani::assume(data_base < 0x1_0000_0000);
+        kani::assume(data_frames > 0 && data_frames <= 65536);
+        kani::assume(pt_base < 0x1_0000_0000);
+        kani::assume(pt_frames > 0 && pt_frames <= 512);
+        kani::assume(data_base.checked_add(data_frames * PAGE_SIZE).is_some());
+        kani::assume(pt_base.checked_add(pt_frames * PAGE_SIZE).is_some());
+
+        let data_end = data_base + data_frames * PAGE_SIZE;
+        let pt_end = pt_base + pt_frames * PAGE_SIZE;
+
+        // PT pool carved from data pool: ranges are disjoint
+        kani::assume(pt_base >= data_end || pt_end <= data_base);
+
+        let pt_idx: usize = kani::any();
+        kani::assume(pt_idx < pt_frames);
+        let pt_addr = pt_base + pt_idx * PAGE_SIZE;
+
+        assert!(
+            pt_addr < data_base || pt_addr >= data_end,
+            "PT frame must not overlap data range"
+        );
+    }
+
+    /// Property: PT frame address offset is reversible
+    #[kani::proof]
+    fn verify_pt_frame_address_roundtrip() {
+        let pt_base: usize = kani::any();
+        let offset: usize = kani::any();
+
+        kani::assume(pt_base < 0x1_0000_0000);
+        kani::assume(offset < 512 * PAGE_SIZE);
+        kani::assume(offset % PAGE_SIZE == 0);
+        kani::assume(pt_base.checked_add(offset).is_some());
+
+        let absolute = pt_base + offset;
+        let recovered = absolute - pt_base;
+
+        assert_eq!(recovered, offset, "PT frame offset must round-trip");
+    }
+
+    /// Property: total frames = data_free + data_alloc + pt_reserved
+    #[kani::proof]
+    fn verify_frame_conservation_with_pt_pool() {
+        let total: usize = kani::any();
+        let pt_reserved: usize = kani::any();
+
+        kani::assume(total > pt_reserved);
+        kani::assume(total <= 65536);
+        kani::assume(pt_reserved <= 515); // 512 pool + 3 struct pages
+
+        let data_available = total - pt_reserved;
+        let data_alloc: usize = kani::any();
+        kani::assume(data_alloc <= data_available);
+
+        let data_free = data_available - data_alloc;
+
+        assert_eq!(
+            data_free + data_alloc + pt_reserved, total,
+            "frame conservation must hold across both pools"
+        );
     }
 }

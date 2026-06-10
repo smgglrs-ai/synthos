@@ -92,7 +92,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     log_debug!("  [CLONE] Allocating PML4...\n\r");
     // Allocate a new frame for the PML4
-    let new_pml4_frame = crate::memory::allocate_frame()
+    let new_pml4_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pml4_phys = new_pml4_frame.as_usize() as u64;
     log_debug_val!("  [CLONE] PML4 at ", hex new_pml4_phys);
@@ -135,7 +135,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     let kernel_pd0: &PageTable = &*(X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64()).as_ptr() as *const PageTable);
 
     // Allocate new PDPT for this process
-    let new_pdpt0_frame = crate::memory::allocate_frame()
+    let new_pdpt0_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pdpt0_phys = new_pdpt0_frame.as_usize() as u64;
     let new_pdpt0: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys).as_mut_ptr() as *mut PageTable);
@@ -150,7 +150,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     }
 
     // Allocate new PD for this process's 0-1GB range
-    let new_pd0_frame = crate::memory::allocate_frame()
+    let new_pd0_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pd0_phys = new_pd0_frame.as_usize() as u64;
     let new_pd0: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys).as_mut_ptr() as *mut PageTable);
@@ -181,6 +181,22 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     // Wire up: PML4[0] → new PDPT0
     new_pml4[0].set_addr(
         X86PhysAddr::new(new_pdpt0_phys),
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
+    );
+
+    // Allocate per-process PDPT for PML4[223] (user stack region at 0x6F80..0x7000).
+    // Without this, all processes share the kernel's PML4[223] entry and
+    // intermediate page tables created for one process's stack corrupt others.
+    const STACK_PML4_INDEX: usize = 223;
+    let stack_pdpt_frame = crate::memory::allocate_pt_frame()
+        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let stack_pdpt_phys = stack_pdpt_frame.as_usize() as u64;
+    let stack_pdpt: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + stack_pdpt_phys).as_mut_ptr() as *mut PageTable);
+    for entry in stack_pdpt.iter_mut() {
+        entry.set_unused();
+    }
+    new_pml4[STACK_PML4_INDEX].set_addr(
+        X86PhysAddr::new(stack_pdpt_phys),
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
     );
 
@@ -237,15 +253,22 @@ pub unsafe fn free_process_page_tables(cr3: u64) {
         if pdpt0[0].flags().contains(PageTableFlags::PRESENT) {
             let pd0_phys = pdpt0[0].addr().as_u64();
             // Free PD0
-            crate::memory::free_frame(PhysAddr::new(pd0_phys as usize));
+            crate::memory::free_pt_frame(PhysAddr::new(pd0_phys as usize));
         }
 
         // Free PDPT0
-        crate::memory::free_frame(PhysAddr::new(pdpt0_phys as usize));
+        crate::memory::free_pt_frame(PhysAddr::new(pdpt0_phys as usize));
+    }
+
+    // Free per-process stack PDPT at PML4[223]
+    const STACK_PML4_INDEX: usize = 223;
+    if pml4[STACK_PML4_INDEX].flags().contains(PageTableFlags::PRESENT) {
+        let stack_pdpt_phys = pml4[STACK_PML4_INDEX].addr().as_u64();
+        crate::memory::free_pt_frame(PhysAddr::new(stack_pdpt_phys as usize));
     }
 
     // Free PML4
-    crate::memory::free_frame(PhysAddr::new(cr3 as usize));
+    crate::memory::free_pt_frame(PhysAddr::new(cr3 as usize));
 
     // Flush TLB on all CPUs — other CPUs may have cached translations
     // from when they previously ran this process
@@ -752,8 +775,7 @@ pub struct CatalystFrameAllocator;
 
 unsafe impl FrameAllocator<Size4KiB> for CatalystFrameAllocator {
     fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
-        // Allocate a frame using our allocator
-        let phys_addr = crate::memory::allocate_frame().ok()?;
+        let phys_addr = crate::memory::allocate_pt_frame().ok()?;
 
         // Convert to x86_64 crate's PhysFrame
         let x86_addr = X86PhysAddr::new(phys_addr.as_usize() as u64);

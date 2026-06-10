@@ -346,9 +346,15 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
     // Apoptotic cleanup — returns all per-process pool backing pages
     crate::process_pools::cleanup(pid);
 
-    // Free page table frames (PML4, PDPT0, PD0)
+    // Switch to kernel CR3 before freeing page tables to prevent
+    // TLB walks through freed memory (the PT pool may immediately
+    // reuse the freed PML4 frame for the next process).
     if let Some(process_cr3) = cr3 {
-        unsafe { crate::paging::free_process_page_tables(process_cr3); }
+        let kernel_cr3 = crate::scheduler::get_kernel_cr3();
+        unsafe {
+            core::arch::asm!("mov cr3, {}", in(reg) kernel_cr3, options(nostack, preserves_flags));
+            crate::paging::free_process_page_tables(process_cr3);
+        }
     }
 }
 
@@ -388,12 +394,10 @@ fn sys_exit(code: u32) -> ! {
                     crate::ExitCode::Failed
                 });
             } else {
-                // AP: halt and wait for more work
                 loop { x86_64::instructions::hlt(); }
             }
         }
         catalyst_verified::SchedulerDecision::Continue => {
-            // Another CPU is still running a process — halt until next tick
             loop { x86_64::instructions::hlt(); }
         }
     }
@@ -501,6 +505,38 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
             }
+        }
+        INFO_PROGRAM_COUNT => {
+            let boot_info = unsafe {
+                let ptr = crate::BOOT_INFO;
+                if ptr.is_null() { return 0; }
+                &*ptr
+            };
+            boot_info.program_count as u64
+        }
+        INFO_PROGRAM_NAME => {
+            // arg2 = program index, arg3 = user buffer ptr
+            let boot_info = unsafe {
+                let ptr = crate::BOOT_INFO;
+                if ptr.is_null() { return ERR_INVALID_ARGUMENT; }
+                &*ptr
+            };
+            let idx = arg2 as usize;
+            if idx >= boot_info.program_count as usize {
+                return ERR_INVALID_ARGUMENT;
+            }
+            if arg3 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let name = &boot_info.programs[idx].name;
+            let len = name.iter().position(|&b| b == 0).unwrap_or(16);
+            let dst = arg3 as *mut u8;
+            unsafe {
+                for i in 0..16 {
+                    core::ptr::write_volatile(dst.add(i), name[i]);
+                }
+            }
+            len as u64
         }
         _ => ERR_INVALID_ARGUMENT,
     }

@@ -74,27 +74,29 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 
 /// List of user programs to load
 ///
-/// Returns list of (path, pid) pairs for programs to load at boot
-pub fn get_user_programs() -> &'static [(u64, &'static CStr16)] {
+/// Returns list of (pid, path, name) tuples for programs to load at boot.
+/// Names are lowercase identifiers used by Primer for dependency resolution.
+pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
     use uefi::cstr16;
 
-    static PROGRAMS: [(u64, &CStr16); 16] = [
-        (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY")),
-        (2, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY")),
-        (3, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY")),
-        (4, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CAP_TEST.POLY")),
-        (5, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\HEAP_TEST.POLY")),
-        (6, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\ECHO_SRV.POLY")),
-        (7, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\ECHO_CLI.POLY")),
-        (8, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SERIAL_DRV.POLY")),
-        (9, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\TIMER_TST.POLY")),
-        (10, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SPAWN_TST.POLY")),
-        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SPAWN_CLD.POLY")),
-        (11, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\DEMAND_TST.POLY")),
-        (12, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FS_TEST.POLY")),
-        (13, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_SRV.POLY")),
-        (14, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_WRITE.POLY")),
-        (15, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_READ.POLY")),
+    static PROGRAMS: [(u64, &CStr16, &[u8]); 17] = [
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY"),  b"cpu_loop1"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY"),  b"cpu_loop2"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY"),   b"mem_test"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CAP_TEST.POLY"),   b"cap_test"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\HEAP_TEST.POLY"),  b"heap_test"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\ECHO_SRV.POLY"),   b"echo_srv"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\ECHO_CLI.POLY"),   b"echo_cli"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SERIAL_DRV.POLY"), b"serial_drv"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\TIMER_TST.POLY"),  b"timer_tst"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SPAWN_TST.POLY"),  b"spawn_tst"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SPAWN_CLD.POLY"),  b"spawn_cld"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\DEMAND_TST.POLY"), b"demand_tst"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FS_TEST.POLY"),    b"fs_test"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_SRV.POLY"),    b"shm_srv"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_WRITE.POLY"),  b"shm_write"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_READ.POLY"),   b"shm_read"),
+        (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\PRIMER.POLY"),     b"primer"),
     ];
 
     &PROGRAMS
