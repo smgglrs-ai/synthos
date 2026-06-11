@@ -63,8 +63,12 @@ impl ProcessContext {
 /// Ticks before a waiting process gets priority boost
 const AGING_THRESHOLD: usize = 50;
 
-/// Number of pages for per-process kernel stacks (16KB)
-pub const KERNEL_STACK_PAGES: usize = 4;
+/// Number of usable pages for per-process kernel stacks (64KB)
+pub const KERNEL_STACK_PAGES: usize = 16;
+/// Guard page below each kernel stack (canary-filled, detects overflow)
+pub const KERNEL_STACK_GUARD_PAGES: usize = 1;
+pub const KERNEL_STACK_TOTAL_PAGES: usize = KERNEL_STACK_PAGES + KERNEL_STACK_GUARD_PAGES;
+pub const STACK_GUARD_CANARY: u64 = 0xDEAD_CAFE_DEAD_CAFE;
 
 /// Process table entry
 #[derive(Debug, Clone, Copy)]
@@ -557,11 +561,39 @@ pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
     }
 }
 
+/// Check kernel stack guard canary for the current process.
+/// Panics immediately if the canary is corrupted (stack overflow).
+fn check_stack_guard_canary() {
+    let mut sched = match SCHEDULER.try_lock() {
+        Some(guard) => guard,
+        None => return,
+    };
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+    if cpu >= crate::acpi::MAX_CPUS { return; }
+    let pid = match sched.per_cpu_current[cpu] {
+        Some(pid) => pid,
+        None => return,
+    };
+    if let Some(entry) = sched.find_process(pid) {
+        if let Some(kstack_base) = entry.kernel_stack_base {
+            let canary = unsafe { *(kstack_base as *const u64) };
+            if canary != STACK_GUARD_CANARY {
+                drop(sched);
+                crate::serial_println!("KERNEL STACK OVERFLOW: PID {} guard canary corrupted at {:#x}",
+                    pid.as_u64(), kstack_base);
+                panic!("kernel stack overflow");
+            }
+        }
+    }
+}
+
 /// Timer interrupt entry point
 ///
 /// Called by timer interrupt handler to advance scheduling.
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
 pub fn timer_interrupt() {
+    check_stack_guard_canary();
+
     let mut sched = match SCHEDULER.try_lock() {
         Some(guard) => guard,
         None => return, // Lock held elsewhere — skip this tick
@@ -827,11 +859,22 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         STACK_MAX_PAGES as u16,
     );
 
-    // Allocate per-process kernel stack (4 pages, 16KB) for SYSCALL entry and TSS RSP0
-    let kernel_stack_frame = memory::allocate_contiguous_frames(KERNEL_STACK_PAGES)
+    // Allocate per-process kernel stack + guard page for SYSCALL entry and TSS RSP0
+    let kernel_alloc = memory::allocate_contiguous_frames(KERNEL_STACK_TOTAL_PAGES)
         .map_err(|_| "Failed to allocate kernel stack frames")?;
-    let kernel_stack_base_addr = kernel_stack_frame.as_usize() as u64;
-    let kernel_stack_top_addr = kernel_stack_base_addr + (KERNEL_STACK_PAGES as u64 * PAGE_SIZE as u64);
+    let kernel_alloc_base = kernel_alloc.as_usize() as u64;
+
+    // Guard page is the bottom page — fill with canary pattern
+    unsafe {
+        let guard_ptr = kernel_alloc_base as *mut u64;
+        for i in 0..512 {
+            core::ptr::write_volatile(guard_ptr.add(i), STACK_GUARD_CANARY);
+        }
+    }
+
+    // kernel_stack_base stores the allocation start (including guard) for cleanup
+    let kernel_stack_base_addr = kernel_alloc_base;
+    let kernel_stack_top_addr = kernel_alloc_base + (KERNEL_STACK_TOTAL_PAGES as u64 * PAGE_SIZE as u64);
 
     // Update scheduler entry with stack info and context
     let mut sched = SCHEDULER.lock();

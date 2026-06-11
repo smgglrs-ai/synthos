@@ -89,57 +89,58 @@ pub fn init_syscalls() {
     #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: MSR configuration complete");
 }
 
-/// Syscall entry point (simplified for initial testing)
+/// Syscall entry point
 ///
-/// NOTE: This is a simplified implementation for testing and verification.
-/// Production version needs:
-/// - Per-CPU kernel stacks (via GS register)
-/// - Full register save/restore (including FPU/SSE state if needed)
-/// - Proper stack alignment checks
-/// - Stack overflow detection
-///
-/// For now, this provides basic functionality to test syscall infrastructure.
-// Dynamically-allocated syscall stack (256 KB, separate from boot stack)
-// This prevents corruption of kernel state during syscalls
-// NOTE: Must call init_syscall_stack() after memory allocator is initialized
+/// All user registers are saved onto the per-process kernel stack on entry
+/// and restored on exit. This eliminates shared-global races when a process
+/// is preempted during a syscall.
+// Per-process kernel stack top (set by set_syscall_stack_top on context switch)
 static mut SYSCALL_STACK_TOP: u64 = 0;
 
-// User-mode state saved on syscall entry (single-CPU only)
-static mut USER_RSP: u64 = 0;
-static mut USER_RCX: u64 = 0;  // User RIP (saved by SYSCALL instruction)
-static mut USER_R11: u64 = 0;  // User RFLAGS (saved by SYSCALL instruction)
-// Callee-saved registers (preserved across syscalls per x86-64 ABI)
-static mut USER_RBX: u64 = 0;
-static mut USER_RBP: u64 = 0;
-static mut USER_R12: u64 = 0;
-static mut USER_R13: u64 = 0;
-static mut USER_R14: u64 = 0;
-static mut USER_R15: u64 = 0;
-// Caller-saved registers needed for blocking syscall re-execution
-static mut USER_RDI: u64 = 0;  // Syscall arg1 (e.g., msg_ptr for receive)
-static mut USER_RAX: u64 = 0;  // Syscall number
+// Scratch for user RSP during the entry stack switch (before we can push)
+static mut SCRATCH_RSP: u64 = 0;
 
 /// Update the SYSCALL stack pointer for per-process kernel stacks
 pub fn set_syscall_stack_top(top: u64) {
     unsafe { SYSCALL_STACK_TOP = top; }
 }
 
-pub unsafe fn user_return_rip() -> u64 { USER_RCX }
-pub unsafe fn user_return_rsp() -> u64 { USER_RSP }
-pub unsafe fn user_return_rflags() -> u64 { USER_R11 }
+// Per-process kernel stack layout (offsets from SYSCALL_STACK_TOP):
+//   -8  = rax      (offset -1)
+//   -16 = rdi      (offset -2)
+//   -24 = r15      (offset -3)
+//   -32 = r14      (offset -4)
+//   -40 = r13      (offset -5)
+//   -48 = r12      (offset -6)
+//   -56 = rbp      (offset -7)
+//   -64 = rbx      (offset -8)
+//   -72 = r11/flags(offset -9)
+//   -80 = rcx/rip  (offset -10)
+//   -88 = rsp      (offset -11)
+
+pub unsafe fn user_return_rip() -> u64 {
+    *((SYSCALL_STACK_TOP as *const u64).offset(-10))
+}
+pub unsafe fn user_return_rsp() -> u64 {
+    *((SYSCALL_STACK_TOP as *const u64).offset(-11))
+}
+pub unsafe fn user_return_rflags() -> u64 {
+    *((SYSCALL_STACK_TOP as *const u64).offset(-9))
+}
 
 pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
-    ctx.rip = USER_RCX;
-    ctx.rsp = USER_RSP;
-    ctx.rflags = USER_R11;
-    ctx.rbx = USER_RBX;
-    ctx.rbp = USER_RBP;
-    ctx.r12 = USER_R12;
-    ctx.r13 = USER_R13;
-    ctx.r14 = USER_R14;
-    ctx.r15 = USER_R15;
-    ctx.rdi = USER_RDI;
-    ctx.rax = USER_RAX;
+    let top = SYSCALL_STACK_TOP as *const u64;
+    ctx.rax     = *top.offset(-1);
+    ctx.rdi     = *top.offset(-2);
+    ctx.r15     = *top.offset(-3);
+    ctx.r14     = *top.offset(-4);
+    ctx.r13     = *top.offset(-5);
+    ctx.r12     = *top.offset(-6);
+    ctx.rbp     = *top.offset(-7);
+    ctx.rbx     = *top.offset(-8);
+    ctx.rflags  = *top.offset(-9);
+    ctx.rip     = *top.offset(-10);
+    ctx.rsp     = *top.offset(-11);
     ctx.user_mode = true;
 }
 
@@ -154,88 +155,56 @@ extern "C" fn syscall_entry() -> ! {
         //
         // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
-        // Step 1: Save user-mode state to globals
-        "mov qword ptr [{user_rsp}], rsp",
-        "mov qword ptr [{user_rcx}], rcx",
-        "mov qword ptr [{user_r11}], r11",
-        // Callee-saved registers (must be preserved across syscalls)
-        "mov qword ptr [{user_rbx}], rbx",
-        "mov qword ptr [{user_rbp}], rbp",
-        "mov qword ptr [{user_r12}], r12",
-        "mov qword ptr [{user_r13}], r13",
-        "mov qword ptr [{user_r14}], r14",
-        "mov qword ptr [{user_r15}], r15",
-        // Caller-saved needed for blocking syscall re-execution
-        "mov qword ptr [{user_rdi}], rdi",
-        "mov qword ptr [{user_rax}], rax",
+        // Step 1: Save user RSP to scratch (can't push — still on user stack)
+        "mov qword ptr [{scratch_rsp}], rsp",
 
-        // Step 2: Switch to dedicated kernel stack
+        // Step 2: Switch to per-process kernel stack
         "mov rsp, qword ptr [{syscall_stack_top}]",
 
-        // Step 2.5: Push user RSP on per-process kernel stack so it
-        // survives preemption (the USER_RSP global can be overwritten
-        // if another process makes a syscall while we're preempted).
-        // Also push alignment padding so total pushes stay even (10),
-        // keeping RSP 16-byte aligned before the call instruction.
-        "push qword ptr [{user_rsp}]",
-        "sub rsp, 8",
-
-        // Step 3: Save all caller-saved registers we need to preserve
-        "push r11",      // RFLAGS
-        "push rcx",      // User RIP
-        "push rdi",      // Arg 1
-        "push rsi",      // Arg 2
-        "push rdx",      // Arg 3
-        "push r10",      // Arg 4 (syscall uses R10 instead of RCX)
-        "push r8",       // Arg 5
-        "push r9",       // Arg 6
+        // Step 3: Push ALL user registers onto per-process kernel stack.
+        // Each process has its own kernel stack, so these values survive
+        // preemption (unlike the old shared globals).
+        "push rax",                          // STACK_TOP - 8   (user_rax)
+        "push rdi",                          // STACK_TOP - 16  (user_rdi)
+        "push r15",                          // STACK_TOP - 24
+        "push r14",                          // STACK_TOP - 32
+        "push r13",                          // STACK_TOP - 40
+        "push r12",                          // STACK_TOP - 48
+        "push rbp",                          // STACK_TOP - 56
+        "push rbx",                          // STACK_TOP - 64
+        "push r11",                          // STACK_TOP - 72  (user RFLAGS)
+        "push rcx",                          // STACK_TOP - 80  (user RIP)
+        "push qword ptr [{scratch_rsp}]",    // STACK_TOP - 88  (user RSP)
+        "sub rsp, 8",                        // alignment pad → RSP = STACK_TOP - 96
 
         // Step 4: Rearrange registers for System V calling convention
-        // Syscall convention:  RAX=num, RDI=arg1, RSI=arg2, RDX=arg3, R10=arg4, R8=arg5, R9=arg6
-        // System V convention: RDI=arg1, RSI=arg2, RDX=arg3, RCX=arg4, R8=arg5, R9=arg6
-        // So we need: RAX→RDI, RDI→RSI, RSI→RDX, RDX→RCX, R10→R8, R8→R9
-        // But that would overwrite! Do it carefully:
-        // Remap: SYSCALL(RAX,RDI,RSI,RDX,R10,R8,R9) → SysV(RDI,RSI,RDX,RCX,R8,R9,stack)
-        "mov r9, r8",        // arg5 → 6th param (must move before R8 is overwritten)
+        "mov r9, r8",        // arg5 → 6th param
         "mov r8, r10",       // arg4 → 5th param
         "mov rcx, rdx",      // arg3 → 4th param
         "mov rdx, rsi",      // arg2 → 3rd param
         "mov rsi, rdi",      // arg1 → 2nd param
         "mov rdi, rax",      // syscall# → 1st param
 
-        // Call Rust syscall dispatcher
+        // Step 5: Call Rust syscall dispatcher
         "call {syscall_dispatcher}",
         // RAX now contains return value
 
-        // Step 5: Restore registers
-        "pop r9",
-        "pop r8",
-        "pop r10",
-        "pop rdx",
-        "pop rsi",
-        "pop rdi",
-        "pop rcx",       // User RIP
-        "pop r11",       // RFLAGS
+        // Step 6: Restore all user registers from per-process kernel stack
+        "add rsp, 8",                // skip alignment padding
+        "mov rcx, [rsp + 8]",        // user RIP for SYSRETQ
+        "mov r11, [rsp + 16]",       // user RFLAGS for SYSRETQ
+        "mov rbx, [rsp + 24]",
+        "mov rbp, [rsp + 32]",
+        "mov r12, [rsp + 40]",
+        "mov r13, [rsp + 48]",
+        "mov r14, [rsp + 56]",
+        "mov r15, [rsp + 64]",
 
-        // Step 6: Restore user stack pointer from kernel stack (not
-        // the global, which may have been overwritten by preemption)
-        "add rsp, 8",
+        // Step 7: Restore user RSP and return to user mode
         "pop rsp",
-
-        // Step 7: Return to user mode
         "sysretq",
 
-        user_rsp = sym USER_RSP,
-        user_rcx = sym USER_RCX,
-        user_r11 = sym USER_R11,
-        user_rbx = sym USER_RBX,
-        user_rbp = sym USER_RBP,
-        user_r12 = sym USER_R12,
-        user_r13 = sym USER_R13,
-        user_r14 = sym USER_R14,
-        user_r15 = sym USER_R15,
-        user_rdi = sym USER_RDI,
-        user_rax = sym USER_RAX,
+        scratch_rsp = sym SCRATCH_RSP,
         syscall_stack_top = sym SYSCALL_STACK_TOP,
         syscall_dispatcher = sym syscall_dispatcher,
     )
@@ -265,7 +234,7 @@ extern "C" fn syscall_dispatcher(
 ) -> u64 {
     unsafe { x86_64::instructions::interrupts::enable(); }
 
-    match syscall_num {
+    let result = match syscall_num {
         SYS_EXIT => sys_exit(arg1 as u32),
         SYS_YIELD => sys_yield(),
         SYS_GET_PID => sys_get_pid(),
@@ -296,7 +265,19 @@ extern "C" fn syscall_dispatcher(
         SYS_CLOSE => super::fs_syscalls::sys_close(arg1),
         SYS_STAT => super::fs_syscalls::sys_stat(arg1, arg2, arg3),
         _ => ERR_INVALID_SYSCALL,
+    };
+
+    // Check guard canary after every syscall — catches stack overflow
+    // before returning to user mode with corrupted state.
+    let guard_addr = unsafe {
+        SYSCALL_STACK_TOP - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096)
+    };
+    let canary = unsafe { *(guard_addr as *const u64) };
+    if canary != crate::scheduler::STACK_GUARD_CANARY {
+        panic!("kernel stack overflow detected in syscall");
     }
+
+    result
 }
 
 /// Initialize syscall stack (must be called after memory allocator is ready)
@@ -347,10 +328,10 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
         }
     }
 
-    // Free per-process kernel stack (4 pages, contiguous)
+    // Free per-process kernel stack + guard page
     if let Some(kstack_base) = kernel_stack_base {
         let kstack_phys = PhysAddr::new(kstack_base as usize);
-        unsafe { crate::memory::free_contiguous_frames(kstack_phys, crate::scheduler::KERNEL_STACK_PAGES); }
+        unsafe { crate::memory::free_contiguous_frames(kstack_phys, crate::scheduler::KERNEL_STACK_TOTAL_PAGES); }
     }
 
     // Apoptotic cleanup — returns all per-process pool backing pages

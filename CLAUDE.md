@@ -103,7 +103,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **TLB shootdown** — IPI vector 0xFE flushes remote TLBs on process exit and page table changes (Phase 18F)
 - **Demand paging** — VMA-tracked lazy stack growth, page fault handler allocates on first access (Phase 15)
 - **Contiguous frame allocation** — alloc_contiguous(n)/free_contiguous for multi-page kernel structures (Phase 19)
-- **16KB per-process kernel stacks** — 4 contiguous pages, unblocks complex syscall handlers (Phase 19)
+- **64KB per-process kernel stacks** — 16 usable + 1 guard page, canary-checked on every syscall return and timer tick; supports Dilithium2 signature verification in SYS_SPAWN (Phase 19→24)
 - **RAM filesystem** — in-kernel ramfs with create/open/read/write/close/stat syscalls (Phase 16)
 - **File descriptors** — per-process FD table, O_RDONLY/O_WRONLY/O_RDWR/O_CREATE/O_TRUNC flags (Phase 16)
 - **fs_test** — end-to-end test: create, write, close, re-open, read-back verify, stat, truncate (Phase 16)
@@ -122,7 +122,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Per-process stack PDPT** — fresh PDPT at PML4[223] per process prevents stack page table cross-contamination (Phase 24 prerequisite)
 - **Program metadata syscalls** — INFO_PROGRAM_COUNT and INFO_PROGRAM_NAME expose boot program table to user space (Phase 24)
 - **ProgramInfo name field** — 16-byte null-terminated name stored by bootloader from filesystem path (Phase 24)
-- **Primer init process** — user-space init that discovers programs dynamically and spawns in dependency order (Phase 24, partial: 5-spawn limit from unresolved SYS_SPAWN bug)
+- **Primer init process** — user-space init that discovers programs dynamically and spawns in dependency order (Phase 24, complete: spawns all 17 programs)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
 - Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, Primer spawns 17 programs)
@@ -130,9 +130,10 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 
 ## What Doesn't Work / Known Issues
 - ~~**Memory monomer**~~ — **REPLACED in Phase 23**: dead stub deleted, replaced by user-space shared memory server
-- **SYS_SPAWN corruption after 5 calls** — runtime spawn from the same process corrupts the caller after exactly 5 cycles; page tables and code frames verified intact; suspected SYSRET or TLB coherency issue during CR3 switch in load_binary
+- ~~**SYS_SPAWN kernel GPF after 5 calls**~~ — **FIXED**: USER_RSP global in syscall_entry was overwritten when preempted process's syscall slot was reused; user RSP now saved on per-process kernel stack
+- ~~**SYS_SPAWN user-mode page fault after 5th spawn**~~ — **FIXED**: two root causes: (1) USER_* globals race — all user registers now saved on per-process kernel stack, eliminating shared-global preemption races; (2) kernel stack overflow — Dilithium2 signature verification during SYS_SPAWN exceeded 16KB stack, corrupting adjacent frames; per-process kernel stacks now 64KB (16 pages)
 - **No persistent storage** — RAM filesystem is volatile (cleared on reboot), programs still loaded from ESP
-- ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 16KB (4 contiguous pages)
+- ~~**4KB kernel stack overflow**~~ — **RESOLVED in Phase 19**: per-process kernel stacks now 64KB (16 contiguous pages; increased from 16KB to support Dilithium2 verification in SYS_SPAWN)
 
 ## Formal Verification
 - **Kani harnesses** — 206 verified in catalyst-verified + 3 in catalyst/memory (including 6 isolation proofs)
@@ -145,7 +146,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 22 added 11 proofs: size-class routing (1), per-class conservation (1), cross-class conservation (1), cross-class isolation (1), free-enables-realloc (1), alignment (2: small+large class), double-free (1), exhaustion (1), growth-bounded (1), large-alloc independence (1)
   - Phase 23 added 11 proofs: capability range (2: single+multi page), derived subset (1), handle uniqueness (1), refcount conservation (1), destroy safety (1), region preservation (1), packed return value (1), page count bounds (1), region capacity (1), invalid handle rejection (1)
   - Phase 24 prep added 3 proofs in catalyst/memory.rs: PT pool isolation (1), PT address round-trip (1), frame conservation with PT pool (1)
-- **TLA+ specs** — 22 specifications in `formal/tla/` (including PageTableIsolation)
+- **TLA+ specs** — 23 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
@@ -153,11 +154,12 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 21 added 1 spec: TypedPool (13,089 states, 8 invariants: Conservation, PhaseSpace, FrameConservation)
   - Phase 23 added 1 spec: SharedMemory (5,633,608 states, 7 invariants: RefcountNonNeg, DestroyRequiresZeroRefcount, OwnerRetainsPerms, AttachImpliesActive, RegionConservation, HandleMonotonicity, TypeOK)
   - Phase 24 prep added 1 spec: DualPoolAllocator (11,776 states, 9 invariants: PoolDisjointness, TypePreservation, PTConservation, DataConservation, TotalConservation, NoCrossContamination, ProcessIsolation, DeadProcessClean, TypeOK)
+  - Phase 24 added 1 spec: SyscallRegisterSave (13,500 states with 3 procs, 3 invariants: ContextIntegrity, StackIsolation, TypeOK — proves per-process stack saves prevent preemption races on user registers)
 - **Refinement mappings** — 6 documented in `formal/refinement/`
 - **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5 and shared memory at layer 4)
 
 ## Planned Phases
-- **Phase 24** — Primer init process (partial: infrastructure complete, blocked on 5-spawn SYS_SPAWN corruption)
+- **Phase 24** — Primer init process (complete: all 17 programs spawned, stack overflow + register races fixed)
 - **Phase 25** — Universal Trace Channel: structured IPC tracing in the syscall dispatcher (3 modes: off/metadata/full). See `docs/PLANNED_TRACE_CHANNEL.md`
 - **Phase 25.5** — SYS_CALL/SYS_REPLY TLA+ spec: formal verification of the synchronous IPC path (blocking, context-switch, resume)
 - **Phase 26** — Intent enforcement: manifest-based MAC via PolicyServer monomer. See `docs/PLANNED_INTENT_ENFORCEMENT.md`

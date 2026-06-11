@@ -23,6 +23,7 @@ static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
 /// Frame numbers are offsets from this base
 static mut FRAME_BASE_ADDR: usize = 0;
 
+
 /// Number of frames reserved for page table structures
 const PT_POOL_FRAMES: usize = 512;
 
@@ -151,7 +152,6 @@ pub unsafe fn free_frame(addr: PhysAddr) {
 
     if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
         let alloc = &mut **ptr;
-        // Convert absolute address back to frame number by subtracting base
         let absolute_addr = addr.as_usize();
         let offset_addr = absolute_addr - FRAME_BASE_ADDR;
         let frame = PhysAddr::new(offset_addr).to_page_frame();

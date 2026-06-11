@@ -269,7 +269,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     let bsp_apic_id = acpi::get_cpu_info(0).map(|c| c.apic_id).unwrap_or(0);
     per_cpu::init_bsp(bsp_apic_id);
 
-    const KERNEL_STACK_PAGES: usize = 4;
+    const KERNEL_STACK_PAGES: usize = 16;
     let kernel_stack_bottom = memory::alloc_contiguous(KERNEL_STACK_PAGES)
         .expect("Failed to allocate kernel stack");
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
@@ -726,13 +726,13 @@ mod main_harnesses {
     /// Property: Kernel stack alignment requirements
     #[kani::proof]
     fn verify_stack_alignment() {
-        const KERNEL_STACK_PAGES: usize = 4;
+        const KERNEL_STACK_PAGES: usize = 16;
         const PAGE_SIZE: usize = 4096;
 
         let stack_size = KERNEL_STACK_PAGES * PAGE_SIZE;
 
-        // Property: Stack is 16KB
-        assert_eq!(stack_size, 16384);
+        // Property: Stack is 64KB
+        assert_eq!(stack_size, 65536);
 
         // Property: Stack size is 16-byte aligned (SSE requirement)
         assert_eq!(stack_size % 16, 0);

@@ -127,9 +127,9 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
         }
         Ok(None) => {
             // Queue empty — block and context switch away.
-            // Save user context with RIP pointing at the syscall instruction itself
-            // (USER_RCX - 2), so when unblocked, the syscall re-executes and finds
-            // the message in the queue.
+            // Save user context with RIP pointing at the syscall instruction
+            // (user_return_rip() - 2), so when unblocked, the syscall
+            // re-executes and finds the message in the queue.
             unsafe {
                 let mut ctx = crate::scheduler::ProcessContext::new(
                     catalyst_verified::VirtAddr::new(0),
