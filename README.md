@@ -9,6 +9,17 @@
 
 A formally verified microkernel operating system built from first principles, combining capability-based security with compositional verification.
 
+## Design Philosophy
+
+SynthOS is governed by six axioms defined in the [Constitution](./docs/CONSTITUTION.md), descended from the Axiom OS specification (2025):
+
+1. **Provability** — Correctness is proven with machine-checked proofs (TLA+ and Kani), not just tested.
+2. **Minimalism** — The kernel (Catalyst) is the smallest possible trusted computing base; drivers and filesystems run in user space.
+3. **Capabilities** — No process has ambient authority; all resource access requires explicit, unforgeable capability tokens.
+4. **Intent** — Processes declare their allowed behavior in a manifest; the system enforces it as mandatory access control.
+5. **Structured Communication** — Native IPC uses strongly-typed structured data, not unstructured byte streams.
+6. **AI-Native Safety** — AI workloads get domain-specific isolation: GPU capability gating, Dilithium2 model signing, per-model sandboxing, and tamper-evident provenance.
+
 ## 🔬 Formal Verification
 
 SynthOS uses a hybrid verification approach combining:

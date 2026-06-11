@@ -261,6 +261,39 @@ contracts:
         description: Destroy only succeeds when all clients have detached
     regression_test: examples/shm/shm_writer + examples/shm/shm_reader
 
+  # Layer 3.5: Synchronous IPC (CALL/REPLY round-trip)
+  - name: sync-ipc
+    layer: 3.5
+    source: catalyst/src/syscall/ipc_syscalls.rs (sys_call, sys_reply)
+    tla_spec: formal/tla/SyncIPC.tla
+    assumes:
+      - contract: ipc-process-table
+        properties: [process_registration]
+        reason: CALL/REPLY uses IPC message queues and blocking state
+      - contract: scheduler-process-table
+        properties: [process_registration]
+        reason: block/unblock/schedule through scheduler process table
+    guarantees:
+      - property: call_reply_ptr_saved
+        tla_invariant: CallReplyPtrSaved
+        description: Outstanding call always preserves reply_ptr in saved context
+      - property: call_target_cleared
+        tla_invariant: CallTargetCleared
+        description: callTarget and callReplyPtr cleared atomically on reply receipt
+      - property: no_reply_without_request
+        tla_invariant: NoReplyWithoutRequest
+        description: Server can only reply to a caller that actually called it
+      - property: queue_bounded
+        tla_invariant: QueueBounded
+        description: Message queue length never exceeds maximum
+      - property: no_self_call
+        tla_invariant: NoSelfCall
+        description: A process cannot SYS_CALL itself
+      - property: pending_request_consistency
+        tla_invariant: PendingRequestConsistency
+        description: Server's pending request always matches caller's call target
+    regression_test: examples/services/echo_server + examples/services/echo_client
+
 # Composition verification:
 #
 # Layer 0   (frame-allocator):       proven outright (19 Kani proofs)
@@ -268,6 +301,7 @@ contracts:
 # Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants)
 # Layer 2   (compartment):           proven assuming layer 1 (6 Kani proofs)
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
+# Layer 3.5 (sync-ipc):             proven assuming layer 3 (7 TLA+ invariants, 155,421 states)
 # Layer 4   (shared-memory):         proven assuming layers 0+1 (10 Kani proofs, 7 TLA+ invariants)
 #
 # By induction: if each layer satisfies its contract assuming the layer

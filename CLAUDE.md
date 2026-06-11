@@ -152,7 +152,7 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 23 added 11 proofs: capability range (2: single+multi page), derived subset (1), handle uniqueness (1), refcount conservation (1), destroy safety (1), region preservation (1), packed return value (1), page count bounds (1), region capacity (1), invalid handle rejection (1)
   - Phase 24 prep added 3 proofs in catalyst/memory.rs: PT pool isolation (1), PT address round-trip (1), frame conservation with PT pool (1)
   - Phase 25 added 10 proofs: entry size/alignment (2), mode-zero guard (1), ring buffer wrap (1), CPU isolation (1), mode bounds (1), buffer capacity (1), drain ordering (1), TSC wrapping (1), zero entry (1)
-- **TLA+ specs** — 24 specifications in `formal/tla/` (including PageTableIsolation)
+- **TLA+ specs** — 25 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
@@ -162,13 +162,14 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 24 prep added 1 spec: DualPoolAllocator (11,776 states, 9 invariants: PoolDisjointness, TypePreservation, PTConservation, DataConservation, TotalConservation, NoCrossContamination, ProcessIsolation, DeadProcessClean, TypeOK)
   - Phase 24 added 1 spec: SyscallRegisterSave (13,500 states with 3 procs, 3 invariants: ContextIntegrity, StackIsolation, TypeOK — proves per-process stack saves prevent preemption races on user registers)
   - Phase 25 added 1 spec: TraceChannel (5 invariants: TypeOK, BufferBounded, ModeZeroEmpty, NonInterference, OrderPreservation)
+  - Phase 25.5 added 1 spec: SyncIPC (155,421 states, 7 invariants: CallReplyPtrSaved, CallTargetCleared, NoReplyWithoutRequest, QueueBounded, NoSelfCall, PendingRequestConsistency, TypeOK — proves synchronous CALL/REPLY round-trip preserves call state across preemption and spurious unblocks)
 - **Refinement mappings** — 6 documented in `formal/refinement/`
 - **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5 and shared memory at layer 4)
 
 ## Planned Phases
 - **Phase 24** — Primer init process (complete: all 17 programs spawned, stack overflow + register races fixed)
 - **Phase 25** — Universal Trace Channel (complete: Mode 0/1 with per-CPU ring buffers, serial drain, 9 Kani proofs, TLA+ spec; Mode 2 full-payload deferred)
-- **Phase 25.5** — SYS_CALL/SYS_REPLY TLA+ spec: formal verification of the synchronous IPC path (blocking, context-switch, resume)
+- **Phase 25.5** — SYS_CALL/SYS_REPLY TLA+ spec (complete: SyncIPC.tla, 155,421 states, 7 invariants verified)
 - **Phase 26** — Intent enforcement: manifest-based MAC via PolicyServer monomer. See `docs/PLANNED_INTENT_ENFORCEMENT.md`
 
 ## Debugging
