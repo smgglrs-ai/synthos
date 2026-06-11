@@ -234,6 +234,8 @@ extern "C" fn syscall_dispatcher(
 ) -> u64 {
     unsafe { x86_64::instructions::interrupts::enable(); }
 
+    let start_tsc = if crate::trace::mode() > 0 { crate::trace::read_tsc() } else { 0 };
+
     let result = match syscall_num {
         SYS_EXIT => sys_exit(arg1 as u32),
         SYS_YIELD => sys_yield(),
@@ -267,8 +269,12 @@ extern "C" fn syscall_dispatcher(
         _ => ERR_INVALID_SYSCALL,
     };
 
-    // Check guard canary after every syscall — catches stack overflow
-    // before returning to user mode with corrupted state.
+    if start_tsc != 0 {
+        let cpu = crate::per_cpu::current_cpu_id();
+        let pid = crate::scheduler::current().map(|p| p.as_u64()).unwrap_or(0);
+        crate::trace::record(cpu, pid, syscall_num, arg1, result, start_tsc);
+    }
+
     let guard_addr = unsafe {
         SYSCALL_STACK_TOP - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096)
     };
@@ -378,6 +384,7 @@ fn sys_exit(code: u32) -> ! {
         catalyst_verified::SchedulerDecision::Idle => {
             let cpu = crate::per_cpu::current_cpu_id();
             if cpu == 0 {
+                crate::trace::drain_to_serial();
                 log_info!("All processes exited\n\r");
                 crate::exit_qemu(if code == 0 {
                     crate::ExitCode::Success
@@ -528,6 +535,16 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 }
             }
             len as u64
+        }
+        INFO_SET_TRACE_MODE => {
+            if arg2 > 1 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            crate::trace::set_mode(arg2 as u8);
+            0
+        }
+        INFO_GET_TRACE_MODE => {
+            crate::trace::mode() as u64
         }
         _ => ERR_INVALID_ARGUMENT,
     }

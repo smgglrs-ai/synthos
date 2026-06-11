@@ -292,6 +292,13 @@ fn efi_main() -> Status {
             stack_phys: stack_addr,
             stack_size: (stack_pages * 4096) as u64,
         };
+        (*bi).boot_flags = 0;
+    }
+
+    // Check for trace flag file on ESP
+    if filesystem::load_file_cstr(cstr16!("\\EFI\\SYNTHOS\\TRACE")).is_ok() {
+        serial::write_str("  Boot flag: TRACE enabled\n");
+        unsafe { (*(boot_info_ptr as *mut BootInfo)).boot_flags |= interfaces::boot_info::BOOT_FLAG_TRACE; }
     }
 
     serial::write_str("  BootInfo at: ");

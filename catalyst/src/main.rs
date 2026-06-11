@@ -60,6 +60,7 @@ mod per_cpu;
 mod smp;
 mod ap_trampoline;
 mod process_pools;
+mod trace;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -263,6 +264,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     ramfs::init();
     test_typed_pool();
     scheduler::init();
+    trace::init(boot_info);
     acpi::init(boot_info.acpi_rsdp_addr);
 
     // Initialize per-CPU data for BSP

@@ -123,6 +123,11 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
 - **Program metadata syscalls** — INFO_PROGRAM_COUNT and INFO_PROGRAM_NAME expose boot program table to user space (Phase 24)
 - **ProgramInfo name field** — 16-byte null-terminated name stored by bootloader from filesystem path (Phase 24)
 - **Primer init process** — user-space init that discovers programs dynamically and spawns in dependency order (Phase 24, complete: spawns all 17 programs)
+- **Universal Trace Channel** — runtime-switchable syscall tracing with per-CPU ring buffers (Phase 25)
+- **Trace Mode 0/1** — atomic mode switch: 0 = off (zero overhead), 1 = metadata (timestamp, PID, syscall#, arg1, result, duration) (Phase 25)
+- **Per-CPU trace ring buffers** — 256 entries per CPU, lock-free single-writer, structured serial drain on shutdown (Phase 25)
+- **INFO_SET/GET_TRACE_MODE** — SYS_GET_INFO subcommands to enable/disable tracing at runtime (Phase 25)
+- **Boot flag trace enable** — place `\EFI\SYNTHOS\TRACE` on ESP to enable tracing at boot; `boot_flags` field in BootInfo (Phase 25)
 - Page fault handler: demand-pages within VMAs, kills process on invalid access
 - Isolation test: attacker reading kernel memory → page fault → killed; victim continues
 - Boot test passes: `./scripts/test-catalyst-boot.sh` (auto-signs kernel, Primer spawns 17 programs)
@@ -146,7 +151,8 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 22 added 11 proofs: size-class routing (1), per-class conservation (1), cross-class conservation (1), cross-class isolation (1), free-enables-realloc (1), alignment (2: small+large class), double-free (1), exhaustion (1), growth-bounded (1), large-alloc independence (1)
   - Phase 23 added 11 proofs: capability range (2: single+multi page), derived subset (1), handle uniqueness (1), refcount conservation (1), destroy safety (1), region preservation (1), packed return value (1), page count bounds (1), region capacity (1), invalid handle rejection (1)
   - Phase 24 prep added 3 proofs in catalyst/memory.rs: PT pool isolation (1), PT address round-trip (1), frame conservation with PT pool (1)
-- **TLA+ specs** — 23 specifications in `formal/tla/` (including PageTableIsolation)
+  - Phase 25 added 10 proofs: entry size/alignment (2), mode-zero guard (1), ring buffer wrap (1), CPU isolation (1), mode bounds (1), buffer capacity (1), drain ordering (1), TSC wrapping (1), zero entry (1)
+- **TLA+ specs** — 24 specifications in `formal/tla/` (including PageTableIsolation)
   - Phase 14.5 added 3 specs: ServiceRegistry, IrqForwarding, SpawnLifecycle
   - Phase 18.5 added 2 specs: SMPStartup (AP boot protocol), TLBShootdown (IPI coherence)
   - Phase 19 added 1 spec: ContiguousAllocator (53,762 states, 11 invariants verified)
@@ -155,12 +161,13 @@ All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handle
   - Phase 23 added 1 spec: SharedMemory (5,633,608 states, 7 invariants: RefcountNonNeg, DestroyRequiresZeroRefcount, OwnerRetainsPerms, AttachImpliesActive, RegionConservation, HandleMonotonicity, TypeOK)
   - Phase 24 prep added 1 spec: DualPoolAllocator (11,776 states, 9 invariants: PoolDisjointness, TypePreservation, PTConservation, DataConservation, TotalConservation, NoCrossContamination, ProcessIsolation, DeadProcessClean, TypeOK)
   - Phase 24 added 1 spec: SyscallRegisterSave (13,500 states with 3 procs, 3 invariants: ContextIntegrity, StackIsolation, TypeOK — proves per-process stack saves prevent preemption races on user registers)
+  - Phase 25 added 1 spec: TraceChannel (5 invariants: TypeOK, BufferBounded, ModeZeroEmpty, NonInterference, OrderPreservation)
 - **Refinement mappings** — 6 documented in `formal/refinement/`
 - **Contract registry** — `formal/contracts/registry.yaml` (assume-guarantee chains across 5 layers, including size-class allocator at layer 0.5 and shared memory at layer 4)
 
 ## Planned Phases
 - **Phase 24** — Primer init process (complete: all 17 programs spawned, stack overflow + register races fixed)
-- **Phase 25** — Universal Trace Channel: structured IPC tracing in the syscall dispatcher (3 modes: off/metadata/full). See `docs/PLANNED_TRACE_CHANNEL.md`
+- **Phase 25** — Universal Trace Channel (complete: Mode 0/1 with per-CPU ring buffers, serial drain, 9 Kani proofs, TLA+ spec; Mode 2 full-payload deferred)
 - **Phase 25.5** — SYS_CALL/SYS_REPLY TLA+ spec: formal verification of the synchronous IPC path (blocking, context-switch, resume)
 - **Phase 26** — Intent enforcement: manifest-based MAC via PolicyServer monomer. See `docs/PLANNED_INTENT_ENFORCEMENT.md`
 

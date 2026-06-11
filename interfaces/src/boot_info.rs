@@ -10,6 +10,8 @@ pub const MAX_BOOT_PROGRAMS: usize = 64;
 #[cfg(kani)]
 pub const MAX_BOOT_PROGRAMS: usize = 4;
 
+pub const BOOT_FLAG_TRACE: u32 = 1 << 0;
+
 /// Information about a loaded program
 ///
 /// The bootloader loads user programs from the ESP filesystem into memory
@@ -178,8 +180,8 @@ pub struct BootInfo {
     /// Number of programs loaded (0-8)
     pub program_count: u32,
 
-    /// Reserved for alignment and future use
-    _reserved: u32,
+    /// Boot flags (bit 0 = trace enabled)
+    pub boot_flags: u32,
 
     /// Array of program information (only first `program_count` entries are valid)
     pub programs: [ProgramInfo; MAX_BOOT_PROGRAMS],
@@ -215,7 +217,7 @@ impl BootInfo {
             },
             // Program loading fields
             program_count: 0,
-            _reserved: 0,
+            boot_flags: 0,
             programs: [ProgramInfo::zeroed(); MAX_BOOT_PROGRAMS],
             // ACPI
             acpi_rsdp_addr: 0,
@@ -265,7 +267,7 @@ const _: () = {
     // - frame_base_addr: u64 = 8 bytes
     // - kernel_addr: KernelAddresses = 48 bytes (6 * u64)
     // - program_count: u32 = 4 bytes
-    // - _reserved: u32 = 4 bytes
+    // - boot_flags: u32 = 4 bytes
     // - programs: [ProgramInfo; 8] = 256 bytes (8 * 32)
     // Total: 16 + 16 + 8 + 8 + 48 + 4 + 4 + 256 = 360 bytes
     // NOTE: Actual size may be larger due to alignment padding
@@ -502,7 +504,7 @@ mod verification {
         assert_eq!(offset_of!(BootInfo, kernel_addr), 48);
         // Program loading fields come after kernel_addr (48 + 48 = 96)
         assert_eq!(offset_of!(BootInfo, program_count), 96);
-        assert_eq!(offset_of!(BootInfo, _reserved), 100);
+        assert_eq!(offset_of!(BootInfo, boot_flags), 100);
         assert_eq!(offset_of!(BootInfo, programs), 104);
     }
 }
