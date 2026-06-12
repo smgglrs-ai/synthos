@@ -9,17 +9,22 @@
 use crate::acpi::MAX_CPUS;
 
 #[derive(Debug)]
+#[repr(C)]
 pub struct PerCpuData {
-    pub cpu_id: u8,
-    pub apic_id: u8,
-    pub kernel_stack_top: u64,
-    pub current_pid: u64,
-    pub initialized: bool,
+    pub syscall_stack_top: u64,  // offset 0: per-CPU syscall kernel stack (used in asm)
+    pub scratch_rsp: u64,        // offset 8: per-CPU scratch for user RSP (used in asm)
+    pub cpu_id: u8,              // offset 16
+    pub apic_id: u8,             // offset 17
+    pub kernel_stack_top: u64,   // offset 24 (aligned)
+    pub current_pid: u64,        // offset 32
+    pub initialized: bool,       // offset 40
 }
 
 impl PerCpuData {
     const fn new() -> Self {
         PerCpuData {
+            syscall_stack_top: 0,
+            scratch_rsp: 0,
             cpu_id: 0,
             apic_id: 0,
             kernel_stack_top: 0,
@@ -87,17 +92,28 @@ pub fn init_ap(cpu_id: u8, apic_id: u8) {
     }
 }
 
-/// Get the current CPU's ID by reading the cpu_id field at GS base offset 0.
+/// Get the current CPU's ID from per-CPU data via GS segment.
 pub fn current_cpu_id() -> u8 {
     let cpu_id: u64;
     unsafe {
         core::arch::asm!(
-            "mov {out}, gs:[0]",
+            "movzx {out}, byte ptr gs:[16]",
             out = out(reg) cpu_id,
             options(nostack, preserves_flags, readonly)
         );
     }
     cpu_id as u8
+}
+
+/// Set the syscall stack top for the current CPU.
+pub fn set_syscall_stack_top(top: u64) {
+    unsafe {
+        core::arch::asm!(
+            "mov gs:[0], {val}",
+            val = in(reg) top,
+            options(nostack, preserves_flags)
+        );
+    }
 }
 
 pub fn cpu_count() -> usize {
@@ -117,6 +133,8 @@ mod verification {
     #[kani::proof]
     fn verify_per_cpu_data_layout() {
         let pcpu = PerCpuData::new();
+        assert_eq!(pcpu.syscall_stack_top, 0);
+        assert_eq!(pcpu.scratch_rsp, 0);
         assert_eq!(pcpu.cpu_id, 0);
         assert_eq!(pcpu.apic_id, 0);
         assert_eq!(pcpu.kernel_stack_top, 0);
@@ -125,8 +143,10 @@ mod verification {
     }
 
     #[kani::proof]
-    fn verify_cpu_id_is_first_field() {
-        assert_eq!(core::mem::offset_of!(PerCpuData, cpu_id), 0);
+    fn verify_per_cpu_field_offsets() {
+        assert_eq!(core::mem::offset_of!(PerCpuData, syscall_stack_top), 0);
+        assert_eq!(core::mem::offset_of!(PerCpuData, scratch_rsp), 8);
+        assert_eq!(core::mem::offset_of!(PerCpuData, cpu_id), 16);
     }
 
     #[kani::proof]

@@ -103,6 +103,7 @@ static mut SCRATCH_RSP: u64 = 0;
 /// Update the SYSCALL stack pointer for per-process kernel stacks
 pub fn set_syscall_stack_top(top: u64) {
     unsafe { SYSCALL_STACK_TOP = top; }
+    crate::per_cpu::set_syscall_stack_top(top);
 }
 
 // Per-process kernel stack layout (offsets from SYSCALL_STACK_TOP):
@@ -118,18 +119,30 @@ pub fn set_syscall_stack_top(top: u64) {
 //   -80 = rcx/rip  (offset -10)
 //   -88 = rsp      (offset -11)
 
+fn current_syscall_stack_top() -> u64 {
+    let top: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {out}, gs:[0]",
+            out = out(reg) top,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    top
+}
+
 pub unsafe fn user_return_rip() -> u64 {
-    *((SYSCALL_STACK_TOP as *const u64).offset(-10))
+    *((current_syscall_stack_top() as *const u64).offset(-10))
 }
 pub unsafe fn user_return_rsp() -> u64 {
-    *((SYSCALL_STACK_TOP as *const u64).offset(-11))
+    *((current_syscall_stack_top() as *const u64).offset(-11))
 }
 pub unsafe fn user_return_rflags() -> u64 {
-    *((SYSCALL_STACK_TOP as *const u64).offset(-9))
+    *((current_syscall_stack_top() as *const u64).offset(-9))
 }
 
 pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
-    let top = SYSCALL_STACK_TOP as *const u64;
+    let top = current_syscall_stack_top() as *const u64;
     ctx.rax     = *top.offset(-1);
     ctx.rdi     = *top.offset(-2);
     ctx.r15     = *top.offset(-3);
@@ -155,11 +168,11 @@ extern "C" fn syscall_entry() -> ! {
         //
         // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
-        // Step 1: Save user RSP to scratch (can't push — still on user stack)
-        "mov qword ptr [{scratch_rsp}], rsp",
+        // Step 1: Save user RSP to per-CPU scratch via GS (can't push — still on user stack)
+        "mov gs:[8], rsp",
 
-        // Step 2: Switch to per-process kernel stack
-        "mov rsp, qword ptr [{syscall_stack_top}]",
+        // Step 2: Switch to per-process kernel stack from per-CPU data via GS
+        "mov rsp, gs:[0]",
 
         // Step 3: Push ALL user registers onto per-process kernel stack.
         // Each process has its own kernel stack, so these values survive
@@ -174,7 +187,7 @@ extern "C" fn syscall_entry() -> ! {
         "push rbx",                          // STACK_TOP - 64
         "push r11",                          // STACK_TOP - 72  (user RFLAGS)
         "push rcx",                          // STACK_TOP - 80  (user RIP)
-        "push qword ptr [{scratch_rsp}]",    // STACK_TOP - 88  (user RSP)
+        "push gs:[8]",                       // STACK_TOP - 88  (user RSP from per-CPU scratch)
         "sub rsp, 8",                        // alignment pad → RSP = STACK_TOP - 96
 
         // Step 4: Rearrange registers for System V calling convention
@@ -204,8 +217,6 @@ extern "C" fn syscall_entry() -> ! {
         "pop rsp",
         "sysretq",
 
-        scratch_rsp = sym SCRATCH_RSP,
-        syscall_stack_top = sym SYSCALL_STACK_TOP,
         syscall_dispatcher = sym syscall_dispatcher,
     )
 }
@@ -275,9 +286,8 @@ extern "C" fn syscall_dispatcher(
         crate::trace::record(cpu, pid, syscall_num, arg1, result, start_tsc);
     }
 
-    let guard_addr = unsafe {
-        SYSCALL_STACK_TOP - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096)
-    };
+    let guard_addr =
+        current_syscall_stack_top() - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096);
     let canary = unsafe { *(guard_addr as *const u64) };
     if canary != crate::scheduler::STACK_GUARD_CANARY {
         panic!("kernel stack overflow detected in syscall");
@@ -307,6 +317,7 @@ pub fn init_syscall_stack() {
     unsafe {
         SYSCALL_STACK_TOP = stack_top as u64;
     }
+    crate::per_cpu::set_syscall_stack_top(stack_top as u64);
 
     #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
 }
@@ -547,6 +558,20 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             crate::trace::mode() as u64
         }
         _ => ERR_INVALID_ARGUMENT,
+    }
+}
+
+#[cfg(kani)]
+fn handle_syscall(syscall_num: u64, _a1: u64, _a2: u64, _a3: u64, _a4: u64, _a5: u64, _a6: u64) -> u64 {
+    match syscall_num {
+        SYS_EXIT | SYS_YIELD | SYS_GET_PID | SYS_SPAWN |
+        SYS_DEBUG_PRINT | SYS_SEND | SYS_RECEIVE | SYS_CALL | SYS_REPLY |
+        SYS_MAP | SYS_UNMAP | SYS_GRANT | SYS_REVOKE | SYS_SHM_CREATE |
+        SYS_CAP_DERIVE | SYS_CAP_GRANT | SYS_CAP_REVOKE | SYS_CAP_IDENTIFY |
+        SYS_GET_INFO | SYS_IO_IN | SYS_IO_OUT |
+        SYS_IRQ_REGISTER | SYS_IRQ_ACK | SYS_IRQ_WAIT |
+        SYS_OPEN | SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_STAT => 0,
+        _ => ERR_INVALID_SYSCALL,
     }
 }
 
