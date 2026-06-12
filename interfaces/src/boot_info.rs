@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn test_program_info_size() {
-        assert_eq!(core::mem::size_of::<ProgramInfo>(), 32);
+        assert_eq!(core::mem::size_of::<ProgramInfo>(), 40);
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         // Just verify it's reasonable (>= program array size)
         let size = core::mem::size_of::<BootInfo>();
         // Note: actual size logged during test run
-        assert!(size >= (32 * MAX_BOOT_PROGRAMS));
+        assert!(size >= (40 * MAX_BOOT_PROGRAMS));
     }
 
     #[test]
@@ -296,7 +296,7 @@ mod tests {
         let mut boot_info = BootInfo::new();
         assert_eq!(boot_info.program_count, 0);
 
-        assert!(boot_info.add_program(0x1000, 1024, 1));
+        assert!(boot_info.add_program(0x1000, 1024, 1, [0; 16]));
         assert_eq!(boot_info.program_count, 1);
         assert_eq!(boot_info.programs[0].phys_addr, 0x1000);
         assert_eq!(boot_info.programs[0].size, 1024);
@@ -309,18 +309,18 @@ mod tests {
 
         // Fill the array
         for i in 0..MAX_BOOT_PROGRAMS {
-            assert!(boot_info.add_program(0x1000 * i as u64, 1024, i as u64 + 1));
+            assert!(boot_info.add_program(0x1000 * i as u64, 1024, i as u64 + 1, [0; 16]));
         }
 
         // Try to add one more (should fail)
-        assert!(!boot_info.add_program(0x9000, 1024, 9));
+        assert!(!boot_info.add_program(0x9000, 1024, 9, [0; 16]));
     }
 
     #[test]
     fn test_iter_programs() {
         let mut boot_info = BootInfo::new();
-        boot_info.add_program(0x1000, 1024, 1);
-        boot_info.add_program(0x2000, 2048, 2);
+        boot_info.add_program(0x1000, 1024, 1, [0; 16]);
+        boot_info.add_program(0x2000, 2048, 2, [0; 16]);
 
         let mut count = 0;
         let mut first_pid = 0;
@@ -346,7 +346,7 @@ mod verification {
     /// Property: ProgramInfo has correct size
     #[kani::proof]
     fn verify_program_info_size() {
-        assert_eq!(core::mem::size_of::<ProgramInfo>(), 32);
+        assert_eq!(core::mem::size_of::<ProgramInfo>(), 40);
     }
 
     /// Property: ProgramInfo has correct alignment
@@ -362,7 +362,7 @@ mod verification {
         assert_eq!(offset_of!(ProgramInfo, phys_addr), 0);
         assert_eq!(offset_of!(ProgramInfo, size), 8);
         assert_eq!(offset_of!(ProgramInfo, pid), 16);
-        assert_eq!(offset_of!(ProgramInfo, _reserved), 24);
+        assert_eq!(offset_of!(ProgramInfo, name), 24);
     }
 
     /// Property: BootInfo has reasonable size
@@ -370,10 +370,10 @@ mod verification {
     fn verify_boot_info_size() {
         // Size should be at least as large as the program array
         let size = core::mem::size_of::<BootInfo>();
-        assert!(size >= (32 * MAX_BOOT_PROGRAMS));
+        assert!(size >= (40 * MAX_BOOT_PROGRAMS));
 
         // Size should be reasonable (not ridiculously large)
-        assert!(size < 4096); // Should fit in one page
+        assert!(size < 8192);
     }
 
     /// Property: BootInfo starts with zero programs
@@ -389,7 +389,7 @@ mod verification {
         let mut boot_info = BootInfo::new();
         let initial_count = boot_info.program_count;
 
-        let result = boot_info.add_program(0x1000, 1024, 1);
+        let result = boot_info.add_program(0x1000, 1024, 1, [0; 16]);
 
         assert!(result);
         assert_eq!(boot_info.program_count, initial_count + 1);
@@ -400,7 +400,7 @@ mod verification {
     fn verify_add_program_stores_values() {
         let mut boot_info = BootInfo::new();
 
-        boot_info.add_program(0x123456, 4096, 5);
+        boot_info.add_program(0x123456, 4096, 5, [0; 16]);
 
         assert_eq!(boot_info.programs[0].phys_addr, 0x123456);
         assert_eq!(boot_info.programs[0].size, 4096);
@@ -415,11 +415,11 @@ mod verification {
 
         // Fill to capacity
         for i in 0..MAX_BOOT_PROGRAMS {
-            assert!(boot_info.add_program(0x1000, 1024, i as u64 + 1));
+            assert!(boot_info.add_program(0x1000, 1024, i as u64 + 1, [0; 16]));
         }
 
         // Next add should fail
-        let result = boot_info.add_program(0x9000, 1024, 99);
+        let result = boot_info.add_program(0x9000, 1024, 99, [0; 16]);
         assert!(!result);
         assert_eq!(boot_info.program_count, MAX_BOOT_PROGRAMS as u32);
     }
@@ -430,7 +430,7 @@ mod verification {
         let zero = ProgramInfo::zeroed();
         assert!(!zero.is_valid());
 
-        let valid = ProgramInfo::new(0x1000, 1024, 1);
+        let valid = ProgramInfo::new(0x1000, 1024, 1, [0; 16]);
         assert!(valid.is_valid());
     }
 
@@ -438,19 +438,19 @@ mod verification {
     #[kani::proof]
     fn verify_program_info_is_valid_all_fields() {
         // Zero phys_addr
-        let prog = ProgramInfo::new(0, 1024, 1);
+        let prog = ProgramInfo::new(0, 1024, 1, [0; 16]);
         assert!(!prog.is_valid());
 
         // Zero size
-        let prog = ProgramInfo::new(0x1000, 0, 1);
+        let prog = ProgramInfo::new(0x1000, 0, 1, [0; 16]);
         assert!(!prog.is_valid());
 
         // Zero pid
-        let prog = ProgramInfo::new(0x1000, 1024, 0);
+        let prog = ProgramInfo::new(0x1000, 1024, 0, [0; 16]);
         assert!(!prog.is_valid());
 
         // All non-zero
-        let prog = ProgramInfo::new(0x1000, 1024, 1);
+        let prog = ProgramInfo::new(0x1000, 1024, 1, [0; 16]);
         assert!(prog.is_valid());
     }
 
@@ -469,12 +469,12 @@ mod verification {
 
         // Add up to MAX
         for i in 0..MAX_BOOT_PROGRAMS {
-            boot_info.add_program(0x1000, 1024, i as u64 + 1);
+            boot_info.add_program(0x1000, 1024, i as u64 + 1, [0; 16]);
         }
 
         // Try to add more
         for _ in 0..5 {
-            boot_info.add_program(0x9000, 1024, 99);
+            boot_info.add_program(0x9000, 1024, 99, [0; 16]);
         }
 
         // Count should be capped at MAX
@@ -484,7 +484,7 @@ mod verification {
     /// Property: ProgramInfo clone preserves fields
     #[kani::proof]
     fn verify_program_info_clone() {
-        let original = ProgramInfo::new(0xABCD, 2048, 7);
+        let original = ProgramInfo::new(0xABCD, 2048, 7, [0; 16]);
         let cloned = original;  // Copy
 
         assert_eq!(cloned.phys_addr, original.phys_addr);

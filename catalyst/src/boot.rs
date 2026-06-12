@@ -3,7 +3,7 @@
 //! Re-exports consolidated BootInfo from interfaces crate.
 
 // Use consolidated BootInfo from interfaces crate
-pub use interfaces::boot_info::{BootInfo, MemoryRegionKind, MemoryRegions, MAX_BOOT_PROGRAMS};
+pub use interfaces::boot_info::{BootInfo, KernelAddresses, MemoryRegion, MemoryRegionKind, MemoryRegions, MAX_BOOT_PROGRAMS};
 
 // Note: Kani verification harnesses for these types are in interfaces/src/boot_info.rs
 

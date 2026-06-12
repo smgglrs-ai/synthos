@@ -49,6 +49,7 @@ pub enum SyscallError {
     PermissionDenied,    // 0xFFFF_FFFF_FFFF_FFFD
     InvalidArgument,     // 0xFFFF_FFFF_FFFF_FFFC
     OutOfResources,      // 0xFFFF_FFFF_FFFF_FFFB
+    ManifestDenied,      // 0xFFFF_FFFF_FFFF_FFFA
     Unknown(u64),
 }
 
@@ -66,6 +67,7 @@ impl SyscallError {
             0xFFFF_FFFF_FFFF_FFFD => Some(SyscallError::PermissionDenied),
             0xFFFF_FFFF_FFFF_FFFC => Some(SyscallError::InvalidArgument),
             0xFFFF_FFFF_FFFF_FFFB => Some(SyscallError::OutOfResources),
+            0xFFFF_FFFF_FFFF_FFFA => Some(SyscallError::ManifestDenied),
             v if v >= 0xFFFF_FFFF_FFFF_FFF0 => Some(SyscallError::Unknown(v)),
             _ => None,  // Not an error
         }
@@ -80,6 +82,7 @@ impl fmt::Display for SyscallError {
             SyscallError::PermissionDenied => write!(f, "Permission denied"),
             SyscallError::InvalidArgument => write!(f, "Invalid argument"),
             SyscallError::OutOfResources => write!(f, "Out of resources"),
+            SyscallError::ManifestDenied => write!(f, "Manifest denied"),
             SyscallError::Unknown(v) => write!(f, "Unknown error: {:#x}", v),
         }
     }

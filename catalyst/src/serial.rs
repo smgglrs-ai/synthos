@@ -101,7 +101,7 @@ mod verification {
         assert_eq!(COM1_BASE, 0x3F8);
 
         // Property: Address is in valid I/O port range
-        assert!(COM1_BASE < 0x10000);
+        assert!(COM1_BASE <= 0xFFFF);
 
         // Property: COM1 doesn't conflict with other common ports
         assert_ne!(COM1_BASE, 0x3E8);  // COM3
@@ -127,8 +127,8 @@ mod verification {
         const SCRATCH_REG: u16 = BASE + 7;   // Scratch
 
         // Property: All registers are within valid I/O range
-        assert!(DATA_REG < 0x10000);
-        assert!(SCRATCH_REG < 0x10000);
+        assert!(DATA_REG <= 0xFFFF);
+        assert!(SCRATCH_REG <= 0xFFFF);
 
         // Property: Register span is exactly 8 bytes
         assert_eq!(SCRATCH_REG - DATA_REG, 7);

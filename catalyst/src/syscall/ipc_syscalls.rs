@@ -34,6 +34,13 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
         return ERR_INVALID_ARGUMENT;
     }
 
+    // Manifest check: is this IPC target allowed?
+    if let Some(ref manifest) = crate::scheduler::get_manifest(sender) {
+        if !crate::manifest::check_ipc_target(manifest, ProcessId::new(target_pid)) {
+            return ERR_MANIFEST_DENIED;
+        }
+    }
+
     let target = ProcessId::new(target_pid);
 
     let mut msg = Message::new(sender, target);
@@ -41,8 +48,6 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
     msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
     msg.len = core::cmp::min(data_len as usize, 8);
 
-    // Create IPC capability (sender → target)
-    // TODO Phase 6B: Get capability from process capability table via cap_idx
     let cap = Capability::new(sender, target);
 
     // Send message via IPC subsystem
@@ -240,6 +245,13 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
         return ERR_INVALID_ARGUMENT;
     }
 
+    // Manifest check: is this IPC target allowed?
+    if let Some(ref manifest) = crate::scheduler::get_manifest(caller) {
+        if !crate::manifest::check_ipc_target(manifest, ProcessId::new(target_pid)) {
+            return ERR_MANIFEST_DENIED;
+        }
+    }
+
     let target = ProcessId::new(target_pid);
 
     // Send the request message (same as SYS_SEND)
@@ -248,7 +260,6 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
     msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
     msg.len = core::cmp::min(data_len as usize, 8);
 
-    // Create temporary IPC capability (Phase 6A MVP)
     let cap = Capability::new(caller, target);
 
     // Send message to target

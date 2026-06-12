@@ -15,6 +15,7 @@
 //! becomes relevant if/when priority-based scheduling is added.
 
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
+use polymer_format::ProcessManifest;
 use spin::Mutex;
 
 #[cfg(not(kani))]
@@ -92,6 +93,8 @@ struct ProcessEntry {
     ticks_waiting: usize,
     /// Number of frames allocated via SYS_MAP auto-allocation
     allocated_frames: usize,
+    /// Intent manifest from .poly binary (None = unrestricted)
+    manifest: Option<ProcessManifest>,
 }
 
 impl ProcessEntry {
@@ -107,6 +110,7 @@ impl ProcessEntry {
             kernel_stack_base: None,
             ticks_waiting: 0,
             allocated_frames: 0,
+            manifest: None,
         }
     }
 }
@@ -550,6 +554,26 @@ pub fn mark_dead(pid: ProcessId) {
         entry.cr3 = None;
         entry.kernel_stack_top = None;
         entry.kernel_stack_base = None;
+        entry.manifest = None;
+    }
+}
+
+/// Store a manifest for a process
+pub fn set_manifest(pid: ProcessId, manifest: ProcessManifest) {
+    let mut sched = SCHEDULER.lock();
+    if let Some(entry) = sched.find_process(pid) {
+        entry.manifest = Some(manifest);
+    }
+}
+
+/// Get a process's manifest (None = unrestricted)
+pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].manifest
+    } else {
+        None
     }
 }
 
@@ -1159,7 +1183,7 @@ mod verification {
         sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
-        let initial_quantum = sched.quantum_remaining;
+        let initial_quantum = sched.per_cpu_quantum[0];
         sched.tick();
 
         // Property: Quantum decremented by 1
@@ -1337,7 +1361,10 @@ mod verification {
             stack_base: None,
             cr3: None,
             kernel_stack_top: None,
+            kernel_stack_base: None,
             ticks_waiting: 0,
+            allocated_frames: 0,
+            manifest: None,
         };
 
         let copied = entry;
@@ -1374,7 +1401,10 @@ mod verification {
             stack_base: None,
             cr3: None,
             kernel_stack_top: None,
+            kernel_stack_base: None,
             ticks_waiting: 0,
+            allocated_frames: 0,
+            manifest: None,
         };
 
         let cloned = entry.clone();

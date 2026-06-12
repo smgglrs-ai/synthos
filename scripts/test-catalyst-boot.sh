@@ -160,6 +160,10 @@ if [ -f "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" ]; then
     cp "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_READ.POLY"
     echo "  Copied shm_reader.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/INTENT_TST.POLY"
+    echo "  Copied intent_test.poly"
+fi
 if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
     cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
     echo "  Copied primer.poly"

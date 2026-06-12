@@ -120,6 +120,7 @@ struct SectionTableEntry {
 - `0x12`: Read-write data (.data)
 - `0x13`: Zero-initialized data (.bss)
 - `0x20`: Resource limits
+- `0x21`: Intent manifest (Phase 26)
 - `0x30`: Debug symbols
 - `0x31`: Source map
 - `0xFF`: Custom/vendor-specific

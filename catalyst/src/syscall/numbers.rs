@@ -63,6 +63,7 @@ pub const ERR_INVALID_CAPABILITY: u64 = 0xFFFF_FFFF_FFFF_FFFE;
 pub const ERR_PERMISSION_DENIED: u64 = 0xFFFF_FFFF_FFFF_FFFD;
 pub const ERR_INVALID_ARGUMENT: u64 = 0xFFFF_FFFF_FFFF_FFFC;
 pub const ERR_OUT_OF_RESOURCES: u64 = 0xFFFF_FFFF_FFFF_FFFB;
+pub const ERR_MANIFEST_DENIED: u64 = 0xFFFF_FFFF_FFFF_FFFA;
 
 /// Convert syscall number to string (for debugging)
 pub fn syscall_name(num: u64) -> &'static str {

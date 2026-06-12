@@ -56,6 +56,14 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
         return ERR_INVALID_ARGUMENT;
     }
 
+    // Manifest check: is the target allowed?
+    if let Some(ref manifest) = crate::scheduler::get_manifest(current_pid) {
+        if !crate::manifest::check_ipc_target(manifest, target) {
+            crate::serial_println!("SYS_CAP_DERIVE: Manifest denied target PID {}", target_pid);
+            return ERR_MANIFEST_DENIED;
+        }
+    }
+
     // Get source capability
     let source_cap = match crate::ipc::get_capability(current_pid, source_cap_idx as usize) {
         Ok(cap) => cap,
@@ -129,6 +137,14 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
     if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
         crate::serial_println!("SYS_CAP_GRANT: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
+    }
+
+    // Manifest check: is the target allowed?
+    if let Some(ref manifest) = crate::scheduler::get_manifest(granter) {
+        if !crate::manifest::check_ipc_target(manifest, target) {
+            crate::serial_println!("SYS_CAP_GRANT: Manifest denied target PID {}", target_pid);
+            return ERR_MANIFEST_DENIED;
+        }
     }
 
     // Validate cap_idx bounds

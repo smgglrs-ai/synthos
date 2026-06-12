@@ -42,6 +42,10 @@ enum Commands {
         #[arg(long)]
         sign_pubkey: Option<PathBuf>,
 
+        /// Intent manifest file (.toml)
+        #[arg(short, long)]
+        manifest: Option<PathBuf>,
+
         /// Stack size in bytes (default: 1MB)
         #[arg(long, default_value = "1048576")]
         stack_size: u64,
@@ -92,11 +96,12 @@ fn main() -> Result<()> {
             output,
             sign,
             sign_pubkey,
+            manifest,
             stack_size,
             heap_max,
             memory_limit,
         } => {
-            link_command(inputs, output, sign, sign_pubkey, stack_size, heap_max, memory_limit)?;
+            link_command(inputs, output, sign, sign_pubkey, manifest, stack_size, heap_max, memory_limit)?;
         }
         Commands::Keygen { pubkey, seckey } => {
             keygen_command(pubkey, seckey)?;
@@ -117,6 +122,7 @@ fn link_command(
     output: PathBuf,
     sign_key: Option<PathBuf>,
     sign_pubkey: Option<PathBuf>,
+    manifest_path: Option<PathBuf>,
     stack_size: u64,
     heap_max: u64,
     memory_limit: u64,
@@ -152,9 +158,28 @@ fn link_command(
         open_capabilities_max: 64,
     };
 
-    let binary = builder::PolymerBuilder::from_elf(&sections)
-        .resources(resources)
-        .build()?;
+    let mut polymer_builder = builder::PolymerBuilder::from_elf(&sections)
+        .resources(resources);
+
+    // Embed manifest if provided
+    if let Some(ref manifest_file) = manifest_path {
+        eprintln!();
+        eprintln!("Embedding intent manifest: {}", manifest_file.display());
+        let manifest_toml_str = fs::read_to_string(manifest_file)
+            .with_context(|| format!("Failed to read manifest {}", manifest_file.display()))?;
+        let manifest_toml: format::ManifestToml = toml::from_str(&manifest_toml_str)
+            .with_context(|| "Failed to parse manifest TOML")?;
+        let manifest_data = manifest_toml.to_binary()
+            .map_err(|e| anyhow::anyhow!("Manifest error: {}", e))?;
+        eprintln!("  IPC targets: {}", manifest_toml.ipc_targets.len());
+        eprintln!("  Capability types: {}", manifest_toml.cap_types.len());
+        eprintln!("  Services: {}", manifest_toml.services.len());
+        eprintln!("  Privileged: {}", manifest_toml.manifest.privileged);
+        eprintln!("  Binary size: {} bytes", manifest_data.len());
+        polymer_builder = polymer_builder.manifest(manifest_data);
+    }
+
+    let binary = polymer_builder.build()?;
 
     // Sign if requested
     let final_binary = if let Some(key_path) = sign_key {
@@ -347,19 +372,23 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
         println!("  Virtual addr: 0x{:x}", virtual_addr);
         println!("  Alignment:    {} bytes", section_align);
 
-        // Show first few bytes of section data if available
+        // Show section-specific details
         let data_offset = section_offset as usize;
         let data_size = section_size as usize;
         if data_offset + data_size <= binary_data.len() && data_size > 0 {
-            let preview_len = std::cmp::min(16, data_size);
-            print!("  Data preview: ");
-            for b in &binary_data[data_offset..data_offset + preview_len] {
-                print!("{:02x} ", b);
+            if section_type == SectionType::Manifest as u32 {
+                dump_manifest_section(&binary_data[data_offset..data_offset + data_size]);
+            } else {
+                let preview_len = std::cmp::min(16, data_size);
+                print!("  Data preview: ");
+                for b in &binary_data[data_offset..data_offset + preview_len] {
+                    print!("{:02x} ", b);
+                }
+                if data_size > preview_len {
+                    print!("...");
+                }
+                println!();
             }
-            if data_size > preview_len {
-                print!("...");
-            }
-            println!();
         }
         println!();
     }
@@ -367,4 +396,71 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
     println!("Total file size: {} bytes", binary_data.len());
 
     Ok(())
+}
+
+fn dump_manifest_section(data: &[u8]) {
+    if data.len() < 8 {
+        println!("  Manifest: too small ({} bytes)", data.len());
+        return;
+    }
+
+    let version = u16::from_le_bytes([data[0], data[1]]);
+    let flags = u16::from_le_bytes([data[2], data[3]]);
+    let ipc_count = data[4] as usize;
+    let cap_count = data[5] as usize;
+    let svc_count = data[6] as usize;
+
+    println!("  Manifest version: {}", version);
+    println!("  Flags:            0x{:04x}{}", flags,
+        if flags & 0x0001 != 0 { " (PRIVILEGED)" } else { "" });
+    println!("  IPC targets:      {}", ipc_count);
+    println!("  Capability types: {}", cap_count);
+    println!("  Services:         {}", svc_count);
+
+    let mut off = 8;
+    for i in 0..ipc_count {
+        if off + 20 > data.len() { break; }
+        let name = &data[off..off + 16];
+        let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
+        let name_str = core::str::from_utf8(&name[..name_len]).unwrap_or("<invalid>");
+        let pid = u16::from_le_bytes([data[off + 16], data[off + 17]]);
+        let dir = match data[off + 18] {
+            0x01 => "send",
+            0x02 => "receive",
+            0x03 => "both",
+            _ => "unknown",
+        };
+        if pid != 0 {
+            println!("    IPC[{}]: pid={} direction={}", i, pid, dir);
+        } else {
+            println!("    IPC[{}]: service=\"{}\" direction={}", i, name_str, dir);
+        }
+        off += 20;
+    }
+
+    for i in 0..cap_count {
+        if off + 4 > data.len() { break; }
+        let ct = match data[off] {
+            0x01 => "Memory",
+            0x02 => "IoPort",
+            0x03 => "Interrupt",
+            _ => "Unknown",
+        };
+        let perms = data[off + 1];
+        let mut pstr = String::new();
+        if perms & 0x01 != 0 { pstr.push('r'); }
+        if perms & 0x02 != 0 { pstr.push('w'); }
+        if perms & 0x04 != 0 { pstr.push('x'); }
+        println!("    Cap[{}]: type={} permissions={} max_count={}", i, ct, pstr, data[off + 2]);
+        off += 4;
+    }
+
+    for i in 0..svc_count {
+        if off + 16 > data.len() { break; }
+        let name = &data[off..off + 16];
+        let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
+        let name_str = core::str::from_utf8(&name[..name_len]).unwrap_or("<invalid>");
+        println!("    Service[{}]: \"{}\"", i, name_str);
+        off += 16;
+    }
 }

@@ -117,6 +117,7 @@ pub enum SectionType {
     Data = 0x12,
     Bss = 0x13,
     Resource = 0x20,
+    Manifest = 0x21,
     DebugSymbols = 0x30,
     SourceMap = 0x31,
     Custom = 0xFF,
@@ -134,6 +135,7 @@ impl SectionType {
             0x12 => Some(SectionType::Data),
             0x13 => Some(SectionType::Bss),
             0x20 => Some(SectionType::Resource),
+            0x21 => Some(SectionType::Manifest),
             0x30 => Some(SectionType::DebugSymbols),
             0x31 => Some(SectionType::SourceMap),
             0xFF => Some(SectionType::Custom),
@@ -287,4 +289,139 @@ pub enum X86_64IsaLevel {
     V2 = 0x0002, // SSE4.2, POPCNT
     V3 = 0x0003, // AVX2, BMI2, FMA
     V4 = 0x0004, // AVX-512
+}
+
+// --- Manifest TOML format (Phase 26) ---
+
+/// Top-level manifest TOML file
+#[derive(Debug, Deserialize)]
+pub struct ManifestToml {
+    pub manifest: ManifestHeader,
+    #[serde(default)]
+    pub ipc_targets: Vec<ManifestIpcTargetToml>,
+    #[serde(default)]
+    pub cap_types: Vec<ManifestCapTypeToml>,
+    #[serde(default)]
+    pub services: Vec<ManifestServiceToml>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestHeader {
+    #[serde(default = "default_manifest_version")]
+    pub version: u16,
+    #[serde(default)]
+    pub privileged: bool,
+}
+
+fn default_manifest_version() -> u16 { 1 }
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestIpcTargetToml {
+    pub service: Option<String>,
+    pub pid: Option<u16>,
+    #[serde(default = "default_direction")]
+    pub direction: String,
+}
+
+fn default_direction() -> String { "both".to_string() }
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestCapTypeToml {
+    #[serde(rename = "type")]
+    pub cap_type: String,
+    #[serde(default = "default_permissions")]
+    pub permissions: String,
+    #[serde(default = "default_max_count")]
+    pub max_count: u8,
+}
+
+fn default_permissions() -> String { "rw".to_string() }
+fn default_max_count() -> u8 { 8 }
+
+#[derive(Debug, Deserialize)]
+pub struct ManifestServiceToml {
+    pub name: String,
+}
+
+impl ManifestToml {
+    pub fn to_binary(&self) -> Result<Vec<u8>, String> {
+        if self.ipc_targets.len() > 16 {
+            return Err("Too many IPC targets (max 16)".into());
+        }
+        if self.cap_types.len() > 8 {
+            return Err("Too many capability types (max 8)".into());
+        }
+        if self.services.len() > 8 {
+            return Err("Too many services (max 8)".into());
+        }
+
+        let mut buf = Vec::new();
+
+        // Header (8 bytes)
+        buf.extend_from_slice(&self.manifest.version.to_le_bytes());
+        let flags: u16 = if self.manifest.privileged { 0x0001 } else { 0 };
+        buf.extend_from_slice(&flags.to_le_bytes());
+        buf.push(self.ipc_targets.len() as u8);
+        buf.push(self.cap_types.len() as u8);
+        buf.push(self.services.len() as u8);
+        buf.push(0); // reserved
+
+        // IPC targets (20 bytes each)
+        for target in &self.ipc_targets {
+            let mut name = [0u8; 16];
+            if let Some(ref svc) = target.service {
+                let bytes = svc.as_bytes();
+                let len = bytes.len().min(15);
+                name[..len].copy_from_slice(&bytes[..len]);
+            }
+            buf.extend_from_slice(&name);
+
+            let pid = target.pid.unwrap_or(0);
+            buf.extend_from_slice(&pid.to_le_bytes());
+
+            let dir = match target.direction.as_str() {
+                "send" => 0x01u8,
+                "receive" => 0x02,
+                "both" => 0x03,
+                other => return Err(format!("Invalid direction: {}", other)),
+            };
+            buf.push(dir);
+            buf.push(0); // reserved
+        }
+
+        // Capability types (4 bytes each)
+        for cap in &self.cap_types {
+            let ct = match cap.cap_type.as_str() {
+                "Memory" => 0x01u8,
+                "IoPort" => 0x02,
+                "Interrupt" => 0x03,
+                other => return Err(format!("Unknown capability type: {}", other)),
+            };
+            buf.push(ct);
+
+            let mut perms = 0u8;
+            for c in cap.permissions.chars() {
+                match c {
+                    'r' => perms |= 0x01,
+                    'w' => perms |= 0x02,
+                    'x' => perms |= 0x04,
+                    other => return Err(format!("Unknown permission char: {}", other)),
+                }
+            }
+            buf.push(perms);
+            buf.push(cap.max_count);
+            buf.push(0); // reserved
+        }
+
+        // Services (16 bytes each)
+        for svc in &self.services {
+            let mut name = [0u8; 16];
+            let bytes = svc.name.as_bytes();
+            let len = bytes.len().min(15);
+            name[..len].copy_from_slice(&bytes[..len]);
+            buf.extend_from_slice(&name);
+        }
+
+        Ok(buf)
+    }
 }

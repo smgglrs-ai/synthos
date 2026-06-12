@@ -82,7 +82,10 @@ pub fn sys_spawn(program_index: u64) -> u64 {
     };
 
     match crate::loader::polymer::load_binary(program_data, new_pid, Some(process_cr3)) {
-        Ok(entry_point) => {
+        Ok((entry_point, manifest_opt)) => {
+            if let Some(manifest) = manifest_opt {
+                crate::scheduler::set_manifest(new_pid, manifest);
+            }
             match crate::scheduler::allocate_user_stack(new_pid, entry_point) {
                 Ok(()) => {
                     log_info!("SYS_SPAWN: Created PID ");

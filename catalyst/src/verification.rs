@@ -1413,7 +1413,8 @@ fn verify_exception_stack_overflow_detection() {
 /// 6. Invariants: No privilege leaks, state preserved, return value correct
 #[kani::proof]
 fn verify_end_to_end_syscall_ipc_workflow() {
-    use crate::ipc::{IpcSystem, ProcessState};
+    use crate::ipc::IpcSystem;
+    use catalyst_verified::ProcessState;
     use catalyst_verified::{ProcessId, Message};
 
     // === STEP 1: User process in Ring 3 ===

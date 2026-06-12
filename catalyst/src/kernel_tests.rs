@@ -1037,7 +1037,7 @@ pub fn run_polymer_loader_test() -> bool {
 
     let test_pid = ProcessId::new(100);
     match loader::load_binary(HELLO_POLY, test_pid, None) {
-        Ok(entry_addr) => {
+        Ok((entry_addr, _manifest)) => {
             kprint::print_str("  ✓ Binary loaded successfully\n\r");
             kprint::print_str("    Entry point: ");
             kprint::print_hex(entry_addr.as_usize() as u64);
@@ -1081,7 +1081,7 @@ pub fn run_user_mode_test_simple() -> ! {
 
     // Load the Polymer binary (this will allocate pages, map sections, etc.)
     let entry_addr = match loader::load_binary(HELLO_USER_POLY, test_pid, None) {
-        Ok(addr) => {
+        Ok((addr, _manifest)) => {
             kprint::print_str("  ✓ Binary loaded successfully\n\r");
             kprint::print_str("    Entry point: ");
             kprint::print_hex(addr.as_usize() as u64);

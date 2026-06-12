@@ -3,7 +3,7 @@
 //!
 //! Loads .poly format executables into memory and creates processes.
 
-use polymer_format::{Architecture, PolymerHeader, ResourceLimits, SectionTableEntry, SectionType, POLYMER_MAGIC, HEADER_SIZE, SECTION_ENTRY_SIZE};
+use polymer_format::{Architecture, PolymerHeader, ProcessManifest, ResourceLimits, SectionTableEntry, SectionType, POLYMER_MAGIC, HEADER_SIZE, SECTION_ENTRY_SIZE};
 use crate::memory;
 use crate::paging::{self};
 use catalyst_verified::{VirtAddr, ProcessId, PAGE_SIZE};
@@ -46,6 +46,7 @@ pub struct ParsedBinary<'a> {
     binary_data: &'a [u8],
     sections: &'a [u8],  // Section table bytes
     resources: Option<ResourceLimits>,
+    manifest: Option<ProcessManifest>,
 }
 
 impl<'a> ParsedBinary<'a> {
@@ -91,11 +92,15 @@ impl<'a> ParsedBinary<'a> {
         // Parse resource limits if present
         let resources = find_and_parse_resources(&header, data, sections)?;
 
+        // Parse manifest if present
+        let manifest = find_and_parse_manifest(&header, data, sections)?;
+
         Ok(ParsedBinary {
             header,
             binary_data: data,
             sections,
             resources,
+            manifest,
         })
     }
 
@@ -147,6 +152,11 @@ impl<'a> ParsedBinary<'a> {
             ipc_queue_depth: 16,
             open_capabilities_max: 64,
         })
+    }
+
+    /// Get process manifest (None = no restrictions)
+    pub fn manifest(&self) -> Option<ProcessManifest> {
+        self.manifest
     }
 }
 
@@ -207,6 +217,7 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
             Some(s) => s,
             None => continue,
         };
+        if a.virtual_addr == 0 { continue; }
         let a_start = a.virtual_addr;
         let a_end = a_start.checked_add(a.section_size).ok_or(LoadError::InvalidSectionTable)?;
 
@@ -215,6 +226,7 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
                 Some(s) => s,
                 None => continue,
             };
+            if b.virtual_addr == 0 { continue; }
             let b_start = b.virtual_addr;
             let b_end = b_start.checked_add(b.section_size).ok_or(LoadError::InvalidSectionTable)?;
 
@@ -231,7 +243,7 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
 ///
 /// If target_cr3 is provided, sections will be mapped into those page tables.
 /// Otherwise, sections are mapped into current (kernel) page tables.
-pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<VirtAddr, LoadError> {
+pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<(VirtAddr, Option<ProcessManifest>), LoadError> {
     log_info!("Loading Polymer binary...\n\r");
 
     // Verify signature BEFORE parsing sections (defense-in-depth)
@@ -314,7 +326,9 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
             }
             SectionType::Resource => {
                 log_debug!("  Resource section found\n\r");
-                // Already parsed
+            }
+            SectionType::Manifest => {
+                log_debug!("  Manifest section found\n\r");
             }
             _ => {
                 log_debug_val!("  Skipping section type ", dec section.section_type as u64);
@@ -323,6 +337,7 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
     }
 
     let entry = entry_virt_addr.ok_or(LoadError::MissingRequiredSection)?;
+    let manifest = binary.manifest();
 
     log_info!("  Binary loaded successfully\n\r");
     log_debug_val!("  Entry point: ", hex entry.as_usize() as u64);
@@ -338,7 +353,7 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
         }
     }
 
-    Ok(entry)
+    Ok((entry, manifest))
 }
 
 /// Load code section
@@ -617,6 +632,35 @@ fn find_and_parse_resources(
 
                 let section_data = &data[section_start..section_end];
                 return Ok(ResourceLimits::from_bytes(section_data));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+/// Find and parse manifest section
+fn find_and_parse_manifest(
+    header: &PolymerHeader,
+    data: &[u8],
+    sections: &[u8],
+) -> Result<Option<ProcessManifest>, LoadError> {
+    for i in 0..header.section_count as usize {
+        let offset = i * SECTION_ENTRY_SIZE;
+        if let Some(entry) = parse_section_entry(&sections[offset..offset + SECTION_ENTRY_SIZE]) {
+            if let Some(SectionType::Manifest) = SectionType::from_u32(entry.section_type) {
+                let section_start = entry.section_offset as usize;
+                let section_end = match section_start.checked_add(entry.section_size as usize) {
+                    Some(end) => end,
+                    None => return Err(LoadError::InvalidSectionTable),
+                };
+
+                if section_end > data.len() {
+                    return Err(LoadError::InvalidSectionTable);
+                }
+
+                let section_data = &data[section_start..section_end];
+                return Ok(ProcessManifest::from_bytes(section_data));
             }
         }
     }

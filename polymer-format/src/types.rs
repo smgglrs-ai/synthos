@@ -81,6 +81,7 @@ pub enum SectionType {
     Data = 0x12,
     Bss = 0x13,
     Resource = 0x20,
+    Manifest = 0x21,
     DebugSymbols = 0x30,
     SourceMap = 0x31,
     Custom = 0xFF,
@@ -98,6 +99,7 @@ impl SectionType {
             0x12 => Some(SectionType::Data),
             0x13 => Some(SectionType::Bss),
             0x20 => Some(SectionType::Resource),
+            0x21 => Some(SectionType::Manifest),
             0x30 => Some(SectionType::DebugSymbols),
             0x31 => Some(SectionType::SourceMap),
             0xFF => Some(SectionType::Custom),
@@ -133,5 +135,215 @@ impl ResourceLimits {
             ipc_queue_depth: u32::from_le_bytes(data[32..36].try_into().ok()?),
             open_capabilities_max: u32::from_le_bytes(data[36..40].try_into().ok()?),
         })
+    }
+}
+
+// --- Intent Enforcement Manifest (Phase 26) ---
+
+pub const MAX_MANIFEST_IPC_TARGETS: usize = 16;
+pub const MAX_MANIFEST_CAP_TYPES: usize = 8;
+pub const MAX_MANIFEST_SERVICES: usize = 8;
+
+pub const MANIFEST_FLAG_PRIVILEGED: u16 = 0x0001;
+
+pub const MANIFEST_DIR_SEND: u8 = 0x01;
+pub const MANIFEST_DIR_RECEIVE: u8 = 0x02;
+pub const MANIFEST_DIR_BOTH: u8 = 0x03;
+
+pub const MANIFEST_CAP_MEMORY: u8 = 0x01;
+pub const MANIFEST_CAP_IO_PORT: u8 = 0x02;
+pub const MANIFEST_CAP_INTERRUPT: u8 = 0x03;
+
+/// Allowed IPC target (20 bytes)
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ManifestIpcTarget {
+    pub target_name: [u8; 16],
+    pub target_pid: u16,
+    pub direction: u8,
+    pub reserved: u8,
+}
+
+impl ManifestIpcTarget {
+    pub const fn zeroed() -> Self {
+        ManifestIpcTarget {
+            target_name: [0; 16],
+            target_pid: 0,
+            direction: 0,
+            reserved: 0,
+        }
+    }
+}
+
+/// Allowed capability type (4 bytes)
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ManifestCapType {
+    pub cap_type: u8,
+    pub max_permissions: u8,
+    pub max_count: u8,
+    pub reserved: u8,
+}
+
+impl ManifestCapType {
+    pub const fn zeroed() -> Self {
+        ManifestCapType {
+            cap_type: 0,
+            max_permissions: 0,
+            max_count: 0,
+            reserved: 0,
+        }
+    }
+}
+
+const MANIFEST_HEADER_SIZE: usize = 8;
+const MANIFEST_IPC_TARGET_SIZE: usize = 20;
+const MANIFEST_CAP_TYPE_SIZE: usize = 4;
+const MANIFEST_SERVICE_SIZE: usize = 16;
+
+/// Process intent manifest
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ProcessManifest {
+    pub version: u16,
+    pub flags: u16,
+    pub ipc_target_count: u8,
+    pub cap_type_count: u8,
+    pub service_count: u8,
+    pub reserved: u8,
+    pub ipc_targets: [ManifestIpcTarget; MAX_MANIFEST_IPC_TARGETS],
+    pub cap_types: [ManifestCapType; MAX_MANIFEST_CAP_TYPES],
+    pub services: [[u8; 16]; MAX_MANIFEST_SERVICES],
+}
+
+impl ProcessManifest {
+    pub const fn empty() -> Self {
+        ProcessManifest {
+            version: 1,
+            flags: 0,
+            ipc_target_count: 0,
+            cap_type_count: 0,
+            service_count: 0,
+            reserved: 0,
+            ipc_targets: [ManifestIpcTarget::zeroed(); MAX_MANIFEST_IPC_TARGETS],
+            cap_types: [ManifestCapType::zeroed(); MAX_MANIFEST_CAP_TYPES],
+            services: [[0u8; 16]; MAX_MANIFEST_SERVICES],
+        }
+    }
+
+    pub fn is_privileged(&self) -> bool {
+        self.flags & MANIFEST_FLAG_PRIVILEGED != 0
+    }
+
+    /// Parse manifest from section data
+    pub fn from_bytes(data: &[u8]) -> Option<Self> {
+        if data.len() < MANIFEST_HEADER_SIZE {
+            return None;
+        }
+
+        let version = u16::from_le_bytes(data[0..2].try_into().ok()?);
+        let flags = u16::from_le_bytes(data[2..4].try_into().ok()?);
+        let ipc_target_count = data[4];
+        let cap_type_count = data[5];
+        let service_count = data[6];
+
+        if ipc_target_count as usize > MAX_MANIFEST_IPC_TARGETS
+            || cap_type_count as usize > MAX_MANIFEST_CAP_TYPES
+            || service_count as usize > MAX_MANIFEST_SERVICES
+        {
+            return None;
+        }
+
+        let ipc_start = MANIFEST_HEADER_SIZE;
+        let ipc_end = ipc_start + ipc_target_count as usize * MANIFEST_IPC_TARGET_SIZE;
+        let cap_start = ipc_end;
+        let cap_end = cap_start + cap_type_count as usize * MANIFEST_CAP_TYPE_SIZE;
+        let svc_start = cap_end;
+        let svc_end = svc_start + service_count as usize * MANIFEST_SERVICE_SIZE;
+
+        if data.len() < svc_end {
+            return None;
+        }
+
+        let mut manifest = ProcessManifest::empty();
+        manifest.version = version;
+        manifest.flags = flags;
+        manifest.ipc_target_count = ipc_target_count;
+        manifest.cap_type_count = cap_type_count;
+        manifest.service_count = service_count;
+
+        for i in 0..ipc_target_count as usize {
+            let off = ipc_start + i * MANIFEST_IPC_TARGET_SIZE;
+            let mut name = [0u8; 16];
+            name.copy_from_slice(&data[off..off + 16]);
+            manifest.ipc_targets[i] = ManifestIpcTarget {
+                target_name: name,
+                target_pid: u16::from_le_bytes(data[off + 16..off + 18].try_into().ok()?),
+                direction: data[off + 18],
+                reserved: 0,
+            };
+        }
+
+        for i in 0..cap_type_count as usize {
+            let off = cap_start + i * MANIFEST_CAP_TYPE_SIZE;
+            manifest.cap_types[i] = ManifestCapType {
+                cap_type: data[off],
+                max_permissions: data[off + 1],
+                max_count: data[off + 2],
+                reserved: 0,
+            };
+        }
+
+        for i in 0..service_count as usize {
+            let off = svc_start + i * MANIFEST_SERVICE_SIZE;
+            manifest.services[i].copy_from_slice(&data[off..off + 16]);
+        }
+
+        Some(manifest)
+    }
+
+    /// Serialize manifest to bytes
+    pub fn to_bytes(&self) -> [u8; 488] {
+        let mut buf = [0u8; 488];
+        buf[0..2].copy_from_slice(&self.version.to_le_bytes());
+        buf[2..4].copy_from_slice(&self.flags.to_le_bytes());
+        buf[4] = self.ipc_target_count;
+        buf[5] = self.cap_type_count;
+        buf[6] = self.service_count;
+        buf[7] = 0;
+
+        let mut off = MANIFEST_HEADER_SIZE;
+        for i in 0..self.ipc_target_count as usize {
+            let t = &self.ipc_targets[i];
+            buf[off..off + 16].copy_from_slice(&t.target_name);
+            buf[off + 16..off + 18].copy_from_slice(&t.target_pid.to_le_bytes());
+            buf[off + 18] = t.direction;
+            buf[off + 19] = 0;
+            off += MANIFEST_IPC_TARGET_SIZE;
+        }
+
+        for i in 0..self.cap_type_count as usize {
+            let c = &self.cap_types[i];
+            buf[off] = c.cap_type;
+            buf[off + 1] = c.max_permissions;
+            buf[off + 2] = c.max_count;
+            buf[off + 3] = 0;
+            off += MANIFEST_CAP_TYPE_SIZE;
+        }
+
+        for i in 0..self.service_count as usize {
+            buf[off..off + 16].copy_from_slice(&self.services[i]);
+            off += MANIFEST_SERVICE_SIZE;
+        }
+
+        buf
+    }
+
+    /// Actual byte size of the serialized manifest (header + entries)
+    pub fn byte_size(&self) -> usize {
+        MANIFEST_HEADER_SIZE
+            + self.ipc_target_count as usize * MANIFEST_IPC_TARGET_SIZE
+            + self.cap_type_count as usize * MANIFEST_CAP_TYPE_SIZE
+            + self.service_count as usize * MANIFEST_SERVICE_SIZE
     }
 }

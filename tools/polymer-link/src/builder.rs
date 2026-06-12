@@ -13,6 +13,7 @@ pub struct PolymerBuilder {
     sections: Vec<Section>,
     capabilities: Vec<CapabilityDescriptor>,
     resources: ResourceSection,
+    manifest_data: Option<Vec<u8>>,
 }
 
 /// Internal section representation
@@ -50,6 +51,7 @@ impl PolymerBuilder {
             sections: Vec::new(),
             capabilities: Vec::new(),
             resources: ResourceSection::default(),
+            manifest_data: None,
         }
     }
 
@@ -156,6 +158,12 @@ impl PolymerBuilder {
     /// Set resource limits
     pub fn resources(mut self, resources: ResourceSection) -> Self {
         self.resources = resources;
+        self
+    }
+
+    /// Set manifest data (serialized binary)
+    pub fn manifest(mut self, data: Vec<u8>) -> Self {
+        self.manifest_data = Some(data);
         self
     }
 
@@ -286,6 +294,19 @@ impl PolymerBuilder {
             data: resource_data,
             runtime_size: resource_size,
         });
+
+        // Add manifest section if present
+        if let Some(manifest_data) = self.manifest_data.take() {
+            let manifest_size = manifest_data.len() as u64;
+            self.sections.push(Section {
+                section_type: SectionType::Manifest,
+                flags: SectionFlags::new().required().integrity_protected().0,
+                alignment: 8,
+                virtual_addr: 0,
+                data: manifest_data,
+                runtime_size: manifest_size,
+            });
+        }
 
         // Update section count
         self.header.section_count = self.sections.len() as u16;

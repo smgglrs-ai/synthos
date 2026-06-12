@@ -1,0 +1,15 @@
+# Intent manifest for intent_test
+# Allows IPC to PID 2 only; all other targets should be denied.
+
+[manifest]
+version = 1
+privileged = false
+
+[[ipc_targets]]
+pid = 2
+direction = "both"
+
+[[cap_types]]
+type = "Memory"
+permissions = "rw"
+max_count = 4

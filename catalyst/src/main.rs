@@ -51,6 +51,7 @@ mod ipc;
 mod scheduler;
 mod context;  // Process context switching
 mod loader;
+mod manifest;
 mod syscall;
 mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
@@ -453,7 +454,10 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
 
         // Load binary into process's own page tables
         match loader::polymer::load_binary(program_data, pid, Some(process_cr3)) {
-            Ok(entry_point) => {
+            Ok((entry_point, manifest_opt)) => {
+                if let Some(manifest) = manifest_opt {
+                    scheduler::set_manifest(pid, manifest);
+                }
                 log_debug_val!("    Entry: ", hex entry_point.as_usize() as u64);
                 match scheduler::allocate_user_stack(pid, entry_point) {
                     Ok(()) => {
@@ -514,6 +518,7 @@ fn panic(_info: &PanicInfo) -> ! {
 #[cfg(kani)]
 mod main_harnesses {
     use super::*;
+    use crate::serial::SyncUnsafeCell;
 
     // ========================================================================
     // DummyAllocator Verification
