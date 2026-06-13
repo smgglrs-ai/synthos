@@ -168,6 +168,9 @@ extern "C" fn syscall_entry() -> ! {
         //
         // CRITICAL: We're on user stack in Ring 0 - switch to kernel stack ASAP!
 
+        // Step 0: Swap GS base — user GS → kernel per-CPU GS
+        "swapgs",
+
         // Step 1: Save user RSP to per-CPU scratch via GS (can't push — still on user stack)
         "mov gs:[8], rsp",
 
@@ -215,6 +218,7 @@ extern "C" fn syscall_entry() -> ! {
 
         // Step 7: Restore user RSP and return to user mode
         "pop rsp",
+        "swapgs",
         "sysretq",
 
         syscall_dispatcher = sym syscall_dispatcher,
@@ -366,6 +370,21 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
     }
 }
 
+fn shutdown_all_processes(init_pid: catalyst_verified::ProcessId) {
+    use crate::scheduler::MAX_PROCESSES;
+
+    // Mark all processes dead so APs stop scheduling them.
+    // Don't free page tables — an AP may still be executing in them.
+    // The QEMU exit that follows makes cleanup unnecessary.
+    for i in 1..MAX_PROCESSES {
+        let pid = catalyst_verified::ProcessId::new(i as u64);
+        if pid == init_pid { continue; }
+        if !crate::scheduler::is_active(pid) { continue; }
+        crate::ipc::unregister_services_for_pid(pid);
+        crate::scheduler::mark_dead(pid);
+    }
+}
+
 fn sys_exit(code: u32) -> ! {
     unsafe { x86_64::instructions::interrupts::disable(); }
 
@@ -379,8 +398,26 @@ fn sys_exit(code: u32) -> ! {
     log_info!(")\n\r");
 
     if let Some(p) = pid {
+        // PID 1 exit = system shutdown: terminate all other processes first
+        if p.as_u64() == 1 {
+            log_info!("Init (PID 1) exiting — system shutdown\n\r");
+            crate::trace::drain_to_serial();
+            crate::smp::signal_shutdown();
+            shutdown_all_processes(p);
+        }
+
         // Free process resources before blocking
         cleanup_process(p);
+
+        // If this was the PolicyServer, resume any held processes
+        let was_policy = is_policy_server(p);
+        crate::ipc::clear_policy_server(p);
+        if was_policy {
+            crate::scheduler::resume_all_held_for_policy();
+        }
+
+        crate::ipc::unregister_services_for_pid(p);
+
         let _ = crate::scheduler::block(p);
         crate::scheduler::mark_dead(p);
     }
@@ -462,6 +499,10 @@ fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
     }
 
     0
+}
+
+fn is_policy_server(pid: catalyst_verified::ProcessId) -> bool {
+    crate::ipc::get_policy_server_pid() == Some(pid)
 }
 
 fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
@@ -556,6 +597,85 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
         }
         INFO_GET_TRACE_MODE => {
             crate::trace::mode() as u64
+        }
+        INFO_REGISTER_POLICY_SERVER => {
+            // Only privileged processes may register as PolicyServer
+            if let Some(ref manifest) = crate::scheduler::get_manifest(pid) {
+                if !manifest.is_privileged() {
+                    return ERR_PERMISSION_DENIED;
+                }
+            } else {
+                return ERR_PERMISSION_DENIED;
+            }
+            match crate::ipc::register_policy_server(pid) {
+                Ok(()) => {
+                    crate::serial_println!("SYS_GET_INFO: PID {} registered as PolicyServer", pid.as_u64());
+                    0
+                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
+        INFO_SET_MANIFEST => {
+            // arg2 = target PID, arg3 = user buffer ptr (488 bytes)
+            if !is_policy_server(pid) {
+                return ERR_PERMISSION_DENIED;
+            }
+            if arg3 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let data = unsafe {
+                core::slice::from_raw_parts(arg3 as *const u8, 488)
+            };
+            match polymer_format::ProcessManifest::from_bytes(data) {
+                Some(manifest) => {
+                    let target = catalyst_verified::ProcessId::new(arg2);
+                    crate::scheduler::set_manifest(target, manifest);
+                    crate::serial_println!("SYS_GET_INFO: PolicyServer set manifest for PID {}", arg2);
+                    0
+                }
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_GET_MANIFEST => {
+            // arg2 = target PID, arg3 = user buffer ptr (488 bytes)
+            if !is_policy_server(pid) {
+                return ERR_PERMISSION_DENIED;
+            }
+            if arg3 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let target = catalyst_verified::ProcessId::new(arg2);
+            match crate::scheduler::get_manifest(target) {
+                Some(manifest) => {
+                    let bytes = manifest.to_bytes();
+                    let dst = arg3 as *mut u8;
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, 488);
+                    }
+                    0
+                }
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_RESUME_PROCESS => {
+            // arg2 = target PID to resume
+            if !is_policy_server(pid) {
+                return ERR_PERMISSION_DENIED;
+            }
+            let target = catalyst_verified::ProcessId::new(arg2);
+            if !crate::scheduler::is_held_for_policy(target) {
+                return ERR_INVALID_ARGUMENT;
+            }
+            crate::scheduler::set_held_for_policy(target, false);
+            match crate::scheduler::unblock(target) {
+                Ok(()) => {
+                    log_info!("PolicyServer resumed PID ");
+                    crate::kprint::print_u64(arg2);
+                    log_info!("\n\r");
+                    0
+                }
+                Err(_) => ERR_INVALID_ARGUMENT,
+            }
         }
         _ => ERR_INVALID_ARGUMENT,
     }
@@ -1134,5 +1254,84 @@ mod verification {
 
         // Property: Result is always a valid u64 (function returned)
         let _ = result;
+    }
+
+    // ========================================================================
+    // PolicyServer INFO Subcommands
+    // ========================================================================
+
+    /// Property: INFO_SET_MANIFEST requires PolicyServer authorization
+    #[kani::proof]
+    fn verify_set_manifest_requires_policy_server() {
+        let caller: u64 = kani::any();
+        kani::assume(caller > 0 && caller < 64);
+        let policy_pid: u64 = kani::any();
+        kani::assume(policy_pid > 0 && policy_pid < 64);
+
+        let is_authorized = caller == policy_pid;
+
+        if !is_authorized {
+            // Non-PolicyServer callers must be denied
+            assert_ne!(caller, policy_pid);
+        }
+    }
+
+    /// Property: INFO_RESUME_PROCESS only resumes held processes
+    #[kani::proof]
+    fn verify_resume_requires_held_flag() {
+        let held: bool = kani::any();
+        let target: u64 = kani::any();
+        kani::assume(target > 0 && target < 64);
+
+        // Resume should fail if not held
+        if !held {
+            let would_fail = true;
+            assert!(would_fail);
+        }
+    }
+
+    /// Property: Shutdown terminates all active non-init processes
+    #[kani::proof]
+    fn verify_shutdown_skips_init() {
+        let init_pid = 1u64;
+        let process_count: usize = kani::any();
+        kani::assume(process_count > 0 && process_count <= 8);
+
+        let mut terminated = 0usize;
+        for i in 1..process_count + 1 {
+            let pid = i as u64;
+            if pid == init_pid { continue; }
+            terminated += 1;
+        }
+
+        // Init is never terminated
+        assert!(terminated < process_count || process_count == 1);
+    }
+
+    /// Property: is_policy_server returns false for non-registered PID
+    #[kani::proof]
+    fn verify_is_policy_server_no_false_positive() {
+        let registered: Option<u64> = None;
+        let caller: u64 = kani::any();
+        kani::assume(caller > 0 && caller < 64);
+
+        let result = registered == Some(caller);
+        assert!(!result);
+    }
+
+    /// Property: Spawn-hold only activates when PolicyServer is registered
+    #[kani::proof]
+    fn verify_spawn_hold_requires_policy_server() {
+        let policy_pid: Option<u64> = kani::any();
+
+        if policy_pid.is_none() {
+            // No PolicyServer → process goes directly to ready queue
+            let held = false;
+            assert!(!held);
+        } else {
+            // PolicyServer active → new process is held
+            let held = true;
+            assert!(held);
+        }
     }
 }

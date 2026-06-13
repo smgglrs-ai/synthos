@@ -41,11 +41,25 @@ pub extern "C" fn _start() -> ! {
     print_u64(count);
     process::debug_print(b"\n").ok();
 
+    // Phase 0: PolicyServer (must be first — holds all subsequent spawns)
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"policy") {
+            process::debug_print(b"[PRIMER] Spawning PolicyServer\n").ok();
+            try_spawn(i);
+            wait_for_service(b"policy");
+            process::debug_print(b"[PRIMER] PolicyServer ready\n").ok();
+            break;
+        }
+    }
+
     // Phase 1: Spawn independent programs (not services, not clients, not self)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
         if name_eq(&name, b"primer") { continue; }
+        if name_eq(&name, b"policy") { continue; }
         if name_eq(&name, b"echo_srv") { continue; }
         if name_eq(&name, b"echo_cli") { continue; }
         if name_eq(&name, b"shm_srv") { continue; }

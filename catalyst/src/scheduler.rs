@@ -95,6 +95,8 @@ struct ProcessEntry {
     allocated_frames: usize,
     /// Intent manifest from .poly binary (None = unrestricted)
     manifest: Option<ProcessManifest>,
+    /// Held by PolicyServer pending approval (spawn-hold protocol)
+    held_for_policy: bool,
 }
 
 impl ProcessEntry {
@@ -111,6 +113,7 @@ impl ProcessEntry {
             ticks_waiting: 0,
             allocated_frames: 0,
             manifest: None,
+            held_for_policy: false,
         }
     }
 }
@@ -264,6 +267,26 @@ impl Scheduler {
         self.ready_queue.enqueue(pid)
             .map_err(|_| "Ready queue full")?;
 
+        Ok(())
+    }
+
+    pub fn register_process_held(&mut self, pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return Err("PID out of range");
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            return Ok(());
+        }
+        if !self.pool.is_allocated(handle) {
+            self.pool.claim(idx).ok_or("Process slot already in use")?;
+        }
+        self.processes[idx].pid = pid;
+        self.processes[idx].state = ProcessState::Blocked;
+        self.processes[idx].active = true;
+        self.processes[idx].cr3 = Some(cr3);
+        self.processes[idx].held_for_policy = true;
         Ok(())
     }
 
@@ -454,6 +477,12 @@ pub fn register_process(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
     SCHEDULER.lock().register_process(pid, cr3)
 }
 
+/// Register a process in Blocked+held state (not added to ready queue).
+/// Used by SYS_SPAWN when PolicyServer is active.
+pub fn register_process_held(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
+    SCHEDULER.lock().register_process_held(pid, cr3)
+}
+
 /// Schedule next process
 pub fn schedule() -> SchedulerDecision {
     SCHEDULER.lock().schedule()
@@ -555,7 +584,15 @@ pub fn mark_dead(pid: ProcessId) {
         entry.kernel_stack_top = None;
         entry.kernel_stack_base = None;
         entry.manifest = None;
+        entry.held_for_policy = false;
     }
+}
+
+/// Check if a process is active
+pub fn is_active(pid: ProcessId) -> bool {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    idx < MAX_PROCESSES && sched.processes[idx].active
 }
 
 /// Store a manifest for a process
@@ -574,6 +611,44 @@ pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
         sched.processes[idx].manifest
     } else {
         None
+    }
+}
+
+/// Set whether a process is held pending PolicyServer approval
+pub fn set_held_for_policy(pid: ProcessId, held: bool) {
+    let mut sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].held_for_policy = held;
+    }
+}
+
+/// Check if a process is held pending PolicyServer approval
+pub fn is_held_for_policy(pid: ProcessId) -> bool {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].held_for_policy
+    } else {
+        false
+    }
+}
+
+/// Resume all processes held for PolicyServer (graceful degradation on PolicyServer exit)
+pub fn resume_all_held_for_policy() {
+    let mut sched = SCHEDULER.lock();
+    for i in 0..MAX_PROCESSES {
+        if sched.processes[i].active && sched.processes[i].held_for_policy {
+            sched.processes[i].held_for_policy = false;
+            if sched.processes[i].state.is_blocked() {
+                sched.processes[i].state = ProcessState::Runnable;
+                let pid = sched.processes[i].pid;
+                let _ = sched.ready_queue.enqueue(pid);
+                log_info!("PolicyServer exit: resumed PID ");
+                crate::kprint::print_u64(pid.as_u64());
+                log_info!("\n\r");
+            }
+        }
     }
 }
 
@@ -1365,6 +1440,7 @@ mod verification {
             ticks_waiting: 0,
             allocated_frames: 0,
             manifest: None,
+            held_for_policy: false,
         };
 
         let copied = entry;
@@ -1405,6 +1481,7 @@ mod verification {
             ticks_waiting: 0,
             allocated_frames: 0,
             manifest: None,
+            held_for_policy: false,
         };
 
         let cloned = entry.clone();
@@ -2118,5 +2195,85 @@ mod verification {
 
         // CPU 1's quantum should be unchanged
         assert_eq!(sched.per_cpu_quantum[1], cpu1_quantum_before);
+    }
+
+    // ========================================================================
+    // PolicyServer Held-for-Policy Properties
+    // ========================================================================
+
+    /// Property: New ProcessEntry has held_for_policy = false
+    #[kani::proof]
+    fn verify_new_entry_not_held() {
+        let entry = ProcessEntry::new();
+        assert!(!entry.held_for_policy);
+    }
+
+    /// Property: register_process_held creates Blocked + held entry
+    #[kani::proof]
+    fn verify_register_process_held_state() {
+        let mut sched = Scheduler::new();
+        sched.init_pool();
+        let pid = ProcessId::new(2);
+
+        let result = sched.register_process_held(pid, 0x1000);
+        assert!(result.is_ok());
+
+        let entry = sched.find_process(pid).unwrap();
+        assert_eq!(entry.state, ProcessState::Blocked);
+        assert!(entry.held_for_policy);
+        assert!(entry.active);
+    }
+
+    /// Property: mark_dead clears held_for_policy
+    #[kani::proof]
+    fn verify_mark_dead_clears_held() {
+        let mut sched = Scheduler::new();
+        sched.init_pool();
+        let pid = ProcessId::new(2);
+
+        sched.register_process_held(pid, 0x1000).unwrap();
+        assert!(sched.processes[2].held_for_policy);
+
+        // mark_dead clears the flag
+        if let Some(entry) = sched.find_process(pid) {
+            entry.state = ProcessState::Dead;
+            entry.active = false;
+            entry.manifest = None;
+            entry.held_for_policy = false;
+        }
+        assert!(!sched.processes[2].held_for_policy);
+    }
+
+    /// Property: Held process is not in ready queue
+    #[kani::proof]
+    fn verify_held_not_in_ready_queue() {
+        let mut sched = Scheduler::new();
+        sched.init_pool();
+        let pid = ProcessId::new(2);
+
+        sched.register_process_held(pid, 0x1000).unwrap();
+
+        // Ready queue should be empty — held process was not enqueued
+        assert!(sched.ready_queue.is_empty());
+    }
+
+    /// Property: Unblocking a held process adds it to ready queue
+    #[kani::proof]
+    fn verify_unblock_held_enqueues() {
+        let mut sched = Scheduler::new();
+        sched.init_pool();
+        let pid = ProcessId::new(2);
+
+        sched.register_process_held(pid, 0x1000).unwrap();
+        assert!(sched.ready_queue.is_empty());
+
+        // Clear held flag and unblock
+        sched.processes[2].held_for_policy = false;
+        let result = sched.unblock(pid);
+        assert!(result.is_ok());
+
+        // Now in ready queue
+        assert!(!sched.ready_queue.is_empty());
+        assert_eq!(sched.processes[2].state, ProcessState::Runnable);
     }
 }

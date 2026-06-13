@@ -97,7 +97,7 @@ pub unsafe extern "C" fn resume_to_user(
         "mov ds, r9w",
         "mov es, r9w",
         "mov fs, r9w",
-        "mov gs, r9w",
+        "swapgs",
 
         // Build IRETQ frame: SS, RSP, RFLAGS, CS, RIP
         "push 0x2b",
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov ds, r9w",
         "mov es, r9w",
         "mov fs, r9w",
-        "mov gs, r9w",
+        "swapgs",
 
         "push 0x2b",
         "push rdx",

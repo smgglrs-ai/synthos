@@ -164,6 +164,10 @@ if [ -f "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/INTENT_TST.POLY"
     echo "  Copied intent_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/monomers/policy-server/policy_server.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/policy-server/policy_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/POLICY.POLY"
+    echo "  Copied policy_server.poly"
+fi
 if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
     cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
     echo "  Copied primer.poly"

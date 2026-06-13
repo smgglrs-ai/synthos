@@ -22,9 +22,22 @@ static AP_STARTED: [AtomicBool; MAX_CPUS] = {
 /// Set by BSP after user programs are loaded and scheduler is ready.
 static SCHEDULING_ENABLED: AtomicBool = AtomicBool::new(false);
 
+/// Set by BSP during shutdown.
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
 /// Called by BSP after loading user programs to let APs start scheduling.
 pub fn enable_scheduling() {
     SCHEDULING_ENABLED.store(true, Ordering::Release);
+}
+
+/// Signal shutdown. APs will see this and halt on their next schedule loop iteration.
+pub fn signal_shutdown() {
+    SHUTDOWN.store(true, Ordering::Release);
+}
+
+/// Check if shutdown has been requested.
+pub fn is_shutdown() -> bool {
+    SHUTDOWN.load(Ordering::Acquire)
 }
 
 const AP_STACK_PAGES: usize = 4;
@@ -273,6 +286,9 @@ fn ap_schedule_loop() -> ! {
     }
 
     loop {
+        if SHUTDOWN.load(Ordering::Acquire) {
+            loop { x86_64::instructions::hlt(); }
+        }
         match crate::scheduler::schedule() {
             SchedulerDecision::SwitchTo(pid) => {
                 unsafe { crate::scheduler::perform_context_switch(None, pid) }

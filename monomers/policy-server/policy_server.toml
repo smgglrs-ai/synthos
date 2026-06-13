@@ -1,0 +1,6 @@
+[manifest]
+version = 1
+privileged = true
+
+[[services]]
+name = "policy"

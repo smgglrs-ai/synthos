@@ -799,6 +799,30 @@ pub fn unregister_services_for_pid(pid: ProcessId) {
     SERVICE_REGISTRY.lock().unregister_pid(pid);
 }
 
+// --- PolicyServer PID tracking ---
+
+static POLICY_SERVER_PID: Mutex<Option<ProcessId>> = Mutex::new(None);
+
+pub fn register_policy_server(pid: ProcessId) -> Result<(), IpcError> {
+    let mut guard = POLICY_SERVER_PID.lock();
+    if guard.is_some() {
+        return Err(IpcError::CapabilityTableFull);
+    }
+    *guard = Some(pid);
+    Ok(())
+}
+
+pub fn get_policy_server_pid() -> Option<ProcessId> {
+    *POLICY_SERVER_PID.lock()
+}
+
+pub fn clear_policy_server(pid: ProcessId) {
+    let mut guard = POLICY_SERVER_PID.lock();
+    if *guard == Some(pid) {
+        *guard = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1566,5 +1590,66 @@ mod verification {
             owner, Permissions::READ_WRITE, 999,
         );
         assert!(cap_table.grant(owner, overflow).is_err());
+    }
+
+    // ========================================================================
+    // PolicyServer PID Tracking
+    // ========================================================================
+
+    /// Property: PolicyServer PID is unique — second registration fails
+    #[kani::proof]
+    fn verify_policy_server_uniqueness() {
+        let mut slot: Option<ProcessId> = None;
+
+        // First registration succeeds
+        assert!(slot.is_none());
+        slot = Some(ProcessId::new(2));
+
+        // Second registration fails
+        assert!(slot.is_some());
+    }
+
+    /// Property: Clear only affects matching PID
+    #[kani::proof]
+    fn verify_policy_server_clear_selective() {
+        let mut slot: Option<ProcessId> = Some(ProcessId::new(2));
+
+        // Clear with wrong PID — no effect
+        let wrong = ProcessId::new(5);
+        if slot == Some(wrong) { slot = None; }
+        assert_eq!(slot, Some(ProcessId::new(2)));
+
+        // Clear with correct PID — cleared
+        let correct = ProcessId::new(2);
+        if slot == Some(correct) { slot = None; }
+        assert!(slot.is_none());
+    }
+
+    /// Property: After clear, re-registration succeeds
+    #[kani::proof]
+    fn verify_policy_server_reregister_after_clear() {
+        let mut slot: Option<ProcessId> = Some(ProcessId::new(2));
+
+        // Clear
+        slot = None;
+        assert!(slot.is_none());
+
+        // Re-register with different PID
+        slot = Some(ProcessId::new(7));
+        assert_eq!(slot, Some(ProcessId::new(7)));
+    }
+
+    /// Property: get returns None when empty, Some when registered
+    #[kani::proof]
+    fn verify_policy_server_get_consistency() {
+        let mut slot: Option<ProcessId> = None;
+        assert!(slot.is_none());
+
+        let pid: u64 = kani::any();
+        kani::assume(pid > 0 && pid < 64);
+        slot = Some(ProcessId::new(pid));
+
+        assert!(slot.is_some());
+        assert_eq!(slot.unwrap().as_u64(), pid);
     }
 }

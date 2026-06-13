@@ -55,8 +55,14 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         }
     };
 
-    // Register with scheduler
-    if let Err(e) = crate::scheduler::register_process(new_pid, process_cr3) {
+    // Register with scheduler (held if PolicyServer is active)
+    let policy_active = crate::ipc::get_policy_server_pid().is_some();
+    let register_result = if policy_active {
+        crate::scheduler::register_process_held(new_pid, process_cr3)
+    } else {
+        crate::scheduler::register_process(new_pid, process_cr3)
+    };
+    if let Err(e) = register_result {
         crate::serial_println!("SYS_SPAWN: Failed to register: {}", e);
         return ERR_OUT_OF_RESOURCES;
     }
@@ -93,6 +99,27 @@ pub fn sys_spawn(program_index: u64) -> u64 {
                     log_info!(" from program ");
                     crate::kprint::print_u64(idx as u64);
                     log_info!("\n\r");
+
+                    // Notify PolicyServer if active (process already registered as held)
+                    if let Some(policy_pid) = crate::ipc::get_policy_server_pid() {
+                        if new_pid != policy_pid {
+                            let mut msg = catalyst_verified::Message::new(
+                                ProcessId::new(0), policy_pid,
+                            );
+                            msg.data[0] = 0x01; // SPAWN_NOTIFY
+                            msg.data[1..9].copy_from_slice(&new_pid.as_u64().to_le_bytes());
+                            msg.len = 9;
+                            let cap = catalyst_verified::Capability::new(
+                                ProcessId::new(0), policy_pid,
+                            );
+                            let _ = crate::ipc::send(msg, &cap);
+
+                            log_info!("SYS_SPAWN: Held PID ");
+                            crate::kprint::print_u64(new_pid.as_u64());
+                            log_info!(" for PolicyServer\n\r");
+                        }
+                    }
+
                     new_pid.as_u64()
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
