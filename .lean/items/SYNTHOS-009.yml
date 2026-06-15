@@ -1,0 +1,7 @@
+id: "SYNTHOS-009"
+title: "Demand paging (Phase 15)"
+status: done
+priority: high
+scope: ['catalyst/src/memory/']
+description: |
+  VMA-tracked lazy stack growth. Page fault handler allocates on first access. 3 Kani proofs: VMA bounds, capacity, demand-page containment.

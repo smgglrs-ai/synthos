@@ -1,0 +1,7 @@
+id: "SYNTHOS-004"
+title: "Process lifecycle (Phase 9)"
+status: done
+priority: critical
+scope: ['catalyst/src/syscall/', 'catalyst/src/process/']
+description: |
+  Per-process kernel stacks (dedicated SYSCALL/TSS stack per process). Process cleanup on exit: SYS_EXIT frees stack frames, kernel stack, page tables. Memory/capability syscalls tested end-to-end: SYS_MAP/UNMAP, identify/derive/grant/revoke.

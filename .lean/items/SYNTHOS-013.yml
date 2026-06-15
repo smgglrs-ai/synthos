@@ -1,0 +1,7 @@
+id: "SYNTHOS-013"
+title: "Resource limits (Phase 20)"
+status: done
+priority: medium
+scope: ['catalyst/src/']
+description: |
+  Scaled resource limits: 64 processes, 16-msg IPC queues, 16 capabilities/FDs/VMAs per process, 128 files.

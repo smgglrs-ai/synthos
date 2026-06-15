@@ -1,0 +1,7 @@
+id: "SYNTHOS-018"
+title: "Universal Trace Channel (Phase 25)"
+status: done
+priority: high
+scope: ['catalyst/src/trace/']
+description: |
+  Runtime-switchable syscall tracing. Mode 0 = off (zero overhead), Mode 1 = metadata (timestamp, PID, syscall#, arg1, result, duration). Per-CPU ring buffers (256 entries), lock-free single-writer, structured serial drain. Boot flag trace enable via ESP file. Mode 2 full-payload deferred. 10 Kani proofs, 1 TLA+ spec (TraceChannel).

@@ -1,0 +1,18 @@
+id: "SYNTHOS-033"
+title: "Track CHERI Rust capability hardware support"
+status: backlog
+priority: low
+effort: S
+source: "tech-watch-2026-06-12"
+scope: ['catalyst/src/capability/']
+description: |
+  SCI Semiconductor is building Rust language support for CHERIoT capability hardware:
+  compiler target definition, CHERI-aware pointer handling, core/alloc library porting.
+  Presented at CHERI Blossoms 2026 (March). CHERI Alliance has a 'Rust + CHERI' working group.
+
+  Hardware capability support in Rust validates SynthOS's software capability model.
+  Could inform future hardware-backed capability extensions if CHERI hardware becomes
+  available for x86_64 or if SynthOS targets RISC-V/ARM with CHERI extensions.
+notes: |
+  - CHERIoT project: rust.cheriot.org
+  - Currently 32-bit addresses vs 64-bit capabilities — different from SynthOS x86_64 target

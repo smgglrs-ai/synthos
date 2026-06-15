@@ -1,0 +1,8 @@
+id: "SYNTHOS-023"
+title: "Trace Mode 2 full-payload"
+status: backlog
+priority: medium
+depends_on: ['SYNTHOS-018']
+scope: ['catalyst/src/trace/']
+description: |
+  Full-payload trace mode deferred from Phase 25. Capture complete syscall arguments, not just metadata.

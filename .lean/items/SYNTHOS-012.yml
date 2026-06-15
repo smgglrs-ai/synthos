@@ -1,0 +1,7 @@
+id: "SYNTHOS-012"
+title: "Contiguous allocation and kernel stacks (Phase 19)"
+status: done
+priority: high
+scope: ['catalyst/src/memory/']
+description: |
+  alloc_contiguous(n)/free_contiguous for multi-page kernel structures. 64KB per-process kernel stacks (16 usable + 1 guard page). Canary-checked on every syscall return and timer tick. Supports Dilithium2 signature verification in SYS_SPAWN. 10 Kani proofs, 1 TLA+ spec (ContiguousAllocator, 53,762 states).

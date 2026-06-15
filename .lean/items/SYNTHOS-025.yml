@@ -1,0 +1,7 @@
+id: "SYNTHOS-025"
+title: "User-space driver framework"
+status: backlog
+priority: medium
+scope: ['libsynthos/', 'monomers/']
+description: |
+  Generalize the serial driver pattern (Phase 12) into a framework for user-space drivers with capability-based I/O port and MMIO access.

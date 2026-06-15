@@ -1,0 +1,7 @@
+id: "SYNTHOS-005"
+title: "Service registry and echo (Phase 11)"
+status: done
+priority: high
+scope: ['catalyst/src/syscall/']
+description: |
+  Register/lookup services by name via SYS_GET_INFO subcommands. Echo server/client: IPC service discovery + message exchange end-to-end.

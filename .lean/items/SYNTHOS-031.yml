@@ -1,0 +1,18 @@
+id: "SYNTHOS-031"
+title: "Track Redox EEVDF scheduler benchmarking methodology"
+status: backlog
+priority: low
+effort: S
+source: "tech-watch-2026-06-12"
+scope: ['catalyst/src/scheduler.rs']
+description: |
+  Redox OS shipped Round Robin → DWRR → EEVDF scheduler progression in 3 months
+  (March-May 2026). DWRR showed 150 FPS gain and 48% scheduling throughput increase
+  under contention. EEVDF added another ~200 FPS.
+
+  Their Pixelcannon benchmark and scheduling ops/sec methodology could inspire
+  SynthOS scheduler benchmarks. Different architecture (monolithic vs microkernel)
+  but the benchmarking approach is transferable.
+notes: |
+  - Blog: https://www.redox-os.org/news/this-month-260531/
+  - DWRR details: https://www.redox-os.org/news/rsoc-dwrr/

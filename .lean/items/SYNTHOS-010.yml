@@ -1,0 +1,7 @@
+id: "SYNTHOS-010"
+title: "RAM filesystem (Phase 16)"
+status: done
+priority: high
+scope: ['catalyst/src/fs/', 'catalyst/src/syscall/']
+description: |
+  In-kernel ramfs with create/open/read/write/close/stat syscalls. Per-process FD table with O_RDONLY/O_WRONLY/O_RDWR/O_CREATE/O_TRUNC flags. fs_test: end-to-end create, write, close, re-open, read-back, stat, truncate. 8 Kani proofs, 1 TLA+ spec (RAMFilesystem).

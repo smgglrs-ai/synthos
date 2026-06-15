@@ -1,0 +1,19 @@
+id: "SYNTHOS-030"
+title: "Monitor KVerus for Rust OS verification"
+status: backlog
+priority: low
+effort: S
+source: "tech-watch-2026-06-12"
+scope: ['formal/']
+description: |
+  KVerus (arxiv 2605.03822, May 2026) is a retrieval-augmented verification tool built
+  on Verus that achieved 80.2% verification success on Rust benchmarks (vs AutoVerus 56.9%).
+  Auto-generated accepted proofs for 23 Asterinas kernel functions in memory management.
+
+  If KVerus matures into a usable tool, it could auto-generate Verus proofs for SynthOS's
+  safe Rust modules in catalyst-verified (allocator, typed pool, compartment, capabilities).
+
+  Watch for: tool release, no_std support, integration with existing verification workflows.
+notes: |
+  - 80.2% figure uses best-of-3 methodology — real single-pass rate likely lower
+  - Complementary to Kani (model checking) rather than replacement

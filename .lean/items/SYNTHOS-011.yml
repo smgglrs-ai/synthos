@@ -1,0 +1,7 @@
+id: "SYNTHOS-011"
+title: "SMP and multi-CPU (Phase 18A-F)"
+status: done
+priority: critical
+scope: ['catalyst/src/smp/', 'catalyst/src/scheduler/', 'catalyst/src/interrupts/']
+description: |
+  ACPI CPU topology via MADT parsing. Per-CPU data via GS base MSR. AP startup: INIT-SIPI-SIPI with 16->32->64-bit trampoline. Per-CPU GDT/TSS with per-CPU RSP0/IST stacks and SYSCALL MSRs. SMP scheduling: APs pick from shared ready queue. TLB shootdown via IPI vector 0xFE. 35 Kani proofs, 2 TLA+ specs (SMPStartup, TLBShootdown).

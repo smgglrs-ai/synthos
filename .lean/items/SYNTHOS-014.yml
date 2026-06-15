@@ -1,0 +1,7 @@
+id: "SYNTHOS-014"
+title: "Typed pool allocator (Phase 21)"
+status: done
+priority: critical
+scope: ['catalyst-verified/src/typed_pool/', 'catalyst-verified/src/compartment/']
+description: |
+  Conservation-by-construction (Noether), zero fragmentation (thermodynamics), apoptotic cleanup (biology). 6 subsystems pool-backed: FD, VMA, IO caps, memory caps, IPC process table, scheduler process table. Per-process pool lifecycle: init(pid)/cleanup(pid) on spawn/exit. Contract registry: assume-guarantee chains across allocator layers. 18 Kani proofs, 1 TLA+ spec (TypedPool, 13,089 states).

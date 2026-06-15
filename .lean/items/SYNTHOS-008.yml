@@ -1,0 +1,7 @@
+id: "SYNTHOS-008"
+title: "Dynamic process creation (Phase 14)"
+status: done
+priority: high
+scope: ['catalyst/src/syscall/', 'catalyst/src/process/']
+description: |
+  SYS_SPAWN creates processes from BootInfo program table.

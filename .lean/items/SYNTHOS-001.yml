@@ -1,0 +1,7 @@
+id: "SYNTHOS-001"
+title: "UEFI bootloader and Polymer format"
+status: done
+priority: critical
+scope: ['bootloader-uefi/', 'polymer-format/', 'polymer-link/']
+description: |
+  UEFI bootloader loads signed Polymer kernel + user programs from ESP. Secure Boot trust chain: UEFI (RSA) -> bootloader -> Dilithium2 (PQ) -> kernel. Polymer binary format with post-quantum signatures, no relocations.

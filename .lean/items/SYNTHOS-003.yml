@@ -1,0 +1,7 @@
+id: "SYNTHOS-003"
+title: "Memory isolation (Phase 8)"
+status: done
+priority: critical
+scope: ['catalyst/src/memory/']
+description: |
+  Per-process page tables with kernel memory isolation. Isolation test: attacker reading kernel memory -> page fault -> killed; victim continues.

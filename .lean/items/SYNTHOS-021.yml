@@ -1,0 +1,9 @@
+id: "SYNTHOS-021"
+title: "PolicyServer monomer (Phase 27)"
+status: done
+progress: 100
+priority: high
+scope: ['monomers/']
+depends_on: ['SYNTHOS-020']
+description: |
+  User-space dynamic policy overrides via IPC, building on Phase 26 kernel-cached manifests.

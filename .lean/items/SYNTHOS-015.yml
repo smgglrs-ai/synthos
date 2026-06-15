@@ -1,0 +1,7 @@
+id: "SYNTHOS-015"
+title: "User-space allocator (Phase 22)"
+status: done
+priority: high
+scope: ['libsynthos/']
+description: |
+  8 size classes (32B-4096B), bitmap-based slot tracking, real deallocation, zero fragmentation by construction. 11 Kani proofs.

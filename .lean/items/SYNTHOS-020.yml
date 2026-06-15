@@ -1,0 +1,8 @@
+id: "SYNTHOS-020"
+title: "Intent enforcement (Phase 26)"
+status: done
+priority: critical
+scope: ['catalyst/src/manifest/', 'polymer-link/', 'polymer-format/']
+description: |
+  Per-binary manifest embedded in Polymer format (SectionType::Manifest = 0x21). Kernel-cached manifests: IPC send/call and capability derive/grant checked against manifest. ERR_MANIFEST_DENIED on violation. Privileged flag bypass for Primer. Backward compatibility: binaries without manifest operate unrestricted. polymer-link --manifest embeds TOML manifest as signed section. 10 Kani proofs, 1 TLA+ spec (ManifestEnforcement). PolicyServer deferred to Phase 27.
+gate: "SYNTHOS-027 — Polymer signing backend (pqcrypto-dilithium) is unmaintained; future Polymer format work depends on ML-DSA migration"

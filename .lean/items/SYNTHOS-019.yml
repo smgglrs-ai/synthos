@@ -1,0 +1,7 @@
+id: "SYNTHOS-019"
+title: "SyncIPC TLA+ spec (Phase 25.5)"
+status: done
+priority: medium
+scope: ['formal/tla/']
+description: |
+  SyncIPC.tla: 155,421 states, 7 invariants verified. Proves synchronous CALL/REPLY round-trip preserves call state across preemption and spurious unblocks.

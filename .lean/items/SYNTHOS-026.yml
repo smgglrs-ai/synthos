@@ -1,0 +1,7 @@
+id: "SYNTHOS-026"
+title: "POSIX compatibility layer"
+status: backlog
+priority: low
+scope: ['libsynthos/']
+description: |
+  Minimal POSIX-like interface over SynthOS syscalls for porting existing software.

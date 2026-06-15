@@ -1,0 +1,7 @@
+id: "SYNTHOS-006"
+title: "User-space I/O and serial driver (Phase 12)"
+status: done
+priority: high
+scope: ['catalyst/src/syscall/', 'libsynthos/']
+description: |
+  Capability-checked SYS_IO_IN/OUT for user-space drivers. User-space serial driver writes to COM1 via I/O port capabilities.

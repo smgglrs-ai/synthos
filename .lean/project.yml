@@ -1,0 +1,48 @@
+name: synthos
+version: "0.1.0"
+description: Research OS with formal verification
+repository: github.com/fabiendupont/synthos
+type: single-repo
+item_prefix: SYNTHOS
+next_item_id: 34
+
+stack:
+  language: rust
+  edition: "2021"
+  toolchain: nightly
+  build_system: cargo
+  target: custom JSON (x86_64 bare-metal)
+  no_std: true
+
+autonomy:
+  autonomous:
+    scope:
+      - refactoring (behavior-preserving)
+      - test additions
+      - documentation
+      - formatting
+    guard: ./scripts/test-catalyst-boot.sh --headless passes
+  notify:
+    scope:
+      - internal API changes
+      - new syscalls
+    guard: boot test passes
+  approve:
+    scope:
+      - memory layout changes
+      - new phases
+      - linker script changes
+      - Polymer format changes
+    mechanism: discussion + plan item
+  discuss:
+    scope:
+      - security model changes
+      - capability system changes
+      - formal verification strategy
+
+verification:
+  quick: "cargo build --workspace"
+  full: "./scripts/test-catalyst-boot.sh --headless"
+  build: "cargo build --workspace"
+  bootloader: "cd bootloader-uefi && cargo build --release"
+  kani: "./scripts/run-kani.sh"

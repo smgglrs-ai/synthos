@@ -1,0 +1,7 @@
+id: "SYNTHOS-002"
+title: "Preemptive multitasking and IPC"
+status: done
+priority: critical
+scope: ['catalyst/src/scheduler/', 'catalyst/src/ipc/']
+description: |
+  Kernel boots with APIC timer at 10 Hz, paging, IPC, scheduler. 13 user processes with preemptive multitasking. IPC ping-pong: send/receive/yield round-trip works. Voluntary context switch with callee-saved register preservation.

@@ -1,0 +1,7 @@
+id: "SYNTHOS-024"
+title: "Network stack"
+status: backlog
+priority: medium
+scope: ['monomers/']
+description: |
+  No networking capability. Need virtio-net driver and minimal TCP/IP or IPC-based networking monomer.

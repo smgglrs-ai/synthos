@@ -1,0 +1,16 @@
+id: "SYNTHOS-032"
+title: "Track build-std RFC stabilization"
+status: backlog
+priority: medium
+effort: S
+source: "tech-watch-2026-06-12"
+scope: ['rust-toolchain.toml', '.cargo/config.toml']
+description: |
+  Rust build-std RFC 3874 was merged April 15, 2026. RFC 3875 still resolving comments.
+  Early Cargo implementation sketch in PR 16675. Linux kernel needs only build-core subset.
+
+  When build-std stabilizes, SynthOS can potentially drop nightly requirement for this
+  specific feature. Track Cargo implementation progress and stabilization timeline.
+notes: |
+  - Redox OS updated Rust fork to 1.98 nightly (2026-05-24) — nightly evolution continues
+  - SynthOS uses build-std for custom JSON target (x86_64 bare-metal)

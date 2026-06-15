@@ -1,0 +1,7 @@
+id: "SYNTHOS-017"
+title: "Primer init process (Phase 24)"
+status: done
+priority: high
+scope: ['catalyst/src/', 'bootloader-uefi/']
+description: |
+  User-space init that discovers programs dynamically and spawns in dependency order. All 17 programs spawned. Stack overflow + register races fixed. Dual-pool frame allocator (PT vs data frames). Kernel frame reservation. Per-process stack PDPT at PML4[223]. Program metadata syscalls. 3 Kani proofs (catalyst/memory), 2 TLA+ specs (DualPoolAllocator, SyscallRegisterSave).

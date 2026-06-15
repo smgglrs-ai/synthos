@@ -1,0 +1,7 @@
+id: "SYNTHOS-007"
+title: "Interrupt forwarding (Phase 13)"
+status: done
+priority: high
+scope: ['catalyst/src/interrupts/']
+description: |
+  Timer ticks delivered to user-space via atomic notifications.

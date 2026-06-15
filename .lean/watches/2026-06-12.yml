@@ -1,0 +1,111 @@
+date: "2026-06-12"
+mode: proactive
+
+sources:
+  - url: "https://rustsec.org/advisories/RUSTSEC-2026-0163"
+    title: "pqcrypto-* ecosystem unmaintained advisory"
+    impact: HIGH
+    relationship: threatens
+
+  - url: "https://rustsec.org/advisories/RUSTSEC-2024-0380.html"
+    title: "pqcrypto-dilithium unmaintained advisory"
+    impact: HIGH
+    relationship: threatens
+
+  - url: "https://rustsec.org/advisories/RUSTSEC-2025-0144.html"
+    title: "ml-dsa timing side-channel advisory"
+    impact: HIGH
+    relationship: threatens
+
+  - url: "https://www.usenix.org/conference/atc25/presentation/tang"
+    title: "CONVEROS: PlusCal/TLA+ model checking for Rust OS kernels"
+    impact: HIGH
+    relationship: validates
+
+  - url: "https://arxiv.org/abs/2605.03822"
+    title: "KVerus: AI-generated Verus proofs for Rust kernel code"
+    impact: MEDIUM
+    relationship: complements
+
+  - url: "https://github.com/model-checking/kani/releases"
+    title: "Kani release stall (v0.67.0, Jan 2026)"
+    impact: MEDIUM
+    relationship: threatens
+
+  - url: "https://www.redox-os.org/news/this-month-260531/"
+    title: "Redox OS EEVDF scheduler"
+    impact: LOW
+    relationship: complements
+
+  - url: "https://arxiv.org/abs/2506.03876"
+    title: "Asterinas framekernel (USENIX ATC 2025)"
+    impact: LOW
+    relationship: validates
+
+  - url: "https://blog.rust-lang.org/2026/05/18/project-goals-2026-04/"
+    title: "build-std RFC 3874 merged"
+    impact: MEDIUM
+    relationship: validates
+
+  - url: "https://cheri-alliance.org/events/cheri-blossoms-conference-2026/"
+    title: "CHERI Rust capability hardware support"
+    impact: LOW
+    relationship: validates
+
+findings:
+  - source: "https://rustsec.org/advisories/RUSTSEC-2026-0163"
+    title: "Migrate Polymer signing from pqcrypto-dilithium to maintained ML-DSA"
+    action: plan
+    item_id: "SYNTHOS-027"
+    detail: "pqcrypto-* dead, PQClean archives July 2026. Critical for Polymer signing."
+
+  - source: "https://www.usenix.org/conference/atc25/presentation/tang"
+    title: "Apply CONVEROS PlusCal methodology to SynthOS concurrency modules"
+    action: plan
+    item_id: "SYNTHOS-028"
+    detail: "Found 20 bugs in Asterinas with 4 person-months. Directly applicable to SynthOS TLA+ specs."
+
+  - source: "https://github.com/model-checking/kani/releases"
+    title: "Investigate Kani release stall and pin strategy"
+    action: investigate
+    item_id: "SYNTHOS-029"
+    questions:
+      - "Is Kani undergoing major reorganization?"
+      - "Do existing harnesses work with v0.67.0 on current nightly?"
+    detail: "5 months without release, breaking monthly cadence."
+
+  - source: "https://arxiv.org/abs/2605.03822"
+    title: "Monitor KVerus for Rust OS verification"
+    action: watch
+    item_id: "SYNTHOS-030"
+    detail: "AI-generated Verus proofs, 80.2% success. Preprint, not yet a tool."
+
+  - source: "https://www.redox-os.org/news/this-month-260531/"
+    title: "Track Redox EEVDF scheduler benchmarking methodology"
+    action: watch
+    item_id: "SYNTHOS-031"
+    detail: "Pixelcannon benchmark methodology could inspire SynthOS scheduler benchmarks."
+
+  - source: "https://blog.rust-lang.org/2026/05/18/project-goals-2026-04/"
+    title: "Track build-std stabilization timeline"
+    action: watch
+    item_id: "SYNTHOS-032"
+    detail: "RFC merged, Cargo implementation in progress. Could drop nightly for build-std."
+
+  - source: "https://cheri-alliance.org/events/cheri-blossoms-conference-2026/"
+    title: "Track CHERI Rust capability hardware support"
+    action: watch
+    item_id: "SYNTHOS-033"
+    detail: "Hardware capability support validates SynthOS software capability model."
+
+  - source: "https://arxiv.org/abs/2506.03876"
+    title: "Asterinas framekernel architecture"
+    action: dismiss
+    detail: "Different architecture (Linux-compatible framekernel vs capability microkernel). Validates Rust for OS development generally."
+
+follow_ups_resolved: []
+
+summary: |
+  10 sources analyzed, 7 new plan items (SYNTHOS-027 through SYNTHOS-033),
+  1 existing item gated (SYNTHOS-020), 1 dismissed.
+  Critical finding: pqcrypto-dilithium migration needed before July 2026.

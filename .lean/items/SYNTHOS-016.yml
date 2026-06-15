@@ -1,0 +1,7 @@
+id: "SYNTHOS-016"
+title: "Shared memory (Phase 23)"
+status: done
+priority: high
+scope: ['catalyst/src/syscall/', 'catalyst-verified/src/capabilities/']
+description: |
+  User-space memory server with CREATE/ATTACH/DETACH/DESTROY protocol. SYS_SHM_CREATE: contiguous frame allocation + capability creation in one syscall. Cross-process memory sharing via capability derivation. Capability syscalls (DERIVE/GRANT) and SYS_CALL blocking fixed. 11 Kani proofs, 1 TLA+ spec (SharedMemory, 5,633,608 states).
