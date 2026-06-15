@@ -4,10 +4,8 @@
 //! Verifies: handle uniqueness, refcount conservation, capability derivation
 //! subset property, destroy-requires-zero-refcount, and return value encoding.
 
-use crate::memory::{MemoryRegion, Permissions, PhysAddr};
-use crate::capabilities::MemoryCapability;
-use crate::types::ProcessId;
 
+#[allow(dead_code)]
 const PAGE_SIZE: usize = 4096;
 
 #[cfg(not(kani))]
@@ -39,6 +37,12 @@ impl ShmRegion {
 pub struct ShmManager {
     pub regions: [ShmRegion; MAX_REGIONS],
     pub next_handle: u32,
+}
+
+impl Default for ShmManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ShmManager {

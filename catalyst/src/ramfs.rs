@@ -163,7 +163,7 @@ impl RamFs {
 
     fn write_data(&mut self, file_idx: usize, offset: u64, data: &[u8]) -> Result<usize, FsError> {
         let end = offset as usize + data.len();
-        let pages_needed = (end + PAGE_SIZE - 1) / PAGE_SIZE;
+        let pages_needed = end.div_ceil(PAGE_SIZE);
         if pages_needed > MAX_PAGES_PER_FILE {
             return Err(FsError::FileTooLarge);
         }
@@ -219,6 +219,7 @@ impl RamFs {
 
 #[derive(Clone, Copy)]
 struct FdEntry {
+    #[allow(dead_code)]
     active: bool,
     file_index: usize,
     offset: u64,
@@ -272,11 +273,11 @@ impl FdTable {
         };
         let mut pages = [0u64; 4];
         let count = self.pools[pidx].destroy(&mut pages);
-        for i in 0..count {
-            if pages[i] != 0 {
+        for page in pages.iter().take(count) {
+            if *page != 0 {
                 unsafe {
                     crate::memory::free_frame(
-                        catalyst_verified::PhysAddr::new(pages[i] as usize)
+                        catalyst_verified::PhysAddr::new(*page as usize)
                     );
                 }
             }
@@ -395,7 +396,7 @@ pub fn open(pid: ProcessId, name: &[u8], flags: u32) -> Result<u32, FsError> {
 }
 
 pub fn read(pid: ProcessId, fd: u32, buf: &mut [u8]) -> Result<usize, FsError> {
-    let mut fdt = FD_TABLE.lock();
+    let fdt = FD_TABLE.lock();
     let fde = fdt.get_fd(pid, fd)?;
     if fde.flags & 0xFF == O_WRONLY {
         return Err(FsError::PermissionDenied);
@@ -417,7 +418,7 @@ pub fn read(pid: ProcessId, fd: u32, buf: &mut [u8]) -> Result<usize, FsError> {
 }
 
 pub fn write(pid: ProcessId, fd: u32, data: &[u8]) -> Result<usize, FsError> {
-    let mut fdt = FD_TABLE.lock();
+    let fdt = FD_TABLE.lock();
     let fde = fdt.get_fd(pid, fd)?;
     if fde.flags & 0xFF == O_RDONLY {
         return Err(FsError::PermissionDenied);

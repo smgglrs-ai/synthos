@@ -64,7 +64,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target process not found");
             ERR_INVALID_ARGUMENT
         }
-        Err(e) => {
+        Err(_e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: IPC error: {:?}", e);
             ERR_INVALID_ARGUMENT
         }
@@ -182,7 +182,7 @@ fn validate_user_pointer(ptr: u64, len: usize) -> Result<(), u64> {
     }
 
     // Check: Aligned to 8 bytes (required for u64 writes)
-    if ptr % 8 != 0 {
+    if !ptr.is_multiple_of(8) {
         return Err(ERR_INVALID_ARGUMENT);
     }
 
@@ -267,7 +267,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
         Ok(()) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Request sent to PID {}", target_pid);
         }
-        Err(e) => {
+        Err(_e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Send failed: {:?}", e);
             return ERR_OUT_OF_RESOURCES;
         }
@@ -278,7 +278,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
     // We store reply_ptr in the context's rdi register (re-used after context switch).
     #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocking PID {} waiting for reply", caller.as_u64());
 
-    if let Err(e) = crate::scheduler::block(caller) {
+    if let Err(_e) = crate::scheduler::block(caller) {
         #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
         return ERR_INVALID_ARGUMENT;
     }
@@ -363,7 +363,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) 
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Reply sent to PID {}", caller_pid);
             0  // Success
         }
-        Err(e) => {
+        Err(_e) => {
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Send failed: {:?}", e);
             ERR_OUT_OF_RESOURCES
         }

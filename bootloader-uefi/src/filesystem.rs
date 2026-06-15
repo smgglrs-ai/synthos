@@ -32,8 +32,7 @@ pub fn load_file_cstr(path: &CStr16) -> Result<Vec<u8>> {
     let mut regular_file = file_handle.into_regular_file().ok_or(uefi::Status::INVALID_PARAMETER)?;
 
     // Get file info to determine size
-    let mut info_buffer = Vec::with_capacity(512);
-    info_buffer.resize(512, 0);
+    let mut info_buffer = vec![0u8; 512];
 
     let file_info = regular_file.get_boxed_info::<FileInfo>()?;
     let file_size = file_info.file_size() as usize;
@@ -41,8 +40,7 @@ pub fn load_file_cstr(path: &CStr16) -> Result<Vec<u8>> {
     log::info!("  File size: {} bytes", file_size);
 
     // Read entire file into buffer
-    let mut buffer = Vec::with_capacity(file_size);
-    buffer.resize(file_size, 0);
+    let mut buffer = vec![0u8; file_size];
 
     let bytes_read = regular_file.read(&mut buffer)?;
     log::info!("  Read {} bytes", bytes_read);

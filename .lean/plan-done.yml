@@ -1,0 +1,121 @@
+# GENERATED — do not edit. Source of truth: .lean/items/*.yml
+# 22 completed items
+# Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
+
+version: 1
+
+items:
+  - id: "SYNTHOS-001"
+    title: "UEFI bootloader and Polymer format"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-002"
+    title: "Preemptive multitasking and IPC"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-003"
+    title: "Memory isolation (Phase 8)"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-004"
+    title: "Process lifecycle (Phase 9)"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-005"
+    title: "Service registry and echo (Phase 11)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-006"
+    title: "User-space I/O and serial driver (Phase 12)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-007"
+    title: "Interrupt forwarding (Phase 13)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-008"
+    title: "Dynamic process creation (Phase 14)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-009"
+    title: "Demand paging (Phase 15)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-010"
+    title: "RAM filesystem (Phase 16)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-011"
+    title: "SMP and multi-CPU (Phase 18A-F)"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-012"
+    title: "Contiguous allocation and kernel stacks (Phase 19)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-013"
+    title: "Resource limits (Phase 20)"
+    status: done
+    priority: medium
+
+  - id: "SYNTHOS-014"
+    title: "Typed pool allocator (Phase 21)"
+    status: done
+    priority: critical
+
+  - id: "SYNTHOS-015"
+    title: "User-space allocator (Phase 22)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-016"
+    title: "Shared memory (Phase 23)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-017"
+    title: "Primer init process (Phase 24)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-018"
+    title: "Universal Trace Channel (Phase 25)"
+    status: done
+    priority: high
+
+  - id: "SYNTHOS-019"
+    title: "SyncIPC TLA+ spec (Phase 25.5)"
+    status: done
+    priority: medium
+
+  - id: "SYNTHOS-020"
+    title: "Intent enforcement (Phase 26)"
+    status: done
+    priority: critical
+    gate: "SYNTHOS-027 — Polymer signing backend (pqcrypto-dilithium) is unmaintained; future Polymer format work depends on ML-DSA migration"
+
+  - id: "SYNTHOS-021"
+    title: "PolicyServer monomer (Phase 27)"
+    status: done
+    priority: high
+    progress: 100
+    depends_on: ['SYNTHOS-020']
+
+  - id: "SYNTHOS-027"
+    title: "Migrate Polymer signing from pqcrypto-dilithium to maintained ML-DSA"
+    status: done
+    priority: critical
+    effort: L
+

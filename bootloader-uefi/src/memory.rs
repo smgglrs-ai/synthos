@@ -50,7 +50,7 @@ fn load_section(
     let size = section.section_size as usize;
     let page_offset = (section.virtual_addr & 0xFFF) as usize;
     let total_span = page_offset + size;
-    let pages = (total_span + PAGE_SIZE - 1) / PAGE_SIZE;
+    let pages = total_span.div_ceil(PAGE_SIZE);
 
     log::info!("  Loading {:?} section: {} bytes ({} pages), vaddr={:#x}", section_type, size, pages, section.virtual_addr);
 
@@ -109,11 +109,12 @@ fn get_section_data<'a>(
 ///
 /// IMPORTANT: #[inline(never)] prevents LTO from inlining this into efi_main,
 /// which caused stack corruption with the uefi crate's internal allocator.
+#[allow(dead_code)]
 #[inline(never)]
 pub fn create_boot_info(
     sections: &[LoadedSection],
-    page_tables_start: u64,
-    page_tables_size: u64,
+    _page_tables_start: u64,
+    _page_tables_size: u64,
     stack_start: u64,
     stack_size: u64,
 ) -> u64 {
@@ -239,11 +240,12 @@ pub fn create_boot_info(
     bi_ptr
 }
 
+#[allow(dead_code)]
 pub static BOOT_INFO_RESULT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub fn load_user_program_binary(program_data: &[u8]) -> Result<(u64, u64), &'static str> {
     let program_size = program_data.len();
-    let pages_needed = (program_size + PAGE_SIZE - 1) / PAGE_SIZE;
+    let pages_needed = program_size.div_ceil(PAGE_SIZE);
 
     let program_addr = uefi::boot::allocate_pages(
         AllocateType::AnyPages,

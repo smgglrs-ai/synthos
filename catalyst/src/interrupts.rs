@@ -70,6 +70,7 @@ impl IrqForwardEntry {
     }
 }
 
+#[allow(clippy::declare_interior_mutable_const)]
 static IRQ_FORWARDS: [IrqForwardEntry; MAX_IRQ_FORWARDS] = {
     const INIT: IrqForwardEntry = IrqForwardEntry::new();
     [INIT; MAX_IRQ_FORWARDS]
@@ -150,7 +151,7 @@ pub fn init() {
 
         // Load the IDT using unsafe method (Mutex prevents using load())
         unsafe {
-            x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&*idt);
+            x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&idt);
         }
     } // IDT lock released here
 
@@ -356,7 +357,7 @@ pub fn init() {
 /// catch bad pointers BEFORE they cause faults.
 extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
-    error_code: x86_64::structures::idt::PageFaultErrorCode,
+    _error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
     use x86_64::registers::control::Cr2;
 
@@ -414,7 +415,7 @@ extern "x86-interrupt" fn page_fault_handler(
 ///
 /// Allocates a physical frame, zero-fills it, and maps it into the
 /// process's page tables. Returns true on success (process can resume).
-fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, vma: &crate::vma::Vma) -> bool {
+fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate::vma::Vma) -> bool {
     use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
     // Allocate a physical frame
@@ -567,7 +568,7 @@ unsafe fn init_pit(frequency_hz: u32) {
 
     // Calculate divisor for desired frequency
     // Clamp to valid range (minimum 19 Hz, maximum base frequency)
-    let divisor = (PIT_FREQUENCY / frequency_hz).max(1).min(65535) as u16;
+    let divisor = (PIT_FREQUENCY / frequency_hz).clamp(1, 65535) as u16;
 
     // Command byte: Channel 0, lobyte/hibyte, rate generator mode, binary count
     // Bit 7-6: Channel (00 = channel 0)
@@ -780,7 +781,7 @@ pub fn init_ap_apic() {
 pub fn load_idt() {
     let idt = IDT.lock();
     unsafe {
-        x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&*idt);
+        x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&idt);
     }
 }
 

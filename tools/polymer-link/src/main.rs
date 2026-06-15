@@ -3,8 +3,10 @@
 //! Usage:
 //!   polymer-link [OPTIONS] <input.o> -o <output.poly>
 
+#[allow(dead_code)]
 mod builder;
 mod elf_parser;
+#[allow(dead_code)]
 mod format;
 mod signing;
 
@@ -117,6 +119,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn link_command(
     inputs: Vec<PathBuf>,
     output: PathBuf,
@@ -184,7 +187,7 @@ fn link_command(
     // Sign if requested
     let final_binary = if let Some(key_path) = sign_key {
         eprintln!();
-        eprintln!("Signing with Dilithium2...");
+        eprintln!("Signing with ML-DSA-44...");
 
         let secret_key = signing::load_secret_key(&key_path)?;
 
@@ -207,7 +210,7 @@ fn link_command(
         signing::add_signature_to_binary(binary, &signature, &public_key)?
     } else {
         eprintln!();
-        eprintln!("Warning: Binary is not signed. Use --sign to add Dilithium2 signature.");
+        eprintln!("Warning: Binary is not signed. Use --sign to add ML-DSA-44 signature.");
         binary
     };
 
@@ -224,7 +227,7 @@ fn link_command(
 }
 
 fn keygen_command(pubkey_path: PathBuf, seckey_path: PathBuf) -> Result<()> {
-    eprintln!("Generating Dilithium2 keypair...");
+    eprintln!("Generating ML-DSA-44 keypair...");
     eprintln!("This may take a moment...");
     eprintln!();
 
@@ -255,7 +258,7 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
     // The signed binary format is: original_binary || signature || pubkey
     // (see add_signature_to_binary in signing.rs)
     let total = binary_data.len();
-    let trailer_size = signing::DILITHIUM2_SIG_SIZE + signing::DILITHIUM2_PUBKEY_SIZE;
+    let trailer_size = signing::MLDSA44_SIG_SIZE + signing::MLDSA44_PUBKEY_SIZE;
 
     if total <= trailer_size {
         anyhow::bail!("Binary too small to contain a signature ({} bytes, need > {})",
@@ -264,13 +267,13 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
 
     let original_end = total - trailer_size;
     let sig_start = original_end;
-    let sig_end = sig_start + signing::DILITHIUM2_SIG_SIZE;
+    let sig_end = sig_start + signing::MLDSA44_SIG_SIZE;
 
     let original_binary = &binary_data[..original_end];
     let signature = &binary_data[sig_start..sig_end];
 
     eprintln!("  Original binary: {} bytes", original_end);
-    eprintln!("  Signature: {} bytes (offset {:#x})", signing::DILITHIUM2_SIG_SIZE, sig_start);
+    eprintln!("  Signature: {} bytes (offset {:#x})", signing::MLDSA44_SIG_SIZE, sig_start);
 
     match signing::verify_signature(original_binary, signature, &public_key)? {
         true => {
@@ -358,7 +361,7 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
         let section_size = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
         let virtual_addr = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
         let section_align = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
-        let section_name_offset = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
+        let _section_name_offset = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
 
         let section_type_str = SectionType::from_u32(section_type)
             .map(|st| format!("{:?}", st))

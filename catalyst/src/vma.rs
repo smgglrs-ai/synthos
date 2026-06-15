@@ -92,11 +92,11 @@ pub fn cleanup_vmas(pid: ProcessId) {
     let mut table = VMA_TABLE.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
-    for i in 0..count {
-        if pages[i] != 0 {
+    for page in pages.iter().take(count) {
+        if *page != 0 {
             unsafe {
                 crate::memory::free_frame(
-                    catalyst_verified::PhysAddr::new(pages[i] as usize)
+                    catalyst_verified::PhysAddr::new(*page as usize)
                 );
             }
         }
@@ -166,6 +166,7 @@ pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
     false
 }
 
+#[allow(dead_code)]
 pub fn remove_vmas_for_pid(pid: ProcessId) {
     cleanup_vmas(pid);
 }

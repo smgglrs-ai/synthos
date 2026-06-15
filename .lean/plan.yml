@@ -1,0 +1,69 @@
+# GENERATED — do not edit. Source of truth: .lean/items/*.yml
+# 11 active items
+# Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
+
+version: 1
+
+items:
+  - id: "SYNTHOS-028"
+    title: "Apply CONVEROS PlusCal methodology to SynthOS concurrency modules"
+    status: planned
+    priority: high
+    effort: M
+
+  - id: "SYNTHOS-029"
+    title: "Investigate Kani release stall and pin strategy"
+    status: planned
+    priority: medium
+    effort: S
+
+  - id: "SYNTHOS-022"
+    title: "Persistent storage"
+    status: backlog
+    priority: high
+
+  - id: "SYNTHOS-023"
+    title: "Trace Mode 2 full-payload"
+    status: backlog
+    priority: medium
+    depends_on: ['SYNTHOS-018']
+
+  - id: "SYNTHOS-024"
+    title: "Network stack"
+    status: backlog
+    priority: medium
+
+  - id: "SYNTHOS-025"
+    title: "User-space driver framework"
+    status: backlog
+    priority: medium
+
+  - id: "SYNTHOS-032"
+    title: "Track build-std RFC stabilization"
+    status: backlog
+    priority: medium
+    effort: S
+
+  - id: "SYNTHOS-026"
+    title: "POSIX compatibility layer"
+    status: backlog
+    priority: low
+
+  - id: "SYNTHOS-030"
+    title: "Monitor KVerus for Rust OS verification"
+    status: backlog
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-031"
+    title: "Track Redox EEVDF scheduler benchmarking methodology"
+    status: backlog
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-033"
+    title: "Track CHERI Rust capability hardware support"
+    status: backlog
+    priority: low
+    effort: S
+

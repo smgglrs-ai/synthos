@@ -86,6 +86,12 @@ pub struct RamFsModel {
     fds: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
 }
 
+impl Default for RamFsModel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RamFsModel {
     pub const fn new() -> Self {
         RamFsModel {

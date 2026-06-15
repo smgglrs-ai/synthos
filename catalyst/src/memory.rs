@@ -51,7 +51,7 @@ pub fn init(boot_info: &'static BootInfo) {
     let allocator_ptr = boot_info.frame_allocator_addr as *const PageFrameAllocator;
     if allocator_ptr.is_null() {
         log_error!("No allocator from bootloader!\n\r");
-        loop {}
+        loop { core::hint::spin_loop(); }
     }
 
     let allocator_mut_ptr = allocator_ptr as *mut PageFrameAllocator;

@@ -252,7 +252,7 @@ pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    if info_ptr % 8 != 0 {
+    if !info_ptr.is_multiple_of(8) {
         crate::serial_println!("SYS_CAP_IDENTIFY: Unaligned pointer {:#x}", info_ptr);
         return ERR_INVALID_ARGUMENT;
     }

@@ -59,6 +59,7 @@ pub struct Message {
 }
 
 /// All possible message types in the system
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, Deserialize)]
 pub enum MessagePayload {
     /// Basic request/response pattern

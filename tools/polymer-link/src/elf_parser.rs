@@ -108,7 +108,7 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                     }
                     data_sections.push((vaddr, section_data.to_vec()));
                     eprintln!("  [ELF] Found {} section: {} bytes at {:#x}", section_name, section_data.len(), vaddr);
-                } else if section_data.len() > 0 {
+                } else if !section_data.is_empty() {
                     eprintln!("  [ELF] Ignoring section '{}': {:?}", section_name, section.kind());
                 }
             }
@@ -134,11 +134,10 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
         section_map.insert(".data".to_string(), (sections.data_min_addr, 0));
     }
 
-    // Calculate BSS span (page-aligned base to max address)
+    // Calculate BSS span (use actual ELF address, not page-aligned, to avoid
+    // overlapping with the data section's trailing bytes on the same page)
     if sections.bss_max_addr > 0 {
-        // Align base to page boundary (4KB)
-        let page_size = 4096u64;
-        sections.bss_vaddr = (sections.bss_min_addr / page_size) * page_size;
+        sections.bss_vaddr = sections.bss_min_addr;
         sections.bss_size = sections.bss_max_addr - sections.bss_vaddr;
         eprintln!("  [ELF] BSS span: {:#x} to {:#x} = {} bytes",
                   sections.bss_vaddr, sections.bss_max_addr, sections.bss_size);
@@ -214,7 +213,7 @@ fn apply_relocations(
             let addend = i64::from_le_bytes(chunk[16..24].try_into().unwrap());
 
             let reloc_type = (info & 0xffffffff) as u32;
-            let sym_idx = (info >> 32) as u64;
+            let sym_idx = info >> 32;
 
             // Get symbol address (or 0 if undefined)
             let sym_addr = symbol_addresses.get(&sym_idx).copied().unwrap_or(0);

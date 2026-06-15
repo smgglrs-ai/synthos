@@ -25,7 +25,7 @@ impl PhysAddr {
 
     /// Check if address is page-aligned
     pub const fn is_page_aligned(self) -> bool {
-        self.0 % PAGE_SIZE == 0
+        self.0.is_multiple_of(PAGE_SIZE)
     }
 
     /// Align down to page boundary
@@ -63,7 +63,7 @@ impl VirtAddr {
 
     /// Check if address is page-aligned
     pub const fn is_page_aligned(self) -> bool {
-        self.0 % PAGE_SIZE == 0
+        self.0.is_multiple_of(PAGE_SIZE)
     }
 
     /// Align down to page boundary

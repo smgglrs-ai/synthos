@@ -46,6 +46,7 @@ impl TraceEntry {
 
 static TRACE_MODE: AtomicU8 = AtomicU8::new(0);
 
+#[allow(clippy::declare_interior_mutable_const)]
 static TRACE_WRITE_IDX: [AtomicUsize; MAX_CPUS] = {
     const INIT: AtomicUsize = AtomicUsize::new(0);
     [INIT; MAX_CPUS]
@@ -114,7 +115,7 @@ pub fn record(cpu: u8, pid: u64, syscall_num: u64, arg1: u64, result: u64, start
 }
 
 pub fn drain_to_serial() {
-    unsafe { x86_64::instructions::interrupts::disable(); }
+    x86_64::instructions::interrupts::disable();
 
     for cpu in 0..MAX_CPUS {
         let total_writes = TRACE_WRITE_IDX[cpu].load(Ordering::Acquire);
@@ -153,13 +154,13 @@ pub fn drain_to_serial() {
         }
     }
 
-    unsafe { x86_64::instructions::interrupts::enable(); }
+    x86_64::instructions::interrupts::enable();
 }
 
 pub fn init(boot_info: &crate::boot::BootInfo) {
     TRACE_MODE.store(0, Ordering::Release);
-    for i in 0..MAX_CPUS {
-        TRACE_WRITE_IDX[i].store(0, Ordering::Release);
+    for entry in TRACE_WRITE_IDX.iter().take(MAX_CPUS) {
+        entry.store(0, Ordering::Release);
     }
     if boot_info.boot_flags & interfaces::boot_info::BOOT_FLAG_TRACE != 0 {
         TRACE_MODE.store(1, Ordering::Release);

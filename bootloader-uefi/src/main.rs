@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![allow(unexpected_cfgs)]
 
 extern crate alloc;
 
@@ -155,7 +156,7 @@ fn efi_main() -> Status {
     // See: Limine (BSD-2-Clause) common/lib/misc.c for reference patterns.
     serial::write_str("Allocating BootInfo...\n");
     let boot_info_ptr;
-    let page_tables_size: u64 = 4 * 4096;
+    let _page_tables_size: u64 = 4 * 4096;
     unsafe {
         let bi_page = uefi::boot::allocate_pages(
             AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1,
@@ -243,7 +244,7 @@ fn efi_main() -> Status {
         {
             let page_size = 4096u64;
             let first_frame = (phys_min - region_start) / page_size;
-            let last_frame = (phys_max - region_start + page_size - 1) / page_size;
+            let last_frame = (phys_max - region_start).div_ceil(page_size);
             for f in first_frame..last_frame {
                 (*allocator_ptr).mark_used(catalyst_verified::PageFrame::new(f as usize));
             }
@@ -317,7 +318,7 @@ fn efi_main() -> Status {
                         let mut name_buf = [0u8; 16];
                         let copy_len = if name.len() > 15 { 15 } else { name.len() };
                         name_buf[..copy_len].copy_from_slice(&name[..copy_len]);
-                        if let Err(_) = memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid, name_buf) {
+                        if memory::add_program_to_boot_info(boot_info, phys_addr, size, *pid, name_buf).is_err() {
                             serial::write_str("  WARN: Failed to add program to BootInfo\n");
                         } else {
                             serial::write_str("  Loaded PID ");
@@ -418,7 +419,7 @@ fn load_and_parse_kernel() -> Result<(alloc::vec::Vec<u8>, ParsedBinary), &'stat
     // Verify post-quantum signature — MANDATORY
     match verify::verify_kernel_signature(&kernel_data) {
         Ok(original_len) => {
-            log::info!("  ✓ Dilithium2 signature VALID ({} bytes)", original_len);
+            log::info!("  ✓ ML-DSA-44 signature VALID ({} bytes)", original_len);
         }
         Err(e) => {
             log::error!("  ✗ Signature verification FAILED: {}", e);
@@ -434,6 +435,7 @@ fn load_and_parse_kernel() -> Result<(alloc::vec::Vec<u8>, ParsedBinary), &'stat
 ///
 /// # Safety
 /// Entry point must be valid executable code
+#[allow(dead_code)]
 unsafe fn jump_to_kernel(entry_addr: u64, boot_info_ptr: u64) -> ! {
     // Pass BootInfo pointer in RCX and jump to kernel entry
     // Use explicit register names to ensure correct values

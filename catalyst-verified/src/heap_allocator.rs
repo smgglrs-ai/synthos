@@ -13,6 +13,7 @@ const MAX_HEAP_PAGES: usize = 64;
 #[cfg(kani)]
 const MAX_HEAP_PAGES: usize = 4;
 
+#[allow(dead_code)]
 const MAX_HEAP_SIZE: usize = MAX_HEAP_PAGES * PAGE_SIZE;
 
 #[derive(Debug, Clone)]
@@ -21,6 +22,12 @@ pub struct BumpAllocator {
     heap_end: usize,
     next: usize,
     pages_allocated: usize,
+}
+
+impl Default for BumpAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BumpAllocator {
@@ -50,10 +57,7 @@ impl BumpAllocator {
         }
 
         let aligned = (self.next + align - 1) & !(align - 1);
-        let end = match aligned.checked_add(size) {
-            Some(e) => e,
-            None => return None,
-        };
+        let end = aligned.checked_add(size)?;
 
         while end > self.heap_end {
             if self.pages_allocated >= MAX_HEAP_PAGES {

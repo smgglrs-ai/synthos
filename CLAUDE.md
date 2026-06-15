@@ -36,7 +36,7 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 - **Catalyst** — microkernel: scheduler, IPC, paging, syscalls, interrupt handling
 - **Catalyst-verified** — pure safe Rust: verified algorithms (allocator, typed pool, compartment, types, capabilities)
 - **Polymer-format** — custom binary format spec (no_std parser)
-- **Polymer-link** — host tool: ELF → .poly converter with Dilithium2 signing
+- **Polymer-link** — host tool: ELF → .poly converter with ML-DSA-44 signing
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables
 - **Interfaces** — shared types (BootInfo, MemoryRegion)
 - **Libsynthos** — user-space syscall wrapper library
@@ -53,7 +53,7 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Polymer binary format** instead of ELF for kernel+user binaries (no relocations, PQ signatures)
 - **Static relocation model** — Polymer has no relocation support by design
 - **All statics must be const-initialized** (`Mutex::new()` is const fn)
-- **Post-quantum signatures** — Dilithium2 via patched pqcrypto crate
+- **Post-quantum signatures** — ML-DSA-44 (FIPS 204) via ml-dsa crate
 - **Capability-native** — 16 syscalls with capability-based access control
 - **Direct serial I/O** — kernel uses port 0x3F8 directly (no UEFI ConOut after boot)
 - **Typed pool allocator** — cross-disciplinary design (thermodynamics/biology/Noether), not buddy/slab from Linux legacy

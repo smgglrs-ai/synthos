@@ -64,8 +64,8 @@ impl ProcessContext {
 /// Ticks before a waiting process gets priority boost
 const AGING_THRESHOLD: usize = 50;
 
-/// Number of usable pages for per-process kernel stacks (64KB)
-pub const KERNEL_STACK_PAGES: usize = 16;
+/// Number of usable pages for per-process kernel stacks (128KB — sized for ML-DSA-44 verify)
+pub const KERNEL_STACK_PAGES: usize = 32;
 /// Guard page below each kernel stack (canary-filled, detects overflow)
 pub const KERNEL_STACK_GUARD_PAGES: usize = 1;
 pub const KERNEL_STACK_TOTAL_PAGES: usize = KERNEL_STACK_PAGES + KERNEL_STACK_GUARD_PAGES;
@@ -325,7 +325,7 @@ impl Scheduler {
         for entry in &mut self.processes {
             if entry.active && entry.state == ProcessState::Runnable {
                 // Don't age processes running on any CPU
-                let running_on_any = self.per_cpu_current.iter().any(|c| *c == Some(entry.pid));
+                let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
                 if !running_on_any {
                     entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
                     if entry.ticks_waiting >= AGING_THRESHOLD && self.per_cpu_quantum[cpu] > 1 {
@@ -529,6 +529,7 @@ pub fn should_yield() -> bool {
 }
 
 /// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
+#[allow(clippy::type_complexity)]
 pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>, Option<u64>)> {
     let mut sched = SCHEDULER.lock();
     sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top, e.kernel_stack_base))
@@ -751,7 +752,7 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         if let Some(ctx) = new_entry.context {
             let cr3 = new_entry.cr3.unwrap_or_else(|| {
                 crate::print_str("ERROR: Process has no CR3!\n\r");
-                loop {}
+                loop { core::hint::spin_loop(); }
             });
             // Process has been scheduled before - resume from saved state
             (ctx, cr3, new_entry.kernel_stack_top)
@@ -759,11 +760,11 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
             // Process has never been scheduled - this shouldn't happen
             // because allocate_user_stack sets the initial context
             crate::print_str("ERROR: Process has no context!\n\r");
-            loop {}
+            loop { core::hint::spin_loop(); }
         }
     } else {
         crate::print_str("ERROR: Process not found in context switch!\n\r");
-        loop {}
+        loop { core::hint::spin_loop(); }
     };
 
     // Release scheduler lock before context switch
@@ -831,7 +832,7 @@ pub unsafe fn preempt_current() -> ! {
         SchedulerDecision::Continue => {
             // No context switch needed - should not happen in preempt
             crate::print_str("ERROR: preempt_current with Continue decision!\n\r");
-            loop {}
+            loop { core::hint::spin_loop(); }
         }
         SchedulerDecision::Idle => {
             // No runnable processes - halt until next interrupt

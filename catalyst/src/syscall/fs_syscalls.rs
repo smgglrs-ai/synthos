@@ -96,7 +96,7 @@ pub fn sys_stat(name_ptr: u64, name_len: u64, stat_ptr: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    if stat_ptr % 8 != 0 {
+    if !stat_ptr.is_multiple_of(8) {
         return ERR_INVALID_ARGUMENT;
     }
 

@@ -10,7 +10,6 @@ extern crate alloc;
 use alloc::alloc::{GlobalAlloc, Layout};
 use core::ptr::null_mut;
 
-/// Simple global allocator that just panics
 struct DummyAllocator;
 
 unsafe impl GlobalAlloc for DummyAllocator {
@@ -19,7 +18,6 @@ unsafe impl GlobalAlloc for DummyAllocator {
     }
 
     unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-        // Do nothing
     }
 }
 
@@ -38,7 +36,7 @@ static ALLOCATOR: DummyAllocator = DummyAllocator;
 
 use core::panic::PanicInfo;
 
-mod getrandom_impl;  // Custom entropy source for pqcrypto
+mod getrandom_impl;
 pub mod serial;
 mod boot;  // Custom bootloader handoff
 #[macro_use]
@@ -237,7 +235,7 @@ static mut BOOT_INFO: *const boot::BootInfo = core::ptr::null();
 
 /// Rust entry point with BootInfo in RDI (System V convention)
 unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
-    if boot_info_ptr == 0 || boot_info_ptr % core::mem::align_of::<boot::BootInfo>() as u64 != 0 {
+    if boot_info_ptr == 0 || !boot_info_ptr.is_multiple_of(core::mem::align_of::<boot::BootInfo>() as u64) {
         loop { core::arch::asm!("hlt"); }
     }
 
@@ -292,7 +290,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // IDT entries capture the current CS selector, which must match the GDT.
     interrupts::init();
 
-    unsafe { x86_64::instructions::interrupts::enable(); }
+    x86_64::instructions::interrupts::enable();
     emit_coverage();
 
     // Start Application Processors (if more than 1 CPU)
@@ -392,7 +390,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         return;
     }
 
-    for (_idx, program_info) in boot_info.iter_programs().enumerate() {
+    for program_info in boot_info.iter_programs() {
         // PID 0 means "don't auto-start" — available for SYS_SPAWN only
         if program_info.pid == 0 {
             continue;
@@ -420,7 +418,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
             }
         };
 
-        match scheduler::register_process(pid, process_cr3) {
+        match scheduler::register_process_held(pid, process_cr3) {
             Ok(()) => {}
             Err(e) => {
                 log_error!("Failed to register with scheduler: ");
@@ -430,7 +428,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
             }
         }
 
-        if let Err(_) = ipc::register_process(pid) {
+        if ipc::register_process(pid).is_err() {
             log_error!("Failed to register with IPC\n\r");
         }
 
@@ -461,6 +459,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
                 log_debug_val!("    Entry: ", hex entry_point.as_usize() as u64);
                 match scheduler::allocate_user_stack(pid, entry_point) {
                     Ok(()) => {
+                        let _ = scheduler::unblock(pid);
                         log_info!("  Loaded PID ");
                         kprint::print_u64(program_info.pid);
                         log_info!("\n\r");

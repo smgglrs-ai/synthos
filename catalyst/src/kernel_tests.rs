@@ -713,10 +713,10 @@ pub fn run_memory_test() -> bool {
     kprint::print_str("  Test 2: Allocating 10 more frames...\n\r");
     use catalyst_verified::PhysAddr;
     let mut frames: [PhysAddr; 10] = [PhysAddr::new(0); 10];
-    for i in 0..10 {
+    for (i, frame) in frames.iter_mut().enumerate() {
         match memory::allocate_frame() {
             Ok(addr) => {
-                frames[i] = addr;
+                *frame = addr;
             }
             Err(_) => {
                 kprint::print_str("  Error: Failed to allocate frame ");
@@ -1021,7 +1021,7 @@ pub fn run_polymer_loader_test() -> bool {
             kprint::print_str("    Entry: section ");
             kprint::print_usize(entry_section as usize);
             kprint::print_str(", offset ");
-            kprint::print_hex(entry_offset as u64);
+            kprint::print_hex(entry_offset);
             kprint::print_str("\n\r");
             binary
         }

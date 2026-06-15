@@ -44,7 +44,7 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
     };
 
     // Validate virtual address alignment (must be page-aligned)
-    if virt_addr % PAGE_SIZE as u64 != 0 {
+    if !virt_addr.is_multiple_of(PAGE_SIZE as u64) {
         crate::serial_println!("SYS_MAP: Virtual address not page-aligned");
         return ERR_INVALID_ARGUMENT;
     }
@@ -135,7 +135,7 @@ fn sys_map_auto_allocate(
     capability: &catalyst_verified::MemoryCapability,
     pid: ProcessId,
 ) -> u64 {
-    use catalyst_verified::Permissions;
+    
 
     // Check per-process frame limit
     let frame_count = crate::scheduler::get_allocated_frame_count(pid);
@@ -190,7 +190,7 @@ fn sys_map_auto_allocate(
             }
             Err(_) => {
                 // Free the frame we just allocated since mapping failed
-                unsafe { crate::memory::free_frame(phys_addr); }
+                crate::memory::free_frame(phys_addr);
                 crate::serial_println!("SYS_MAP auto: Page table mapping failed");
                 ERR_OUT_OF_RESOURCES
             }
@@ -222,7 +222,7 @@ pub fn sys_unmap(virt_addr: u64, cap_idx: u64) -> u64 {
     };
 
     // Validate virtual address alignment
-    if virt_addr % PAGE_SIZE as u64 != 0 {
+    if !virt_addr.is_multiple_of(PAGE_SIZE as u64) {
         crate::serial_println!("SYS_UNMAP: Virtual address not page-aligned");
         return ERR_INVALID_ARGUMENT;
     }
@@ -416,7 +416,7 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
         }
     };
 
-    if virt_addr % PAGE_SIZE as u64 != 0 {
+    if !virt_addr.is_multiple_of(PAGE_SIZE as u64) {
         crate::serial_println!("SYS_SHM_CREATE: Unaligned virtual address");
         return ERR_INVALID_ARGUMENT;
     }

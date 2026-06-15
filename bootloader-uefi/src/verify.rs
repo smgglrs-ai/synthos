@@ -2,14 +2,13 @@
 //!
 //! Post-quantum signature verification and Kani safety harnesses.
 
-use pqcrypto_dilithium::dilithium2;
-use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
+use ml_dsa::{MlDsa44, KeyInit, Verifier};
 
-const DILITHIUM2_SIG_SIZE: usize = 2420;
-const DILITHIUM2_PUBKEY_SIZE: usize = 1312;
-const TRAILER_SIZE: usize = DILITHIUM2_SIG_SIZE + DILITHIUM2_PUBKEY_SIZE;
+const MLDSA44_SIG_SIZE: usize = 2420;
+const MLDSA44_PUBKEY_SIZE: usize = 1312;
+const TRAILER_SIZE: usize = MLDSA44_SIG_SIZE + MLDSA44_PUBKEY_SIZE;
 
-/// Verify the Dilithium2 signature on a Polymer binary.
+/// Verify the ML-DSA-44 signature on a Polymer binary.
 ///
 /// The signed binary format is: original_binary || signature || pubkey
 /// Returns Ok(original_binary_len) if valid, Err if invalid or unsigned.
@@ -20,20 +19,21 @@ pub fn verify_kernel_signature(binary_data: &[u8]) -> Result<usize, &'static str
 
     let original_end = binary_data.len() - TRAILER_SIZE;
     let sig_start = original_end;
-    let sig_end = sig_start + DILITHIUM2_SIG_SIZE;
+    let sig_end = sig_start + MLDSA44_SIG_SIZE;
     let pubkey_start = sig_end;
 
     let original_binary = &binary_data[..original_end];
     let sig_bytes = &binary_data[sig_start..sig_end];
     let pubkey_bytes = &binary_data[pubkey_start..];
 
-    let signature = dilithium2::DetachedSignature::from_bytes(sig_bytes)
+    let signature = ml_dsa::Signature::<MlDsa44>::try_from(sig_bytes)
         .map_err(|_| "Failed to parse signature")?;
 
-    let public_key = dilithium2::PublicKey::from_bytes(pubkey_bytes)
+    let pubkey_enc: ml_dsa::EncodedVerifyingKey<MlDsa44> = pubkey_bytes.try_into()
         .map_err(|_| "Failed to parse embedded public key")?;
+    let public_key = ml_dsa::VerifyingKey::<MlDsa44>::new(&pubkey_enc);
 
-    dilithium2::verify_detached_signature(&signature, original_binary, &public_key)
+    public_key.verify(original_binary, &signature)
         .map_err(|_| "Signature verification FAILED")?;
 
     Ok(original_end)

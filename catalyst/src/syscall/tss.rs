@@ -37,6 +37,7 @@ impl PerCpuGdt {
     }
 }
 
+#[allow(clippy::declare_interior_mutable_const)]
 static mut PER_CPU_GDT: [PerCpuGdt; MAX_CPUS] = {
     const INIT: PerCpuGdt = PerCpuGdt::new();
     [INIT; MAX_CPUS]

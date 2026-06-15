@@ -5,7 +5,6 @@
 //! - SYS_IO_OUT: Write to I/O port
 
 use super::numbers::*;
-use catalyst_verified::ProcessId;
 
 /// SYS_IO_IN - Read from an I/O port
 ///

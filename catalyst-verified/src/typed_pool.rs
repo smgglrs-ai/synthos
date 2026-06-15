@@ -52,11 +52,12 @@ pub struct TypedPool {
     slots_per_page: usize,
     capacity: usize,
     allocated: usize,
-    slot_bitmap: [u64; (MAX_SLOTS + 63) / 64],
+    slot_bitmap: [u64; MAX_SLOTS.div_ceil(64)],
 }
 
 impl TypedPool {
     pub const fn new(slot_size: usize) -> Self {
+        #[allow(clippy::manual_checked_ops)]
         let spp = if slot_size > 0 { PAGE_SIZE / slot_size } else { 0 };
         TypedPool {
             backing_pages: [0; MAX_BACKING_PAGES],
@@ -65,7 +66,7 @@ impl TypedPool {
             slots_per_page: spp,
             capacity: 0,
             allocated: 0,
-            slot_bitmap: [0; (MAX_SLOTS + 63) / 64],
+            slot_bitmap: [0; MAX_SLOTS.div_ceil(64)],
         }
     }
 
@@ -92,7 +93,7 @@ impl TypedPool {
             return None;
         }
 
-        let bitmap_words = (self.capacity + 63) / 64;
+        let bitmap_words = self.capacity.div_ceil(64);
         for w in 0..bitmap_words {
             let word = self.slot_bitmap[w];
             if word != u64::MAX {
@@ -214,10 +215,8 @@ impl TypedPool {
 
     pub fn destroy(&mut self, page_buf: &mut [u64]) -> usize {
         let count = self.num_pages.min(page_buf.len());
-        for i in 0..count {
-            page_buf[i] = self.backing_pages[i];
-        }
-        self.slot_bitmap = [0; (MAX_SLOTS + 63) / 64];
+        page_buf[..count].copy_from_slice(&self.backing_pages[..count]);
+        self.slot_bitmap = [0; MAX_SLOTS.div_ceil(64)];
         self.allocated = 0;
         self.capacity = 0;
         self.num_pages = 0;

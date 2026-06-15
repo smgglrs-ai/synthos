@@ -8,22 +8,22 @@
 use catalyst_verified::ProcessId;
 
 pub fn init(pid: ProcessId) {
-    if let Err(_) = crate::ramfs::init_process_fds(pid) {
+    if crate::ramfs::init_process_fds(pid).is_err() {
         log_error!("process_pools: FD init failed for PID ");
         crate::kprint::print_u64(pid.as_u64());
         log_error!("\n\r");
     }
-    if let Err(_) = crate::vma::init_process_vmas(pid) {
+    if crate::vma::init_process_vmas(pid).is_err() {
         log_error!("process_pools: VMA init failed for PID ");
         crate::kprint::print_u64(pid.as_u64());
         log_error!("\n\r");
     }
-    if let Err(_) = crate::ipc::init_process_mem_caps(pid) {
+    if crate::ipc::init_process_mem_caps(pid).is_err() {
         log_error!("process_pools: mem cap init failed for PID ");
         crate::kprint::print_u64(pid.as_u64());
         log_error!("\n\r");
     }
-    if let Err(_) = crate::ipc::init_process_io_caps(pid) {
+    if crate::ipc::init_process_io_caps(pid).is_err() {
         log_error!("process_pools: IO cap init failed for PID ");
         crate::kprint::print_u64(pid.as_u64());
         log_error!("\n\r");

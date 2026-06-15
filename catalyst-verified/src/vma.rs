@@ -2,7 +2,6 @@
 //!
 //! Pure-logic model of the VMA tracking from catalyst/src/vma.rs.
 
-use crate::types::ProcessId;
 
 pub const MAX_VMAS_PER_PROCESS: usize = 8;
 
@@ -37,6 +36,12 @@ impl Vma {
 
 pub struct VmaList {
     vmas: [Vma; MAX_VMAS_PER_PROCESS],
+}
+
+impl Default for VmaList {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl VmaList {

@@ -16,6 +16,7 @@ use crate::typed_pool::TypedPool;
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_POOLS: usize = 4;
+    #[allow(dead_code)]
     pub const MAX_TOTAL_PAGES: usize = 16;
 }
 
@@ -44,6 +45,12 @@ pub struct Compartment {
     pools: [Option<TypedPool>; MAX_POOLS],
     num_pools: usize,
     active: bool,
+}
+
+impl Default for Compartment {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Compartment {

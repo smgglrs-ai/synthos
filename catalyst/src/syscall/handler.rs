@@ -98,6 +98,7 @@ pub fn init_syscalls() {
 static mut SYSCALL_STACK_TOP: u64 = 0;
 
 // Scratch for user RSP during the entry stack switch (before we can push)
+#[allow(dead_code)]
 static mut SCRATCH_RSP: u64 = 0;
 
 /// Update the SYSCALL stack pointer for per-process kernel stacks
@@ -134,9 +135,11 @@ fn current_syscall_stack_top() -> u64 {
 pub unsafe fn user_return_rip() -> u64 {
     *((current_syscall_stack_top() as *const u64).offset(-10))
 }
+#[allow(dead_code)]
 pub unsafe fn user_return_rsp() -> u64 {
     *((current_syscall_stack_top() as *const u64).offset(-11))
 }
+#[allow(dead_code)]
 pub unsafe fn user_return_rflags() -> u64 {
     *((current_syscall_stack_top() as *const u64).offset(-9))
 }
@@ -247,7 +250,7 @@ extern "C" fn syscall_dispatcher(
     arg5: u64,
     _arg6: u64,
 ) -> u64 {
-    unsafe { x86_64::instructions::interrupts::enable(); }
+    x86_64::instructions::interrupts::enable();
 
     let start_tsc = if crate::trace::mode() > 0 { crate::trace::read_tsc() } else { 0 };
 
@@ -327,7 +330,6 @@ pub fn init_syscall_stack() {
 }
 
 /// Syscall implementations
-
 /// Free all resources owned by a process (stacks, page tables)
 fn cleanup_process(pid: catalyst_verified::ProcessId) {
     use catalyst_verified::{PhysAddr, VirtAddr, PAGE_SIZE};
@@ -386,7 +388,7 @@ fn shutdown_all_processes(init_pid: catalyst_verified::ProcessId) {
 }
 
 fn sys_exit(code: u32) -> ! {
-    unsafe { x86_64::instructions::interrupts::disable(); }
+    x86_64::instructions::interrupts::disable();
 
     let pid = crate::scheduler::current();
     log_info!("Process ");
@@ -582,8 +584,8 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             let len = name.iter().position(|&b| b == 0).unwrap_or(16);
             let dst = arg3 as *mut u8;
             unsafe {
-                for i in 0..16 {
-                    core::ptr::write_volatile(dst.add(i), name[i]);
+                for (i, &byte) in name.iter().enumerate().take(16) {
+                    core::ptr::write_volatile(dst.add(i), byte);
                 }
             }
             len as u64

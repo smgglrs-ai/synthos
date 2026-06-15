@@ -188,7 +188,7 @@ impl SectionFlags {
 #[repr(C)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignatureSection {
-    pub algorithm_id: u32,           // 0x01 = Dilithium2
+    pub algorithm_id: u32,           // 0x04 = ML-DSA-44
     pub public_key_offset: u64,      // Offset to public key
     pub signature_offset: u64,       // Offset to signature
     pub signed_region_start: u64,    // File offset of signed region start
@@ -203,6 +203,7 @@ pub enum SignatureAlgorithm {
     Dilithium2 = 0x01,
     Dilithium3 = 0x02,
     Dilithium5 = 0x03,
+    MlDsa44 = 0x04,
 }
 
 /// Capability descriptor

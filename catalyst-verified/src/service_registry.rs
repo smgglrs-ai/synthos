@@ -31,6 +31,12 @@ pub struct ServiceEntry {
     pub active: bool,
 }
 
+impl Default for ServiceEntry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ServiceEntry {
     pub const fn new() -> Self {
         ServiceEntry {
@@ -44,6 +50,12 @@ impl ServiceEntry {
 
 pub struct ServiceRegistry {
     services: [ServiceEntry; MAX_SERVICES],
+}
+
+impl Default for ServiceRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ServiceRegistry {

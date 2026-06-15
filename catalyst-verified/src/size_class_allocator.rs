@@ -27,7 +27,7 @@ const fn max_slots(slot_size: usize) -> usize {
 }
 
 #[cfg(not(kani))]
-const MAX_BITMAP_WORDS: usize = (max_slots(32) + 63) / 64;
+const MAX_BITMAP_WORDS: usize = max_slots(32).div_ceil(64);
 #[cfg(kani)]
 const MAX_BITMAP_WORDS: usize = (max_slots(32) + 63) / 64;
 
@@ -73,7 +73,7 @@ impl PoolModel {
             return None;
         }
 
-        let bitmap_words = (self.capacity + 63) / 64;
+        let bitmap_words = self.capacity.div_ceil(64);
         for w in 0..bitmap_words {
             let word = self.slot_bitmap[w];
             if word != u64::MAX {
@@ -96,7 +96,7 @@ impl PoolModel {
             let page_base = self.backing_pages[page_idx];
             if addr >= page_base && addr < page_base + PAGE_SIZE {
                 let offset = addr - page_base;
-                if offset % self.slot_size != 0 {
+                if !offset.is_multiple_of(self.slot_size) {
                     return false;
                 }
                 let slot_within_page = offset / self.slot_size;

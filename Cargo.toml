@@ -3,6 +3,7 @@ members = [
     "catalyst",
     "catalyst-verified",
     "interfaces",
+    "polymer-verify",
 ]
 exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify", "libsynthos", "examples"]
 resolver = "2"
@@ -40,9 +41,6 @@ sha2 = { version = "0.11", default-features = false }
 getrandom = { version = "0.4", default-features = false }
 heapless = { version = "0.9", default-features = false, features = ["serde"] }
 
-[patch.crates-io]
-pqcrypto-internals = { path = "patches/pqcrypto-internals" }
-pqcrypto-dilithium = { path = "patches/pqcrypto-dilithium" }
 
 [profile.dev]
 panic = "abort"

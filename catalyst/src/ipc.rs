@@ -185,7 +185,7 @@ impl MemCapTable {
             None => return false,
         };
         self.entries[pidx].iter().any(|cap|
-            cap.as_ref().map_or(false, |c| c.capability_id == cap_id && c.owner == pid)
+            cap.as_ref().is_some_and(|c| c.capability_id == cap_id && c.owner == pid)
         )
     }
 
@@ -407,7 +407,7 @@ impl IpcSystem {
     /// (TLA+ refinement: cap_id \in revoked)
     fn is_revoked(&self, cap_id: u64) -> bool {
         self.revoked_capabilities.iter()
-            .any(|slot| slot.map_or(false, |id| id == cap_id))
+            .any(|slot| slot.is_some_and(|id| id == cap_id))
     }
 
     /// Revoke a memory capability
@@ -617,11 +617,11 @@ pub fn cleanup_mem_caps(pid: ProcessId) {
     let mut table = MEM_CAP_TABLE.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
-    for i in 0..count {
-        if pages[i] != 0 {
+    for page in pages.iter().take(count) {
+        if *page != 0 {
             unsafe {
                 crate::memory::free_frame(
-                    PhysAddr::new(pages[i] as usize)
+                    PhysAddr::new(*page as usize)
                 );
             }
         }
@@ -648,11 +648,11 @@ pub fn cleanup_io_caps(pid: ProcessId) {
     let mut table = IO_CAP_TABLE.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
-    for i in 0..count {
-        if pages[i] != 0 {
+    for page in pages.iter().take(count) {
+        if *page != 0 {
             unsafe {
                 crate::memory::free_frame(
-                    PhysAddr::new(pages[i] as usize)
+                    PhysAddr::new(*page as usize)
                 );
             }
         }

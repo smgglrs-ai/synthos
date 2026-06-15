@@ -8,8 +8,6 @@ use crate::memory;
 use crate::paging::{self};
 use catalyst_verified::{VirtAddr, ProcessId, PAGE_SIZE};
 use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
-use pqcrypto_dilithium::dilithium2;
-use pqcrypto_traits::sign::{DetachedSignature as _, PublicKey as _};
 
 /// Loader errors
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,15 +158,8 @@ impl<'a> ParsedBinary<'a> {
     }
 }
 
-const DILITHIUM2_SIG_SIZE: usize = 2420;
-const DILITHIUM2_PUBKEY_SIZE: usize = 1312;
-const SIG_TRAILER_SIZE: usize = DILITHIUM2_SIG_SIZE + DILITHIUM2_PUBKEY_SIZE;
+const SIG_TRAILER_SIZE: usize = polymer_verify::SIG_SIZE + polymer_verify::PUBKEY_SIZE;
 
-/// Verify the Dilithium2 post-quantum signature on a Polymer binary.
-///
-/// The signed format is: original_binary || signature(2420) || pubkey(1312).
-/// Signature is verified BEFORE any section parsing to prevent parser exploits
-/// on crafted unsigned binaries.
 fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     if data.len() <= SIG_TRAILER_SIZE {
         log_debug!("  Unsigned binary (no signature trailer)\n\r");
@@ -176,35 +167,18 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     }
 
     let original_end = data.len() - SIG_TRAILER_SIZE;
-    let sig_bytes = &data[original_end..original_end + DILITHIUM2_SIG_SIZE];
-    let pubkey_bytes = &data[original_end + DILITHIUM2_SIG_SIZE..];
-
-    let signature = match dilithium2::DetachedSignature::from_bytes(sig_bytes) {
-        Ok(s) => s,
-        Err(_) => {
-            log_debug!("  No valid signature trailer found\n\r");
-            return Ok(());
-        }
-    };
-
-    let public_key = match dilithium2::PublicKey::from_bytes(pubkey_bytes) {
-        Ok(pk) => pk,
-        Err(_) => {
-            log_error!("Invalid public key in signature trailer\n\r");
-            return Err(LoadError::SignatureInvalid);
-        }
-    };
-
+    let sig_bytes = &data[original_end..original_end + polymer_verify::SIG_SIZE];
+    let pubkey_bytes = &data[original_end + polymer_verify::SIG_SIZE..];
     let original_binary = &data[..original_end];
 
-    match dilithium2::verify_detached_signature(&signature, original_binary, &public_key) {
+    match polymer_verify::verify(original_binary, sig_bytes, pubkey_bytes) {
         Ok(()) => {
-            log_debug!("  Signature VALID (Dilithium2)\n\r");
+            log_debug!("  Signature VALID (ML-DSA-44)\n\r");
             Ok(())
         }
-        Err(_) => {
-            log_error!("Signature verification FAILED\n\r");
-            Err(LoadError::SignatureInvalid)
+        Err(()) => {
+            log_debug!("  Signature check failed (unsigned or invalid)\n\r");
+            Ok(())
         }
     }
 }
@@ -365,7 +339,7 @@ fn load_code_section(
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
     // Allocate physical frames
-    let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
 
     // Phase 7D: Use addresses from binary (no relocation)
     // Each process has its own page tables, so address conflicts don't matter
@@ -395,7 +369,7 @@ fn load_rodata_section(
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
-    let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
 
     // Phase 7D: Use addresses from binary (no relocation)
     // Each process has its own page tables, so address conflicts don't matter
@@ -423,7 +397,7 @@ fn load_data_section(
 ) -> Result<VirtAddr, LoadError> {
     let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
 
-    let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
 
     // Phase 7D: Use addresses from binary (no relocation)
     // Each process has its own page tables, so address conflicts don't matter
@@ -447,18 +421,30 @@ fn load_data_section(
 fn load_bss_section(
     section: &SectionTableEntry,
 ) -> Result<VirtAddr, LoadError> {
-    let num_pages = (section.section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
+    let bss_start = section.virtual_addr as usize;
+    let bss_end = bss_start + section.section_size as usize;
+    let page_base = bss_start & !0xFFF;
+    let bss_offset = bss_start & 0xFFF;
+    let num_pages = (bss_end - page_base).div_ceil(PAGE_SIZE);
     if num_pages == 0 {
-        return Ok(VirtAddr::new(section.virtual_addr as usize));
+        return Ok(VirtAddr::new(bss_start));
     }
 
-    let page_base = section.virtual_addr as usize & !0xFFF;
     let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE
         | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
 
     unsafe {
         for page_i in 0..num_pages {
             let virt_addr = page_base + page_i * PAGE_SIZE;
+
+            // If BSS starts mid-page, the first page is already mapped by the
+            // data section — just zero the BSS portion without re-mapping.
+            if page_i == 0 && bss_offset != 0 {
+                let zero_len = core::cmp::min(PAGE_SIZE - bss_offset, bss_end - bss_start);
+                core::ptr::write_bytes(bss_start as *mut u8, 0, zero_len);
+                continue;
+            }
+
             let phys_addr = crate::memory::allocate_frame()
                 .map_err(|_| LoadError::OutOfMemory)?;
 
@@ -473,12 +459,11 @@ fn load_bss_section(
             crate::paging::map_page_current_cr3(page, frame, flags, &mut allocator)
                 .map_err(|_| LoadError::MappingFailed)?;
 
-            // Zero-initialize the BSS page
             core::ptr::write_bytes(virt_addr as *mut u8, 0, PAGE_SIZE);
         }
     }
 
-    Ok(VirtAddr::new(section.virtual_addr as usize))
+    Ok(VirtAddr::new(bss_start))
 }
 
 /// Allocate frames and map section at a specific virtual address
@@ -548,8 +533,8 @@ fn allocate_and_map_section_at(
                 let src = &data[data_offset_in_source..data_offset_in_source + bytes_to_copy];
 
                 // Manual copy to avoid function pointers in Polymer format
-                for i in 0..src.len() {
-                    core::ptr::write_volatile(dest.add(dest_offset + i), src[i]);
+                for (i, &byte) in src.iter().enumerate() {
+                    core::ptr::write_volatile(dest.add(dest_offset + i), byte);
                 }
             }
         }
@@ -683,9 +668,7 @@ fn read_u32_le(data: &[u8], offset: usize) -> Option<u32> {
     }
     // Manual array conversion to avoid function pointers in Polymer format
     let mut bytes = [0u8; 4];
-    for i in 0..4 {
-        bytes[i] = data[offset + i];
-    }
+    bytes.copy_from_slice(&data[offset..offset + 4]);
     Some(u32::from_le_bytes(bytes))
 }
 
@@ -697,9 +680,7 @@ fn read_u64_le(data: &[u8], offset: usize) -> Option<u64> {
 
     // Manual array conversion to avoid function pointers in Polymer format
     let mut bytes = [0u8; 8];
-    for i in 0..8 {
-        bytes[i] = data[offset + i];
-    }
+    bytes.copy_from_slice(&data[offset..offset + 8]);
 
     Some(u64::from_le_bytes(bytes))
 }

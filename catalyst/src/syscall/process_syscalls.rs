@@ -55,27 +55,22 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         }
     };
 
-    // Register with scheduler (held if PolicyServer is active)
-    let policy_active = crate::ipc::get_policy_server_pid().is_some();
-    let register_result = if policy_active {
-        crate::scheduler::register_process_held(new_pid, process_cr3)
-    } else {
-        crate::scheduler::register_process(new_pid, process_cr3)
-    };
+    // Always register as held to prevent scheduling before context is set up
+    let register_result = crate::scheduler::register_process_held(new_pid, process_cr3);
     if let Err(e) = register_result {
         crate::serial_println!("SYS_SPAWN: Failed to register: {}", e);
         return ERR_OUT_OF_RESOURCES;
     }
 
     // Register with IPC
-    if let Err(_) = crate::ipc::register_process(new_pid) {
+    if crate::ipc::register_process(new_pid).is_err() {
         crate::serial_println!("SYS_SPAWN: Failed to register with IPC");
     }
 
     crate::process_pools::init(new_pid);
 
     // Grant initial memory capability
-    if let Err(_) = crate::ipc::grant_initial_capability(new_pid) {
+    if crate::ipc::grant_initial_capability(new_pid).is_err() {
         crate::serial_println!("SYS_SPAWN: Failed to grant capability");
     }
 
@@ -100,9 +95,9 @@ pub fn sys_spawn(program_index: u64) -> u64 {
                     crate::kprint::print_u64(idx as u64);
                     log_info!("\n\r");
 
-                    // Notify PolicyServer if active (process already registered as held)
                     if let Some(policy_pid) = crate::ipc::get_policy_server_pid() {
                         if new_pid != policy_pid {
+                            // Notify PolicyServer — process stays held until approved
                             let mut msg = catalyst_verified::Message::new(
                                 ProcessId::new(0), policy_pid,
                             );
@@ -117,7 +112,11 @@ pub fn sys_spawn(program_index: u64) -> u64 {
                             log_info!("SYS_SPAWN: Held PID ");
                             crate::kprint::print_u64(new_pid.as_u64());
                             log_info!(" for PolicyServer\n\r");
+                        } else {
+                            let _ = crate::scheduler::unblock(new_pid);
                         }
+                    } else {
+                        let _ = crate::scheduler::unblock(new_pid);
                     }
 
                     new_pid.as_u64()

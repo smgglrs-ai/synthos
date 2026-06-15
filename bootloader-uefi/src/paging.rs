@@ -194,8 +194,19 @@ pub fn create_kernel_page_tables(
                                    section.section_type, virt_page_base,
                                    phys_page_base, section.pages);
 
-                        // Map each 4KB page in this section
-                        for page_idx in 0..section.pages {
+                        // Map each 4KB page in this section.
+                        // For BSS: skip the first page if it shares a page with the
+                        // data section (the data section already mapped that page with
+                        // initialized content — remapping would overwrite it with zeros).
+                        let start_page = if section.section_type == SectionType::Bss
+                            && (section.virtual_addr & 0xFFF) != 0
+                        {
+                            1
+                        } else {
+                            0
+                        };
+
+                        for page_idx in start_page..section.pages {
                             let virt_addr = virt_page_base + (page_idx as u64 * 0x1000);
                             let phys_addr = phys_page_base + (page_idx as u64 * 0x1000);
 
@@ -314,6 +325,7 @@ fn allocate_page_table() -> Result<u64, &'static str> {
 ///
 /// For simplicity, we map kernel sections starting at 4 MB (after identity map)
 /// using 4 KB pages.
+#[allow(dead_code)]
 fn map_section(
     pd: &mut PageTable,
     section: &LoadedSection,

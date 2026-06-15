@@ -106,7 +106,7 @@ pub const PAGE_SIZE_CONST: usize = 4096;
 
 /// Calculate number of pages needed for a given size
 pub fn pages_for_size(size: usize) -> usize {
-    (size + PAGE_SIZE_CONST - 1) / PAGE_SIZE_CONST
+    size.div_ceil(PAGE_SIZE_CONST)
 }
 
 /// Get page-aligned base address

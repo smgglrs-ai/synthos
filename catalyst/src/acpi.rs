@@ -8,7 +8,9 @@ pub const MAX_CPUS: usize = 4;
 #[derive(Debug, Clone, Copy)]
 pub struct CpuInfo {
     pub apic_id: u8,
+    #[allow(dead_code)]
     pub processor_id: u8,
+    #[allow(dead_code)]
     pub enabled: bool,
 }
 
@@ -55,6 +57,7 @@ pub fn get_cpu_info(index: usize) -> Option<CpuInfo> {
     }
 }
 
+#[allow(dead_code)]
 pub fn local_apic_addr() -> u64 {
     unsafe { ACPI_INFO.local_apic_addr }
 }
@@ -214,13 +217,12 @@ unsafe fn parse_madt(madt_addr: u64) {
                     }
                 }
             }
-            1 => {
+            1
                 // I/O APIC entry
-                if entry_len >= 12 {
+                if entry_len >= 12 => {
                     ACPI_INFO.ioapic_addr = core::ptr::read_unaligned((offset + 4) as *const u32) as u64;
                     ACPI_INFO.ioapic_gsi_base = core::ptr::read_unaligned((offset + 8) as *const u32);
                 }
-            }
             _ => {}
         }
 

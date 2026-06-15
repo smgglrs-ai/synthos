@@ -46,7 +46,7 @@ if [ $NO_BUILD -eq 0 ]; then
     echo "✓ Catalyst built"
     echo 
 
-    # Convert to Polymer format and sign with Dilithium2
+    # Convert to Polymer format and sign with ML-DSA-44
     echo "Converting Catalyst to Polymer format..."
     if [ -f examples/test.key ]; then
         ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \

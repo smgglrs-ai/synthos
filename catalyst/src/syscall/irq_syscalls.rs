@@ -5,7 +5,6 @@
 //! - SYS_IRQ_ACK: Acknowledge an interrupt (re-enable delivery)
 
 use super::numbers::*;
-use catalyst_verified::ProcessId;
 
 pub fn sys_irq_register(vector: u64) -> u64 {
     let pid = match crate::scheduler::current() {

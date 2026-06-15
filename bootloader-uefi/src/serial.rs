@@ -1,6 +1,5 @@
 /// Direct COM1 serial output — no UEFI dependencies.
 /// Inspired by Limine's serial driver (common/drivers/serial.c, BSD-2-Clause).
-
 const COM1: u16 = 0x3F8;
 
 #[inline(always)]

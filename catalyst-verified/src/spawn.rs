@@ -42,6 +42,12 @@ pub struct PidAllocator {
     used: [bool; MAX_PROCESSES],
 }
 
+impl Default for PidAllocator {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PidAllocator {
     pub const fn new() -> Self {
         PidAllocator { used: [false; MAX_PROCESSES] }

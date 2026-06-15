@@ -116,9 +116,11 @@ pub fn set_syscall_stack_top(top: u64) {
     }
 }
 
+#[allow(dead_code)]
 pub fn cpu_count() -> usize {
     unsafe {
         let mut count = 0;
+        #[allow(clippy::needless_range_loop)]
         for i in 0..MAX_CPUS {
             if PER_CPU[i].initialized { count += 1; }
         }

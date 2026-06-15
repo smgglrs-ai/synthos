@@ -18,6 +18,12 @@ pub struct IrqForwardEntry {
     pub pending_count: u64,
 }
 
+impl Default for IrqForwardEntry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IrqForwardEntry {
     pub const fn new() -> Self {
         IrqForwardEntry {
@@ -31,6 +37,12 @@ impl IrqForwardEntry {
 
 pub struct IrqForwardTable {
     entries: [IrqForwardEntry; MAX_IRQ_FORWARDS],
+}
+
+impl Default for IrqForwardTable {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl IrqForwardTable {

@@ -1,0 +1,30 @@
+id: "SYNTHOS-027"
+title: "Migrate Polymer signing from pqcrypto-dilithium to maintained ML-DSA"
+status: done
+priority: critical
+effort: L
+source: "tech-watch-2026-06-12"
+scope: ['polymer-link/', 'polymer-format/', 'polymer-verify/', 'catalyst/', 'bootloader-uefi/', 'patches/pqcrypto-dilithium/']
+description: |
+  pqcrypto-dilithium is unmaintained (RUSTSEC-2024-0380), and the entire pqcrypto-* ecosystem
+  was marked unmaintained on June 4, 2026 (RUSTSEC-2026-0163). Upstream PQClean archives in
+  July 2026. No patched versions exist or are planned.
+
+  Migrated to ml-dsa 0.1.1 (RustCrypto) for polymer-link signing and bootloader verification.
+  Kernel verification uses fips204 0.4.6 via polymer-verify wrapper crate (compiled at opt-level 2
+  to keep stack usage within 128KB kernel stacks).
+
+  Crate choices:
+  - ml-dsa (RustCrypto): host signing + bootloader verify. Active ecosystem, getrandom support.
+  - fips204 (IntegrityChain): kernel verify only. no_std/no_alloc, smaller stack frames than ml-dsa.
+  - polymer-verify: thin wrapper crate to isolate fips204 generics from catalyst (prevents
+    monomorphization at opt-level 0 which would blow the stack).
+notes: |
+  - Wire-incompatible: all .poly binaries re-signed, test keys regenerated (32-byte ML-DSA-44 seed)
+  - Signature/pubkey sizes unchanged (2420/1312 bytes), trailer format compatible
+  - Kernel stacks increased from 64KB to 128KB for ML-DSA-44 verify stack frames
+  - Fixed BSS/data page overlap bug in polymer-link and bootloader paging (BSS page-align-down
+    was overwriting data section tail)
+  - Fixed spawn race condition: processes now registered as held until context fully set up
+  - Deleted patches/pqcrypto-dilithium/ and patches/pqcrypto-internals/
+  - Zero clippy warnings across all three workspaces

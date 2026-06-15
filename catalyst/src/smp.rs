@@ -14,6 +14,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_CPUS: usize = acpi::MAX_CPUS;
 
+#[allow(clippy::declare_interior_mutable_const)]
 static AP_STARTED: [AtomicBool; MAX_CPUS] = {
     const INIT: AtomicBool = AtomicBool::new(false);
     [INIT; MAX_CPUS]
@@ -36,6 +37,7 @@ pub fn signal_shutdown() {
 }
 
 /// Check if shutdown has been requested.
+#[allow(dead_code)]
 pub fn is_shutdown() -> bool {
     SHUTDOWN.load(Ordering::Acquire)
 }
@@ -93,8 +95,8 @@ pub fn start_aps() {
     }
 
     let mut started = 0usize;
-    for i in 1..cpu_count {
-        if AP_STARTED[i].load(Ordering::Acquire) {
+    for entry in AP_STARTED.iter().take(cpu_count).skip(1) {
+        if entry.load(Ordering::Acquire) {
             started += 1;
         }
     }

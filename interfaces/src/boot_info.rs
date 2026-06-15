@@ -3,8 +3,6 @@
 //! Defines the BootInfo structure passed from bootloader to kernel.
 //! This consolidates both memory management info and loaded program info.
 
-#![allow(unsafe_code)]
-
 #[cfg(not(kani))]
 pub const MAX_BOOT_PROGRAMS: usize = 64;
 #[cfg(kani)]
@@ -85,6 +83,9 @@ pub struct MemoryRegions {
 
 impl MemoryRegions {
     /// Create from raw pointer and length
+    ///
+    /// # Safety
+    /// `ptr` must point to a valid array of at least `len` `MemoryRegion` items.
     #[allow(unsafe_op_in_unsafe_fn)]
     pub const unsafe fn from_raw(ptr: *const MemoryRegion, len: usize) -> Self {
         MemoryRegions {

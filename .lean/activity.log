@@ -1,0 +1,16 @@
+- timestamp: "2026-06-12T12:00:00Z"
+  actor: claude
+  action: tech-watch
+  summary: "10 sources, 7 new items (SYNTHOS-027 through SYNTHOS-033), 1 gated (SYNTHOS-020). Critical: pqcrypto-dilithium migration needed before July 2026 PQClean archival."
+
+- timestamp: "2026-06-15T12:00:00Z"
+  actor: claude
+  action: phase-complete
+  item: SYNTHOS-027
+  summary: "ML-DSA-44 migration complete. polymer-link uses ml-dsa 0.1.1 for signing, bootloader uses ml-dsa for kernel verify, kernel uses fips204 via polymer-verify wrapper for user binary verify. Fixed BSS/data page overlap bug and spawn race condition. All .poly binaries re-signed. 128KB kernel stacks. Zero clippy warnings. Boot test passes."
+
+- timestamp: "2026-06-13T22:00:00Z"
+  actor: claude
+  action: phase-complete
+  item: SYNTHOS-021
+  summary: "Phase 27 PolicyServer monomer. Hybrid cache+notify: kernel holds spawned processes for PolicyServer review. SWAPGS fix for per-CPU GS. PID 1 exit = system shutdown. TLA+ spec (121 states, 6 invariants). 14 Kani proofs. Boot test passes."

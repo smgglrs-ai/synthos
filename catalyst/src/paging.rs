@@ -99,7 +99,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     // Get virtual address of the new PML4
     let new_pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + new_pml4_phys);
-    let new_pml4: &mut PageTable = &mut *(new_pml4_virt.as_mut_ptr() as *mut PageTable);
+    let new_pml4: &mut PageTable = &mut *new_pml4_virt.as_mut_ptr();
 
     // Zero out the new PML4
     for entry in new_pml4.iter_mut() {
@@ -110,7 +110,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     let (kernel_pml4_frame, _) = Cr3::read();
     let kernel_pml4_phys = kernel_pml4_frame.start_address();
     let kernel_pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pml4_phys.as_u64());
-    let kernel_pml4: &PageTable = &*(kernel_pml4_virt.as_ptr() as *const PageTable);
+    let kernel_pml4: &PageTable = &*kernel_pml4_virt.as_ptr();
 
     // Phase 8: Per-process page tables with isolated user-space
     //
@@ -129,16 +129,16 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     // Build isolated PML4[0] → PDPT0 → PD0
     let kernel_pdpt0_phys = kernel_pml4[0].addr();
-    let kernel_pdpt0: &PageTable = &*(X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pdpt0_phys.as_u64()).as_ptr() as *const PageTable);
+    let kernel_pdpt0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pdpt0_phys.as_u64()).as_ptr();
 
     let kernel_pd0_phys = kernel_pdpt0[0].addr();
-    let kernel_pd0: &PageTable = &*(X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64()).as_ptr() as *const PageTable);
+    let kernel_pd0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64()).as_ptr();
 
     // Allocate new PDPT for this process
     let new_pdpt0_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pdpt0_phys = new_pdpt0_frame.as_usize() as u64;
-    let new_pdpt0: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys).as_mut_ptr() as *mut PageTable);
+    let new_pdpt0: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys).as_mut_ptr();
 
     for entry in new_pdpt0.iter_mut() {
         entry.set_unused();
@@ -153,7 +153,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     let new_pd0_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pd0_phys = new_pd0_frame.as_usize() as u64;
-    let new_pd0: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys).as_mut_ptr() as *mut PageTable);
+    let new_pd0: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys).as_mut_ptr();
 
     for entry in new_pd0.iter_mut() {
         entry.set_unused();
@@ -191,7 +191,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     let stack_pdpt_frame = crate::memory::allocate_pt_frame()
         .map_err(|_| PagingError::FrameAllocFailed)?;
     let stack_pdpt_phys = stack_pdpt_frame.as_usize() as u64;
-    let stack_pdpt: &mut PageTable = &mut *(X86VirtAddr::new(PHYS_MEM_OFFSET + stack_pdpt_phys).as_mut_ptr() as *mut PageTable);
+    let stack_pdpt: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + stack_pdpt_phys).as_mut_ptr();
     for entry in stack_pdpt.iter_mut() {
         entry.set_unused();
     }
@@ -210,9 +210,9 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAddr, PagingError> {
     let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
     let pml4_virt = phys_offset + cr3;
-    let pml4: &PageTable = &*(pml4_virt.as_ptr() as *const PageTable);
+    let _pml4: &PageTable = &*pml4_virt.as_ptr();
     let mapper = OffsetPageTable::new(
-        &mut *(pml4_virt.as_mut_ptr() as *mut PageTable),
+        &mut *pml4_virt.as_mut_ptr(),
         phys_offset,
     );
 
@@ -241,14 +241,14 @@ pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAd
 pub unsafe fn free_process_page_tables(cr3: u64) {
     // Read PML4[0] to find per-process PDPT0
     let pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + cr3);
-    let pml4: &PageTable = &*(pml4_virt.as_ptr() as *const PageTable);
+    let pml4: &PageTable = &*pml4_virt.as_ptr();
 
     if pml4[0].flags().contains(PageTableFlags::PRESENT) {
         let pdpt0_phys = pml4[0].addr().as_u64();
 
         // Read PDPT0[0] to find per-process PD0
         let pdpt0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + pdpt0_phys);
-        let pdpt0: &PageTable = &*(pdpt0_virt.as_ptr() as *const PageTable);
+        let pdpt0: &PageTable = &*pdpt0_virt.as_ptr();
 
         if pdpt0[0].flags().contains(PageTableFlags::PRESENT) {
             let pd0_phys = pdpt0[0].addr().as_u64();

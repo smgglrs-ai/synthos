@@ -38,6 +38,12 @@ pub struct IoCapabilityTable {
     caps: [[IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
 }
 
+impl Default for IoCapabilityTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl IoCapabilityTable {
     pub const fn new() -> Self {
         const INIT_CAP: IoCapability = IoCapability::empty();
