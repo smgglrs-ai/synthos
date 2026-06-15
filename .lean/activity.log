@@ -14,3 +14,8 @@
   action: phase-complete
   item: SYNTHOS-021
   summary: "Phase 27 PolicyServer monomer. Hybrid cache+notify: kernel holds spawned processes for PolicyServer review. SWAPGS fix for per-CPU GS. PID 1 exit = system shutdown. TLA+ spec (121 states, 6 invariants). 14 Kani proofs. Boot test passes."
+
+2026-06-15T14:52:03Z SYNTHOS-029 done — Kani release stall investigated: v0.67.0 (Jan 2026) is latest, development active on main (commits through June 2026), no v0.68.0 yet. Pinned version 0.67.0 in run-kani.sh and run-kani-catalyst.sh with install check and mismatch warning. Fixed config path bug in run-kani-catalyst.sh. Alternatives (Creusot, Prusti) are complementary deductive verifiers, not model-checker replacements — no switch recommended.
+
+2026-06-15T19:03:51Z SYNTHOS-028 done — CONVEROS PlusCal methodology applied. Mapped 17 global locks + 5 atomics, identified 7 concurrency opportunities. Three PlusCal specs written: (1) SchedulerIPC_LockOrder.tla — 189M states exhaustively checked, no deadlock, lock ordering IPC->SCHEDULER confirmed safe; OPP-2 confirmed: timer try_lock can skip unboundedly. (2) PreemptionRace.tla — 163K states, preemption window safe via re-check pattern. (3) PageFaultLocking.tla — OPP-4 confirmed: scheduler::current() in page fault handler uses lock() not try_lock, latent self-deadlock risk mitigated by user-mode-only path. LOCK_ORDER.md documents full hierarchy.
+2026-06-15T19:13:28Z SYNTHOS-028 fixes — OPP-4: page fault handler now uses scheduler::try_current() (try_lock) instead of current() (lock), eliminating self-deadlock risk. OPP-2: timer_interrupt now tracks skipped ticks in per-CPU PENDING_TICKS atomic, applies accumulated ticks on next successful lock, bounding quantum over-extension. Boot test passes.

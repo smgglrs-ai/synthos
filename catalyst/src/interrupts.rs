@@ -367,7 +367,7 @@ extern "x86-interrupt" fn page_fault_handler(
     let from_user = (cs & 3) == 3;
 
     if from_user {
-        if let Some(pid) = crate::scheduler::current() {
+        if let Some(pid) = crate::scheduler::try_current() {
             // Check if a VMA covers the faulting address (demand paging)
             if let Some(vma) = crate::vma::find_vma_try(pid, fault_addr) {
                 match vma.vma_type {

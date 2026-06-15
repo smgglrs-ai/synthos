@@ -17,6 +17,7 @@
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use polymer_format::ProcessManifest;
 use spin::Mutex;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(not(kani))]
 pub const MAX_PROCESSES: usize = 64;
@@ -424,6 +425,14 @@ impl Scheduler {
 /// Global scheduler instance
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
+/// Per-CPU pending ticks — incremented when timer try_lock fails,
+/// applied on next successful acquisition (OPP-2 fix).
+#[allow(clippy::declare_interior_mutable_const)]
+static PENDING_TICKS: [AtomicU8; crate::acpi::MAX_CPUS] = {
+    const INIT: AtomicU8 = AtomicU8::new(0);
+    [INIT; crate::acpi::MAX_CPUS]
+};
+
 /// Initialize scheduler
 pub fn init() {
     log_info!("Scheduler: Initializing...\n\r");
@@ -511,6 +520,13 @@ pub fn unblock(pid: ProcessId) -> Result<(), &'static str> {
 /// Get current running process
 pub fn current() -> Option<ProcessId> {
     SCHEDULER.lock().current()
+}
+
+/// Get current running process without blocking.
+/// Returns None if the lock is contended or no process is running.
+/// Safe to call from interrupt context (page fault handler).
+pub fn try_current() -> Option<ProcessId> {
+    SCHEDULER.try_lock()?.current()
 }
 
 /// Get remaining quantum
@@ -694,11 +710,29 @@ fn check_stack_guard_canary() {
 pub fn timer_interrupt() {
     check_stack_guard_canary();
 
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+
     let mut sched = match SCHEDULER.try_lock() {
         Some(guard) => guard,
-        None => return, // Lock held elsewhere — skip this tick
+        None => {
+            if cpu < crate::acpi::MAX_CPUS {
+                let _ = PENDING_TICKS[cpu].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    Some(v.saturating_add(1))
+                });
+            }
+            return;
+        }
     };
-    sched.tick();
+
+    // Apply this tick plus any previously skipped ticks
+    let extra = if cpu < crate::acpi::MAX_CPUS {
+        PENDING_TICKS[cpu].swap(0, Ordering::Relaxed)
+    } else {
+        0
+    };
+    for _ in 0..=extra {
+        sched.tick();
+    }
 
     // Check if preemption needed (quantum expired AND another process ready)
     if sched.ready_queue.count > 0 && sched.should_yield() {

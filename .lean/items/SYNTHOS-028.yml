@@ -1,0 +1,26 @@
+id: "SYNTHOS-028"
+title: "Apply CONVEROS PlusCal methodology to SynthOS concurrency modules"
+status: done
+progress: 100
+priority: high
+effort: M
+source: "tech-watch-2026-06-12"
+scope: ['formal/tla/', 'catalyst/src/scheduler.rs', 'catalyst/src/ipc.rs']
+description: |
+  CONVEROS (USENIX ATC 2025, Tang et al.) applied PlusCal/TLA+ model checking to 12
+  Asterinas kernel concurrency modules, finding 20 bugs (data races, deadlocks, livelocks,
+  kernel panics) with only 4 person-months of effort. Spec-to-code ratios: 0.3-2.3.
+
+  SynthOS already has TLA+ specs in formal/tla/ for several subsystems. The CONVEROS
+  multi-layered, multi-grained PlusCal approach could be applied to:
+  - Scheduler (preemption, per-CPU run queues, context switch)
+  - IPC (SyncIPC call/reply round-trip — already has TLA+ spec from Phase 25.5)
+  - Typed pool allocator (concurrent allocation/deallocation)
+
+  9 of 20 CONVEROS bugs were found automatically by TLC; 11 found manually during
+  diagnosis. This suggests augmenting existing TLA+ specs with PlusCal concurrency
+  models could surface bugs the current specs miss.
+notes: |
+  - Paper: https://www.usenix.org/conference/atc25/presentation/tang
+  - SynthOS SyncIPC spec already verified 155K states (Phase 25.5)
+  - CONVEROS found a spurious-unblock class of bug — check if SynthOS IPC is susceptible

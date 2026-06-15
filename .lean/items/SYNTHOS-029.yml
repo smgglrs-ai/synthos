@@ -1,0 +1,21 @@
+id: "SYNTHOS-029"
+title: "Investigate Kani release stall and pin strategy"
+status: done
+progress: 100
+priority: medium
+effort: S
+source: "tech-watch-2026-06-12"
+scope: ['scripts/run-kani.sh']
+description: |
+  Kani model checker has had no releases since v0.67.0 (January 16, 2026) — 5 months
+  of silence, breaking its previously regular monthly cadence. Commits continue on
+  the repository but no tagged releases.
+
+  Investigate:
+  - Is Kani undergoing a major reorganization or Rust edition migration?
+  - Do SynthOS's existing Kani harnesses still work with v0.67.0 on current nightly?
+  - Should run-kani.sh pin to v0.67.0 explicitly?
+  - Are there alternative model checkers worth evaluating (Creusot, Prusti)?
+notes: |
+  - Release cadence was already slowing: 3-month gap v0.65→v0.66, 2-month v0.66→v0.67
+  - SynthOS has Kani proofs across: contiguous allocator, typed pool, manifest enforcement

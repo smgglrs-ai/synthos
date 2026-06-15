@@ -6,11 +6,26 @@
 
 set -e
 
+EXPECTED_KANI_VERSION="0.67.0"
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 CONFIG_FILE="$PROJECT_ROOT/.cargo/config.toml"
 BACKUP_FILE="$PROJECT_ROOT/.cargo/config.toml.kani-backup"
+
+# Check Kani is installed and version matches
+if ! command -v cargo-kani &>/dev/null; then
+    echo "Error: cargo-kani not found. Install with: cargo install kani-verifier@${EXPECTED_KANI_VERSION}"
+    exit 1
+fi
+
+INSTALLED_VERSION=$(cargo kani --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | head -1)
+if [ "$INSTALLED_VERSION" != "$EXPECTED_KANI_VERSION" ]; then
+    echo "Warning: Kani version mismatch — installed ${INSTALLED_VERSION}, expected ${EXPECTED_KANI_VERSION}"
+    echo "Install pinned version: cargo install kani-verifier@${EXPECTED_KANI_VERSION}"
+    echo "Proceeding anyway..."
+fi
 
 # Backup workspace config
 if [ -f "$CONFIG_FILE" ]; then

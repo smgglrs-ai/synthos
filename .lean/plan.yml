@@ -1,22 +1,10 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 11 active items
+# 9 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-028"
-    title: "Apply CONVEROS PlusCal methodology to SynthOS concurrency modules"
-    status: planned
-    priority: high
-    effort: M
-
-  - id: "SYNTHOS-029"
-    title: "Investigate Kani release stall and pin strategy"
-    status: planned
-    priority: medium
-    effort: S
-
   - id: "SYNTHOS-022"
     title: "Persistent storage"
     status: backlog
