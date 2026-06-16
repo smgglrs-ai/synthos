@@ -590,6 +590,20 @@ pub fn active_process_count() -> usize {
 }
 
 /// Mark a process as dead and clear its entry for reuse
+/// Returns true when the only remaining work is PID 1 (init) and
+/// blocked service processes. This means all "client" processes have
+/// exited and the system is idle — ready for shutdown.
+pub fn only_idle_remain() -> bool {
+    let sched = SCHEDULER.lock();
+    for entry in &sched.processes {
+        if !entry.active { continue; }
+        if entry.pid.as_u64() == 1 { continue; } // init
+        if entry.state == ProcessState::Blocked { continue; } // blocked server
+        return false; // found a runnable non-init process
+    }
+    true
+}
+
 pub fn mark_dead(pid: ProcessId) {
     let mut sched = SCHEDULER.lock();
     if let Some(entry) = sched.find_process(pid) {

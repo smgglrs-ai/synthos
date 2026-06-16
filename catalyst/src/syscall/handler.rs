@@ -422,6 +422,17 @@ fn sys_exit(code: u32) -> ! {
 
         let _ = crate::scheduler::block(p);
         crate::scheduler::mark_dead(p);
+
+        // When only init + blocked servers remain, the system is idle
+        if p.as_u64() != 1 && crate::scheduler::only_idle_remain() {
+            log_info!("All user processes exited\n\r");
+            crate::trace::drain_to_serial();
+            crate::exit_qemu(if code == 0 {
+                crate::ExitCode::Success
+            } else {
+                crate::ExitCode::Failed
+            });
+        }
     }
 
     match crate::scheduler::schedule() {

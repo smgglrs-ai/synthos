@@ -3,10 +3,8 @@
 use crate::syscall::{invoke, SYS_CALL, SYS_RECEIVE, SYS_REPLY, SYS_SEND};
 use crate::types::{Message, ProcessId, SyscallError};
 
-const MAX_DATA_LEN: usize = 4096;
+const MAX_DATA_LEN: usize = 64;
 
-static mut RECEIVE_BUF: Message = Message { from: 0, to: 0, len: 0, data: [0; MAX_DATA_LEN] };
-static mut CALL_REPLY_BUF: Message = Message { from: 0, to: 0, len: 0, data: [0; MAX_DATA_LEN] };
 
 /// Send an asynchronous message to a process
 ///
@@ -48,16 +46,18 @@ pub fn send(target: ProcessId, data: &[u8]) -> Result<(), SyscallError> {
 ///
 /// # Errors
 /// Returns error if the receive buffer pointer is invalid.
-pub fn receive() -> Result<&'static Message, SyscallError> {
-    let msg = unsafe { &mut RECEIVE_BUF };
-    msg.from = 0;
-    msg.to = 0;
-    msg.len = 0;
+pub fn receive() -> Result<Message, SyscallError> {
+    let mut msg = Message {
+        from: 0,
+        to: 0,
+        len: 0,
+        data: [0; 64],
+    };
 
     let ret = unsafe {
         invoke(
             SYS_RECEIVE,
-            msg as *mut Message as u64,
+            &mut msg as *mut Message as u64,
             0,
             0,
             0,
@@ -68,7 +68,7 @@ pub fn receive() -> Result<&'static Message, SyscallError> {
 
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
-        None => Ok(unsafe { &RECEIVE_BUF }),
+        None => Ok(msg),
     }
 }
 
@@ -86,15 +86,17 @@ pub fn receive() -> Result<&'static Message, SyscallError> {
 /// - `data.len() > 64`
 /// - Target process doesn't exist
 /// - Server doesn't send a reply
-pub fn call(target: ProcessId, data: &[u8]) -> Result<&'static Message, SyscallError> {
+pub fn call(target: ProcessId, data: &[u8]) -> Result<Message, SyscallError> {
     if data.len() > MAX_DATA_LEN {
         return Err(SyscallError::InvalidArgument);
     }
 
-    let reply = unsafe { &mut CALL_REPLY_BUF };
-    reply.from = 0;
-    reply.to = 0;
-    reply.len = 0;
+    let mut reply = Message {
+        from: 0,
+        to: 0,
+        len: 0,
+        data: [0; 64],
+    };
 
     let ret = unsafe {
         invoke(
@@ -102,7 +104,7 @@ pub fn call(target: ProcessId, data: &[u8]) -> Result<&'static Message, SyscallE
             target.as_u64(),
             data.len() as u64,
             data.as_ptr() as u64,
-            reply as *mut Message as u64,
+            &mut reply as *mut Message as u64,
             0,
             0,
         )
@@ -110,7 +112,7 @@ pub fn call(target: ProcessId, data: &[u8]) -> Result<&'static Message, SyscallE
 
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
-        None => Ok(unsafe { &CALL_REPLY_BUF }),
+        None => Ok(reply),
     }
 }
 

@@ -72,9 +72,6 @@ impl Capability {
 /// IPC Message structure
 /// Page-sized messages allow transferring full disk blocks via IPC,
 /// eliminating the need for shared-memory DMA between monomers.
-#[cfg(not(kani))]
-pub const MAX_MESSAGE_SIZE: usize = 4096;
-#[cfg(kani)]
 pub const MAX_MESSAGE_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

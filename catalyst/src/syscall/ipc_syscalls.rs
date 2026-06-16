@@ -9,8 +9,6 @@
 use super::numbers::*;
 use catalyst_verified::{Capability, Message, ProcessId};
 
-static mut SYSCALL_MSG_BUF: Message = Message::new(ProcessId::new(0), ProcessId::new(0));
-
 /// SYS_SEND - Send a message to another process
 ///
 /// Arguments:
@@ -43,7 +41,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     }
 
     let target = ProcessId::new(target_pid);
-    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
+    let copy_len = core::cmp::min(data_len as usize, 64);
 
     if copy_len > 0 {
         if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
@@ -51,8 +49,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
         }
     }
 
-    let msg = unsafe { &mut SYSCALL_MSG_BUF };
-    *msg = Message::new(sender, target);
+    let mut msg = Message::new(sender, target);
     if copy_len > 0 {
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -98,7 +95,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
 /// - If queue is empty, process blocks until a message arrives
 /// - Scheduler integrates with IPC: send() unblocks waiting receivers
 pub fn sys_receive(msg_ptr: u64) -> u64 {
-    if let Err(err) = validate_user_pointer(msg_ptr, 24 + catalyst_verified::MAX_MESSAGE_SIZE) {
+    if let Err(err) = validate_user_pointer(msg_ptr, 24 + 64) {
         log_debug!("RCV: bad ptr\n\r");
         return err;
     }
@@ -128,7 +125,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 core::ptr::write(ptr as *mut u64, msg.from.as_u64());           // +0: from
                 core::ptr::write(ptr.add(8) as *mut u64, msg.to.as_u64());     // +8: to
                 core::ptr::write(ptr.add(16) as *mut u64, msg.len as u64);      // +16: len
-                core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), catalyst_verified::MAX_MESSAGE_SIZE);
+                core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), 64);
             }
 
             0  // Success
@@ -261,7 +258,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     }
 
     let target = ProcessId::new(target_pid);
-    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
+    let copy_len = core::cmp::min(data_len as usize, 64);
 
     if copy_len > 0 {
         if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
@@ -269,8 +266,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
         }
     }
 
-    let msg = unsafe { &mut SYSCALL_MSG_BUF };
-    *msg = Message::new(caller, target);
+    let mut msg = Message::new(caller, target);
     if copy_len > 0 {
         unsafe {
             core::ptr::copy_nonoverlapping(
@@ -285,13 +281,8 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     let cap = Capability::new(caller, target);
 
     match crate::ipc::send(msg, &cap) {
-        Ok(()) => {
-            crate::serial_println!("SYS_CALL: send OK, blocking PID {}", caller.as_u64());
-        }
-        Err(e) => {
-            crate::serial_println!("SYS_CALL: send FAILED: {:?}", e);
-            return ERR_OUT_OF_RESOURCES;
-        }
+        Ok(()) => {}
+        Err(_) => return ERR_OUT_OF_RESOURCES,
     }
 
     if let Err(_e) = crate::scheduler::block(caller) {
@@ -325,10 +316,8 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     ctx.rdi = reply_ptr; // reply buffer pointer
     crate::scheduler::update_context(caller, ctx);
 
-    crate::serial_println!("SYS_CALL: scheduling after block");
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            crate::serial_println!("SYS_CALL: switching to PID {}", next_pid.as_u64());
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
         _ => {
@@ -366,7 +355,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     }
 
     let caller = ProcessId::new(caller_pid);
-    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
+    let copy_len = core::cmp::min(data_len as usize, 64);
 
     if copy_len > 0 {
         if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
@@ -374,8 +363,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
         }
     }
 
-    let msg = unsafe { &mut SYSCALL_MSG_BUF };
-    *msg = Message::new(replier, caller);
+    let mut msg = Message::new(replier, caller);
     if copy_len > 0 {
         unsafe {
             core::ptr::copy_nonoverlapping(

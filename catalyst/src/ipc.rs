@@ -11,7 +11,7 @@ use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapa
 use spin::Mutex;
 
 #[cfg(not(kani))]
-pub const MAX_QUEUE_SIZE: usize = 4;
+pub const MAX_QUEUE_SIZE: usize = 16;
 #[cfg(kani)]
 pub const MAX_QUEUE_SIZE: usize = 4;
 
@@ -64,13 +64,12 @@ impl MessageQueue {
 
     /// Enqueue a message (corresponds to TLA+ Send action)
     /// Returns Ok(()) if successful, Err if queue is full
-    #[inline(never)]
-    pub fn enqueue(&mut self, msg: &Message) -> Result<(), IpcError> {
+    pub fn enqueue(&mut self, msg: Message) -> Result<(), IpcError> {
         if self.is_full() {
             return Err(IpcError::QueueFull);
         }
 
-        self.messages[self.tail] = Some(*msg);
+        self.messages[self.tail] = Some(msg);
         self.tail = (self.tail + 1) % MAX_QUEUE_SIZE;
         self.count += 1;
         Ok(())
@@ -270,7 +269,7 @@ impl IpcSystem {
         }
     }
 
-    pub fn send(&mut self, msg: &Message, cap: &Capability) -> Result<(), IpcError> {
+    pub fn send(&mut self, msg: Message, cap: &Capability) -> Result<(), IpcError> {
         if !msg.is_valid() {
             return Err(IpcError::InvalidMessage);
         }
@@ -300,7 +299,7 @@ impl IpcSystem {
         #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.queue.count as u64);
         log_trace!("\n\r");
 
-        receiver.queue.enqueue(&msg)?;
+        receiver.queue.enqueue(msg)?;
 
         // If receiver was blocked, make it runnable
         // NOTE: Setting to Runnable (not Running) - only scheduler can set Running state
@@ -463,7 +462,7 @@ pub fn init() {
 }
 
 /// Send a message
-pub fn send(msg: &Message, cap: &Capability) -> Result<(), IpcError> {
+pub fn send(msg: Message, cap: &Capability) -> Result<(), IpcError> {
     IPC.lock().send(msg, cap)
 }
 
@@ -838,7 +837,7 @@ mod tests {
         let p2 = ProcessId::new(2);
         let msg = Message::new(p1, p2);
 
-        assert!(queue.enqueue(&msg).is_ok());
+        assert!(queue.enqueue(msg).is_ok());
         assert!(!queue.is_empty());
         assert_eq!(queue.len(), 1);
 
@@ -880,7 +879,7 @@ mod tests {
 
         // Send message
         let msg = Message::new(p1, p2);
-        assert!(ipc.send(&msg, &cap).is_ok());
+        assert!(ipc.send(msg, &cap).is_ok());
 
         // Receive message
         let received = ipc.receive(p2).unwrap();
@@ -1065,7 +1064,7 @@ mod verification {
 
         // Fill queue to capacity
         for _ in 0..MAX_QUEUE_SIZE {
-            kani::assume(queue.enqueue(&msg).is_ok());
+            kani::assume(queue.enqueue(msg).is_ok());
         }
 
         // Property: Queue is now full
@@ -1073,7 +1072,7 @@ mod verification {
         assert!(queue.len() == MAX_QUEUE_SIZE);
 
         // Property: Cannot enqueue beyond MAX_QUEUE_SIZE
-        let result = queue.enqueue(&msg);
+        let result = queue.enqueue(msg);
         assert!(result.is_err());
         assert!(matches!(result, Err(IpcError::QueueFull)));
 
@@ -1104,7 +1103,7 @@ mod verification {
 
         // Send a message (using internal API for testing)
         let msg = Message::new(sender, receiver);
-        receiver_entry.queue.enqueue(&msg).unwrap();
+        receiver_entry.queue.enqueue(msg).unwrap();
 
         // Manually trigger the unblock logic (simulating what send() does)
         if receiver_entry.state == ProcessState::Blocked {
@@ -1199,7 +1198,7 @@ mod verification {
         // Manually enqueue a message
         let msg = Message::new(sender, receiver);
         let receiver_entry = ipc.find_process(receiver).unwrap();
-        kani::assume(receiver_entry.queue.enqueue(&msg).is_ok());
+        kani::assume(receiver_entry.queue.enqueue(msg).is_ok());
 
         // Set receiver to Runnable
         receiver_entry.state = ProcessState::Runnable;
@@ -1273,7 +1272,7 @@ mod verification {
         // Fill queue to capacity
         for _ in 0..MAX_QUEUE_SIZE {
             let msg = Message::new(sender, receiver);
-            assert!(queue.enqueue(&msg).is_ok());
+            assert!(queue.enqueue(msg).is_ok());
         }
 
         // Property: Queue is now full
@@ -1318,7 +1317,7 @@ mod verification {
         let original_data3 = msg.data[3];
 
         // Enqueue and dequeue
-        let enqueue_result = queue.enqueue(&msg);
+        let enqueue_result = queue.enqueue(msg);
         kani::assume(enqueue_result.is_ok());
         let dequeued_msg = queue.dequeue().unwrap();
 
@@ -1522,7 +1521,7 @@ mod verification {
         let msg = Message::new(sender, fake_receiver);
         // Create a capability to send (even though receiver doesn't exist)
         let cap = Capability::new(sender, fake_receiver);
-        let result = ipc.send(&msg, &cap);
+        let result = ipc.send(msg, &cap);
 
         // Property: Send fails with ProcessNotFound
         assert!(result.is_err());

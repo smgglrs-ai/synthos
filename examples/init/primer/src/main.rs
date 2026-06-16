@@ -151,13 +151,13 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Yield to let PolicyServer resume spawned processes before we exit
-    for _ in 0..200 {
+    process::debug_print(b"[PRIMER] All spawned, yielding\n").ok();
+
+    // PID 1 must stay alive — its exit triggers system shutdown.
+    // Yield forever; the kernel exits when all other processes exit.
+    loop {
         process::yield_now();
     }
-
-    process::debug_print(b"[PRIMER] All spawned\n").ok();
-    process::exit(0);
 }
 
 fn print_u64(val: u64) {

@@ -140,3 +140,11 @@
   summary: "IPC upgrade: 8-byte to 4096-byte messages. Pointer-based data transfer (data_ptr instead of data_low/data_high). Fixed SYS_RECEIVE set_blocked sync. Fixed SHM grant NO_EXECUTE permission. Shared DMA buffer via GET_BUF+GRANT+MAP. StorageServer boots, mkfs works, mounts existing FS. Remaining: kernel page fault during fs_test IPC (4KB Option<Message> stack temporary in enqueue)."
   iteration: 7
   max_iterations: 10
+
+- timestamp: "2026-06-16T20:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-037"
+  summary: "IPC + kernel fixes, all 8 fs_test tests pass. Reverted to 64-byte messages with pointer-based transfer. Fixed SYS_RECEIVE set_blocked sync. Fixed SHM grant NO_EXECUTE permission for shared DMA buffer. Fixed primer to yield forever (PID 1 = init). Added only_idle_remain() shutdown: kernel exits when only init + blocked servers remain. Full chain verified in QEMU: NVMe → StorageServer → mkfs → create/open/read/stat/close/delete."
+  iteration: 8
+  max_iterations: 10
