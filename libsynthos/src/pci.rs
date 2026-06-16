@@ -76,3 +76,21 @@ pub fn request_mmio(device_index: usize, bar_index: usize) -> Result<usize, Sysc
         Ok(ret as usize)
     }
 }
+
+const INFO_REQUEST_MSIX: u64 = 0x44;
+
+/// Request an MSI-X interrupt vector for a PCI device.
+///
+/// Allocates a vector, programs the device's MSI-X table entry, and
+/// registers the calling process for IRQ forwarding on that vector.
+/// Returns the allocated vector number.
+pub fn request_msix(device_index: usize, table_entry: u16) -> Result<u8, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, INFO_REQUEST_MSIX, device_index as u64, table_entry as u64, 0, 0, 0)
+    };
+    if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
+        Err(SyscallError::from_code(ret))
+    } else {
+        Ok(ret as u8)
+    }
+}

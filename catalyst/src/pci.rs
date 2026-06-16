@@ -95,7 +95,7 @@ impl PciInfo {
 static mut PCI_INFO: PciInfo = PciInfo::new();
 
 /// Read a 32-bit value from PCI configuration space.
-unsafe fn pci_config_read(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
+pub unsafe fn pci_config_read(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
     let address: u32 = (1u32 << 31)
         | ((bus as u32) << 16)
         | ((device as u32) << 11)
@@ -107,6 +107,21 @@ unsafe fn pci_config_read(bus: u8, device: u8, function: u8, offset: u8) -> u32 
 
     addr_port.write(address);
     data_port.read()
+}
+
+/// Write a 32-bit value to PCI configuration space.
+pub unsafe fn pci_config_write(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
+    let address: u32 = (1u32 << 31)
+        | ((bus as u32) << 16)
+        | ((device as u32) << 11)
+        | ((function as u32) << 8)
+        | ((offset as u32) & 0xFC);
+
+    let mut addr_port: Port<u32> = Port::new(CONFIG_ADDRESS);
+    let mut data_port: Port<u32> = Port::new(CONFIG_DATA);
+
+    addr_port.write(address);
+    data_port.write(value);
 }
 
 /// Probe a single bus/device/function and add to the table if present.

@@ -1,6 +1,7 @@
 id: "SYNTHOS-034"
 title: "MSI-X interrupt infrastructure"
-status: planned
+status: done
+progress: 100
 priority: critical
 effort: M
 scope: ['catalyst/src/interrupts.rs', 'catalyst/src/pci.rs', 'libsynthos/src/pci.rs']

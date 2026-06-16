@@ -144,6 +144,45 @@ macro_rules! make_pic_irq_handler {
     };
 }
 
+// ============================================================================
+// MSI-X Handlers (vectors 48-254, EOI via Local APIC)
+// ============================================================================
+
+macro_rules! make_msix_handler {
+    ($name:ident, $vector:literal) => {
+        extern "x86-interrupt" fn $name(_frame: InterruptStackFrame) {
+            notify_irq_forward($vector);
+            msix_eoi();
+        }
+    };
+}
+
+fn msix_eoi() {
+    if let Some(apic_virt) = *APIC_VIRT_ADDR.lock() {
+        unsafe {
+            let eoi_ptr = (apic_virt + 0x0B0) as *mut u32;
+            core::ptr::write_volatile(eoi_ptr, 0);
+        }
+    }
+}
+
+make_msix_handler!(msix_handler_48, 48);
+make_msix_handler!(msix_handler_49, 49);
+make_msix_handler!(msix_handler_50, 50);
+make_msix_handler!(msix_handler_51, 51);
+make_msix_handler!(msix_handler_52, 52);
+make_msix_handler!(msix_handler_53, 53);
+make_msix_handler!(msix_handler_54, 54);
+make_msix_handler!(msix_handler_55, 55);
+make_msix_handler!(msix_handler_56, 56);
+make_msix_handler!(msix_handler_57, 57);
+make_msix_handler!(msix_handler_58, 58);
+make_msix_handler!(msix_handler_59, 59);
+make_msix_handler!(msix_handler_60, 60);
+make_msix_handler!(msix_handler_61, 61);
+make_msix_handler!(msix_handler_62, 62);
+make_msix_handler!(msix_handler_63, 63);
+
 // PIC1 device IRQs (vectors 34-39 = IRQ 2-7)
 // Note: vector 34 (IRQ 2) is the PIC2 cascade — should not fire as a device IRQ
 make_pic_irq_handler!(pic1_irq2_handler, 34);
@@ -248,6 +287,24 @@ pub fn init() {
         idt[45].set_handler_fn(pic2_irq13_handler);
         idt[46].set_handler_fn(pic2_irq14_handler);
         idt[47].set_handler_fn(pic2_irq15_handler);
+
+        // MSI-X handlers (vectors 48-63, first 16 — enough for initial devices)
+        idt[48].set_handler_fn(msix_handler_48);
+        idt[49].set_handler_fn(msix_handler_49);
+        idt[50].set_handler_fn(msix_handler_50);
+        idt[51].set_handler_fn(msix_handler_51);
+        idt[52].set_handler_fn(msix_handler_52);
+        idt[53].set_handler_fn(msix_handler_53);
+        idt[54].set_handler_fn(msix_handler_54);
+        idt[55].set_handler_fn(msix_handler_55);
+        idt[56].set_handler_fn(msix_handler_56);
+        idt[57].set_handler_fn(msix_handler_57);
+        idt[58].set_handler_fn(msix_handler_58);
+        idt[59].set_handler_fn(msix_handler_59);
+        idt[60].set_handler_fn(msix_handler_60);
+        idt[61].set_handler_fn(msix_handler_61);
+        idt[62].set_handler_fn(msix_handler_62);
+        idt[63].set_handler_fn(msix_handler_63);
 
         idt[TLB_SHOOTDOWN_VECTOR].set_handler_fn(tlb_shootdown_handler);
 

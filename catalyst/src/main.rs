@@ -56,6 +56,7 @@ mod vma;
 mod ramfs;
 mod acpi;
 mod pci;
+mod msix;
 mod per_cpu;
 mod smp;
 mod ap_trampoline;

@@ -21,3 +21,11 @@
 2026-06-15T19:13:28Z SYNTHOS-028 fixes — OPP-4: page fault handler now uses scheduler::try_current() (try_lock) instead of current() (lock), eliminating self-deadlock risk. OPP-2: timer_interrupt now tracks skipped ticks in per-CPU PENDING_TICKS atomic, applies accumulated ticks on next successful lock, bounding quantum over-extension. Boot test passes.
 2026-06-16 SYNTHOS-022 done: PCI enumeration, PIC2 device IRQ forwarding, virtio-blk driver monomer + blk_test
 2026-06-16 SYNTHOS-023 done: Trace Mode 2 full-payload. TraceEntry expanded to 128 bytes with arg1-arg6. Mode 2 captures all 6 syscall register arguments; Mode 1 unchanged (arg1 only). BOOT_FLAG_TRACE_FULL boot flag added. Kani proofs updated. Boot test passes.
+
+- timestamp: "2026-06-16T10:30:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-034"
+  summary: "MSI-X interrupt infrastructure — PCI capability parsing, vector allocator (48-254), table programming, IDT handlers, INFO_REQUEST_MSIX syscall, libsynthos wrapper"
+  iteration: 1
+  max_iterations: 5

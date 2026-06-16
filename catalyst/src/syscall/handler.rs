@@ -750,6 +750,27 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 Err(_) => ERR_OUT_OF_RESOURCES,
             }
         }
+        INFO_REQUEST_MSIX => {
+            // arg2 = device index, arg3 = MSI-X table entry index
+            // Allocates a vector, configures the MSI-X table entry, registers the
+            // calling process for IRQ forwarding on that vector.
+            // Returns: allocated vector number on success.
+            let device_index = arg2 as usize;
+            let table_entry = arg3 as u16;
+            let vector = match crate::msix::allocate_vector() {
+                Some(v) => v,
+                None => return ERR_OUT_OF_RESOURCES,
+            };
+            if let Err(_) = crate::msix::configure_device_msix(device_index, vector, table_entry) {
+                crate::msix::free_vector(vector);
+                return ERR_INVALID_ARGUMENT;
+            }
+            if let Err(_) = crate::interrupts::register_irq_forward(vector, pid) {
+                crate::msix::free_vector(vector);
+                return ERR_OUT_OF_RESOURCES;
+            }
+            vector as u64
+        }
         _ => ERR_INVALID_ARGUMENT,
     }
 }

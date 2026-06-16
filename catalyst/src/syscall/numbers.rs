@@ -66,6 +66,7 @@ pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;
 pub const INFO_PCI_DEVICE_INFO: u64 = 0x41;
 pub const INFO_PCI_BAR_INFO: u64 = 0x42;
 pub const INFO_REQUEST_MMIO: u64 = 0x43;
+pub const INFO_REQUEST_MSIX: u64 = 0x44;
 
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
