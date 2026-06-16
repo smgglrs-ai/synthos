@@ -26,13 +26,12 @@ pub struct Message {
     pub from: u64,
     pub to: u64,
     pub len: u64,
-    pub data: [u8; 64],
+    pub data: [u8; 4096],
 }
 
 impl Message {
-    /// Get the message payload (up to len bytes)
     pub fn payload(&self) -> &[u8] {
-        &self.data[..self.len.min(64) as usize]
+        &self.data[..self.len.min(4096) as usize]
     }
 
     /// Get the sender's ProcessId

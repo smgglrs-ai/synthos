@@ -47,7 +47,7 @@ fn get_server_pid() -> Result<ProcessId, SyscallError> {
     }
 }
 
-fn rpc(server: ProcessId, req: &[u8]) -> Result<crate::types::Message, SyscallError> {
+fn rpc(server: ProcessId, req: &[u8]) -> Result<&'static crate::types::Message, SyscallError> {
     ipc::send(server, req)?;
     process::yield_now();
     ipc::receive()

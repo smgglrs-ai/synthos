@@ -3,7 +3,10 @@
 use crate::syscall::{invoke, SYS_CALL, SYS_RECEIVE, SYS_REPLY, SYS_SEND};
 use crate::types::{Message, ProcessId, SyscallError};
 
-const MAX_DATA_LEN: usize = 64;
+const MAX_DATA_LEN: usize = 4096;
+
+static mut RECEIVE_BUF: Message = Message { from: 0, to: 0, len: 0, data: [0; MAX_DATA_LEN] };
+static mut CALL_REPLY_BUF: Message = Message { from: 0, to: 0, len: 0, data: [0; MAX_DATA_LEN] };
 
 /// Send an asynchronous message to a process
 ///
@@ -21,20 +24,13 @@ pub fn send(target: ProcessId, data: &[u8]) -> Result<(), SyscallError> {
         return Err(SyscallError::InvalidArgument);
     }
 
-    // Pack data into two u32 words (kernel expects data_low, data_high)
-    let mut buf = [0u8; MAX_DATA_LEN];
-    buf[..data.len()].copy_from_slice(data);
-
-    let data_low = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    let data_high = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-
     let ret = unsafe {
         invoke(
             SYS_SEND,
             target.as_u64(),
             data.len() as u64,
-            data_low as u64,
-            data_high as u64,
+            data.as_ptr() as u64,
+            0,
             0,
             0,
         )
@@ -52,18 +48,16 @@ pub fn send(target: ProcessId, data: &[u8]) -> Result<(), SyscallError> {
 ///
 /// # Errors
 /// Returns error if the receive buffer pointer is invalid.
-pub fn receive() -> Result<Message, SyscallError> {
-    let mut msg = Message {
-        from: 0,
-        to: 0,
-        len: 0,
-        data: [0; 64],
-    };
+pub fn receive() -> Result<&'static Message, SyscallError> {
+    let msg = unsafe { &mut RECEIVE_BUF };
+    msg.from = 0;
+    msg.to = 0;
+    msg.len = 0;
 
     let ret = unsafe {
         invoke(
             SYS_RECEIVE,
-            &mut msg as *mut Message as u64,
+            msg as *mut Message as u64,
             0,
             0,
             0,
@@ -74,7 +68,7 @@ pub fn receive() -> Result<Message, SyscallError> {
 
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
-        None => Ok(msg),
+        None => Ok(unsafe { &RECEIVE_BUF }),
     }
 }
 
@@ -92,39 +86,31 @@ pub fn receive() -> Result<Message, SyscallError> {
 /// - `data.len() > 64`
 /// - Target process doesn't exist
 /// - Server doesn't send a reply
-pub fn call(target: ProcessId, data: &[u8]) -> Result<Message, SyscallError> {
+pub fn call(target: ProcessId, data: &[u8]) -> Result<&'static Message, SyscallError> {
     if data.len() > MAX_DATA_LEN {
         return Err(SyscallError::InvalidArgument);
     }
 
-    let mut buf = [0u8; MAX_DATA_LEN];
-    buf[..data.len()].copy_from_slice(data);
-
-    let data_low = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    let data_high = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-
-    let mut reply = Message {
-        from: 0,
-        to: 0,
-        len: 0,
-        data: [0; 64],
-    };
+    let reply = unsafe { &mut CALL_REPLY_BUF };
+    reply.from = 0;
+    reply.to = 0;
+    reply.len = 0;
 
     let ret = unsafe {
         invoke(
             SYS_CALL,
             target.as_u64(),
             data.len() as u64,
-            data_low as u64,
-            data_high as u64,
-            &mut reply as *mut Message as u64,
+            data.as_ptr() as u64,
+            reply as *mut Message as u64,
+            0,
             0,
         )
     };
 
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
-        None => Ok(reply),
+        None => Ok(unsafe { &CALL_REPLY_BUF }),
     }
 }
 
@@ -143,19 +129,13 @@ pub fn reply(caller: ProcessId, data: &[u8]) -> Result<(), SyscallError> {
         return Err(SyscallError::InvalidArgument);
     }
 
-    let mut buf = [0u8; MAX_DATA_LEN];
-    buf[..data.len()].copy_from_slice(data);
-
-    let data_low = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    let data_high = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
-
     let ret = unsafe {
         invoke(
             SYS_REPLY,
             caller.as_u64(),
             data.len() as u64,
-            data_low as u64,
-            data_high as u64,
+            data.as_ptr() as u64,
+            0,
             0,
             0,
         )

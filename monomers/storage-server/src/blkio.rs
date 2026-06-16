@@ -37,7 +37,7 @@ impl BlockIO {
 
         // Map the driver's physical page using the granted capability
         let frame_idx = buf_phys / 4096;
-        let flags: u64 = 0x07; // PRESENT | WRITABLE | USER_ACCESSIBLE
+        let flags: u64 = 0x8000000000000007; // PRESENT | WRITABLE | USER | NO_EXECUTE
         memory::map_page(SHARED_BUF_VADDR, frame_idx, flags, cap_idx as u64 )
             .map_err(|_| "map shared buf failed")?;
 

@@ -33,7 +33,7 @@ pub fn run_ipc_test() -> bool {
     // P1 sends "ping" to P2
     kprint::print_str("  P1 -> P2: ping\n\r");
     let ping = Message::new(p1, p2);
-    if ipc::send(ping, &cap_1to2).is_err() {
+    if ipc::send(&ping, &cap_1to2).is_err() {
         kprint::print_str("  Failed to send ping\n\r");
         return false;
     }
@@ -61,7 +61,7 @@ pub fn run_ipc_test() -> bool {
     // P2 sends "pong" back to P1
     kprint::print_str("  P2 -> P1: pong\n\r");
     let pong = Message::new(p2, p1);
-    if ipc::send(pong, &cap_2to1).is_err() {
+    if ipc::send(&pong, &cap_2to1).is_err() {
         kprint::print_str("  Failed to send pong\n\r");
         return false;
     }

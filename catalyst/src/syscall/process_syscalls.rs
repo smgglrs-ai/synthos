@@ -107,7 +107,7 @@ pub fn sys_spawn(program_index: u64) -> u64 {
                             let cap = catalyst_verified::Capability::new(
                                 ProcessId::new(0), policy_pid,
                             );
-                            let _ = crate::ipc::send(msg, &cap);
+                            let _ = crate::ipc::send(&msg, &cap);
 
                             log_info!("SYS_SPAWN: Held PID ");
                             crate::kprint::print_u64(new_pid.as_u64());

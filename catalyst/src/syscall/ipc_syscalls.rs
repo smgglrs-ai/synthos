@@ -9,6 +9,8 @@
 use super::numbers::*;
 use catalyst_verified::{Capability, Message, ProcessId};
 
+static mut SYSCALL_MSG_BUF: Message = Message::new(ProcessId::new(0), ProcessId::new(0));
+
 /// SYS_SEND - Send a message to another process
 ///
 /// Arguments:
@@ -24,7 +26,7 @@ use catalyst_verified::{Capability, Message, ProcessId};
 ///
 /// Note: For Phase 6A MVP, this creates a simple IPC capability internally.
 /// Phase 6B+ will add proper capability validation via cap_idx.
-pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -> u64 {
+pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     let sender = match crate::scheduler::current() {
         Some(pid) => pid,
         None => return ERR_INVALID_ARGUMENT,
@@ -34,7 +36,6 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
         return ERR_INVALID_ARGUMENT;
     }
 
-    // Manifest check: is this IPC target allowed?
     if let Some(ref manifest) = crate::scheduler::get_manifest(sender) {
         if !crate::manifest::check_ipc_target(manifest, ProcessId::new(target_pid)) {
             return ERR_MANIFEST_DENIED;
@@ -42,32 +43,34 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
     }
 
     let target = ProcessId::new(target_pid);
+    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
 
-    let mut msg = Message::new(sender, target);
-    msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
-    msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
-    msg.len = core::cmp::min(data_len as usize, 8);
+    if copy_len > 0 {
+        if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
+            return err;
+        }
+    }
+
+    let msg = unsafe { &mut SYSCALL_MSG_BUF };
+    *msg = Message::new(sender, target);
+    if copy_len > 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data_ptr as *const u8,
+                msg.data.as_mut_ptr(),
+                copy_len,
+            );
+        }
+    }
+    msg.len = copy_len;
 
     let cap = Capability::new(sender, target);
 
-    // Send message via IPC subsystem
     match crate::ipc::send(msg, &cap) {
-        Ok(()) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Message sent successfully");
-            0  // Success
-        }
-        Err(crate::ipc::IpcError::QueueFull) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target queue full");
-            ERR_OUT_OF_RESOURCES
-        }
-        Err(crate::ipc::IpcError::ProcessNotFound) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: Target process not found");
-            ERR_INVALID_ARGUMENT
-        }
-        Err(_e) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_SEND: IPC error: {:?}", e);
-            ERR_INVALID_ARGUMENT
-        }
+        Ok(()) => 0,
+        Err(crate::ipc::IpcError::QueueFull) => ERR_OUT_OF_RESOURCES,
+        Err(crate::ipc::IpcError::ProcessNotFound) => ERR_INVALID_ARGUMENT,
+        Err(_) => ERR_INVALID_ARGUMENT,
     }
 }
 
@@ -95,7 +98,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_low: u64, data_high: u64) -
 /// - If queue is empty, process blocks until a message arrives
 /// - Scheduler integrates with IPC: send() unblocks waiting receivers
 pub fn sys_receive(msg_ptr: u64) -> u64 {
-    if let Err(err) = validate_user_pointer(msg_ptr, 24 + 64) {
+    if let Err(err) = validate_user_pointer(msg_ptr, 24 + catalyst_verified::MAX_MESSAGE_SIZE) {
         log_debug!("RCV: bad ptr\n\r");
         return err;
     }
@@ -125,7 +128,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 core::ptr::write(ptr as *mut u64, msg.from.as_u64());           // +0: from
                 core::ptr::write(ptr.add(8) as *mut u64, msg.to.as_u64());     // +8: to
                 core::ptr::write(ptr.add(16) as *mut u64, msg.len as u64);      // +16: len
-                core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), 64);  // +24: data[64]
+                core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), catalyst_verified::MAX_MESSAGE_SIZE);
             }
 
             0  // Success
@@ -149,6 +152,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             if crate::scheduler::block(receiver).is_err() {
                 return ERR_INVALID_ARGUMENT;
             }
+            crate::ipc::set_blocked(receiver);
 
             match crate::scheduler::schedule() {
                 catalyst_verified::SchedulerDecision::SwitchTo(next) => {
@@ -197,6 +201,19 @@ fn validate_user_pointer(ptr: u64, len: usize) -> Result<(), u64> {
     Ok(())
 }
 
+fn validate_user_buffer(ptr: u64, len: usize) -> Result<(), u64> {
+    const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
+
+    if ptr == 0 {
+        return Err(ERR_INVALID_ARGUMENT);
+    }
+    let end = ptr.checked_add(len as u64).ok_or(ERR_INVALID_ARGUMENT)?;
+    if end >= USER_SPACE_MAX {
+        return Err(ERR_INVALID_ARGUMENT);
+    }
+    Ok(())
+}
+
 /// SYS_CALL - Synchronous RPC: send message and wait for reply
 ///
 /// This is a blocking call that combines send + receive in an RPC pattern:
@@ -217,35 +234,26 @@ fn validate_user_pointer(ptr: u64, len: usize) -> Result<(), u64> {
 ///
 /// Note: This is a BLOCKING call. The caller will be descheduled until
 /// the target sends a reply via SYS_REPLY.
-pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, reply_ptr: u64) -> u64 {
+pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -> u64 {
     crate::serial_println!(
-        "SYS_CALL: target={}, len={}, data=({:#x}, {:#x}), reply_ptr={:#x}",
-        target_pid, data_len, data_low, data_high, reply_ptr
+        "SYS_CALL: target={}, len={}, data_ptr={:#x}, reply_ptr={:#x}",
+        target_pid, data_len, data_ptr, reply_ptr
     );
 
-    // Validate reply pointer
-    const MSG_SIZE: usize = 24 + 64; // UserMessage: from(8) + to(8) + len(8) + data(64)
-    if let Err(e) = validate_user_pointer(reply_ptr, MSG_SIZE) {
-        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Invalid reply pointer");
+    let reply_msg_size = 24 + catalyst_verified::MAX_MESSAGE_SIZE;
+    if let Err(e) = validate_user_pointer(reply_ptr, reply_msg_size) {
         return e;
     }
 
-    // Get current process ID (caller)
     let caller = match crate::scheduler::current() {
         Some(pid) => pid,
-        None => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: No current process");
-            return ERR_INVALID_ARGUMENT;
-        }
+        None => return ERR_INVALID_ARGUMENT,
     };
 
-    // Validate target PID
     if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
     }
 
-    // Manifest check: is this IPC target allowed?
     if let Some(ref manifest) = crate::scheduler::get_manifest(caller) {
         if !crate::manifest::check_ipc_target(manifest, ProcessId::new(target_pid)) {
             return ERR_MANIFEST_DENIED;
@@ -253,30 +261,38 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
     }
 
     let target = ProcessId::new(target_pid);
+    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
 
-    // Send the request message (same as SYS_SEND)
-    let mut msg = Message::new(caller, target);
-    msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
-    msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
-    msg.len = core::cmp::min(data_len as usize, 8);
-
-    let cap = Capability::new(caller, target);
-
-    // Send message to target
-    match crate::ipc::send(msg, &cap) {
-        Ok(()) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Request sent to PID {}", target_pid);
-        }
-        Err(_e) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Send failed: {:?}", e);
-            return ERR_OUT_OF_RESOURCES;
+    if copy_len > 0 {
+        if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
+            return err;
         }
     }
 
-    // Block caller and save context so it resumes at the receive() check.
-    // Save the reply_ptr in the process context so we can retrieve it after unblock.
-    // We store reply_ptr in the context's rdi register (re-used after context switch).
-    #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Blocking PID {} waiting for reply", caller.as_u64());
+    let msg = unsafe { &mut SYSCALL_MSG_BUF };
+    *msg = Message::new(caller, target);
+    if copy_len > 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data_ptr as *const u8,
+                msg.data.as_mut_ptr(),
+                copy_len,
+            );
+        }
+    }
+    msg.len = copy_len;
+
+    let cap = Capability::new(caller, target);
+
+    match crate::ipc::send(msg, &cap) {
+        Ok(()) => {
+            crate::serial_println!("SYS_CALL: send OK, blocking PID {}", caller.as_u64());
+        }
+        Err(e) => {
+            crate::serial_println!("SYS_CALL: send FAILED: {:?}", e);
+            return ERR_OUT_OF_RESOURCES;
+        }
+    }
 
     if let Err(_e) = crate::scheduler::block(caller) {
         #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
@@ -309,9 +325,10 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
     ctx.rdi = reply_ptr; // reply buffer pointer
     crate::scheduler::update_context(caller, ctx);
 
-    // Switch to next process
+    crate::serial_println!("SYS_CALL: scheduling after block");
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
+            crate::serial_println!("SYS_CALL: switching to PID {}", next_pid.as_u64());
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
         _ => {
@@ -338,7 +355,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_low: u64, data_high: u64, r
 ///
 /// Note: The caller_pid should come from the 'from' field of the message
 /// received via SYS_RECEIVE. This establishes the request-reply relationship.
-pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) -> u64 {
+pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     let replier = match crate::scheduler::current() {
         Some(pid) => pid,
         None => return ERR_INVALID_ARGUMENT,
@@ -349,24 +366,32 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_low: u64, data_high: u64) 
     }
 
     let caller = ProcessId::new(caller_pid);
+    let copy_len = core::cmp::min(data_len as usize, catalyst_verified::MAX_MESSAGE_SIZE);
 
-    let mut msg = Message::new(replier, caller);
-    msg.data[0..4].copy_from_slice(&(data_low as u32).to_le_bytes());
-    msg.data[4..8].copy_from_slice(&(data_high as u32).to_le_bytes());
-    msg.len = core::cmp::min(data_len as usize, 8);
+    if copy_len > 0 {
+        if let Err(err) = validate_user_buffer(data_ptr, copy_len) {
+            return err;
+        }
+    }
+
+    let msg = unsafe { &mut SYSCALL_MSG_BUF };
+    *msg = Message::new(replier, caller);
+    if copy_len > 0 {
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data_ptr as *const u8,
+                msg.data.as_mut_ptr(),
+                copy_len,
+            );
+        }
+    }
+    msg.len = copy_len;
 
     let cap = Capability::new(replier, caller);
 
-    // Send reply message to caller
     match crate::ipc::send(msg, &cap) {
-        Ok(()) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Reply sent to PID {}", caller_pid);
-            0  // Success
-        }
-        Err(_e) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_REPLY: Send failed: {:?}", e);
-            ERR_OUT_OF_RESOURCES
-        }
+        Ok(()) => 0,
+        Err(_) => ERR_OUT_OF_RESOURCES,
     }
 }
 

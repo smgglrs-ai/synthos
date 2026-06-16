@@ -70,9 +70,11 @@ impl Capability {
 }
 
 /// IPC Message structure
-/// Maximum message size is fixed for verification purposes
-/// Note: Reduced from 4096 to 64 bytes to avoid stack overflow in IPC initialization
-/// Phase 1 only needs small messages for basic ping-pong tests
+/// Page-sized messages allow transferring full disk blocks via IPC,
+/// eliminating the need for shared-memory DMA between monomers.
+#[cfg(not(kani))]
+pub const MAX_MESSAGE_SIZE: usize = 4096;
+#[cfg(kani)]
 pub const MAX_MESSAGE_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +88,7 @@ pub struct Message {
     /// Message payload (fixed-size for stack allocation)
     pub data: [u8; MAX_MESSAGE_SIZE],
 }
+
 
 impl Message {
     /// Create a new message with empty payload
