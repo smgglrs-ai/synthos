@@ -194,6 +194,14 @@ pub struct BootInfo {
     /// Set by the bootloader from the UEFI configuration table.
     /// 0 if not found.
     pub acpi_rsdp_addr: u64,
+
+    // ===== Runtime-configurable limits =====
+
+    /// Maximum pages per shared memory region (0 = use default 256)
+    pub max_shm_pages: u32,
+
+    /// Maximum physical frames per process (0 = use default 1024)
+    pub max_frames_per_process: u32,
 }
 
 impl BootInfo {
@@ -223,6 +231,9 @@ impl BootInfo {
             programs: [ProgramInfo::zeroed(); MAX_BOOT_PROGRAMS],
             // ACPI
             acpi_rsdp_addr: 0,
+            // Runtime limits (0 = use defaults)
+            max_shm_pages: 0,
+            max_frames_per_process: 0,
         }
     }
 

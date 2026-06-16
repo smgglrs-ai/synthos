@@ -1,6 +1,7 @@
 id: "SYNTHOS-035"
 title: "Boot-configurable system limits"
-status: planned
+status: done
+progress: 100
 priority: high
 effort: S
 scope: ['catalyst/src/syscall/memory_syscalls.rs', 'interfaces/src/lib.rs', 'bootloader-uefi/']

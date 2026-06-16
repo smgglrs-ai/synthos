@@ -11,10 +11,13 @@ use catalyst_verified::{ProcessId, PAGE_SIZE};
 use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
 use x86_64::VirtAddr;
 
-#[cfg(not(kani))]
-pub const MAX_FRAMES_PER_PROCESS: usize = 128;
 #[cfg(kani)]
-pub const MAX_FRAMES_PER_PROCESS: usize = 8;
+const MAX_FRAMES_PER_PROCESS: usize = 8;
+
+#[cfg(not(kani))]
+fn max_frames_per_process() -> usize {
+    crate::system_limits::max_frames_per_process()
+}
 
 /// SYS_MAP - Map a physical page to virtual address
 ///
@@ -139,7 +142,11 @@ fn sys_map_auto_allocate(
 
     // Check per-process frame limit
     let frame_count = crate::scheduler::get_allocated_frame_count(pid);
-    if frame_count >= MAX_FRAMES_PER_PROCESS {
+    #[cfg(kani)]
+    let limit = MAX_FRAMES_PER_PROCESS;
+    #[cfg(not(kani))]
+    let limit = max_frames_per_process();
+    if frame_count >= limit {
         crate::serial_println!("SYS_MAP auto: Process {} exceeded frame limit", pid.as_u64());
         return ERR_OUT_OF_RESOURCES;
     }
@@ -390,7 +397,13 @@ pub fn sys_revoke(cap_id: u64) -> u64 {
     }
 }
 
-const MAX_SHM_PAGES: u64 = 16;
+#[cfg(kani)]
+const MAX_SHM_PAGES: u64 = 4;
+
+#[cfg(not(kani))]
+fn max_shm_pages() -> u64 {
+    crate::system_limits::max_shm_pages() as u64
+}
 
 /// SYS_SHM_CREATE - Create a shared memory region with a backing capability
 ///
@@ -421,14 +434,22 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    if num_pages == 0 || num_pages > MAX_SHM_PAGES {
+    #[cfg(kani)]
+    let shm_limit = MAX_SHM_PAGES;
+    #[cfg(not(kani))]
+    let shm_limit = max_shm_pages();
+    if num_pages == 0 || num_pages > shm_limit {
         crate::serial_println!("SYS_SHM_CREATE: Invalid page count {}", num_pages);
         return ERR_INVALID_ARGUMENT;
     }
 
     // Check frame limit
     let frame_count = crate::scheduler::get_allocated_frame_count(pid);
-    if frame_count + num_pages as usize > MAX_FRAMES_PER_PROCESS {
+    #[cfg(kani)]
+    let frame_limit = MAX_FRAMES_PER_PROCESS;
+    #[cfg(not(kani))]
+    let frame_limit = max_frames_per_process();
+    if frame_count + num_pages as usize > frame_limit {
         crate::serial_println!("SYS_SHM_CREATE: Would exceed frame limit");
         return ERR_OUT_OF_RESOURCES;
     }

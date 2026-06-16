@@ -29,3 +29,11 @@
   summary: "MSI-X interrupt infrastructure — PCI capability parsing, vector allocator (48-254), table programming, IDT handlers, INFO_REQUEST_MSIX syscall, libsynthos wrapper"
   iteration: 1
   max_iterations: 5
+
+- timestamp: "2026-06-16T10:45:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-035"
+  summary: "Boot-configurable system limits — max_shm_pages (default 256), max_frames_per_process (default 1024), BootInfo fields, kernel globals via system_limits module"
+  iteration: 2
+  max_iterations: 5

@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 27 completed items
+# 28 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -151,5 +151,12 @@ items:
     status: done
     priority: critical
     effort: M
+    progress: 100
+
+  - id: "SYNTHOS-035"
+    title: "Boot-configurable system limits"
+    status: done
+    priority: high
+    effort: S
     progress: 100
 

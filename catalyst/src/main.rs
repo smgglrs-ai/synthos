@@ -57,6 +57,7 @@ mod ramfs;
 mod acpi;
 mod pci;
 mod msix;
+mod system_limits;
 mod per_cpu;
 mod smp;
 mod ap_trampoline;
@@ -257,6 +258,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     log_info!("SynthOS Catalyst Microkernel v0.1.0\n\r");
 
     memory::init(boot_info);
+    system_limits::init(boot_info);
 
     let phys_mem_offset = boot_info.physical_memory_offset.unwrap_or(0);
     unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
