@@ -148,3 +148,11 @@
   summary: "IPC + kernel fixes, all 8 fs_test tests pass. Reverted to 64-byte messages with pointer-based transfer. Fixed SYS_RECEIVE set_blocked sync. Fixed SHM grant NO_EXECUTE permission for shared DMA buffer. Fixed primer to yield forever (PID 1 = init). Added only_idle_remain() shutdown: kernel exits when only init + blocked servers remain. Full chain verified in QEMU: NVMe → StorageServer → mkfs → create/open/read/stat/close/delete."
   iteration: 8
   max_iterations: 10
+
+- timestamp: "2026-06-16T21:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-038"
+  summary: "VFS routing in libsynthos::fs. /tmp → kernel RamFS (syscalls), /data → StorageServer (IPC). FD ranges: 0-127 kernel, 128+ StorageServer. fs::create, fs::open, fs::read, fs::stat, fs::close, fs::delete all route transparently. All 8 tests pass in QEMU."
+  iteration: 9
+  max_iterations: 10

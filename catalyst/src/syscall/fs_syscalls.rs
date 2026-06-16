@@ -6,7 +6,7 @@ pub fn sys_open(name_ptr: u64, name_len: u64, flags: u64) -> u64 {
         None => return ERR_INVALID_ARGUMENT,
     };
 
-    if name_ptr == 0 || name_len == 0 || name_len > 32 {
+    if name_ptr == 0 || name_len == 0 || name_len > 255 {
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -92,7 +92,7 @@ pub fn sys_close(fd: u64) -> u64 {
 }
 
 pub fn sys_stat(name_ptr: u64, name_len: u64, stat_ptr: u64) -> u64 {
-    if name_ptr == 0 || name_len == 0 || name_len > 32 || stat_ptr == 0 {
+    if name_ptr == 0 || name_len == 0 || name_len > 255 || stat_ptr == 0 {
         return ERR_INVALID_ARGUMENT;
     }
 
