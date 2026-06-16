@@ -11,6 +11,9 @@ mod format;
 mod blkio;
 mod catalog;
 mod fdtable;
+mod bitmap;
+mod blob;
+mod hash;
 
 use libsynthos::{process, ipc, services};
 use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE, CATALOG_FLAG_INLINE};
@@ -201,17 +204,17 @@ fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::M
         Some(f) => f,
         None => {
             let mut reply = [0u8; 64];
-            reply[0] = 1; // bad fd
+            reply[0] = 1;
             return (reply, 1);
         }
     };
 
     let remaining = fd.size.saturating_sub(fd.offset) as usize;
-    let to_read = max_len.min(remaining).min(61); // max 61 bytes in reply after header
+    let to_read = max_len.min(remaining).min(61);
 
     if to_read == 0 {
         let mut reply = [0u8; 64];
-        reply[0] = 0; // success, EOF
+        reply[0] = 0;
         reply[1] = 0;
         reply[2] = 0;
         return (reply, 3);
@@ -220,20 +223,50 @@ fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::M
     let mut reply = [0u8; 64];
 
     if fd.inline_len > 0 {
-        // Read from inline data
         let start = fd.offset as usize;
-        reply[0] = 0; // success
+        reply[0] = 0;
         reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
         reply[3..3 + to_read].copy_from_slice(&fd.inline_data[start..start + to_read]);
         fd.offset += to_read as u64;
         return (reply, 3 + to_read);
     }
 
-    // Non-inline: look up blob and read from data pool
-    // For now, return not-implemented for non-inline reads
-    // (blob B-tree lookup needed — Phase 4+)
-    reply[0] = 0xFF; // not implemented
-    (reply, 1)
+    // Non-inline: look up blob in blob B-tree and read from data pool
+    match blob::lookup(bio, sb.blob_index_root_lba, &fd.content_hash) {
+        Ok(Some((disk_lba, _size))) => {
+            // Read the data block
+            let block_offset = fd.offset / BLOCK_SIZE as u64;
+            let byte_offset = (fd.offset % BLOCK_SIZE as u64) as usize;
+
+            if bio.read_block(disk_lba + block_offset).is_err() {
+                reply[0] = 4;
+                return (reply, 1);
+            }
+
+            let avail = BLOCK_SIZE - byte_offset;
+            let to_read = to_read.min(avail);
+
+            reply[0] = 0;
+            reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    bio.io_buf().add(byte_offset),
+                    reply[3..].as_mut_ptr(),
+                    to_read,
+                );
+            }
+            fd.offset += to_read as u64;
+            (reply, 3 + to_read)
+        }
+        Ok(None) => {
+            reply[0] = 3; // blob not found
+            (reply, 1)
+        }
+        Err(_) => {
+            reply[0] = 4;
+            (reply, 1)
+        }
+    }
 }
 
 fn handle_stat(msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
@@ -292,12 +325,38 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
     entry.name[..name_len].copy_from_slice(name);
     entry.size = data_len as u64;
 
+    // Compute content hash
+    let content = &msg.data[data_start..data_start + data_len];
+    entry.content_hash = hash::content_hash(content);
+
     if data_len <= 2048 {
         // Inline storage
         entry.flags = CATALOG_FLAG_INLINE;
-        entry.inline_data[..data_len].copy_from_slice(&msg.data[data_start..data_start + data_len]);
+        entry.inline_data[..data_len].copy_from_slice(content);
         entry.inline_len = data_len;
-        // Content hash is all zeros for inline (no separate blob)
+    } else {
+        // Non-inline: allocate a data block, write content, add to blob index
+        let alloc = bitmap::BitmapAllocator::new(
+            sb.free_bitmap_start_lba, sb.data_pool_start_lba, sb.total_blocks,
+        );
+        let disk_lba = match alloc.alloc_block(bio) {
+            Ok(lba) => lba,
+            Err(_) => return 7, // no free space
+        };
+
+        // Write data to the allocated block
+        unsafe {
+            core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
+            core::ptr::copy_nonoverlapping(content.as_ptr(), bio.io_buf_mut(), data_len);
+        }
+        if bio.write_block(disk_lba).is_err() {
+            return 4;
+        }
+
+        // Insert into blob B-tree
+        if blob::insert(bio, sb.blob_index_root_lba, &entry.content_hash, disk_lba, data_len as u32).is_err() {
+            return 8;
+        }
     }
 
     // Journal append
