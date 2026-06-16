@@ -65,3 +65,11 @@
   summary: "Phase 1 of 10: TLA+ MetadataLog spec — circular journal, B-tree checkpoint, crash recovery, Compare+Write. 6 invariants verified across 48.9M states (6.9M distinct, depth 26). Found and fixed seq-number collision on checkpoint, out-of-order apply, and CompareAndWrite/journal catalog divergence."
   iteration: 1
   max_iterations: 10
+
+- timestamp: "2026-06-16T16:15:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-037"
+  summary: "Phase 2 of 10: on-disk format + superblock + mkfs. StorageServer monomer with format structs (Superblock, JournalEntry, BTreeNodeHeader, BlobEntry), block I/O layer using DMA commands, mkfs (journal zeroing, empty B-tree roots, free bitmap init, superblock CRC). Extended NVMe IPC protocol with DMA_READ/DMA_WRITE for full-block I/O via caller-provided physical addresses."
+  iteration: 2
+  max_iterations: 10

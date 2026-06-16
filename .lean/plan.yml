@@ -10,7 +10,7 @@ items:
     status: in_progress
     priority: high
     effort: XL
-    progress: 10
+    progress: 20
     depends_on: ['SYNTHOS-036']
 
   - id: "SYNTHOS-038"

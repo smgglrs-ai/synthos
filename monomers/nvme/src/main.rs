@@ -61,6 +61,10 @@ const BLK_CMD_WRITE: u8 = 2;
 const BLK_CMD_CAPACITY: u8 = 3;
 const BLK_CMD_WRITE_ZEROES: u8 = 4;
 const BLK_CMD_TRIM: u8 = 5;
+// Full-block I/O with caller-provided DMA physical address
+// Request: cmd(1) + lba(8) + count(2) + phys_addr(8) = 19 bytes
+const BLK_CMD_DMA_READ: u8 = 6;
+const BLK_CMD_DMA_WRITE: u8 = 7;
 
 // Virtual addresses for driver buffers
 // BAR0 needs 4 pages (16KB for registers + doorbells)
@@ -264,8 +268,12 @@ impl NvmeController {
     }
 
     fn read_blocks(&mut self, lba: u64, count: u16) -> Result<(), u16> {
+        self.read_blocks_dma(lba, count, self.data_phys)
+    }
+
+    fn read_blocks_dma(&mut self, lba: u64, count: u16, phys_addr: u64) -> Result<(), u16> {
         let mut cmd = SqEntry::new(IO_READ, 0, self.nsid);
-        cmd.prp1 = self.data_phys;
+        cmd.prp1 = phys_addr;
         cmd.cdw10 = lba as u32;
         cmd.cdw11 = (lba >> 32) as u32;
         cmd.cdw12 = (count - 1) as u32;
@@ -274,8 +282,12 @@ impl NvmeController {
     }
 
     fn write_blocks(&mut self, lba: u64, count: u16) -> Result<(), u16> {
+        self.write_blocks_dma(lba, count, self.data_phys)
+    }
+
+    fn write_blocks_dma(&mut self, lba: u64, count: u16, phys_addr: u64) -> Result<(), u16> {
         let mut cmd = SqEntry::new(IO_WRITE, 0, self.nsid);
-        cmd.prp1 = self.data_phys;
+        cmd.prp1 = phys_addr;
         cmd.cdw10 = lba as u32;
         cmd.cdw11 = (lba >> 32) as u32;
         cmd.cdw12 = (count - 1) as u32;
@@ -697,6 +709,38 @@ pub extern "C" fn _start() -> ! {
                 let count = u16::from_le_bytes([msg.data[5], msg.data[6]]) as u32;
 
                 match ctrl.trim_blocks(sector, count.max(1)) {
+                    Ok(()) => ipc::reply(caller, &[0]).ok(),
+                    Err(_) => ipc::reply(caller, &[1]).ok(),
+                };
+            }
+            BLK_CMD_DMA_READ => {
+                let lba = u64::from_le_bytes([
+                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
+                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                ]);
+                let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                let phys_addr = u64::from_le_bytes([
+                    msg.data[11], msg.data[12], msg.data[13], msg.data[14],
+                    msg.data[15], msg.data[16], msg.data[17], msg.data[18],
+                ]);
+
+                match ctrl.read_blocks_dma(lba, count.max(1), phys_addr) {
+                    Ok(()) => ipc::reply(caller, &[0]).ok(),
+                    Err(_) => ipc::reply(caller, &[1]).ok(),
+                };
+            }
+            BLK_CMD_DMA_WRITE => {
+                let lba = u64::from_le_bytes([
+                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
+                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                ]);
+                let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                let phys_addr = u64::from_le_bytes([
+                    msg.data[11], msg.data[12], msg.data[13], msg.data[14],
+                    msg.data[15], msg.data[16], msg.data[17], msg.data[18],
+                ]);
+
+                match ctrl.write_blocks_dma(lba, count.max(1), phys_addr) {
                     Ok(()) => ipc::reply(caller, &[0]).ok(),
                     Err(_) => ipc::reply(caller, &[1]).ok(),
                 };
