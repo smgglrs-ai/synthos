@@ -197,6 +197,84 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
     }
 }
 
+/// Remove a file from the catalog B-tree leaf by name.
+/// Returns the removed entry if found (caller needs the hash for blob GC).
+pub fn remove(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<CatalogEntry>, &'static str> {
+    let target_hash = name_hash(name);
+
+    bio.read_block(root_lba)?;
+
+    let mut header = unsafe {
+        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
+    };
+
+    if !header.is_valid() || header.level != 0 {
+        return Err("can only remove from leaf");
+    }
+
+    let mut off = HEADER_SIZE;
+    for i in 0..header.count as usize {
+        let buf = unsafe {
+            core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
+        };
+        match CatalogEntry::read_from(buf) {
+            Some((entry, consumed)) => {
+                if entry.name_hash == target_hash
+                    && entry.name_len == name.len() as u8
+                    && &entry.name[..entry.name_len as usize] == name
+                {
+                    // Found — shift remaining entries back
+                    let remaining_start = off + consumed;
+                    let entries_end = {
+                        let mut end = remaining_start;
+                        for _ in (i + 1)..header.count as usize {
+                            let buf2 = unsafe {
+                                core::slice::from_raw_parts(bio.io_buf().add(end), BLOCK_SIZE - end)
+                            };
+                            match CatalogEntry::read_from(buf2) {
+                                Some((_, c)) => end += c,
+                                None => break,
+                            }
+                        }
+                        end
+                    };
+
+                    let shift_len = entries_end - remaining_start;
+                    if shift_len > 0 {
+                        unsafe {
+                            core::ptr::copy(
+                                bio.io_buf().add(remaining_start),
+                                bio.io_buf_mut().add(off),
+                                shift_len,
+                            );
+                        }
+                    }
+                    // Zero the freed tail
+                    unsafe {
+                        core::ptr::write_bytes(
+                            bio.io_buf_mut().add(off + shift_len),
+                            0,
+                            consumed,
+                        );
+                    }
+
+                    header.count -= 1;
+                    unsafe {
+                        core::ptr::write(bio.io_buf_mut() as *mut BTreeNodeHeader, header);
+                    }
+                    bio.write_block(root_lba)?;
+
+                    return Ok(Some(entry));
+                }
+                off += consumed;
+            }
+            None => break,
+        }
+    }
+
+    Ok(None)
+}
+
 /// Insert a catalog entry into the B-tree leaf node at root_lba.
 /// For Phase 4 — only handles the single-leaf case (no splits).
 pub fn insert(bio: &BlockIO, root_lba: u64, entry: &CatalogEntry) -> Result<(), &'static str> {

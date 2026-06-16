@@ -101,3 +101,11 @@
   summary: "Phases 5-7 of 10: blob B-tree (fixed-size 48-byte entries, lookup + insert with dedup), free-space bitmap allocator (alloc/free single blocks), content hashing (4-lane FNV-256, placeholder for BLAKE3). Non-inline write path: allocate block → write data → hash → blob insert → catalog insert. Non-inline read path: blob lookup → read data block."
   iteration: 4
   max_iterations: 10
+
+- timestamp: "2026-06-16T17:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-037"
+  summary: "Phases 8-9 of 10: delete command (catalog remove + journal DELETE + bitmap free). Catalog remove shifts leaf entries and zeros tail. Delete frees non-inline blob blocks via bitmap. GC deferred to background sweep (Phase 10)."
+  iteration: 5
+  max_iterations: 10

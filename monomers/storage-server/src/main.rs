@@ -173,6 +173,10 @@ const FS_CMD_MKFS: u8 = 10;
 // Reply: status(1)
 const FS_CMD_CREATE: u8 = 11;
 
+// Delete: cmd(1) + name_len(1) + name(up to 62 bytes)
+// Reply: status(1)
+const FS_CMD_DELETE: u8 = 12;
+
 static mut FD_TABLE: fdtable::FdTable = fdtable::FdTable::new();
 
 fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &libsynthos::types::Message) -> [u8; 2] {
@@ -294,6 +298,59 @@ fn handle_close(msg: &libsynthos::types::Message) -> u8 {
     let fd_idx = msg.data[1];
     let fd_table = unsafe { &mut FD_TABLE };
     if fd_table.close(fd_idx) { 0 } else { 1 }
+}
+
+fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
+    // Remove from catalog
+    let removed = match catalog::remove(bio, sb.catalog_root_lba, name) {
+        Ok(Some(entry)) => entry,
+        Ok(None) => return 3, // not found
+        Err(_) => return 4,   // I/O error
+    };
+
+    // Journal the deletion
+    let seq = sb.next_seq;
+    sb.next_seq += 1;
+
+    let mut je = format::JournalEntry::zeroed();
+    je.sequence_number = seq;
+    je.operation = format::JOURNAL_OP_DELETE;
+    je.name_hash = removed.name_hash;
+    je.name_len = removed.name_len;
+    je.name[..removed.name_len as usize].copy_from_slice(&removed.name[..removed.name_len as usize]);
+
+    let journal_slot = sb.journal_tail % sb.journal_size_blocks;
+    let journal_lba = sb.journal_start_lba + journal_slot;
+
+    unsafe {
+        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
+        let je_ptr = bio.io_buf_mut() as *mut format::JournalEntry;
+        core::ptr::write(je_ptr, je);
+    }
+    if bio.write_block(journal_lba).is_err() {
+        return 4;
+    }
+    sb.journal_tail += 1;
+
+    // Free the data block if non-inline
+    if !removed.is_inline() {
+        // Look up blob to find the disk LBA, then free it
+        if let Ok(Some((disk_lba, _))) = blob::lookup(bio, sb.blob_index_root_lba, &removed.content_hash) {
+            let alloc = bitmap::BitmapAllocator::new(
+                sb.free_bitmap_start_lba, sb.data_pool_start_lba, sb.total_blocks,
+            );
+            alloc.free_block(bio, disk_lba).ok();
+        }
+    }
+
+    // Update superblock
+    sb.crc32 = sb.compute_crc();
+    bio.fill_io_buf(sb.as_bytes());
+    if bio.write_block(0).is_err() {
+        return 6;
+    }
+
+    0
 }
 
 fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::types::Message) -> u8 {
@@ -467,8 +524,18 @@ pub extern "C" fn _start() -> ! {
                 let status = handle_create(&bio, &mut sb, &msg);
                 ipc::reply(caller, &[status]).ok();
             }
+            FS_CMD_DELETE => {
+                let name_len = msg.data[1] as usize;
+                if name_len == 0 || name_len > 62 {
+                    ipc::reply(caller, &[1]).ok();
+                } else {
+                    let name = &msg.data[2..2 + name_len];
+                    let status = handle_delete(&bio, &mut sb, name);
+                    ipc::reply(caller, &[status]).ok();
+                }
+            }
             FS_CMD_WRITE => {
-                ipc::reply(caller, &[0xFF]).ok(); // Phase 4
+                ipc::reply(caller, &[0xFF]).ok(); // append writes deferred
             }
             FS_CMD_MKFS => {
                 match mkfs(&bio) {
