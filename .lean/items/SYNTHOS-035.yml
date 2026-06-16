@@ -1,0 +1,27 @@
+id: "SYNTHOS-035"
+title: "Boot-configurable system limits"
+status: planned
+priority: high
+effort: S
+scope: ['catalyst/src/syscall/memory_syscalls.rs', 'interfaces/src/lib.rs', 'bootloader-uefi/']
+depends_on: []
+description: |
+  Make MAX_SHM_PAGES and MAX_FRAMES_PER_PROCESS boot parameters instead of
+  compile-time constants. Current values (16 pages / 128 frames) are too small
+  for storage, networking, and future workloads.
+
+  Defaults: max_shm_pages=256, max_frames_per_process=1024.
+  Kani verification continues with small symbolic constants (4/8).
+
+  Components:
+  - Add fields to BootInfo struct
+  - Bootloader sets defaults (or reads from config)
+  - Kernel reads at startup, stores in globals
+  - Replace const checks in sys_shm_create and frame accounting
+  - Update catalyst-verified ShmRegion if needed (num_pages is u8, supports up to 255)
+
+  Acceptance criteria:
+  - shm_create with 256 pages succeeds
+  - Per-process frame limit is runtime-configurable
+  - Boot test passes with new defaults
+  - Existing Kani harnesses still verify

@@ -1,10 +1,43 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 7 active items
+# 12 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
+  - id: "SYNTHOS-034"
+    title: "MSI-X interrupt infrastructure"
+    status: planned
+    priority: critical
+    effort: M
+
+  - id: "SYNTHOS-036"
+    title: "NVMe driver monomer (replaces virtio-blk)"
+    status: planned
+    priority: critical
+    effort: L
+    depends_on: ['SYNTHOS-034', 'SYNTHOS-035']
+
+  - id: "SYNTHOS-035"
+    title: "Boot-configurable system limits"
+    status: planned
+    priority: high
+    effort: S
+
+  - id: "SYNTHOS-037"
+    title: "StorageServer monomer (content-addressed filesystem)"
+    status: planned
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-036']
+
+  - id: "SYNTHOS-038"
+    title: "VFS routing and mount table"
+    status: planned
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-037']
+
   - id: "SYNTHOS-024"
     title: "Network stack"
     status: backlog

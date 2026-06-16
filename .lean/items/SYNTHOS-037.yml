@@ -1,0 +1,52 @@
+id: "SYNTHOS-037"
+title: "StorageServer monomer (content-addressed filesystem)"
+status: planned
+priority: high
+effort: XL
+scope: ['monomers/', 'formal/tla/', 'libsynthos/']
+depends_on: ["SYNTHOS-036"]
+description: |
+  User-space filesystem monomer: hybrid log-structured metadata + content-addressed
+  blob store. Bridges the gap between the NVMe block device and file syscalls.
+
+  Design principles:
+  - Content-addressed immutable blobs (BLAKE3 hash, 64KB chunks for large files)
+  - B-tree catalog (name → file metadata), B-tree blob index (hash → disk location)
+  - Circular metadata journal, checkpointed to B-trees (Fxfs-style logical journal)
+  - Compare+Write for atomic single-node B-tree updates (journal-free common case)
+  - Write Zeroes for secure block deallocation, TRIM on free
+  - Mark-and-sweep GC with 60s grace period (no reference counting)
+  - Inline data ≤2KB in catalog B-tree leaves
+  - Merkle tree of 64KB chunks for large files
+  - Logical block addressing with chunk map for future multi-device
+  - Background defrag (relocate + TRIM old locations)
+  - Per-process capability-scoped namespace (Fuchsia/Genode pattern)
+  - ML-DSA-44 signatures on metadata log checkpoints (amortized)
+
+  On-disk layout:
+  - Superblock (4KB): magic, version, region offsets, hash algo, checkpoint hash
+  - Log region (bounded, circular): append-only metadata entries
+  - Catalog B-tree: 4KB nodes, fanout ~170, variable-size entries
+  - Blob B-tree: hash → {disk_offset, size}
+  - Free bitmap: 1 bit per 4KB block
+  - Data pool: 64KB-aligned content-addressed chunks
+
+  Phases:
+  1. TLA+ spec for metadata log + B-tree checkpoint protocol
+  2. On-disk format + superblock + mkfs
+  3. Read path (open, read, stat)
+  4. Write path (write, create) with journal
+  5. Compare+Write optimization for single-node updates
+  6. Large file support (Merkle tree chunking)
+  7. Dedup (automatic via content addressing)
+  8. GC (mark-and-sweep)
+  9. Background defrag
+  10. ML-DSA-44 checkpoint signing
+
+  Acceptance criteria:
+  - TLA+ spec model-checked
+  - fs_test passes with persistent storage (survives reboot)
+  - Small files (≤2KB) stored inline
+  - Large files chunked with Merkle verification
+  - Crash recovery via log replay works
+  - GC reclaims space from deleted files

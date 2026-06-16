@@ -1,0 +1,23 @@
+id: "SYNTHOS-038"
+title: "VFS routing and mount table"
+status: planned
+priority: high
+effort: M
+scope: ['catalyst/src/syscall/fs_syscalls.rs', 'catalyst/src/ramfs.rs']
+depends_on: ["SYNTHOS-037"]
+description: |
+  Kernel-side VFS dispatch so existing open/read/write/close/stat syscalls
+  route to either RamFS (volatile tmpfs) or StorageServer (persistent) via IPC.
+
+  Components:
+  - Mount table: maps path prefixes to filesystem backends
+  - RamFS remains for /tmp and volatile storage
+  - StorageServer for persistent paths (e.g., / or /data)
+  - Syscall handler dispatches based on mount table lookup
+  - Per-process capability-scoped namespace integration
+
+  Acceptance criteria:
+  - open("/tmp/foo") routes to RamFS
+  - open("/data/foo") routes to StorageServer via IPC
+  - Existing fs_test passes unchanged (RamFS path)
+  - New persistent storage test passes via VFS routing

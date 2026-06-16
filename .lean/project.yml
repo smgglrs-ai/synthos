@@ -4,7 +4,7 @@ description: Research OS with formal verification
 repository: github.com/fabiendupont/synthos
 type: single-repo
 item_prefix: SYNTHOS
-next_item_id: 34
+next_item_id: 39
 
 stack:
   language: rust

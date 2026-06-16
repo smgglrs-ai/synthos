@@ -1,0 +1,24 @@
+id: "SYNTHOS-034"
+title: "MSI-X interrupt infrastructure"
+status: planned
+priority: critical
+effort: M
+scope: ['catalyst/src/interrupts.rs', 'catalyst/src/pci.rs', 'libsynthos/src/pci.rs']
+depends_on: []
+description: |
+  Replace legacy 8259 PIC as the interrupt model for PCI devices with MSI-X.
+  MSI-X writes directly to the local APIC (0xFEE0xxxx), bypassing I/O APIC entirely.
+  SynthOS already has a working local APIC. ~200 lines.
+
+  Components:
+  - PCI capability list walker (find MSI-X capability ID 0x11)
+  - MSI-X table read/write (address + data + mask in BAR memory)
+  - Vector bitmap allocator (vectors 48-254, ~207 available)
+  - Enable/configure API for kernel + user-space syscall
+  - Keep 8259 PIC for kernel timer only; all PCI devices use MSI-X
+
+  Acceptance criteria:
+  - MSI-X capability detected on PCI devices
+  - Vector allocation/deallocation works
+  - User-space monomer can request MSI-X vectors via syscall
+  - Boot test still passes (PIC timer unaffected)

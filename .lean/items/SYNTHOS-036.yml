@@ -1,0 +1,40 @@
+id: "SYNTHOS-036"
+title: "NVMe driver monomer (replaces virtio-blk)"
+status: planned
+priority: critical
+effort: L
+scope: ['monomers/', 'libsynthos/', 'scripts/test-catalyst-boot.sh']
+depends_on: ["SYNTHOS-034", "SYNTHOS-035"]
+description: |
+  Implement NVMe driver as a user-space monomer, replacing virtio-blk entirely.
+  NVMe is the no-legacy choice: real hardware standard, richer command set
+  (Write Zeroes, TRIM, Compare+Write), and MSI-X per-queue interrupts.
+
+  Design: code against NVMe command set, not PCIe transport specifically,
+  so the architecture is ready for NVMe-over-Fabrics later.
+
+  Commands to implement:
+  - Admin: Identify Controller, Identify Namespace, Create I/O CQ, Create I/O SQ
+  - I/O: Read, Write, Write Zeroes (08h), Dataset Management/TRIM (09h),
+    Compare+Write fused operation
+  - Multi-sector bulk I/O via shared memory (PRP lists)
+
+  Components:
+  - Admin queue pair via BAR0 MMIO (~200 lines)
+  - 1+ I/O queue pairs with MSI-X (~200 lines)
+  - NVMe command builders + completion handling (~200 lines)
+  - IPC service interface (register as "nvme0") (~100 lines)
+  - libsynthos NVMe client API (replaces libsynthos/blk.rs) (~100 lines)
+  - Update test script: -device nvme,drive=disk0,serial=synthos0
+  - Remove virtio-blk monomer + libsynthos blk client
+  - Update blk_test to use NVMe backend
+
+  QEMU config: -device nvme,serial=synthos0,drive=disk0,max_ioqpairs=4,msix_qsize=5
+
+  Acceptance criteria:
+  - NVMe device discovered via PCI, BAR0 mapped, admin queue functional
+  - Read/Write/WriteZeroes/TRIM commands work
+  - Compare+Write fused operation works
+  - blk_test passes with NVMe backend
+  - virtio-blk code removed from tree
+  - Boot test passes end-to-end
