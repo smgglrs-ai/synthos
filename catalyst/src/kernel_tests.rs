@@ -1003,7 +1003,7 @@ pub fn run_polymer_loader_test() -> bool {
     kprint::print_str("Running Polymer loader test...\n\r");
 
     // Embed the hello.poly binary
-    const HELLO_POLY: &[u8] = include_bytes!("../../examples/hello.poly");
+    const HELLO_POLY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello.poly"));
 
     kprint::print_str("  Test 1: Parsing Polymer binary\n\r");
     kprint::print_str("  Binary size: ");
@@ -1070,7 +1070,7 @@ pub fn run_user_mode_test_simple() -> ! {
     kprint::print_str("Running user mode (Polymer loader) test...\n\r");
 
     // Embed the hello_user.poly binary
-    const HELLO_USER_POLY: &[u8] = include_bytes!("../../examples/hello_user.poly");
+    const HELLO_USER_POLY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello_user.poly"));
 
     kprint::print_str("  Polymer binary size: ");
     kprint::print_usize(HELLO_USER_POLY.len());
@@ -1174,7 +1174,7 @@ pub fn run_user_mode_test() -> ! {
     kprint::print_str("  Test: Running user program in Ring 3\n\r");
 
     // Embed the hello_user.poly binary
-    const HELLO_USER: &[u8] = include_bytes!("../../examples/hello_user.poly");
+    const HELLO_USER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hello_user.poly"));
 
     kprint::print_str("  Binary size: ");
     kprint::print_usize(HELLO_USER.len());
