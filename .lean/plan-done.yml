@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 28 completed items
+# 29 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -159,4 +159,12 @@ items:
     priority: high
     effort: S
     progress: 100
+
+  - id: "SYNTHOS-036"
+    title: "NVMe driver monomer (replaces virtio-blk)"
+    status: done
+    priority: critical
+    effort: L
+    progress: 100
+    depends_on: ['SYNTHOS-034', 'SYNTHOS-035']
 

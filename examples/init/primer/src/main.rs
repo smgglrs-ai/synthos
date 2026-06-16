@@ -64,7 +64,7 @@ pub extern "C" fn _start() -> ! {
         if name_eq(&name, b"echo_cli") { continue; }
         if name_eq(&name, b"shm_srv") { continue; }
         if starts_with(&name, b"shm_") { continue; }
-        if name_eq(&name, b"virtio_blk") { continue; }
+        if name_eq(&name, b"nvme_drv") { continue; }
         if name_eq(&name, b"blk_test") { continue; }
         try_spawn(i);
     }
@@ -106,12 +106,12 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Phase 4: Block device driver, then test
+    // Phase 4: Block device driver (NVMe), then test
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
-        if name_eq(&name, b"virtio_blk") {
-            process::debug_print(b"[PRIMER] Spawning virtio-blk driver\n").ok();
+        if name_eq(&name, b"nvme_drv") {
+            process::debug_print(b"[PRIMER] Spawning NVMe driver\n").ok();
             try_spawn(i);
             wait_for_service(b"blk0");
             process::debug_print(b"[PRIMER] blk0 service ready\n").ok();

@@ -172,9 +172,12 @@ if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
     cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
     echo "  Copied primer.poly"
 fi
-if [ -f "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" ]; then
+if [ -f "$PROJECT_ROOT/monomers/nvme/nvme_driver.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/nvme/nvme_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NVME_DRIVER.POLY"
+    echo "  Copied nvme_driver.poly"
+elif [ -f "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" ]; then
     cp "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/VIRTIO_BLK.POLY"
-    echo "  Copied virtio_blk.poly"
+    echo "  Copied virtio_blk.poly (legacy fallback)"
 fi
 if [ -f "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_TEST.POLY"
@@ -187,7 +190,7 @@ if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
     echo "  Copied user programs from /tmp/synthos-esp"
 fi
 
-# Create a small virtio-blk test disk
+# Create a small test disk (NVMe or virtio-blk)
 dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=1 2>&1 > /dev/null
 
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>&1 > /dev/null
@@ -235,7 +238,7 @@ QEMU_ARGS=(
     -m 256M
     -smp 2
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
-    -device virtio-blk-pci,drive=disk0
+    -device nvme,serial=synthos0,drive=disk0
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
 )
 

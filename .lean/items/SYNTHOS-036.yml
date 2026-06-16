@@ -1,6 +1,7 @@
 id: "SYNTHOS-036"
 title: "NVMe driver monomer (replaces virtio-blk)"
-status: planned
+status: done
+progress: 100
 priority: critical
 effort: L
 scope: ['monomers/', 'libsynthos/', 'scripts/test-catalyst-boot.sh']

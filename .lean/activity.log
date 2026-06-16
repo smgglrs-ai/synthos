@@ -37,3 +37,23 @@
   summary: "Boot-configurable system limits — max_shm_pages (default 256), max_frames_per_process (default 1024), BootInfo fields, kernel globals via system_limits module"
   iteration: 2
   max_iterations: 5
+
+- timestamp: "2026-06-16T10:50:00Z"
+  actor: claude
+  action: loop-complete
+  summary: "Loop finished: 2 items completed (SYNTHOS-034, SYNTHOS-035). Exit: next candidate (SYNTHOS-036) in approve scope"
+  details:
+    iterations: 2
+    max_iterations: 5
+    completed: ["SYNTHOS-034", "SYNTHOS-035"]
+    exit_reason: "SYNTHOS-036 (NVMe driver) requires approve scope — new phase, new monomer, removes existing code"
+    branch: "loop/2026-06-16"
+    tag: "loop-run/2026-06-16-2"
+
+- timestamp: "2026-06-16T11:30:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-036"
+  summary: "NVMe driver monomer — replaces virtio-blk. Admin+I/O queue pairs, MSI-X, Read/Write/WriteZeroes/TRIM commands, blk_test passes end-to-end"
+  iteration: 3
+  max_iterations: 5

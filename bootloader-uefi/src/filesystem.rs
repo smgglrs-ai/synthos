@@ -96,7 +96,7 @@ pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_WRITE.POLY"),  b"shm_write"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\SHM_READ.POLY"),   b"shm_read"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\INTENT_TST.POLY"), b"intent_tst"),
-        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\VIRTIO_BLK.POLY"), b"virtio_blk"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\NVME_DRIVER.POLY"), b"nvme_drv"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\BLK_TEST.POLY"),   b"blk_test"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\POLICY.POLY"),     b"policy"),
         (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\PRIMER.POLY"),     b"primer"),
