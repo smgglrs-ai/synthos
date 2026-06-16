@@ -9,9 +9,11 @@
 
 mod format;
 mod blkio;
+mod catalog;
+mod fdtable;
 
 use libsynthos::{process, ipc, services};
-use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE};
+use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE, CATALOG_FLAG_INLINE};
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
@@ -34,21 +36,9 @@ fn print_u64(val: u64) {
     process::debug_print(&buf[i + 1..]).ok();
 }
 
-fn print_hex(val: u64) {
-    let mut buf = [b'0'; 16];
-    for i in (0..16).rev() {
-        let nibble = ((val >> (i * 4)) & 0xF) as u8;
-        buf[15 - i] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
-    }
-    process::debug_print(b"0x").ok();
-    let start = buf.iter().position(|&b| b != b'0').unwrap_or(15);
-    process::debug_print(&buf[start..]).ok();
-}
-
 /// Format the disk with an empty SynthFS filesystem.
 fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     let disk_sectors = bio.capacity();
-    // Convert 512-byte sector count to 4KB block count
     let total_blocks = disk_sectors / 8;
 
     if total_blocks < 2048 {
@@ -63,11 +53,7 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
 
     let mut sb = Superblock::init(total_blocks);
 
-    // 1. Zero the journal region
-    print_str(b"[FS] Zeroing journal (");
-    print_u64(sb.journal_size_blocks);
-    print_str(b" blocks)...\n");
-
+    // Zero the journal region
     let mut zeroed: u64 = 0;
     while zeroed < sb.journal_size_blocks {
         let batch = ((sb.journal_size_blocks - zeroed) as u16).min(256);
@@ -75,11 +61,7 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
         zeroed += batch as u64;
     }
 
-    // 2. Write empty catalog root B-tree node
-    print_str(b"[FS] Writing empty catalog root at LBA ");
-    print_u64(sb.catalog_root_lba);
-    print_str(b"\n");
-
+    // Write empty catalog root B-tree node
     unsafe {
         core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
         let header = bio.io_buf_mut() as *mut BTreeNodeHeader;
@@ -87,11 +69,7 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     }
     bio.write_block(sb.catalog_root_lba)?;
 
-    // 3. Write empty blob index root B-tree node
-    print_str(b"[FS] Writing empty blob index root at LBA ");
-    print_u64(sb.blob_index_root_lba);
-    print_str(b"\n");
-
+    // Write empty blob index root B-tree node
     unsafe {
         core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
         let header = bio.io_buf_mut() as *mut BTreeNodeHeader;
@@ -99,15 +77,10 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     }
     bio.write_block(sb.blob_index_root_lba)?;
 
-    // 4. Initialize free bitmap (mark metadata regions as used)
-    print_str(b"[FS] Initializing free bitmap at LBA ");
-    print_u64(sb.free_bitmap_start_lba);
-    print_str(b"\n");
-
+    // Initialize free bitmap
     let bitmap_blocks = sb.data_pool_start_lba - sb.free_bitmap_start_lba;
-    let metadata_blocks = sb.data_pool_start_lba; // blocks 0..data_pool_start are metadata
+    let metadata_blocks = sb.data_pool_start_lba;
 
-    // Zero the bitmap first
     let mut zeroed: u64 = 0;
     while zeroed < bitmap_blocks {
         let batch = ((bitmap_blocks - zeroed) as u16).min(256);
@@ -115,47 +88,34 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
         zeroed += batch as u64;
     }
 
-    // Set bits for metadata blocks (blocks 0..data_pool_start)
-    // Each byte covers 8 blocks, each 4KB bitmap block covers 32768 blocks
     let full_bytes = (metadata_blocks / 8) as usize;
     let remaining_bits = (metadata_blocks % 8) as u8;
 
     unsafe {
         core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
+        core::ptr::write_bytes(bio.io_buf_mut(), 0xFF, full_bytes.min(BLOCK_SIZE));
     }
 
-    // Fill full bytes with 0xFF (all used)
-    let bytes_in_first_block = full_bytes.min(BLOCK_SIZE);
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0xFF, bytes_in_first_block);
-    }
-
-    // Handle the partial byte
     if remaining_bits > 0 && full_bytes < BLOCK_SIZE {
         let partial = (1u8 << remaining_bits) - 1;
-        unsafe {
-            core::ptr::write(bio.io_buf_mut().add(full_bytes), partial);
-        }
+        unsafe { core::ptr::write(bio.io_buf_mut().add(full_bytes), partial); }
     }
 
     bio.write_block(sb.free_bitmap_start_lba)?;
 
-    // 5. Write superblock with CRC
-    print_str(b"[FS] Writing superblock\n");
+    // Write superblock with CRC
     sb.crc32 = sb.compute_crc();
     bio.fill_io_buf(sb.as_bytes());
     bio.write_block(0)?;
 
-    print_str(b"[FS] mkfs complete: data pool starts at LBA ");
-    print_u64(sb.data_pool_start_lba);
-    print_str(b" (");
+    print_str(b"[FS] mkfs complete: ");
     print_u64(total_blocks - sb.data_pool_start_lba);
-    print_str(b" free blocks)\n");
+    print_str(b" free blocks\n");
 
     Ok(sb)
 }
 
-/// Try to mount an existing filesystem by reading and validating the superblock.
+/// Try to mount an existing filesystem.
 fn mount(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     bio.read_block(0)?;
 
@@ -172,8 +132,6 @@ fn mount(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     }
 
     sb.mount_count += 1;
-
-    // Write updated mount count back
     sb.crc32 = sb.compute_crc();
     bio.fill_io_buf(sb.as_bytes());
     bio.write_block(0)?;
@@ -185,13 +143,203 @@ fn mount(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     Ok(sb)
 }
 
-// IPC command codes for file operations
+// IPC command codes
+// Open: cmd(1) + name_len(1) + name(up to 62 bytes)
+// Reply: status(1) + fd(1)
 const FS_CMD_OPEN: u8 = 1;
+
+// Read: cmd(1) + fd(1) + max_len(2)
+// Reply: status(1) + len(2) + data(up to 61 bytes)
 const FS_CMD_READ: u8 = 2;
+
+// Write: cmd(1) + fd(1) + len(2) + data(up to 60 bytes)
+// Reply: status(1) + written(2)
 const FS_CMD_WRITE: u8 = 3;
+
+// Close: cmd(1) + fd(1)
+// Reply: status(1)
 const FS_CMD_CLOSE: u8 = 4;
+
+// Stat: cmd(1) + fd(1)
+// Reply: status(1) + size(8) + mtime(8) + flags(2)
 const FS_CMD_STAT: u8 = 5;
+
 const FS_CMD_MKFS: u8 = 10;
+
+// Create: cmd(1) + name_len(1) + name(N) + data_len(2) + data(M)
+// Reply: status(1)
+const FS_CMD_CREATE: u8 = 11;
+
+static mut FD_TABLE: fdtable::FdTable = fdtable::FdTable::new();
+
+fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &libsynthos::types::Message) -> [u8; 2] {
+    let name_len = msg.data[1] as usize;
+    if name_len == 0 || name_len > 62 {
+        return [1, 0]; // invalid name
+    }
+    let name = &msg.data[2..2 + name_len];
+
+    match catalog::lookup(bio, sb.catalog_root_lba, name) {
+        Ok(Some(entry)) => {
+            let fd_table = unsafe { &mut FD_TABLE };
+            match fd_table.open(caller_pid, &entry) {
+                Some(fd) => [0, fd],
+                None => [2, 0], // no free FDs
+            }
+        }
+        Ok(None) => [3, 0], // not found
+        Err(_) => [4, 0],   // I/O error
+    }
+}
+
+fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
+    let fd_idx = msg.data[1];
+    let max_len = u16::from_le_bytes([msg.data[2], msg.data[3]]) as usize;
+
+    let fd_table = unsafe { &mut FD_TABLE };
+    let fd = match fd_table.get_mut(fd_idx) {
+        Some(f) => f,
+        None => {
+            let mut reply = [0u8; 64];
+            reply[0] = 1; // bad fd
+            return (reply, 1);
+        }
+    };
+
+    let remaining = fd.size.saturating_sub(fd.offset) as usize;
+    let to_read = max_len.min(remaining).min(61); // max 61 bytes in reply after header
+
+    if to_read == 0 {
+        let mut reply = [0u8; 64];
+        reply[0] = 0; // success, EOF
+        reply[1] = 0;
+        reply[2] = 0;
+        return (reply, 3);
+    }
+
+    let mut reply = [0u8; 64];
+
+    if fd.inline_len > 0 {
+        // Read from inline data
+        let start = fd.offset as usize;
+        reply[0] = 0; // success
+        reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
+        reply[3..3 + to_read].copy_from_slice(&fd.inline_data[start..start + to_read]);
+        fd.offset += to_read as u64;
+        return (reply, 3 + to_read);
+    }
+
+    // Non-inline: look up blob and read from data pool
+    // For now, return not-implemented for non-inline reads
+    // (blob B-tree lookup needed — Phase 4+)
+    reply[0] = 0xFF; // not implemented
+    (reply, 1)
+}
+
+fn handle_stat(msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
+    let fd_idx = msg.data[1];
+
+    let fd_table = unsafe { &FD_TABLE };
+    let fd = match fd_table.get(fd_idx) {
+        Some(f) => f,
+        None => {
+            let mut reply = [0u8; 64];
+            reply[0] = 1;
+            return (reply, 1);
+        }
+    };
+
+    let mut reply = [0u8; 64];
+    reply[0] = 0; // success
+    reply[1..9].copy_from_slice(&fd.size.to_le_bytes());
+    reply[9..17].copy_from_slice(&0u64.to_le_bytes()); // mtime (not tracked in FD)
+    reply[17..19].copy_from_slice(&fd.flags.to_le_bytes());
+    (reply, 19)
+}
+
+fn handle_close(msg: &libsynthos::types::Message) -> u8 {
+    let fd_idx = msg.data[1];
+    let fd_table = unsafe { &mut FD_TABLE };
+    if fd_table.close(fd_idx) { 0 } else { 1 }
+}
+
+fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::types::Message) -> u8 {
+    let name_len = msg.data[1] as usize;
+    if name_len == 0 || name_len > 48 {
+        return 1; // name too long for create (need room for data)
+    }
+
+    let name = &msg.data[2..2 + name_len];
+    let data_off = 2 + name_len;
+    let data_len = u16::from_le_bytes([msg.data[data_off], msg.data[data_off + 1]]) as usize;
+    let data_start = data_off + 2;
+
+    if data_start + data_len > 64 {
+        return 2; // data too large for IPC message
+    }
+
+    // Check if file already exists
+    match catalog::lookup(bio, sb.catalog_root_lba, name) {
+        Ok(Some(_)) => return 3, // already exists
+        Ok(None) => {}
+        Err(_) => return 4, // I/O error
+    }
+
+    // Build catalog entry
+    let mut entry = catalog::CatalogEntry::empty();
+    entry.name_hash = catalog::name_hash(name);
+    entry.name_len = name_len as u8;
+    entry.name[..name_len].copy_from_slice(name);
+    entry.size = data_len as u64;
+
+    if data_len <= 2048 {
+        // Inline storage
+        entry.flags = CATALOG_FLAG_INLINE;
+        entry.inline_data[..data_len].copy_from_slice(&msg.data[data_start..data_start + data_len]);
+        entry.inline_len = data_len;
+        // Content hash is all zeros for inline (no separate blob)
+    }
+
+    // Journal append
+    let seq = sb.next_seq;
+    sb.next_seq += 1;
+
+    let mut je = format::JournalEntry::zeroed();
+    je.sequence_number = seq;
+    je.operation = format::JOURNAL_OP_CREATE;
+    je.name_hash = entry.name_hash;
+    je.size = entry.size;
+    je.name_len = entry.name_len;
+    je.name[..name_len].copy_from_slice(name);
+
+    // Write journal entry to disk
+    let journal_slot = sb.journal_tail % sb.journal_size_blocks;
+    let journal_lba = sb.journal_start_lba + journal_slot;
+
+    unsafe {
+        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
+        let je_ptr = bio.io_buf_mut() as *mut format::JournalEntry;
+        core::ptr::write(je_ptr, je);
+    }
+    if bio.write_block(journal_lba).is_err() {
+        return 4;
+    }
+    sb.journal_tail += 1;
+
+    // Apply to catalog B-tree
+    if catalog::insert(bio, sb.catalog_root_lba, &entry).is_err() {
+        return 5;
+    }
+
+    // Update superblock
+    sb.crc32 = sb.compute_crc();
+    bio.fill_io_buf(sb.as_bytes());
+    if bio.write_block(0).is_err() {
+        return 6;
+    }
+
+    0 // success
+}
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -210,12 +358,8 @@ pub extern "C" fn _start() -> ! {
     print_u64(bio.capacity() / 2048);
     print_str(b" MB)\n");
 
-    // Try to mount, fall back to mkfs
-    let _sb = match mount(&bio) {
-        Ok(sb) => {
-            print_str(b"[FS] Existing filesystem found\n");
-            sb
-        }
+    let mut sb = match mount(&bio) {
+        Ok(sb) => sb,
         Err(_) => {
             print_str(b"[FS] No filesystem found, formatting...\n");
             mkfs(&bio).unwrap_or_else(|e| {
@@ -227,7 +371,6 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    // Register as filesystem service
     services::register(b"fs").unwrap_or_else(|_| {
         print_str(b"[FS] FAIL: register service\n");
         process::exit(1);
@@ -235,8 +378,6 @@ pub extern "C" fn _start() -> ! {
 
     print_str(b"[FS] Registered as 'fs', entering service loop\n");
 
-    // Service loop — Phase 2 handles mkfs; read/write/open/close/stat
-    // are stubs that will be implemented in later phases
     loop {
         let msg = match ipc::receive() {
             Ok(m) => m,
@@ -247,15 +388,37 @@ pub extern "C" fn _start() -> ! {
         let cmd = msg.data[0];
 
         match cmd {
+            FS_CMD_OPEN => {
+                let reply = handle_open(&bio, &sb, msg.from, &msg);
+                ipc::reply(caller, &reply).ok();
+            }
+            FS_CMD_READ => {
+                let (reply, len) = handle_read(&bio, &sb, &msg);
+                ipc::reply(caller, &reply[..len]).ok();
+            }
+            FS_CMD_STAT => {
+                let (reply, len) = handle_stat(&msg);
+                ipc::reply(caller, &reply[..len]).ok();
+            }
+            FS_CMD_CLOSE => {
+                let status = handle_close(&msg);
+                ipc::reply(caller, &[status]).ok();
+            }
+            FS_CMD_CREATE => {
+                let status = handle_create(&bio, &mut sb, &msg);
+                ipc::reply(caller, &[status]).ok();
+            }
+            FS_CMD_WRITE => {
+                ipc::reply(caller, &[0xFF]).ok(); // Phase 4
+            }
             FS_CMD_MKFS => {
                 match mkfs(&bio) {
-                    Ok(_) => ipc::reply(caller, &[0]).ok(),
-                    Err(_) => ipc::reply(caller, &[1]).ok(),
+                    Ok(new_sb) => {
+                        sb = new_sb;
+                        ipc::reply(caller, &[0]).ok();
+                    }
+                    Err(_) => { ipc::reply(caller, &[1]).ok(); }
                 };
-            }
-            FS_CMD_OPEN | FS_CMD_READ | FS_CMD_WRITE | FS_CMD_CLOSE | FS_CMD_STAT => {
-                // Stubs — will be implemented in Phase 3 (read) and Phase 4 (write)
-                ipc::reply(caller, &[0xFF]).ok(); // not implemented
             }
             _ => {
                 ipc::reply(caller, &[0xFF]).ok();

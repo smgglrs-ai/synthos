@@ -35,3 +35,4 @@ boot-test.log
 
 # Agent artifacts
 .agentready/
+monomers/storage-server/Cargo.lock

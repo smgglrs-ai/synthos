@@ -85,3 +85,11 @@
     exit_reason: "Acceptance criteria not met — 8 of 10 phases remaining"
     branch: "loop/2026-06-16-2"
     tag: null
+
+- timestamp: "2026-06-16T16:30:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-037"
+  summary: "Phase 3+4 of 10: read path + create. Catalog B-tree (FNV-1a name hash, variable-size leaf entries, lookup + insert). FD table (128 slots). IPC handlers: open (catalog lookup → FD), read (inline data from FD cache), stat (size/flags), close, create (journal append + B-tree insert, inline ≤2KB)."
+  iteration: 3
+  max_iterations: 10
