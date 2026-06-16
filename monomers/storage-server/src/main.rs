@@ -57,14 +57,17 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     let mut sb = Superblock::init(total_blocks);
 
     // Zero the journal region
+    print_str(b"[FS] Zeroing journal...\n");
     let mut zeroed: u64 = 0;
     while zeroed < sb.journal_size_blocks {
         let batch = ((sb.journal_size_blocks - zeroed) as u16).min(256);
         bio.write_zeroes_blocks(sb.journal_start_lba + zeroed, batch)?;
         zeroed += batch as u64;
     }
+    print_str(b"[FS] Journal zeroed OK\n");
 
     // Write empty catalog root B-tree node
+    print_str(b"[FS] Writing catalog root...\n");
     unsafe {
         core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
         let header = bio.io_buf_mut() as *mut BTreeNodeHeader;
@@ -486,6 +489,18 @@ pub extern "C" fn _start() -> ! {
             })
         }
     };
+
+    // Verify: read back catalog root to confirm DMA works
+    if bio.read_block(sb.catalog_root_lba).is_ok() {
+        let val = unsafe { core::ptr::read_volatile(bio.io_buf() as *const u64) };
+        print_str(b"[FS] Readback u64: ");
+        print_u64(val);
+        print_str(b" (expect ");
+        print_u64(format::BTREE_NODE_MAGIC as u64);
+        print_str(b")\n");
+    } else {
+        print_str(b"[FS] Catalog root readback FAILED\n");
+    }
 
     services::register(b"fs").unwrap_or_else(|_| {
         print_str(b"[FS] FAIL: register service\n");

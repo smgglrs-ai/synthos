@@ -5,8 +5,8 @@
 
 use crate::catalog::CatalogEntry;
 
-const MAX_PROCESSES: usize = 16;
-const MAX_FDS_PER_PROCESS: usize = 8;
+const MAX_PROCESSES: usize = 4;
+const MAX_FDS_PER_PROCESS: usize = 4;
 
 pub struct OpenFile {
     pub active: bool,

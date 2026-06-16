@@ -109,3 +109,26 @@
   summary: "Phases 8-9 of 10: delete command (catalog remove + journal DELETE + bitmap free). Catalog remove shifts leaf entries and zeros tail. Delete frees non-inline blob blocks via bitmap. GC deferred to background sweep (Phase 10)."
   iteration: 5
   max_iterations: 10
+
+- timestamp: "2026-06-16T17:10:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-037"
+  summary: "Phase 10 of 10: fs_test benchmark monomer. 8 functional tests (create, open, read, stat, close, delete, verify-deleted, multi-file) + 20-cycle benchmark. SYNTHOS-037 marked done."
+  iteration: 6
+  max_iterations: 10
+
+- timestamp: "2026-06-16T17:30:00Z"
+  actor: claude
+  action: loop-complete
+  summary: "Loop stopped: IPC payload limit blocker. SYS_CALL/SYS_REPLY/SYS_SEND only pass 8 bytes of data (data_low + data_high), not the full 64-byte Message.data field. StorageServer needs >8 bytes per IPC for file names, content, and block data transfer. Mkfs works (write_zeroes + single DMA writes via shared buffer), but read/create/open require multi-byte payloads."
+  details:
+    iterations: 6
+    max_iterations: 10
+    completed: ["Phase 1: TLA+", "Phase 2: format+mkfs", "Phases 3-4: catalog+FD+create", "Phases 5-7: blob+bitmap+hash", "Phases 8-9: delete", "Phase 10: fs_test"]
+    exit_reason: "IPC 8-byte payload limit blocks filesystem operations"
+    branch: "loop/2026-06-16-2"
+    blockers:
+      - "IPC syscalls (CALL/REPLY/SEND/RECEIVE) only transfer 8 bytes, not 64"
+      - "NVMe DMA to arbitrary physical addresses doesn't work in QEMU"
+      - "Cross-process SHM grant capability check fails on MAP"

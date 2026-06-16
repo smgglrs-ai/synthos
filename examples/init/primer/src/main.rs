@@ -66,6 +66,8 @@ pub extern "C" fn _start() -> ! {
         if starts_with(&name, b"shm_") { continue; }
         if name_eq(&name, b"nvme_drv") { continue; }
         if name_eq(&name, b"blk_test") { continue; }
+        if name_eq(&name, b"storage") { continue; }
+        if name_eq(&name, b"fs_test") { continue; }
         try_spawn(i);
     }
 
@@ -122,6 +124,28 @@ pub extern "C" fn _start() -> ! {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
         if name_eq(&name, b"blk_test") {
+            try_spawn(i);
+            break;
+        }
+    }
+
+    // Phase 5: StorageServer (needs blk0), then fs_test (needs fs)
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"storage") {
+            process::debug_print(b"[PRIMER] Spawning StorageServer\n").ok();
+            try_spawn(i);
+            wait_for_service(b"fs");
+            process::debug_print(b"[PRIMER] fs service ready\n").ok();
+            break;
+        }
+    }
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"fs_test") {
+            process::debug_print(b"[PRIMER] Spawning fs_test\n").ok();
             try_spawn(i);
             break;
         }

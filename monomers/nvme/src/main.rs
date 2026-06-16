@@ -61,10 +61,14 @@ const BLK_CMD_WRITE: u8 = 2;
 const BLK_CMD_CAPACITY: u8 = 3;
 const BLK_CMD_WRITE_ZEROES: u8 = 4;
 const BLK_CMD_TRIM: u8 = 5;
-// Full-block I/O with caller-provided DMA physical address
-// Request: cmd(1) + lba(8) + count(2) + phys_addr(8) = 19 bytes
+// Full-block I/O using the driver's own DMA buffer
+// Request: cmd(1) + lba(8) + count(2) = 11 bytes
+// Caller must map the driver's data buffer first (via BLK_CMD_GET_BUF)
 const BLK_CMD_DMA_READ: u8 = 6;
 const BLK_CMD_DMA_WRITE: u8 = 7;
+// Returns the physical address of the driver's data buffer
+// Reply: phys_lo(4) + phys_hi(4) = 8 bytes
+const BLK_CMD_GET_BUF: u8 = 8;
 
 // Virtual addresses for driver buffers
 // BAR0 needs 4 pages (16KB for registers + doorbells)
@@ -719,12 +723,8 @@ pub extern "C" fn _start() -> ! {
                     msg.data[5], msg.data[6], msg.data[7], msg.data[8],
                 ]);
                 let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                let phys_addr = u64::from_le_bytes([
-                    msg.data[11], msg.data[12], msg.data[13], msg.data[14],
-                    msg.data[15], msg.data[16], msg.data[17], msg.data[18],
-                ]);
 
-                match ctrl.read_blocks_dma(lba, count.max(1), phys_addr) {
+                match ctrl.read_blocks(lba, count.max(1)) {
                     Ok(()) => ipc::reply(caller, &[0]).ok(),
                     Err(_) => ipc::reply(caller, &[1]).ok(),
                 };
@@ -735,14 +735,31 @@ pub extern "C" fn _start() -> ! {
                     msg.data[5], msg.data[6], msg.data[7], msg.data[8],
                 ]);
                 let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                let phys_addr = u64::from_le_bytes([
-                    msg.data[11], msg.data[12], msg.data[13], msg.data[14],
-                    msg.data[15], msg.data[16], msg.data[17], msg.data[18],
-                ]);
 
-                match ctrl.write_blocks_dma(lba, count.max(1), phys_addr) {
+                match ctrl.write_blocks(lba, count.max(1)) {
                     Ok(()) => ipc::reply(caller, &[0]).ok(),
                     Err(_) => ipc::reply(caller, &[1]).ok(),
+                };
+            }
+            BLK_CMD_GET_BUF => {
+                // Grant the data buffer capability to the caller
+                let caller_pid = msg.from;
+                // data_cap_idx is the capability index for the data buffer shm
+                match memory::grant(caller_pid, 6) {
+                    Ok(granted_cap) => {
+                        // Pack: phys_lo(4) + cap_idx_u16(2) + phys_hi_u16(2)
+                        // Physical addresses < 4GB, so phys_hi is 0
+                        let phys_lo = (ctrl.data_phys & 0xFFFFFFFF) as u32;
+                        let cap_u16 = granted_cap as u16;
+                        let mut reply_buf = [0u8; 8];
+                        reply_buf[0..4].copy_from_slice(&phys_lo.to_le_bytes());
+                        reply_buf[4..6].copy_from_slice(&cap_u16.to_le_bytes());
+                        // bytes 6-7 reserved (zero)
+                        ipc::reply(caller, &reply_buf).ok();
+                    }
+                    Err(_) => {
+                        ipc::reply(caller, &[0xFF]).ok();
+                    }
                 };
             }
             _ => {

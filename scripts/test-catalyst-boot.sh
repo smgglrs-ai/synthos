@@ -183,6 +183,14 @@ if [ -f "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_TEST.POLY"
     echo "  Copied blk_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/monomers/storage-server/storage_server.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/storage-server/storage_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/STORAGE.POLY"
+    echo "  Copied storage_server.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_TEST.POLY"
+    echo "  Copied fs_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
@@ -190,8 +198,8 @@ if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
     echo "  Copied user programs from /tmp/synthos-esp"
 fi
 
-# Create a small test disk (NVMe or virtio-blk)
-dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=1 2>&1 > /dev/null
+# Create test disk (16MB for StorageServer filesystem)
+dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null
 
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>&1 > /dev/null
 mkfs.fat -F 32 "$TMPDIR/esp.img" 2>&1 > /dev/null
