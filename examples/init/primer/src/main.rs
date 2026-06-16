@@ -1,12 +1,19 @@
 //! Primer — SynthOS init process
 //!
-//! First user-space process. Discovers all programs from the BootInfo
-//! table via SYS_GET_INFO, then spawns them in dependency order.
+//! First user-space process. Boots core services from the boot image,
+//! then loads additional programs from persistent storage.
+//!
+//! Boot order:
+//! 1. PolicyServer (from boot image, holds subsequent spawns)
+//! 2. NVMe driver (from boot image, provides blk0)
+//! 3. StorageServer (from boot image, provides fs)
+//! 4. Programs from /data/programs/ (read from disk, spawn via SYS_SPAWN_DATA)
+//! 5. Programs from boot image (fallback for anything not on disk)
 
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, programs, services};
+use libsynthos::{process, programs, services, fs};
 
 fn starts_with(name: &[u8], prefix: &[u8]) -> bool {
     name.len() >= prefix.len() && &name[..prefix.len()] == prefix
@@ -32,147 +39,153 @@ fn try_spawn(index: u64) {
     }
 }
 
+fn print_str(s: &[u8]) {
+    process::debug_print(s).ok();
+}
+
+// Static buffer for loading programs from disk (avoids stack overflow)
+static mut LOAD_BUF: [u8; 16384] = [0u8; 16384];
+
+/// Try to load a .poly file from persistent storage and spawn it.
+fn spawn_from_disk(name: &[u8]) -> bool {
+    let mut path = [0u8; 64];
+    let prefix = b"/data/programs/";
+    let suffix = b".poly";
+    let total = prefix.len() + name.len() + suffix.len();
+    if total > 64 { return false; }
+
+    path[..prefix.len()].copy_from_slice(prefix);
+    path[prefix.len()..prefix.len() + name.len()].copy_from_slice(name);
+    path[prefix.len() + name.len()..total].copy_from_slice(suffix);
+
+    let fd = match fs::open(&path[..total], fs::O_RDONLY) {
+        Ok(fd) => fd,
+        Err(_) => return false,
+    };
+
+    let binary = unsafe { &mut LOAD_BUF };
+    let mut offset = 0usize;
+    loop {
+        let chunk_size = 61usize.min(binary.len() - offset);
+        if chunk_size == 0 { break; }
+        match fs::read(fd, &mut binary[offset..offset + chunk_size]) {
+            Ok(0) => break,
+            Ok(n) => offset += n,
+            Err(_) => break,
+        }
+    }
+    fs::close(fd).ok();
+
+    if offset == 0 { return false; }
+
+    print_str(b"[PRIMER] Spawning from disk: ");
+    print_str(name);
+    print_str(b" (");
+    print_u64(offset as u64);
+    print_str(b" bytes)\n");
+
+    match process::spawn_data(&binary[..offset]) {
+        Ok(_pid) => true,
+        Err(_) => {
+            print_str(b"[PRIMER] spawn_data failed\n");
+            false
+        }
+    }
+}
+
+fn print_u64(val: u64) {
+    let mut buf = [b'0'; 10];
+    let mut v = val;
+    if v == 0 { process::debug_print(b"0").ok(); return; }
+    let mut i = 9;
+    while v > 0 {
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if i == 0 { break; }
+        i -= 1;
+    }
+    process::debug_print(&buf[i + 1..]).ok();
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    process::debug_print(b"[PRIMER] Starting\n").ok();
+    print_str(b"[PRIMER] Starting\n");
 
     let count = programs::count();
-    process::debug_print(b"[PRIMER] Programs: ").ok();
+    print_str(b"[PRIMER] Boot programs: ");
     print_u64(count);
-    process::debug_print(b"\n").ok();
+    print_str(b"\n");
 
     // Phase 0: PolicyServer (must be first — holds all subsequent spawns)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
         if name_eq(&name, b"policy") {
-            process::debug_print(b"[PRIMER] Spawning PolicyServer\n").ok();
+            print_str(b"[PRIMER] Spawning PolicyServer\n");
             try_spawn(i);
             wait_for_service(b"policy");
-            process::debug_print(b"[PRIMER] PolicyServer ready\n").ok();
+            print_str(b"[PRIMER] PolicyServer ready\n");
             break;
         }
     }
 
-    // Phase 1: Spawn independent programs (not services, not clients, not self)
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"primer") { continue; }
-        if name_eq(&name, b"policy") { continue; }
-        if name_eq(&name, b"echo_srv") { continue; }
-        if name_eq(&name, b"echo_cli") { continue; }
-        if name_eq(&name, b"shm_srv") { continue; }
-        if starts_with(&name, b"shm_") { continue; }
-        if name_eq(&name, b"nvme_drv") { continue; }
-        if name_eq(&name, b"blk_test") { continue; }
-        if name_eq(&name, b"storage") { continue; }
-        if name_eq(&name, b"fs_test") { continue; }
-        try_spawn(i);
-    }
-
-    // Phase 2: Echo service
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"echo_srv") {
-            try_spawn(i);
-            wait_for_service(b"echo");
-            break;
-        }
-    }
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"echo_cli") {
-            try_spawn(i);
-            break;
-        }
-    }
-
-    // Phase 3: Shared memory service
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"shm_srv") {
-            try_spawn(i);
-            wait_for_service(b"shm");
-            break;
-        }
-    }
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if starts_with(&name, b"shm_") && !name_eq(&name, b"shm_srv") {
-            try_spawn(i);
-        }
-    }
-
-    // Phase 4: Block device driver (NVMe), then test
+    // Phase 1: NVMe driver (from boot image)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
         if name_eq(&name, b"nvme_drv") {
-            process::debug_print(b"[PRIMER] Spawning NVMe driver\n").ok();
+            print_str(b"[PRIMER] Spawning NVMe driver\n");
             try_spawn(i);
             wait_for_service(b"blk0");
-            process::debug_print(b"[PRIMER] blk0 service ready\n").ok();
-            break;
-        }
-    }
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"blk_test") {
-            try_spawn(i);
+            print_str(b"[PRIMER] blk0 service ready\n");
             break;
         }
     }
 
-    // Phase 5: StorageServer (needs blk0), then fs_test (needs fs)
+    // Phase 2: StorageServer (from boot image)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
         if name_eq(&name, b"storage") {
-            process::debug_print(b"[PRIMER] Spawning StorageServer\n").ok();
+            print_str(b"[PRIMER] Spawning StorageServer\n");
             try_spawn(i);
             wait_for_service(b"fs");
-            process::debug_print(b"[PRIMER] fs service ready\n").ok();
+            print_str(b"[PRIMER] fs service ready\n");
             break;
         }
     }
+
+    // Phase 3: Load programs from /data/programs/ on persistent storage
+    // Try known program names from disk first
+    print_str(b"[PRIMER] Checking /data/programs/...\n");
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
-        if name_eq(&name, b"fs_test") {
-            process::debug_print(b"[PRIMER] Spawning fs_test\n").ok();
+        let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
+        let name_str = &name[..name_len];
+
+        // Skip boot services (already spawned) and self
+        if name_eq(&name, b"primer") { continue; }
+        if name_eq(&name, b"policy") { continue; }
+        if name_eq(&name, b"nvme_drv") { continue; }
+        if name_eq(&name, b"storage") { continue; }
+
+        // Try loading from disk; fall back to boot image
+        if !spawn_from_disk(name_str) {
             try_spawn(i);
-            break;
         }
     }
 
-    process::debug_print(b"[PRIMER] All spawned, yielding\n").ok();
+    print_str(b"[PRIMER] All spawned, yielding\n");
 
     // PID 1 must stay alive — its exit triggers system shutdown.
-    // Yield forever; the kernel exits when all other processes exit.
     loop {
         process::yield_now();
     }
 }
 
-fn print_u64(val: u64) {
-    let mut buf = [b'0'; 3];
-    let mut v = val;
-    for i in (0..3).rev() {
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-    }
-    let start = buf.iter().position(|&b| b != b'0').unwrap_or(2);
-    process::debug_print(&buf[start..]).ok();
-}
-
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
-    process::debug_print(b"[PRIMER] PANIC!\n").ok();
+    print_str(b"[PRIMER] PANIC!\n");
     loop { core::hint::spin_loop(); }
 }

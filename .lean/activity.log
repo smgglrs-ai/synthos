@@ -156,3 +156,11 @@
   summary: "VFS routing in libsynthos::fs. /tmp → kernel RamFS (syscalls), /data → StorageServer (IPC). FD ranges: 0-127 kernel, 128+ StorageServer. fs::create, fs::open, fs::read, fs::stat, fs::close, fs::delete all route transparently. All 8 tests pass in QEMU."
   iteration: 9
   max_iterations: 10
+
+- timestamp: "2026-06-16T22:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-038"
+  summary: "VFS routing complete. SYS_SPAWN_DATA syscall for loading programs from disk. Primer checks /data/programs/ before falling back to boot image. Fixed: CR3 switch invalidates user pointers (kernel heap copy), stack guard overflow check, SYS_CALL debug print removed. All 8 tests pass."
+  iteration: 10
+  max_iterations: 10

@@ -232,10 +232,6 @@ fn validate_user_buffer(ptr: u64, len: usize) -> Result<(), u64> {
 /// Note: This is a BLOCKING call. The caller will be descheduled until
 /// the target sends a reply via SYS_REPLY.
 pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -> u64 {
-    crate::serial_println!(
-        "SYS_CALL: target={}, len={}, data_ptr={:#x}, reply_ptr={:#x}",
-        target_pid, data_len, data_ptr, reply_ptr
-    );
 
     let reply_msg_size = 24 + catalyst_verified::MAX_MESSAGE_SIZE;
     if let Err(e) = validate_user_pointer(reply_ptr, reply_msg_size) {

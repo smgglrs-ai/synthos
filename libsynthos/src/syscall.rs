@@ -10,6 +10,7 @@ pub const SYS_YIELD: u64 = 0x01;
 pub const SYS_SLEEP: u64 = 0x02;
 pub const SYS_GETPID: u64 = 0x03;
 pub const SYS_SPAWN: u64 = 0x04;
+pub const SYS_SPAWN_DATA: u64 = 0x05;
 
 /// IPC (0x10-0x2F)
 pub const SYS_SEND: u64 = 0x10;

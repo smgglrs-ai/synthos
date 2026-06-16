@@ -1,16 +1,68 @@
-//! Process Syscalls
-//!
-//! - SYS_SPAWN: Create a new process from BootInfo program table
-
 use super::numbers::*;
 use catalyst_verified::ProcessId;
 
-/// SYS_SPAWN - Spawn a new process from a BootInfo program entry
-///
-/// Arguments:
-/// - arg1: program index in BootInfo.programs[] (0-based)
-///
-/// Returns: new PID on success, or error code
+/// Common spawn logic: allocate PID, create page tables, load binary,
+/// set up stack, register with IPC + scheduler.
+fn spawn_from_bytes(program_data: &[u8]) -> u64 {
+    let new_pid = match crate::scheduler::allocate_pid() {
+        Some(pid) => pid,
+        None => return ERR_OUT_OF_RESOURCES,
+    };
+
+    let process_cr3 = match unsafe { crate::paging::clone_page_tables_for_process() } {
+        Ok(cr3) => cr3,
+        Err(_) => return ERR_OUT_OF_RESOURCES,
+    };
+
+    if crate::scheduler::register_process_held(new_pid, process_cr3).is_err() {
+        return ERR_OUT_OF_RESOURCES;
+    }
+
+    if crate::ipc::register_process(new_pid).is_err() {
+        crate::serial_println!("SYS_SPAWN: Failed to register with IPC");
+    }
+
+    crate::process_pools::init(new_pid);
+
+    if crate::ipc::grant_initial_capability(new_pid).is_err() {
+        crate::serial_println!("SYS_SPAWN: Failed to grant capability");
+    }
+
+    match crate::loader::polymer::load_binary(program_data, new_pid, Some(process_cr3)) {
+        Ok((entry_point, manifest_opt)) => {
+            if let Some(manifest) = manifest_opt {
+                crate::scheduler::set_manifest(new_pid, manifest);
+            }
+            match crate::scheduler::allocate_user_stack(new_pid, entry_point) {
+                Ok(()) => {
+                    if let Some(policy_pid) = crate::ipc::get_policy_server_pid() {
+                        if new_pid != policy_pid {
+                            let mut msg = catalyst_verified::Message::new(
+                                ProcessId::new(0), policy_pid,
+                            );
+                            msg.data[0] = 0x01; // SPAWN_NOTIFY
+                            msg.data[1..9].copy_from_slice(&new_pid.as_u64().to_le_bytes());
+                            msg.len = 9;
+                            let cap = catalyst_verified::Capability::new(
+                                ProcessId::new(0), policy_pid,
+                            );
+                            let _ = crate::ipc::send(msg, &cap);
+                        } else {
+                            let _ = crate::scheduler::unblock(new_pid);
+                        }
+                    } else {
+                        let _ = crate::scheduler::unblock(new_pid);
+                    }
+                    new_pid.as_u64()
+                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
+        Err(_) => ERR_OUT_OF_RESOURCES,
+    }
+}
+
+/// SYS_SPAWN — spawn from boot info program table (by index)
 pub fn sys_spawn(program_index: u64) -> u64 {
     let _caller = match crate::scheduler::current() {
         Some(pid) => pid,
@@ -27,8 +79,6 @@ pub fn sys_spawn(program_index: u64) -> u64 {
 
     let idx = program_index as usize;
     if idx >= boot_info.program_count as usize {
-        crate::serial_println!("SYS_SPAWN: Program index {} out of range (count={})",
-            idx, boot_info.program_count);
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -37,44 +87,8 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    // Allocate a new PID
-    let new_pid = match crate::scheduler::allocate_pid() {
-        Some(pid) => pid,
-        None => {
-            crate::serial_println!("SYS_SPAWN: No free PIDs");
-            return ERR_OUT_OF_RESOURCES;
-        }
-    };
+    log_info!("Loading Polymer binary...\n\r");
 
-    // Create per-process page tables
-    let process_cr3 = match unsafe { crate::paging::clone_page_tables_for_process() } {
-        Ok(cr3) => cr3,
-        Err(_) => {
-            crate::serial_println!("SYS_SPAWN: Failed to create page tables");
-            return ERR_OUT_OF_RESOURCES;
-        }
-    };
-
-    // Always register as held to prevent scheduling before context is set up
-    let register_result = crate::scheduler::register_process_held(new_pid, process_cr3);
-    if let Err(e) = register_result {
-        crate::serial_println!("SYS_SPAWN: Failed to register: {}", e);
-        return ERR_OUT_OF_RESOURCES;
-    }
-
-    // Register with IPC
-    if crate::ipc::register_process(new_pid).is_err() {
-        crate::serial_println!("SYS_SPAWN: Failed to register with IPC");
-    }
-
-    crate::process_pools::init(new_pid);
-
-    // Grant initial memory capability
-    if crate::ipc::grant_initial_capability(new_pid).is_err() {
-        crate::serial_println!("SYS_SPAWN: Failed to grant capability");
-    }
-
-    // Load binary from physical memory
     let program_data = unsafe {
         core::slice::from_raw_parts(
             program_info.phys_addr as *const u8,
@@ -82,48 +96,52 @@ pub fn sys_spawn(program_index: u64) -> u64 {
         )
     };
 
-    match crate::loader::polymer::load_binary(program_data, new_pid, Some(process_cr3)) {
-        Ok((entry_point, manifest_opt)) => {
-            if let Some(manifest) = manifest_opt {
-                crate::scheduler::set_manifest(new_pid, manifest);
-            }
-            match crate::scheduler::allocate_user_stack(new_pid, entry_point) {
-                Ok(()) => {
-                    log_info!("SYS_SPAWN: Created PID ");
-                    crate::kprint::print_u64(new_pid.as_u64());
-                    log_info!(" from program ");
-                    crate::kprint::print_u64(idx as u64);
-                    log_info!("\n\r");
-
-                    if let Some(policy_pid) = crate::ipc::get_policy_server_pid() {
-                        if new_pid != policy_pid {
-                            // Notify PolicyServer — process stays held until approved
-                            let mut msg = catalyst_verified::Message::new(
-                                ProcessId::new(0), policy_pid,
-                            );
-                            msg.data[0] = 0x01; // SPAWN_NOTIFY
-                            msg.data[1..9].copy_from_slice(&new_pid.as_u64().to_le_bytes());
-                            msg.len = 9;
-                            let cap = catalyst_verified::Capability::new(
-                                ProcessId::new(0), policy_pid,
-                            );
-                            let _ = crate::ipc::send(msg, &cap);
-
-                            log_info!("SYS_SPAWN: Held PID ");
-                            crate::kprint::print_u64(new_pid.as_u64());
-                            log_info!(" for PolicyServer\n\r");
-                        } else {
-                            let _ = crate::scheduler::unblock(new_pid);
-                        }
-                    } else {
-                        let _ = crate::scheduler::unblock(new_pid);
-                    }
-
-                    new_pid.as_u64()
-                }
-                Err(_) => ERR_OUT_OF_RESOURCES,
-            }
-        }
-        Err(_) => ERR_OUT_OF_RESOURCES,
+    let result = spawn_from_bytes(program_data);
+    if result < ERR_INVALID_ARGUMENT {
+        log_info!("SYS_SPAWN: Created PID ");
+        crate::kprint::print_u64(result);
+        log_info!(" from program ");
+        crate::kprint::print_u64(idx as u64);
+        log_info!("\n\r");
     }
+    result
+}
+
+/// SYS_SPAWN_DATA — spawn from a .poly binary in the caller's memory
+///
+/// Arguments:
+/// - arg1: data_ptr — pointer to .poly binary in user space
+/// - arg2: data_len — size in bytes
+///
+/// Returns: new PID on success, error code on failure
+pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
+    let _caller = match crate::scheduler::current() {
+        Some(pid) => pid,
+        None => return ERR_INVALID_ARGUMENT,
+    };
+
+    if data_ptr == 0 || data_len == 0 || data_len > 1024 * 1024 {
+        return ERR_INVALID_ARGUMENT;
+    }
+
+    const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
+    if data_ptr.checked_add(data_len).map_or(true, |end| end >= USER_SPACE_MAX) {
+        return ERR_INVALID_ARGUMENT;
+    }
+
+    log_info!("SYS_SPAWN_DATA: ");
+    crate::kprint::print_u64(data_len);
+    log_info!(" bytes\n\r");
+
+    // Copy binary into kernel heap before spawn_from_bytes switches CR3.
+    // The user pointer becomes invalid after the page table switch.
+    let len = data_len as usize;
+    let mut kernel_buf = alloc::vec![0u8; len];
+    unsafe {
+        core::ptr::copy_nonoverlapping(data_ptr as *const u8, kernel_buf.as_mut_ptr(), len);
+    }
+
+    let result = spawn_from_bytes(&kernel_buf);
+    drop(kernel_buf);
+    result
 }

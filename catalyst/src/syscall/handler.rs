@@ -259,6 +259,7 @@ extern "C" fn syscall_dispatcher(
         SYS_YIELD => sys_yield(),
         SYS_GET_PID => sys_get_pid(),
         SYS_SPAWN => super::process_syscalls::sys_spawn(arg1),
+        SYS_SPAWN_DATA => super::process_syscalls::sys_spawn_data(arg1, arg2),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
         SYS_SEND => super::ipc_syscalls::sys_send(arg1, arg2, arg3),
         SYS_RECEIVE => super::ipc_syscalls::sys_receive(arg1),
@@ -293,11 +294,13 @@ extern "C" fn syscall_dispatcher(
         crate::trace::record(cpu, pid, syscall_num, arg1, arg2, arg3, arg4, arg5, arg6, result, start_tsc);
     }
 
-    let guard_addr =
-        current_syscall_stack_top() - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096);
-    let canary = unsafe { *(guard_addr as *const u64) };
-    if canary != crate::scheduler::STACK_GUARD_CANARY {
-        panic!("kernel stack overflow detected in syscall");
+    let stack_top = current_syscall_stack_top();
+    if stack_top > 0 {
+        let guard_addr = stack_top - (crate::scheduler::KERNEL_STACK_TOTAL_PAGES as u64 * 4096);
+        let canary = unsafe { *(guard_addr as *const u64) };
+        if canary != crate::scheduler::STACK_GUARD_CANARY {
+            panic!("kernel stack overflow detected in syscall");
+        }
     }
 
     result
