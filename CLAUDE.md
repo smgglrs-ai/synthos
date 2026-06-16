@@ -24,6 +24,11 @@ cargo build -p catalyst                       # Info + Error only (default)
 cargo build -p catalyst --features debug-log  # + hardware setup details
 cargo build -p catalyst --features trace-log  # + per-event traces (context switches, etc.)
 
+# Runtime trace channel (set via boot flags, zero overhead when off)
+# Mode 0: Off (default)
+# Mode 1: Metadata — timestamp, PID, syscall#, arg1, result, duration
+# Mode 2: Full — all 6 syscall register arguments + metadata
+
 # Polymer linker
 polymer-link link <elf> -o <output.poly>
 polymer-link link <elf> -o <output.poly> --sign <key>

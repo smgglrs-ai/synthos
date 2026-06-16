@@ -9,6 +9,7 @@ pub const MAX_BOOT_PROGRAMS: usize = 64;
 pub const MAX_BOOT_PROGRAMS: usize = 4;
 
 pub const BOOT_FLAG_TRACE: u32 = 1 << 0;
+pub const BOOT_FLAG_TRACE_FULL: u32 = 1 << 1;
 
 /// Information about a loaded program
 ///

@@ -1,6 +1,7 @@
 id: "SYNTHOS-023"
 title: "Trace Mode 2 full-payload"
-status: backlog
+status: done
+progress: 100
 priority: medium
 depends_on: ['SYNTHOS-018']
 scope: ['catalyst/src/trace/']

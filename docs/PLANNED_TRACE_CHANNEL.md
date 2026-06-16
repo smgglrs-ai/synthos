@@ -1,7 +1,7 @@
 # Universal Trace Channel
 
 **Axiom:** 1 (Provability), 5 (Structured Communication)
-**Status:** Phase 25 complete (Mode 0/1 implemented; Mode 2 deferred)
+**Status:** Complete (Mode 0/1/2 implemented)
 **Origin:** Axiom OS §6.2 (Universal Trace Channel)
 
 ## Problem

@@ -248,7 +248,7 @@ extern "C" fn syscall_dispatcher(
     arg3: u64,
     arg4: u64,
     arg5: u64,
-    _arg6: u64,
+    arg6: u64,
 ) -> u64 {
     x86_64::instructions::interrupts::enable();
 
@@ -290,7 +290,7 @@ extern "C" fn syscall_dispatcher(
     if start_tsc != 0 {
         let cpu = crate::per_cpu::current_cpu_id();
         let pid = crate::scheduler::current().map(|p| p.as_u64()).unwrap_or(0);
-        crate::trace::record(cpu, pid, syscall_num, arg1, result, start_tsc);
+        crate::trace::record(cpu, pid, syscall_num, arg1, arg2, arg3, arg4, arg5, arg6, result, start_tsc);
     }
 
     let guard_addr =

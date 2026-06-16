@@ -6,6 +6,7 @@
 //! Modes:
 //!   0 = Off (production default)
 //!   1 = Metadata (timestamp, PID, syscall number, arg1, result, duration)
+//!   2 = Full (all 6 syscall register arguments + metadata)
 
 use crate::acpi::MAX_CPUS;
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -13,7 +14,7 @@ use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 const BUFFER_SIZE: usize = 256;
 
 #[derive(Clone, Copy)]
-#[repr(C, align(64))]
+#[repr(C, align(128))]
 pub struct TraceEntry {
     pub timestamp: u64,
     pub cpu_id: u8,
@@ -22,9 +23,14 @@ pub struct TraceEntry {
     pub syscall_num: u32,
     _pad2: [u8; 4],
     pub arg1: u64,
+    pub arg2: u64,
+    pub arg3: u64,
+    pub arg4: u64,
+    pub arg5: u64,
+    pub arg6: u64,
     pub result: u64,
     pub duration: u64,
-    _reserved: [u64; 2],
+    _reserved: [u64; 5],
 }
 
 impl TraceEntry {
@@ -37,9 +43,14 @@ impl TraceEntry {
             syscall_num: 0,
             _pad2: [0; 4],
             arg1: 0,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            arg5: 0,
+            arg6: 0,
             result: 0,
             duration: 0,
-            _reserved: [0; 2],
+            _reserved: [0; 5],
         }
     }
 }
@@ -64,7 +75,7 @@ pub fn mode() -> u8 {
 }
 
 pub fn set_mode(m: u8) {
-    if m <= 1 {
+    if m <= 2 {
         TRACE_MODE.store(m, Ordering::Release);
     }
 }
@@ -85,8 +96,14 @@ pub fn read_tsc() -> u64 {
 }
 
 #[inline]
-pub fn record(cpu: u8, pid: u64, syscall_num: u64, arg1: u64, result: u64, start_tsc: u64) {
-    if mode() == 0 {
+pub fn record(
+    cpu: u8, pid: u64, syscall_num: u64,
+    arg1: u64, arg2: u64, arg3: u64,
+    arg4: u64, arg5: u64, arg6: u64,
+    result: u64, start_tsc: u64,
+) {
+    let m = mode();
+    if m == 0 {
         return;
     }
 
@@ -98,6 +115,12 @@ pub fn record(cpu: u8, pid: u64, syscall_num: u64, arg1: u64, result: u64, start
     let end_tsc = read_tsc();
     let idx = TRACE_WRITE_IDX[cpu_idx].fetch_add(1, Ordering::Relaxed) % BUFFER_SIZE;
 
+    let (a2, a3, a4, a5, a6) = if m >= 2 {
+        (arg2, arg3, arg4, arg5, arg6)
+    } else {
+        (0, 0, 0, 0, 0)
+    };
+
     unsafe {
         TRACE_BUFFERS[cpu_idx][idx] = TraceEntry {
             timestamp: start_tsc,
@@ -107,15 +130,21 @@ pub fn record(cpu: u8, pid: u64, syscall_num: u64, arg1: u64, result: u64, start
             syscall_num: syscall_num as u32,
             _pad2: [0; 4],
             arg1,
+            arg2: a2,
+            arg3: a3,
+            arg4: a4,
+            arg5: a5,
+            arg6: a6,
             result,
             duration: end_tsc.wrapping_sub(start_tsc),
-            _reserved: [0; 2],
+            _reserved: [0; 5],
         };
     }
 }
 
 pub fn drain_to_serial() {
     x86_64::instructions::interrupts::disable();
+    let current_mode = mode();
 
     for cpu in 0..MAX_CPUS {
         let total_writes = TRACE_WRITE_IDX[cpu].load(Ordering::Acquire);
@@ -144,6 +173,18 @@ pub fn drain_to_serial() {
             crate::kprint::print_hex(e.syscall_num as u64);
             crate::kprint::print_str(" arg1=");
             crate::kprint::print_u64(e.arg1);
+            if current_mode >= 2 {
+                crate::kprint::print_str(" arg2=");
+                crate::kprint::print_u64(e.arg2);
+                crate::kprint::print_str(" arg3=");
+                crate::kprint::print_u64(e.arg3);
+                crate::kprint::print_str(" arg4=");
+                crate::kprint::print_u64(e.arg4);
+                crate::kprint::print_str(" arg5=");
+                crate::kprint::print_u64(e.arg5);
+                crate::kprint::print_str(" arg6=");
+                crate::kprint::print_u64(e.arg6);
+            }
             crate::kprint::print_str(" result=");
             crate::kprint::print_hex(e.result);
             crate::kprint::print_str(" tsc=");
@@ -163,8 +204,13 @@ pub fn init(boot_info: &crate::boot::BootInfo) {
         entry.store(0, Ordering::Release);
     }
     if boot_info.boot_flags & interfaces::boot_info::BOOT_FLAG_TRACE != 0 {
-        TRACE_MODE.store(1, Ordering::Release);
-        crate::kprint::print_str("Trace: enabled by boot flag\n\r");
+        if boot_info.boot_flags & interfaces::boot_info::BOOT_FLAG_TRACE_FULL != 0 {
+            TRACE_MODE.store(2, Ordering::Release);
+            crate::kprint::print_str("Trace: Mode 2 (full) enabled by boot flag\n\r");
+        } else {
+            TRACE_MODE.store(1, Ordering::Release);
+            crate::kprint::print_str("Trace: Mode 1 (metadata) enabled by boot flag\n\r");
+        }
     }
 }
 
@@ -174,12 +220,12 @@ mod verification {
 
     #[kani::proof]
     fn verify_entry_size() {
-        assert_eq!(core::mem::size_of::<TraceEntry>(), 64);
+        assert_eq!(core::mem::size_of::<TraceEntry>(), 128);
     }
 
     #[kani::proof]
     fn verify_entry_alignment() {
-        assert_eq!(core::mem::align_of::<TraceEntry>(), 64);
+        assert_eq!(core::mem::align_of::<TraceEntry>(), 128);
     }
 
     #[kani::proof]
@@ -223,7 +269,7 @@ mod verification {
         let m: u8 = kani::any();
         set_mode(m);
         let stored = TRACE_MODE.load(Ordering::Relaxed);
-        if m <= 1 {
+        if m <= 2 {
             assert_eq!(stored, m);
         }
     }
@@ -271,7 +317,25 @@ mod verification {
         assert_eq!(e.pid, 0);
         assert_eq!(e.syscall_num, 0);
         assert_eq!(e.arg1, 0);
+        assert_eq!(e.arg2, 0);
+        assert_eq!(e.arg3, 0);
+        assert_eq!(e.arg4, 0);
+        assert_eq!(e.arg5, 0);
+        assert_eq!(e.arg6, 0);
         assert_eq!(e.result, 0);
         assert_eq!(e.duration, 0);
+    }
+
+    #[kani::proof]
+    fn verify_mode2_accepted() {
+        set_mode(2);
+        assert_eq!(TRACE_MODE.load(Ordering::Relaxed), 2);
+    }
+
+    #[kani::proof]
+    fn verify_mode3_rejected() {
+        TRACE_MODE.store(0, Ordering::Relaxed);
+        set_mode(3);
+        assert_eq!(TRACE_MODE.load(Ordering::Relaxed), 0);
     }
 }

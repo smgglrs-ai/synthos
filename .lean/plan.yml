@@ -1,16 +1,10 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 8 active items
+# 7 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-023"
-    title: "Trace Mode 2 full-payload"
-    status: backlog
-    priority: medium
-    depends_on: ['SYNTHOS-018']
-
   - id: "SYNTHOS-024"
     title: "Network stack"
     status: backlog
