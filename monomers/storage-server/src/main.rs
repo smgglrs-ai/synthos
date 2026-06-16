@@ -180,6 +180,11 @@ const FS_CMD_CREATE: u8 = 11;
 // Reply: status(1)
 const FS_CMD_DELETE: u8 = 12;
 
+// Readdir: cmd(1) + prefix_len(1) + prefix(up to 60 bytes) + skip(1)
+// Reply: status(1) + count(1) + entries: [name_len(1) + name(N)]...
+// Returns up to N entries matching the prefix, starting after `skip` matches.
+const FS_CMD_READDIR: u8 = 13;
+
 static mut FD_TABLE: fdtable::FdTable = fdtable::FdTable::new();
 
 fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &libsynthos::types::Message) -> [u8; 2] {
@@ -551,6 +556,17 @@ pub extern "C" fn _start() -> ! {
             }
             FS_CMD_WRITE => {
                 ipc::reply(caller, &[0xFF]).ok(); // append writes deferred
+            }
+            FS_CMD_READDIR => {
+                let prefix_len = msg.data[1] as usize;
+                let prefix = &msg.data[2..2 + prefix_len.min(60)];
+                let skip = msg.data[2 + prefix_len.min(60)];
+                let mut reply = [0u8; 64];
+                reply[0] = 0; // status
+                match catalog::list_prefix_into(&bio, sb.catalog_root_lba, prefix, skip, &mut reply[1..]) {
+                    Ok(len) => ipc::reply(caller, &reply[..1 + len]).ok(),
+                    Err(_) => { reply[0] = 4; ipc::reply(caller, &reply[..1]).ok() },
+                };
             }
             FS_CMD_MKFS => {
                 match mkfs(&bio) {

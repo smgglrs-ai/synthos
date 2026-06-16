@@ -164,3 +164,11 @@
   summary: "VFS routing complete. SYS_SPAWN_DATA syscall for loading programs from disk. Primer checks /data/programs/ before falling back to boot image. Fixed: CR3 switch invalidates user pointers (kernel heap copy), stack guard overflow check, SYS_CALL debug print removed. All 8 tests pass."
   iteration: 10
   max_iterations: 10
+
+- timestamp: "2026-06-16T23:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-038"
+  summary: "synthfs-tool (host CLI for creating pre-populated SynthFS disk images), readdir (catalog prefix scan), SYS_SPAWN_DATA (spawn from memory). Boot script creates disk with synthfs-tool, adds .poly files. Primer checks /data/programs/. 9/9 tests pass including readdir."
+  iteration: 11
+  max_iterations: 10

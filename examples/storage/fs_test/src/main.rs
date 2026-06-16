@@ -108,6 +108,35 @@ fn run_tests() -> (u32, u32) {
     if ok { print_str(b" OK (5 files)\n"); passed += 1; }
     else { print_str(b" FAIL\n"); failed += 1; }
 
+    // Test 9: Readdir — create files, list them, verify
+    print_str(b"  Test 9: Readdir...");
+    fs::create(b"/data/docs/a.txt", b"A").ok();
+    fs::create(b"/data/docs/b.txt", b"B").ok();
+    fs::create(b"/data/other.txt", b"X").ok();
+
+    let mut names = [[0u8; 64]; 8];
+    let mut lens = [0u8; 8];
+    match fs::readdir(b"/data/docs/", 0, &mut names, &mut lens) {
+        Ok(count) if count >= 2 => {
+            print_str(b" OK (");
+            print_u64(count as u64);
+            print_str(b" entries)\n");
+            passed += 1;
+        }
+        Ok(count) => {
+            print_str(b" FAIL (count=");
+            print_u64(count as u64);
+            print_str(b")\n");
+            failed += 1;
+        }
+        Err(_) => { print_str(b" FAIL (error)\n"); failed += 1; }
+    }
+
+    // Clean up
+    fs::delete(b"/data/docs/a.txt").ok();
+    fs::delete(b"/data/docs/b.txt").ok();
+    fs::delete(b"/data/other.txt").ok();
+
     (passed, failed)
 }
 

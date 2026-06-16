@@ -117,6 +117,55 @@ impl CatalogEntry {
     }
 }
 
+/// List catalog entries matching prefix into a reply buffer.
+/// Writes: count(1) + [name_len(1) + name(N)]...
+/// Returns the number of bytes written.
+pub fn list_prefix_into(
+    bio: &BlockIO, root_lba: u64, prefix: &[u8], skip: u8, buf: &mut [u8],
+) -> Result<usize, &'static str> {
+    bio.read_block(root_lba)?;
+
+    let header = unsafe {
+        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
+    };
+    if !header.is_valid() {
+        return Err("corrupt B-tree node");
+    }
+
+    let mut off = HEADER_SIZE;
+    let mut matched = 0u8;
+    let mut skipped = 0u8;
+    let mut write_off = 1usize; // leave byte 0 for count
+
+    for _ in 0..header.count {
+        let entry_buf = unsafe {
+            core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
+        };
+        match CatalogEntry::read_from(entry_buf) {
+            Some((entry, consumed)) => {
+                let name = &entry.name[..entry.name_len as usize];
+                if prefix.is_empty() || (name.len() >= prefix.len() && &name[..prefix.len()] == prefix) {
+                    if skipped < skip {
+                        skipped += 1;
+                    } else if write_off + 1 + entry.name_len as usize <= buf.len() {
+                        buf[write_off] = entry.name_len;
+                        write_off += 1;
+                        buf[write_off..write_off + entry.name_len as usize]
+                            .copy_from_slice(&entry.name[..entry.name_len as usize]);
+                        write_off += entry.name_len as usize;
+                        matched += 1;
+                    }
+                }
+                off += consumed;
+            }
+            None => break,
+        }
+    }
+
+    buf[0] = matched;
+    Ok(write_off)
+}
+
 /// Simple name hash using FNV-1a (fast, no_std, good distribution for B-tree ordering).
 /// BLAKE3 is used for content hashing; this is just for catalog key ordering.
 pub fn name_hash(name: &[u8]) -> u64 {

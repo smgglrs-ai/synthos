@@ -198,8 +198,25 @@ if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
     echo "  Copied user programs from /tmp/synthos-esp"
 fi
 
-# Create test disk (16MB for StorageServer filesystem)
-dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null
+# Create test disk with SynthFS and pre-loaded programs
+SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
+if [ -x "$SYNTHFS_TOOL" ]; then
+    echo "Creating SynthFS disk image..."
+    $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 16
+
+    # Add .poly programs to the disk under programs/<name>
+    # Add all available .poly programs to the disk
+    for poly in "$PROJECT_ROOT"/examples/storage/fs_test/fs_test.poly; do
+        if [ -f "$poly" ]; then
+            basename=$(basename "$poly")
+            name="${basename%.poly}"
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly"
+        fi
+    done
+else
+    echo "synthfs-tool not found, creating empty disk"
+    dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null
+fi
 
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>&1 > /dev/null
 mkfs.fat -F 32 "$TMPDIR/esp.img" 2>&1 > /dev/null

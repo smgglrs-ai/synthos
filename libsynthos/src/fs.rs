@@ -227,6 +227,40 @@ pub fn create(name: &[u8], data: &[u8]) -> Result<(), SyscallError> {
     if reply.data[0] == 0 { Ok(()) } else { Err(SyscallError::InvalidArgument) }
 }
 
+/// List files matching a prefix on persistent storage.
+/// Calls the callback for each matching name. Returns the count.
+/// `skip` allows pagination (skip N matches before returning).
+pub fn readdir(prefix: &[u8], skip: u8, names: &mut [[u8; 64]], name_lens: &mut [u8]) -> Result<u8, SyscallError> {
+    let server = get_storage_server()?;
+    let local = strip_prefix(prefix);
+    let prefix_len = local.len().min(60);
+
+    let mut req = [0u8; 64];
+    req[0] = 13; // FS_CMD_READDIR
+    req[1] = prefix_len as u8;
+    req[2..2 + prefix_len].copy_from_slice(&local[..prefix_len]);
+    req[2 + prefix_len] = skip;
+
+    let reply = ipc::call(server, &req[..3 + prefix_len])?;
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
+
+    let count = reply.data[1];
+    let mut off = 2usize;
+    for i in 0..count as usize {
+        if i >= names.len() { break; }
+        let nlen = reply.data[off] as usize;
+        off += 1;
+        if off + nlen > 64 { break; }
+        names[i][..nlen].copy_from_slice(&reply.data[off..off + nlen]);
+        name_lens[i] = nlen as u8;
+        off += nlen;
+    }
+
+    Ok(count)
+}
+
 /// Delete a file from persistent storage.
 pub fn delete(name: &[u8]) -> Result<(), SyscallError> {
     let server = get_storage_server()?;
