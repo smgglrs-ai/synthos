@@ -172,12 +172,23 @@ if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
     cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
     echo "  Copied primer.poly"
 fi
+if [ -f "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/VIRTIO_BLK.POLY"
+    echo "  Copied virtio_blk.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_TEST.POLY"
+    echo "  Copied blk_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
     cp /tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS/*.POLY "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/" 2>/dev/null || true
     echo "  Copied user programs from /tmp/synthos-esp"
 fi
+
+# Create a small virtio-blk test disk
+dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=1 2>&1 > /dev/null
 
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>&1 > /dev/null
 mkfs.fat -F 32 "$TMPDIR/esp.img" 2>&1 > /dev/null
@@ -224,6 +235,8 @@ QEMU_ARGS=(
     -m 256M
     -smp 2
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
+    -device virtio-blk-pci,drive=disk0
+    -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
 )
 
 if [ $HEADLESS -eq 1 ]; then

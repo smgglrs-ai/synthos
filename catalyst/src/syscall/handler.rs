@@ -679,6 +679,77 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 Err(_) => ERR_INVALID_ARGUMENT,
             }
         }
+        INFO_PCI_DEVICE_COUNT => {
+            crate::pci::device_count() as u64
+        }
+        INFO_PCI_DEVICE_INFO => {
+            // arg2 = device index
+            // Returns: vendor_id(15:0) | device_id(31:16) | class(39:32) | subclass(47:40) | irq_line(55:48) | irq_pin(63:56)
+            match crate::pci::get_device(arg2 as usize) {
+                Some(d) => {
+                    (d.vendor_id as u64)
+                        | ((d.device_id as u64) << 16)
+                        | ((d.class_code as u64) << 32)
+                        | ((d.subclass as u64) << 40)
+                        | ((d.irq_line as u64) << 48)
+                        | ((d.irq_pin as u64) << 56)
+                }
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_PCI_BAR_INFO => {
+            // arg2 = device index, arg3 = bar index
+            // Returns: bar_base (physical address, masked)
+            match crate::pci::get_device(arg2 as usize) {
+                Some(d) => {
+                    match d.bar_base(arg3 as usize) {
+                        Some((base, _is_mmio, _is_64bit)) => base,
+                        None => 0,
+                    }
+                }
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_REQUEST_MMIO => {
+            // arg2 = device index, arg3 = bar index
+            // Grants a MemoryCapability for the BAR's physical region
+            // Returns: capability index on success
+            let device = match crate::pci::get_device(arg2 as usize) {
+                Some(d) => d,
+                None => return ERR_INVALID_ARGUMENT,
+            };
+            let (base, is_mmio, _is_64bit) = match device.bar_base(arg3 as usize) {
+                Some(info) => info,
+                None => return ERR_INVALID_ARGUMENT,
+            };
+            if !is_mmio || base == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let size = crate::pci::bar_size(
+                device.bus, device.device, device.function, arg3 as u8,
+            ) as u64;
+            if size == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let cap = catalyst_verified::MemoryCapability::new(
+                catalyst_verified::memory::MemoryRegion::new(
+                    catalyst_verified::PhysAddr::new(base as usize),
+                    size as usize,
+                    catalyst_verified::memory::Permissions::READ_WRITE,
+                ),
+                pid,
+                catalyst_verified::memory::Permissions::READ_WRITE,
+                base,
+            );
+            match crate::ipc::grant_capability(pid, cap) {
+                Ok(idx) => {
+                    crate::serial_println!("SYS_GET_INFO: Granted MMIO cap {} for BAR {:#x}+{:#x} to PID {}",
+                        idx, base, size, pid.as_u64());
+                    idx as u64
+                }
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
         _ => ERR_INVALID_ARGUMENT,
     }
 }

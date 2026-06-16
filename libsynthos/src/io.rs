@@ -39,3 +39,35 @@ pub fn port_out_u8(port: u16, value: u8) -> Result<(), SyscallError> {
     };
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
 }
+
+/// Read a 16-bit word from an I/O port.
+pub fn port_in_u16(port: u16) -> Result<u16, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_IO_IN, port as u64, 2, 0, 0, 0, 0)
+    };
+    if ret < 0xFFFF_FFFF_FFFF_FFF0 { Ok(ret as u16) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Write a 16-bit word to an I/O port.
+pub fn port_out_u16(port: u16, value: u16) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_IO_OUT, port as u64, value as u64, 2, 0, 0, 0)
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Read a 32-bit doubleword from an I/O port.
+pub fn port_in_u32(port: u16) -> Result<u32, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_IO_IN, port as u64, 4, 0, 0, 0, 0)
+    };
+    if ret < 0xFFFF_FFFF_FFFF_FFF0 { Ok(ret as u32) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Write a 32-bit doubleword to an I/O port.
+pub fn port_out_u32(port: u16, value: u32) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_IO_OUT, port as u64, value as u64, 4, 0, 0, 0)
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}

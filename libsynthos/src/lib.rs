@@ -32,6 +32,8 @@ pub mod irq;      // IRQ handling (register, wait, ack)
 pub mod fs;       // Filesystem (open, read, write, close, stat)
 pub mod shm;      // Shared memory (create, attach, detach, destroy)
 pub mod programs;  // Program discovery (count, name)
+pub mod pci;      // PCI device discovery (enumerate, bar info, MMIO request)
+pub mod blk;      // Block device client (read/write sectors via blk0 service)
 pub mod policy;   // PolicyServer operations (register, set/get manifest, resume)
 
 // Re-export commonly used types

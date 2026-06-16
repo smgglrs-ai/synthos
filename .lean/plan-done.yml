@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 24 completed items
+# 25 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -112,6 +112,12 @@ items:
     priority: high
     progress: 100
     depends_on: ['SYNTHOS-020']
+
+  - id: "SYNTHOS-022"
+    title: "Persistent storage"
+    status: done
+    priority: high
+    progress: 100
 
   - id: "SYNTHOS-027"
     title: "Migrate Polymer signing from pqcrypto-dilithium to maintained ML-DSA"

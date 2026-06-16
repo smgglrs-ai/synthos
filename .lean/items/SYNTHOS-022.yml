@@ -1,6 +1,7 @@
 id: "SYNTHOS-022"
 title: "Persistent storage"
-status: backlog
+status: done
+progress: 100
 priority: high
 scope: ['catalyst/src/fs/', 'monomers/']
 description: |

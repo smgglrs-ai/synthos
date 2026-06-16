@@ -130,6 +130,91 @@ pub fn has_pending_irq(pid: catalyst_verified::ProcessId) -> Option<u8> {
     None
 }
 
+// ============================================================================
+// Device IRQ Handlers (PIC1 IRQs 2-7 = vectors 34-39,
+//                      PIC2 IRQs 8-15 = vectors 40-47)
+// ============================================================================
+
+macro_rules! make_pic_irq_handler {
+    ($name:ident, $vector:literal) => {
+        extern "x86-interrupt" fn $name(_frame: InterruptStackFrame) {
+            notify_irq_forward($vector);
+            send_eoi($vector);
+        }
+    };
+}
+
+// PIC1 device IRQs (vectors 34-39 = IRQ 2-7)
+// Note: vector 34 (IRQ 2) is the PIC2 cascade — should not fire as a device IRQ
+make_pic_irq_handler!(pic1_irq2_handler, 34);
+make_pic_irq_handler!(pic1_irq3_handler, 35);
+make_pic_irq_handler!(pic1_irq4_handler, 36);
+make_pic_irq_handler!(pic1_irq5_handler, 37);
+make_pic_irq_handler!(pic1_irq6_handler, 38);
+make_pic_irq_handler!(pic1_irq7_handler, 39);
+
+// PIC2 device IRQs (vectors 40-47 = IRQ 8-15)
+make_pic_irq_handler!(pic2_irq8_handler, 40);
+make_pic_irq_handler!(pic2_irq9_handler, 41);
+make_pic_irq_handler!(pic2_irq10_handler, 42);
+make_pic_irq_handler!(pic2_irq11_handler, 43);
+make_pic_irq_handler!(pic2_irq12_handler, 44);
+make_pic_irq_handler!(pic2_irq13_handler, 45);
+make_pic_irq_handler!(pic2_irq14_handler, 46);
+make_pic_irq_handler!(pic2_irq15_handler, 47);
+
+fn send_eoi(vector: u8) {
+    // PIC2 vectors (40-47) need EOI to both secondary and primary PIC.
+    // PIC1 vectors (32-39) need EOI to primary PIC only.
+    if vector >= PIC_2_OFFSET {
+        unsafe {
+            let mut pic2_cmd: x86_64::instructions::port::Port<u8> =
+                x86_64::instructions::port::Port::new(0xA0);
+            pic2_cmd.write(0x20);
+        }
+    }
+    // Always EOI the primary PIC (for cascade or direct IRQ)
+    unsafe {
+        let mut pic1_cmd: x86_64::instructions::port::Port<u8> =
+            x86_64::instructions::port::Port::new(0x20);
+        pic1_cmd.write(0x20);
+    }
+}
+
+/// Unmask a PIC IRQ so interrupts from that line are delivered.
+/// Called when a user-space process registers for a device IRQ vector.
+pub fn unmask_pic_irq(vector: u8) {
+    if vector < PIC_1_OFFSET || vector >= PIC_2_OFFSET + 8 {
+        return;
+    }
+
+    unsafe {
+        use x86_64::instructions::port::Port;
+
+        if vector >= PIC_2_OFFSET {
+            // PIC2 IRQ: unmask the specific line on PIC2
+            let irq_bit = vector - PIC_2_OFFSET;
+            let mut pic2_data: Port<u8> = Port::new(0xA1);
+            let mask = pic2_data.read();
+            pic2_data.write(mask & !(1 << irq_bit));
+
+            // Also unmask PIC1 cascade (IRQ 2 = bit 2) if not already
+            let mut pic1_data: Port<u8> = Port::new(0x21);
+            let pic1_mask = pic1_data.read();
+            if (pic1_mask & (1 << 2)) != 0 {
+                pic1_data.write(pic1_mask & !(1 << 2));
+                log_info!("PIC: Enabled cascade (IRQ 2)\n\r");
+            }
+        } else {
+            // PIC1 IRQ: unmask the specific line
+            let irq_bit = vector - PIC_1_OFFSET;
+            let mut pic1_data: Port<u8> = Port::new(0x21);
+            let mask = pic1_data.read();
+            pic1_data.write(mask & !(1 << irq_bit));
+        }
+    }
+}
+
 /// Initialize interrupt handling
 pub fn init() {
     // Set up exception and interrupt handlers
@@ -147,6 +232,23 @@ pub fn init() {
         idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
         idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
+
+        // Device IRQ handlers (PIC1 IRQs 2-7, PIC2 IRQs 8-15)
+        idt[34].set_handler_fn(pic1_irq2_handler);
+        idt[35].set_handler_fn(pic1_irq3_handler);
+        idt[36].set_handler_fn(pic1_irq4_handler);
+        idt[37].set_handler_fn(pic1_irq5_handler);
+        idt[38].set_handler_fn(pic1_irq6_handler);
+        idt[39].set_handler_fn(pic1_irq7_handler);
+        idt[40].set_handler_fn(pic2_irq8_handler);
+        idt[41].set_handler_fn(pic2_irq9_handler);
+        idt[42].set_handler_fn(pic2_irq10_handler);
+        idt[43].set_handler_fn(pic2_irq11_handler);
+        idt[44].set_handler_fn(pic2_irq12_handler);
+        idt[45].set_handler_fn(pic2_irq13_handler);
+        idt[46].set_handler_fn(pic2_irq14_handler);
+        idt[47].set_handler_fn(pic2_irq15_handler);
+
         idt[TLB_SHOOTDOWN_VECTOR].set_handler_fn(tlb_shootdown_handler);
 
         // Load the IDT using unsafe method (Mutex prevents using load())

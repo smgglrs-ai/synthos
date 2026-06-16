@@ -55,6 +55,7 @@ mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
 mod vma;
 mod ramfs;
 mod acpi;
+mod pci;
 mod per_cpu;
 mod smp;
 mod ap_trampoline;
@@ -265,6 +266,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     scheduler::init();
     trace::init(boot_info);
     acpi::init(boot_info.acpi_rsdp_addr);
+    pci::init();
 
     // Initialize per-CPU data for BSP
     let bsp_apic_id = acpi::get_cpu_info(0).map(|c| c.apic_id).unwrap_or(0);

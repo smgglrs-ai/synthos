@@ -61,6 +61,12 @@ pub const INFO_GET_MANIFEST: u64 = 0x31;
 pub const INFO_RESUME_PROCESS: u64 = 0x32;
 pub const INFO_REGISTER_POLICY_SERVER: u64 = 0x33;
 
+/// PCI device discovery (0x40-0x4F)
+pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;
+pub const INFO_PCI_DEVICE_INFO: u64 = 0x41;
+pub const INFO_PCI_BAR_INFO: u64 = 0x42;
+pub const INFO_REQUEST_MMIO: u64 = 0x43;
+
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 pub const ERR_INVALID_CAPABILITY: u64 = 0xFFFF_FFFF_FFFF_FFFE;
