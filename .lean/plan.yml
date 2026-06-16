@@ -7,9 +7,10 @@ version: 1
 items:
   - id: "SYNTHOS-037"
     title: "StorageServer monomer (content-addressed filesystem)"
-    status: planned
+    status: in_progress
     priority: high
     effort: XL
+    progress: 10
     depends_on: ['SYNTHOS-036']
 
   - id: "SYNTHOS-038"
