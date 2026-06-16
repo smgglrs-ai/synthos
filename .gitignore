@@ -10,7 +10,7 @@
 *.elf
 *.o
 *.iso
-catalyst.poly
+*.poly
 
 # Coverage artifacts
 coverage-report.txt
