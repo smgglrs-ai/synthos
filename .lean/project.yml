@@ -46,3 +46,13 @@ verification:
   build: "cargo build --workspace"
   bootloader: "cd bootloader-uefi && cargo build --release"
   kani: "./scripts/run-kani.sh"
+
+loop:
+  max_iterations: 10
+  scope: autonomous
+  sandbox: openshell
+  git:
+    branch_prefix: loop
+    tag_runs: true
+    push_after_each: false
+    commit_style: conventional
