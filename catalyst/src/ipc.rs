@@ -301,19 +301,8 @@ impl IpcSystem {
 
         receiver.queue.enqueue(msg)?;
 
-        // If receiver was blocked, make it runnable
-        // NOTE: Setting to Runnable (not Running) - only scheduler can set Running state
-        // TLA+ property: Send to blocked process => state becomes "runnable"
-        if receiver.state == ProcessState::Blocked {
-            receiver.state = ProcessState::Runnable;
-
-            // Integrate with scheduler: unblock the receiver so it can be scheduled
-            // This allows blocked SYS_RECEIVE syscalls to resume
-            if let Err(e) = crate::scheduler::unblock(msg.to) {
-                crate::serial_println!("IPC: Warning - failed to unblock receiver: {}", e);
-                // Continue anyway - state is already updated
-            }
-        }
+        // Unblock receiver via the scheduler (single source of truth).
+        let _ = crate::scheduler::unblock(msg.to);
 
         Ok(())
     }
@@ -335,7 +324,10 @@ impl IpcSystem {
         if let Some(msg) = process.queue.dequeue() {
             Ok(Some(msg))
         } else {
-            process.state = ProcessState::Blocked;
+            // Queue empty — block via scheduler while holding IPC lock.
+            if crate::scheduler::block(pid).is_err() {
+                return Err(IpcError::InvalidMessage);
+            }
             Ok(None)
         }
     }

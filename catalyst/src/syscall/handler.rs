@@ -451,8 +451,7 @@ fn sys_exit(code: u32) -> ! {
             }
         }
         catalyst_verified::SchedulerDecision::Idle => {
-            let cpu = crate::per_cpu::current_cpu_id();
-            if cpu == 0 {
+            if crate::scheduler::only_idle_remain() {
                 crate::trace::drain_to_serial();
                 log_info!("All processes exited\n\r");
                 crate::exit_qemu(if code == 0 {
@@ -460,8 +459,19 @@ fn sys_exit(code: u32) -> ! {
                 } else {
                     crate::ExitCode::Failed
                 });
-            } else {
-                loop { x86_64::instructions::hlt(); }
+            }
+            // Active processes exist but none are Runnable right now.
+            // Enable interrupts and poll schedule() — a process may
+            // have been unblocked by the shutdown signal above.
+            unsafe { x86_64::instructions::interrupts::enable(); }
+            loop {
+                x86_64::instructions::hlt();
+                match crate::scheduler::schedule() {
+                    catalyst_verified::SchedulerDecision::SwitchTo(next) => {
+                        unsafe { crate::scheduler::perform_context_switch(None, next) }
+                    }
+                    _ => {}
+                }
             }
         }
         catalyst_verified::SchedulerDecision::Continue => {

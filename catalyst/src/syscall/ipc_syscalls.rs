@@ -136,25 +136,18 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             0  // Success
         }
         Ok(None) => {
-            // Queue empty — block and context switch away.
-            // Save user context with RIP pointing at the syscall instruction
-            // (user_return_rip() - 2), so when unblocked, the syscall
-            // re-executes and finds the message in the queue.
+            // Queue empty — ipc::receive already blocked us via the
+            // scheduler (atomically, while holding the IPC lock).
+            // Save context for re-entry as SYS_RECEIVE when unblocked.
             unsafe {
                 let mut ctx = crate::scheduler::ProcessContext::new(
                     catalyst_verified::VirtAddr::new(0),
                     catalyst_verified::VirtAddr::new(0),
                 );
                 super::handler::save_user_context_to(&mut ctx);
-                ctx.rip = super::handler::user_return_rip() - 2; // restart syscall
-                // rax = SYS_RECEIVE and rdi = msg_ptr are preserved by save_user_context_to
+                ctx.rip = super::handler::user_return_rip() - 2;
                 crate::scheduler::update_context(receiver, ctx);
             }
-
-            if crate::scheduler::block(receiver).is_err() {
-                return ERR_INVALID_ARGUMENT;
-            }
-            crate::ipc::set_blocked(receiver);
 
             match crate::scheduler::schedule() {
                 catalyst_verified::SchedulerDecision::SwitchTo(next) => {
@@ -292,12 +285,8 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     }
 
     if let Err(_e) = crate::scheduler::block(caller) {
-        #[cfg(feature = "debug-log")] crate::serial_println!("SYS_CALL: Failed to block: {}", e);
         return ERR_INVALID_ARGUMENT;
     }
-
-    // Also mark blocked in IPC table so send() will call unblock() on reply
-    crate::ipc::set_blocked(caller);
 
     // Save current context with return value pointing to a "check for reply" state.
     // When unblocked, the syscall will be re-entered (RIP points to syscall instruction).

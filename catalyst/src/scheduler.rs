@@ -175,6 +175,27 @@ impl ReadyQueue {
         pid
     }
 
+    /// Remove a specific process from the queue (for blocking a Runnable process)
+    fn remove(&mut self, pid: ProcessId) -> bool {
+        for i in 0..self.count {
+            let idx = (self.head + i) % MAX_PROCESSES;
+            if self.processes[idx] == Some(pid) {
+                self.processes[idx] = None;
+                // Compact: shift remaining entries
+                for j in i..self.count - 1 {
+                    let from = (self.head + j + 1) % MAX_PROCESSES;
+                    let to = (self.head + j) % MAX_PROCESSES;
+                    self.processes[to] = self.processes[from];
+                    self.processes[from] = None;
+                }
+                self.count -= 1;
+                self.tail = (self.head + self.count) % MAX_PROCESSES;
+                return true;
+            }
+        }
+        false
+    }
+
     /// Check if a process is in the queue
     #[allow(dead_code)]
     fn contains(&self, pid: ProcessId) -> bool {
@@ -310,9 +331,6 @@ impl Scheduler {
                 self.per_cpu_current[cpu] = Some(next_pid);
                 self.per_cpu_quantum[cpu] = self.quantum;
 
-                log_debug!("Scheduler: Switching to ");
-                crate::kprint::print_process_id(next_pid);
-                log_info!("\n\r");
                 return SchedulerDecision::SwitchTo(next_pid);
             }
         }
@@ -358,29 +376,29 @@ impl Scheduler {
     /// Block a process (must be running on the calling CPU).
     pub fn block(&mut self, pid: ProcessId) -> Result<(), &'static str> {
         let cpu = Self::cpu();
-        if self.per_cpu_current[cpu] != Some(pid) {
-            return Err("Process is not current");
+
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES || !self.processes[idx].active {
+            return Err("Process not found");
+        }
+        let state = self.processes[idx].state;
+
+        if state == ProcessState::Blocked || state == ProcessState::Dead {
+            return Err("Process already blocked or dead");
         }
 
-        if let Some(entry) = self.find_process(pid) {
-            if !entry.state.is_running() {
-                return Err("Process is not running");
-            }
+        if state == ProcessState::Runnable {
+            self.ready_queue.remove(pid);
+        }
 
-            entry.state = ProcessState::Blocked;
+        self.processes[idx].state = ProcessState::Blocked;
+
+        if self.per_cpu_current[cpu] == Some(pid) {
             self.per_cpu_current[cpu] = None;
             self.per_cpu_quantum[cpu] = 0;
-
-            #[cfg(feature = "debug-log")]
-            {
-                #[cfg(feature = "debug-log")] crate::kprint::print_str("Scheduler: Process ");
-                crate::kprint::print_process_id(pid);
-                crate::kprint::print_str(" blocked\n\r");
-            }
-            Ok(())
-        } else {
-            Err("Process not found")
         }
+
+        Ok(())
     }
 
     /// Unblock a process (make it runnable)
@@ -395,7 +413,7 @@ impl Scheduler {
             self.ready_queue.enqueue(pid)
                 .map_err(|_| "Ready queue full")?;
 
-            log_info!("Scheduler: Process ");
+            #[cfg(feature = "debug-log")] crate::kprint::print_str("Scheduler: Process ");
             #[cfg(any(feature = "debug-log", feature = "trace-log"))]
             crate::kprint::print_process_id(pid);
             log_info!(" unblocked\n\r");
@@ -653,6 +671,16 @@ pub fn set_security_label(pid: ProcessId, label: u64) {
     let idx = pid.as_u64() as usize;
     if idx < MAX_PROCESSES {
         unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], label); }
+    }
+}
+
+pub fn get_process_state(pid: ProcessId) -> Option<ProcessState> {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        Some(sched.processes[idx].state)
+    } else {
+        None
     }
 }
 

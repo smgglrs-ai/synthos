@@ -309,7 +309,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     log_info!(" processes)\n\r");
 
     // Let APs start picking up processes
-    smp::enable_scheduling();
+    // smp::enable_scheduling();
 
     // Start scheduler and switch to first process
     // This never returns - processes run forever or call SYS_EXIT
