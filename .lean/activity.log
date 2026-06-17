@@ -191,3 +191,15 @@
     known_issues:
       - "fs_test hangs when concurrent with ifc_test (scheduler/IPC unblock race)"
       - "Test 8 (multi-file) flaky under concurrent load"
+
+- timestamp: "2026-06-17T17:00:00Z"
+  actor: claude
+  action: session-end
+  summary: "Major session: SYNTHOS-037 (StorageServer) + SYNTHOS-038 (VFS) done. IFC labels with Bell-LaPadula enforcement (3/3 adversarial tests pass). synthfs-tool, SYS_SPAWN_DATA, runtime mount table, zero-copy bulk reads. TLA+ IPCScheduler spec proves protocol correct (7,642 states). Known: concurrent IPC race (receive check-then-block not atomic). Backlog review with IFC lens pending."
+  details:
+    branch: "loop/2026-06-16-2"
+    commits: 20+
+    items_done: ["SYNTHOS-037", "SYNTHOS-038"]
+    new_features: ["IFC labels", "synthfs-tool", "SYS_SPAWN_DATA", "readdir", "shared DMA", "runtime mount table", "adversarial IFC test", "shutdown protocol"]
+    known_issues: ["IPC/scheduler TOCTOU race under concurrent clients"]
+    next: ["Fix IPC race (TLA+ guided)", "Backlog review with IFC lens", "Enable AP scheduling"]

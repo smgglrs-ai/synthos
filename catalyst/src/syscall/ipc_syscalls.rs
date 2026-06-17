@@ -136,9 +136,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             0  // Success
         }
         Ok(None) => {
-            // Queue empty — ipc::receive already blocked us via the
-            // scheduler (atomically, while holding the IPC lock).
-            // Save context for re-entry as SYS_RECEIVE when unblocked.
+            // Queue empty — block and context switch.
             unsafe {
                 let mut ctx = crate::scheduler::ProcessContext::new(
                     catalyst_verified::VirtAddr::new(0),
@@ -147,6 +145,10 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 super::handler::save_user_context_to(&mut ctx);
                 ctx.rip = super::handler::user_return_rip() - 2;
                 crate::scheduler::update_context(receiver, ctx);
+            }
+
+            if crate::scheduler::block(receiver).is_err() {
+                return ERR_INVALID_ARGUMENT;
             }
 
             match crate::scheduler::schedule() {

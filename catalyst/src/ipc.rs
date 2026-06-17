@@ -324,10 +324,6 @@ impl IpcSystem {
         if let Some(msg) = process.queue.dequeue() {
             Ok(Some(msg))
         } else {
-            // Queue empty — block via scheduler while holding IPC lock.
-            if crate::scheduler::block(pid).is_err() {
-                return Err(IpcError::InvalidMessage);
-            }
             Ok(None)
         }
     }

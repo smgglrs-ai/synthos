@@ -376,27 +376,22 @@ impl Scheduler {
     /// Block a process (must be running on the calling CPU).
     pub fn block(&mut self, pid: ProcessId) -> Result<(), &'static str> {
         let cpu = Self::cpu();
+        if self.per_cpu_current[cpu] != Some(pid) {
+            return Err("Process is not current");
+        }
 
         let idx = pid.as_u64() as usize;
         if idx >= MAX_PROCESSES || !self.processes[idx].active {
             return Err("Process not found");
         }
-        let state = self.processes[idx].state;
 
-        if state == ProcessState::Blocked || state == ProcessState::Dead {
-            return Err("Process already blocked or dead");
-        }
-
-        if state == ProcessState::Runnable {
-            self.ready_queue.remove(pid);
+        if self.processes[idx].state != ProcessState::Running {
+            return Err("Process is not running");
         }
 
         self.processes[idx].state = ProcessState::Blocked;
-
-        if self.per_cpu_current[cpu] == Some(pid) {
-            self.per_cpu_current[cpu] = None;
-            self.per_cpu_quantum[cpu] = 0;
-        }
+        self.per_cpu_current[cpu] = None;
+        self.per_cpu_quantum[cpu] = 0;
 
         Ok(())
     }
@@ -413,10 +408,9 @@ impl Scheduler {
             self.ready_queue.enqueue(pid)
                 .map_err(|_| "Ready queue full")?;
 
-            #[cfg(feature = "debug-log")] crate::kprint::print_str("Scheduler: Process ");
-            #[cfg(any(feature = "debug-log", feature = "trace-log"))]
-            crate::kprint::print_process_id(pid);
-            log_info!(" unblocked\n\r");
+            log_trace!("unblocked PID ");
+            #[cfg(feature = "trace-log")] crate::kprint::print_u64(pid.as_u64());
+            log_trace!("\n\r");
             Ok(())
         } else {
             Err("Process not found")
