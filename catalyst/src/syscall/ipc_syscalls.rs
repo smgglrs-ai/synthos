@@ -49,6 +49,11 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
         }
     }
 
+    // Mandatory IFC: Bell-LaPadula no-write-down check
+    if !crate::scheduler::check_ifc(sender, target) {
+        return ERR_PERMISSION_DENIED;
+    }
+
     let mut msg = Message::new(sender, target);
     if copy_len > 0 {
         unsafe {
@@ -254,6 +259,11 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     }
 
     let target = ProcessId::new(target_pid);
+
+    if !crate::scheduler::check_ifc(caller, target) {
+        return ERR_PERMISSION_DENIED;
+    }
+
     let copy_len = core::cmp::min(data_len as usize, 64);
 
     if copy_len > 0 {
@@ -351,6 +361,11 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     }
 
     let caller = ProcessId::new(caller_pid);
+
+    if !crate::scheduler::check_ifc(replier, caller) {
+        return ERR_PERMISSION_DENIED;
+    }
+
     let copy_len = core::cmp::min(data_len as usize, 64);
 
     if copy_len > 0 {

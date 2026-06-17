@@ -98,6 +98,10 @@ struct ProcessEntry {
     manifest: Option<ProcessManifest>,
     /// Held by PolicyServer pending approval (spawn-hold protocol)
     held_for_policy: bool,
+    /// Mandatory security label — bitfield of security categories.
+    /// IPC send checks: sender's categories ⊆ receiver's categories (no write-down).
+    /// 0 = unclassified (default), bits represent security categories.
+    security_label: u64,
 }
 
 impl ProcessEntry {
@@ -115,6 +119,7 @@ impl ProcessEntry {
             allocated_frames: 0,
             manifest: None,
             held_for_policy: false,
+            security_label: 0,
         }
     }
 }
@@ -616,6 +621,7 @@ pub fn mark_dead(pid: ProcessId) {
         entry.kernel_stack_base = None;
         entry.manifest = None;
         entry.held_for_policy = false;
+        entry.security_label = 0;
     }
 }
 
@@ -632,6 +638,48 @@ pub fn set_manifest(pid: ProcessId, manifest: ProcessManifest) {
     if let Some(entry) = sched.find_process(pid) {
         entry.manifest = Some(manifest);
     }
+}
+
+/// Set a process's mandatory security label.
+/// The label is a bitfield: each bit represents a security category.
+/// IPC enforcement: sender.label & ~receiver.label == 0 (no write-down).
+pub fn set_security_label(pid: ProcessId, label: u64) {
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES {
+        unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], label); }
+    }
+}
+
+pub fn get_security_label(pid: ProcessId) -> u64 {
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES {
+        unsafe { core::ptr::read_volatile(&SECURITY_LABELS[idx]) }
+    } else {
+        0
+    }
+}
+
+/// Check if information flow from sender to receiver is allowed.
+/// Bell-LaPadula "no write-down": sender's categories must be
+/// a subset of receiver's categories.
+///
+/// Lock-free: reads labels directly from the process table.
+/// Safe because security_label is u64 (atomic read on x86-64)
+/// and labels are only set at spawn time or by the PolicyServer.
+/// Separate label storage — accessed lock-free from IPC hot path.
+/// Labels are set by the PolicyServer (or at spawn) and read on every IPC send.
+/// Using a separate array avoids taking the SCHEDULER lock.
+static mut SECURITY_LABELS: [u64; MAX_PROCESSES] = [0; MAX_PROCESSES];
+
+pub fn check_ifc(sender: ProcessId, receiver: ProcessId) -> bool {
+    let s_idx = sender.as_u64() as usize;
+    let r_idx = receiver.as_u64() as usize;
+    if s_idx >= MAX_PROCESSES || r_idx >= MAX_PROCESSES {
+        return false;
+    }
+    let s_label = unsafe { core::ptr::read_volatile(&SECURITY_LABELS[s_idx]) };
+    let r_label = unsafe { core::ptr::read_volatile(&SECURITY_LABELS[r_idx]) };
+    (s_label & !r_label) == 0
 }
 
 /// Get a process's manifest (None = unrestricted)
@@ -1490,6 +1538,7 @@ mod verification {
             allocated_frames: 0,
             manifest: None,
             held_for_policy: false,
+            security_label: 0,
         };
 
         let copied = entry;
@@ -1531,6 +1580,7 @@ mod verification {
             allocated_frames: 0,
             manifest: None,
             held_for_policy: false,
+            security_label: 0,
         };
 
         let cloned = entry.clone();
