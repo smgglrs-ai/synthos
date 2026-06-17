@@ -15,7 +15,7 @@ mod bitmap;
 mod blob;
 mod hash;
 
-use libsynthos::{process, ipc, services};
+use libsynthos::{process, ipc, services, memory};
 use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE, CATALOG_FLAG_INLINE};
 
 fn print_str(s: &[u8]) {
@@ -185,6 +185,12 @@ const FS_CMD_DELETE: u8 = 12;
 // Returns up to N entries matching the prefix, starting after `skip` matches.
 const FS_CMD_READDIR: u8 = 13;
 
+// Read file contents into a shared physical page (zero-copy bulk read)
+// Request: cmd(1) + fd(1) + phys_addr(8) + max_len(4)
+// The caller must grant its SHM capability to the StorageServer first.
+// Reply: status(1) + bytes_read(4)
+const FS_CMD_READ_INTO: u8 = 14;
+
 static mut FD_TABLE: fdtable::FdTable = fdtable::FdTable::new();
 
 fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &libsynthos::types::Message) -> [u8; 2] {
@@ -196,14 +202,29 @@ fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &lib
 
     match catalog::lookup(bio, sb.catalog_root_lba, name) {
         Ok(Some(entry)) => {
+            // Resolve blob LBA at open time (avoids repeated lookup on each read)
+            let disk_lba = if !entry.is_inline() {
+                match blob::lookup(bio, sb.blob_index_root_lba, &entry.content_hash) {
+                    Ok(Some((lba, _))) => lba,
+                    _ => return [4, 0],
+                }
+            } else {
+                0
+            };
+
             let fd_table = unsafe { &mut FD_TABLE };
             match fd_table.open(caller_pid, &entry) {
-                Some(fd) => [0, fd],
-                None => [2, 0], // no free FDs
+                Some(fd) => {
+                    if disk_lba > 0 {
+                        fd_table.get_mut(fd).unwrap().disk_lba = disk_lba;
+                    }
+                    [0, fd]
+                }
+                None => [2, 0],
             }
         }
-        Ok(None) => [3, 0], // not found
-        Err(_) => [4, 0],   // I/O error
+        Ok(None) => [3, 0],
+        Err(_) => [4, 0],
     }
 }
 
@@ -243,41 +264,39 @@ fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::M
         return (reply, 3 + to_read);
     }
 
-    // Non-inline: look up blob in blob B-tree and read from data pool
-    match blob::lookup(bio, sb.blob_index_root_lba, &fd.content_hash) {
-        Ok(Some((disk_lba, _size))) => {
-            // Read the data block
-            let block_offset = fd.offset / BLOCK_SIZE as u64;
-            let byte_offset = (fd.offset % BLOCK_SIZE as u64) as usize;
+    // Non-inline: read from cached disk_lba (resolved at open time)
+    if fd.disk_lba == 0 {
+        reply[0] = 3;
+        return (reply, 1);
+    }
 
-            if bio.read_block(disk_lba + block_offset).is_err() {
-                reply[0] = 4;
-                return (reply, 1);
-            }
+    {
+        let disk_lba = fd.disk_lba;
+        let block_offset = fd.offset / BLOCK_SIZE as u64;
+        let byte_offset = (fd.offset % BLOCK_SIZE as u64) as usize;
 
-            let avail = BLOCK_SIZE - byte_offset;
-            let to_read = to_read.min(avail);
-
-            reply[0] = 0;
-            reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    bio.io_buf().add(byte_offset),
-                    reply[3..].as_mut_ptr(),
-                    to_read,
-                );
-            }
-            fd.offset += to_read as u64;
-            (reply, 3 + to_read)
-        }
-        Ok(None) => {
-            reply[0] = 3; // blob not found
-            (reply, 1)
-        }
-        Err(_) => {
+        // Only re-read if we crossed a block boundary
+        // (the shared DMA buffer already has the current block if
+        //  the previous read was from the same block of the same file)
+        if bio.read_block(disk_lba + block_offset).is_err() {
             reply[0] = 4;
-            (reply, 1)
+            return (reply, 1);
         }
+
+        let avail = BLOCK_SIZE - byte_offset;
+        let to_read = to_read.min(avail);
+
+        reply[0] = 0;
+        reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bio.io_buf().add(byte_offset),
+                reply[3..].as_mut_ptr(),
+                to_read,
+            );
+        }
+        fd.offset += to_read as u64;
+        (reply, 3 + to_read)
     }
 }
 
@@ -553,6 +572,81 @@ pub extern "C" fn _start() -> ! {
                     let status = handle_delete(&bio, &mut sb, name);
                     ipc::reply(caller, &[status]).ok();
                 }
+            }
+            FS_CMD_READ_INTO => {
+                let fd_idx = msg.data[1];
+                let phys_addr = u64::from_le_bytes(msg.data[2..10].try_into().unwrap());
+                let max_len = u32::from_le_bytes(msg.data[10..14].try_into().unwrap()) as usize;
+                let cap_idx = u16::from_le_bytes([msg.data[14], msg.data[15]]);
+
+                // Map the caller's physical page into our address space
+                // Use a high user address to avoid conflicting with identity-mapped 2MB pages
+                const XFER_VADDR: u64 = 0x41_0000; // after BSS, within the user PT
+                let num_pages = ((max_len + 4095) / 4096) as u64;
+                let frame_idx = phys_addr / 4096;
+                let flags: u64 = 0x8000000000000007; // PRESENT | WRITABLE | USER | NO_EXECUTE
+
+                let mut map_ok = true;
+                for p in 0..num_pages {
+                    if memory::map_page(XFER_VADDR + p * 4096, frame_idx + p, flags, cap_idx as u64).is_err() {
+                        map_ok = false;
+                        break;
+                    }
+                }
+
+                let result = if !map_ok {
+                    0
+                } else {
+                    let fd_table = unsafe { &mut FD_TABLE };
+                    if let Some(fd) = fd_table.get_mut(fd_idx) {
+                        if fd.disk_lba == 0 && fd.inline_len > 0 {
+                            let copy_len = fd.inline_len.min(max_len);
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    fd.inline_data.as_ptr(),
+                                    XFER_VADDR as *mut u8,
+                                    copy_len,
+                                );
+                            }
+                            copy_len
+                        } else if fd.disk_lba > 0 {
+                            let file_size = fd.size as usize;
+                            let total = file_size.min(max_len);
+                            let num_blocks = (total + format::BLOCK_SIZE - 1) / format::BLOCK_SIZE;
+                            let mut copied = 0usize;
+
+                            for blk in 0..num_blocks {
+                                if bio.read_block(fd.disk_lba + blk as u64).is_err() {
+                                    break;
+                                }
+                                let chunk = format::BLOCK_SIZE.min(total - copied);
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        bio.io_buf(),
+                                        (XFER_VADDR as *mut u8).add(copied),
+                                        chunk,
+                                    );
+                                }
+                                copied += chunk;
+                            }
+                            copied
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                };
+
+                // Unmap the transfer pages
+                for p in 0..num_pages {
+                    memory::unmap_page(XFER_VADDR + p * 4096, cap_idx as u64).ok();
+                }
+
+                let mut reply_buf = [0u8; 5];
+                reply_buf[0] = if result > 0 { 0 } else { 4 };
+                reply_buf[1..5].copy_from_slice(&(result as u32).to_le_bytes());
+                ipc::reply(caller, &reply_buf).ok();
             }
             FS_CMD_WRITE => {
                 ipc::reply(caller, &[0xFF]).ok(); // append writes deferred

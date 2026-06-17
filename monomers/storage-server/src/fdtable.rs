@@ -16,7 +16,7 @@ pub struct OpenFile {
     pub size: u64,
     pub offset: u64,
     pub flags: u16,
-    // Inline data cache (if file is inline, keeps the data here)
+    pub disk_lba: u64,
     pub inline_data: [u8; 2048],
     pub inline_len: usize,
 }
@@ -31,6 +31,7 @@ impl OpenFile {
             size: 0,
             offset: 0,
             flags: 0,
+            disk_lba: 0,
             inline_data: [0; 2048],
             inline_len: 0,
         }
@@ -61,6 +62,7 @@ impl FdTable {
                 fd.size = entry.size;
                 fd.offset = 0;
                 fd.flags = entry.flags;
+                fd.disk_lba = 0;
                 if entry.is_inline() {
                     fd.inline_data[..entry.inline_len]
                         .copy_from_slice(&entry.inline_data[..entry.inline_len]);

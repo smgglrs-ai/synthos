@@ -241,14 +241,25 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
     let name_len = name_bytes.len().min(255);
     let is_inline = content.len() <= 2048;
 
-    // If non-inline, allocate a data block and write content
+    // If non-inline, allocate contiguous data blocks and write content
     let mut disk_lba = 0u64;
     if !is_inline {
-        disk_lba = alloc_block(&mut f, &sb).expect("no free blocks");
-        let mut data_block = [0u8; BLOCK_SIZE];
-        let copy_len = content.len().min(BLOCK_SIZE);
-        data_block[..copy_len].copy_from_slice(&content[..copy_len]);
-        write_block(&mut f, disk_lba, &data_block);
+        let num_blocks = (content.len() + BLOCK_SIZE - 1) / BLOCK_SIZE;
+        // Allocate contiguous blocks (first block becomes disk_lba)
+        let first_lba = alloc_block(&mut f, &sb).expect("no free blocks");
+        disk_lba = first_lba;
+        for i in 1..num_blocks {
+            let _ = alloc_block(&mut f, &sb).expect("no free blocks");
+            // Note: alloc_block returns consecutive blocks from the bitmap scanner
+        }
+        // Write content across all allocated blocks
+        for i in 0..num_blocks {
+            let mut data_block = [0u8; BLOCK_SIZE];
+            let start = i * BLOCK_SIZE;
+            let end = (start + BLOCK_SIZE).min(content.len());
+            data_block[..end - start].copy_from_slice(&content[start..end]);
+            write_block(&mut f, first_lba + i as u64, &data_block);
+        }
 
         // Add to blob B-tree
         let mut blob_block = read_block(&mut f, sb.blob_index_root_lba);

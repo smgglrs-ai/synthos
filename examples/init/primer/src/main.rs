@@ -13,7 +13,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, programs, services, fs};
+use libsynthos::{process, programs, services, fs, memory};
 
 fn starts_with(name: &[u8], prefix: &[u8]) -> bool {
     name.len() >= prefix.len() && &name[..prefix.len()] == prefix
@@ -43,10 +43,12 @@ fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
 }
 
-// Static buffer for loading programs from disk (avoids stack overflow)
-static mut LOAD_BUF: [u8; 16384] = [0u8; 16384];
+// Virtual address for the program load buffer (4 pages = 16KB)
+const LOAD_BUF_VADDR: u64 = 0x50_0000;
+const LOAD_BUF_PAGES: u64 = 4;
 
 /// Try to load a .poly file from persistent storage and spawn it.
+/// Uses shared memory for zero-copy bulk read (1 IPC round trip).
 fn spawn_from_disk(name: &[u8]) -> bool {
     let mut path = [0u8; 64];
     let prefix = b"/data/programs/";
@@ -58,33 +60,66 @@ fn spawn_from_disk(name: &[u8]) -> bool {
     path[prefix.len()..prefix.len() + name.len()].copy_from_slice(name);
     path[prefix.len() + name.len()..total].copy_from_slice(suffix);
 
+    // Open the file
     let fd = match fs::open(&path[..total], fs::O_RDONLY) {
         Ok(fd) => fd,
-        Err(_) => return false,
+        Err(_) => {
+            print_str(b"[PRIMER] disk open failed: ");
+            print_str(&path[..total]);
+            print_str(b"\n");
+            return false;
+        }
     };
 
-    let binary = unsafe { &mut LOAD_BUF };
-    let mut offset = 0usize;
-    loop {
-        let chunk_size = 61usize.min(binary.len() - offset);
-        if chunk_size == 0 { break; }
-        match fs::read(fd, &mut binary[offset..offset + chunk_size]) {
-            Ok(0) => break,
-            Ok(n) => offset += n,
-            Err(_) => break,
+    // Get file size
+    let file_size = match fs::stat(&path[..total]) {
+        Ok((size, _)) => size as usize,
+        Err(_) => {
+            print_str(b"[PRIMER] disk stat failed\n");
+            fs::close(fd).ok(); return false;
         }
+    };
+    print_str(b"[PRIMER] file size: ");
+    print_u64(file_size as u64);
+    print_str(b"\n");
+
+    if file_size == 0 || file_size > (LOAD_BUF_PAGES as usize * 4096) {
+        fs::close(fd).ok();
+        return false;
     }
+
+    // Allocate shared memory for the file data
+    let (cap_idx, phys) = match memory::shm_create(LOAD_BUF_VADDR, LOAD_BUF_PAGES) {
+        Ok(r) => r,
+        Err(_) => {
+            print_str(b"[PRIMER] shm_create failed\n");
+            fs::close(fd).ok(); return false;
+        }
+    };
+
+    // One IPC call: StorageServer maps our pages and reads file into them
+    let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
+        Ok(n) => n,
+        Err(_) => {
+            print_str(b"[PRIMER] read_into failed\n");
+            fs::close(fd).ok(); return false;
+        }
+    };
     fs::close(fd).ok();
 
-    if offset == 0 { return false; }
+    if bytes_read == 0 { return false; }
 
     print_str(b"[PRIMER] Spawning from disk: ");
     print_str(name);
     print_str(b" (");
-    print_u64(offset as u64);
+    print_u64(bytes_read as u64);
     print_str(b" bytes)\n");
 
-    match process::spawn_data(&binary[..offset]) {
+    // Spawn from the loaded binary in our shared memory
+    let data = unsafe {
+        core::slice::from_raw_parts(LOAD_BUF_VADDR as *const u8, bytes_read)
+    };
+    match process::spawn_data(data) {
         Ok(_pid) => true,
         Err(_) => {
             print_str(b"[PRIMER] spawn_data failed\n");
@@ -110,6 +145,10 @@ fn print_u64(val: u64) {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     print_str(b"[PRIMER] Starting\n");
+
+    // Register mount points
+    fs::mount(b"/tmp/", b"ramfs").ok();
+    fs::mount(b"/data/", b"fs").ok();
 
     let count = programs::count();
     print_str(b"[PRIMER] Boot programs: ");

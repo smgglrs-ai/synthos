@@ -133,15 +133,35 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     crate::kprint::print_u64(data_len);
     log_info!(" bytes\n\r");
 
-    // Copy binary into kernel heap before spawn_from_bytes switches CR3.
-    // The user pointer becomes invalid after the page table switch.
+    // Copy binary into identity-mapped physical pages before spawn_from_bytes
+    // switches CR3. The user pointer becomes invalid after the page table switch.
     let len = data_len as usize;
-    let mut kernel_buf = alloc::vec![0u8; len];
+    let num_pages = (len + 4095) / 4096;
+
+    let phys_base = match crate::memory::allocate_contiguous_frames(num_pages) {
+        Ok(addr) => addr.as_usize() as u64,
+        Err(_) => return ERR_OUT_OF_RESOURCES,
+    };
+
     unsafe {
-        core::ptr::copy_nonoverlapping(data_ptr as *const u8, kernel_buf.as_mut_ptr(), len);
+        core::ptr::copy_nonoverlapping(
+            data_ptr as *const u8,
+            phys_base as *mut u8,
+            len,
+        );
     }
 
-    let result = spawn_from_bytes(&kernel_buf);
-    drop(kernel_buf);
+    let program_data = unsafe {
+        core::slice::from_raw_parts(phys_base as *const u8, len)
+    };
+
+    let result = spawn_from_bytes(program_data);
+
+    // Free the temporary pages
+    for i in 0..num_pages {
+        let addr = catalyst_verified::PhysAddr::new((phys_base as usize) + i * 4096);
+        unsafe { crate::memory::free_frame(addr); }
+    }
+
     result
 }

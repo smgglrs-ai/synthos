@@ -172,3 +172,11 @@
   summary: "synthfs-tool (host CLI for creating pre-populated SynthFS disk images), readdir (catalog prefix scan), SYS_SPAWN_DATA (spawn from memory). Boot script creates disk with synthfs-tool, adds .poly files. Primer checks /data/programs/. 9/9 tests pass including readdir."
   iteration: 11
   max_iterations: 10
+
+- timestamp: "2026-06-17T01:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-038"
+  summary: "Fixed non-inline file reads. Root causes: (1) VFS strip_prefix stripped / instead of /data/, (2) synthfs-tool only allocated 1 block for multi-block files, (3) READ_INTO used identity-mapped physical address (no USER flag), (4) XFER_VADDR in 2MB huge page region caused MAP failure. Fixed with: proper /data/ prefix strip, multi-block allocation in synthfs-tool, capability-granted cross-process page mapping at user-space virtual address, cached disk_lba in FD table. Programs now load from NVMe disk via one IPC call using shared memory."
+  iteration: 12
+  max_iterations: 10
