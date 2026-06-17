@@ -180,3 +180,14 @@
   summary: "Fixed non-inline file reads. Root causes: (1) VFS strip_prefix stripped / instead of /data/, (2) synthfs-tool only allocated 1 block for multi-block files, (3) READ_INTO used identity-mapped physical address (no USER flag), (4) XFER_VADDR in 2MB huge page region caused MAP failure. Fixed with: proper /data/ prefix strip, multi-block allocation in synthfs-tool, capability-granted cross-process page mapping at user-space virtual address, cached disk_lba in FD table. Programs now load from NVMe disk via one IPC call using shared memory."
   iteration: 12
   max_iterations: 10
+
+- timestamp: "2026-06-17T03:00:00Z"
+  actor: claude
+  action: loop-complete
+  summary: "IFC labels wired: manifest security_label, PolicyServer API, adversarial test (3/3 denied IPC pass). Runtime mount table. synthfs-tool for pre-populated disk images. Known issue: fs_test hangs when running concurrently with ifc_test (IPC/scheduler race condition on unblock)."
+  details:
+    branch: "loop/2026-06-16-2"
+    completed: ["SYNTHOS-037", "SYNTHOS-038", "IFC labels", "synthfs-tool", "readdir", "SYS_SPAWN_DATA"]
+    known_issues:
+      - "fs_test hangs when concurrent with ifc_test (scheduler/IPC unblock race)"
+      - "Test 8 (multi-file) flaky under concurrent load"

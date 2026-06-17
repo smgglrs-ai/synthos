@@ -191,6 +191,10 @@ if [ -f "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_TEST.POLY"
     echo "  Copied fs_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/security/ifc_test/ifc_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/security/ifc_test/ifc_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/IFC_TEST.POLY"
+    echo "  Copied ifc_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

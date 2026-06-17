@@ -1,0 +1,4 @@
+[manifest]
+version = 1
+privileged = false
+security_label = 2

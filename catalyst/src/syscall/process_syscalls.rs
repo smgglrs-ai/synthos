@@ -31,6 +31,7 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
     match crate::loader::polymer::load_binary(program_data, new_pid, Some(process_cr3)) {
         Ok((entry_point, manifest_opt)) => {
             if let Some(manifest) = manifest_opt {
+                crate::scheduler::set_security_label(new_pid, manifest.security_label);
                 crate::scheduler::set_manifest(new_pid, manifest);
             }
             match crate::scheduler::allocate_user_stack(new_pid, entry_point) {

@@ -13,7 +13,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, programs, services, fs, memory};
+use libsynthos::{process, programs, services, fs, memory, ipc};
 
 fn starts_with(name: &[u8], prefix: &[u8]) -> bool {
     name.len() >= prefix.len() && &name[..prefix.len()] == prefix
@@ -215,11 +215,20 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    print_str(b"[PRIMER] All spawned, yielding\n");
+    print_str(b"[PRIMER] All spawned, waiting for shutdown\n");
 
-    // PID 1 must stay alive — its exit triggers system shutdown.
+    // PID 1 stays alive. Yield until the kernel sends a shutdown
+    // message (when all client processes have exited).
     loop {
-        process::yield_now();
+        match ipc::receive() {
+            Ok(msg) => {
+                if msg.data[0] == 0xFF {
+                    print_str(b"[PRIMER] Shutdown signal received\n");
+                    process::exit(0);
+                }
+            }
+            Err(_) => process::yield_now(),
+        }
     }
 }
 

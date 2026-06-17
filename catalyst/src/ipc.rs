@@ -799,6 +799,16 @@ pub fn unregister_services_for_pid(pid: ProcessId) {
     SERVICE_REGISTRY.lock().unregister_pid(pid);
 }
 
+pub fn has_registered_service(pid: ProcessId) -> bool {
+    let reg = SERVICE_REGISTRY.lock();
+    for entry in &reg.services {
+        if entry.active && entry.pid == pid {
+            return true;
+        }
+    }
+    false
+}
+
 // --- PolicyServer PID tracking ---
 
 static POLICY_SERVER_PID: Mutex<Option<ProcessId>> = Mutex::new(None);

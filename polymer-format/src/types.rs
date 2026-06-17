@@ -196,7 +196,7 @@ impl ManifestCapType {
     }
 }
 
-const MANIFEST_HEADER_SIZE: usize = 8;
+const MANIFEST_HEADER_SIZE: usize = 16; // 8 base + 8 security_label
 const MANIFEST_IPC_TARGET_SIZE: usize = 20;
 const MANIFEST_CAP_TYPE_SIZE: usize = 4;
 const MANIFEST_SERVICE_SIZE: usize = 16;
@@ -211,6 +211,10 @@ pub struct ProcessManifest {
     pub cap_type_count: u8,
     pub service_count: u8,
     pub reserved: u8,
+    /// Mandatory security label — bitfield of security categories.
+    /// Set by the PolicyServer at spawn time. IPC send enforces:
+    /// sender.label ⊆ receiver.label (Bell-LaPadula no-write-down).
+    pub security_label: u64,
     pub ipc_targets: [ManifestIpcTarget; MAX_MANIFEST_IPC_TARGETS],
     pub cap_types: [ManifestCapType; MAX_MANIFEST_CAP_TYPES],
     pub services: [[u8; 16]; MAX_MANIFEST_SERVICES],
@@ -225,6 +229,7 @@ impl ProcessManifest {
             cap_type_count: 0,
             service_count: 0,
             reserved: 0,
+            security_label: 0,
             ipc_targets: [ManifestIpcTarget::zeroed(); MAX_MANIFEST_IPC_TARGETS],
             cap_types: [ManifestCapType::zeroed(); MAX_MANIFEST_CAP_TYPES],
             services: [[0u8; 16]; MAX_MANIFEST_SERVICES],
@@ -246,6 +251,12 @@ impl ProcessManifest {
         let ipc_target_count = data[4];
         let cap_type_count = data[5];
         let service_count = data[6];
+
+        let security_label = if data.len() >= 16 {
+            u64::from_le_bytes(data[8..16].try_into().ok()?)
+        } else {
+            0 // backward compatible: old manifests without label = unclassified
+        };
 
         if ipc_target_count as usize > MAX_MANIFEST_IPC_TARGETS
             || cap_type_count as usize > MAX_MANIFEST_CAP_TYPES
@@ -271,6 +282,7 @@ impl ProcessManifest {
         manifest.ipc_target_count = ipc_target_count;
         manifest.cap_type_count = cap_type_count;
         manifest.service_count = service_count;
+        manifest.security_label = security_label;
 
         for i in 0..ipc_target_count as usize {
             let off = ipc_start + i * MANIFEST_IPC_TARGET_SIZE;
@@ -311,6 +323,7 @@ impl ProcessManifest {
         buf[5] = self.cap_type_count;
         buf[6] = self.service_count;
         buf[7] = 0;
+        buf[8..16].copy_from_slice(&self.security_label.to_le_bytes());
 
         let mut off = MANIFEST_HEADER_SIZE;
         for i in 0..self.ipc_target_count as usize {

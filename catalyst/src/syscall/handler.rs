@@ -426,15 +426,20 @@ fn sys_exit(code: u32) -> ! {
         let _ = crate::scheduler::block(p);
         crate::scheduler::mark_dead(p);
 
-        // When only init + blocked servers remain, the system is idle
+        // When only services + init remain, signal PID 1 to shut down.
+        // PID 1's yield loop receives this and calls exit(0).
         if p.as_u64() != 1 && crate::scheduler::only_idle_remain() {
-            log_info!("All user processes exited\n\r");
-            crate::trace::drain_to_serial();
-            crate::exit_qemu(if code == 0 {
-                crate::ExitCode::Success
-            } else {
-                crate::ExitCode::Failed
-            });
+            log_info!("All client processes exited, signaling init\n\r");
+            let init = catalyst_verified::ProcessId::new(1);
+            let mut msg = catalyst_verified::Message::new(
+                catalyst_verified::ProcessId::new(0), init,
+            );
+            msg.data[0] = 0xFF; // shutdown signal
+            msg.len = 1;
+            let cap = catalyst_verified::Capability::new(
+                catalyst_verified::ProcessId::new(0), init,
+            );
+            let _ = crate::ipc::send(msg, &cap);
         }
     }
 
@@ -692,6 +697,21 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 }
                 Err(_) => ERR_INVALID_ARGUMENT,
             }
+        }
+        INFO_SET_SECURITY_LABEL => {
+            // arg2 = target PID, arg3 = label (u64)
+            // Only the PolicyServer can set labels
+            if !is_policy_server(pid) {
+                return ERR_PERMISSION_DENIED;
+            }
+            let target = catalyst_verified::ProcessId::new(arg2);
+            crate::scheduler::set_security_label(target, arg3);
+            0
+        }
+        INFO_GET_SECURITY_LABEL => {
+            // arg2 = target PID
+            let target = catalyst_verified::ProcessId::new(arg2);
+            crate::scheduler::get_security_label(target)
         }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64

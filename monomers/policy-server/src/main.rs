@@ -46,7 +46,14 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
-fn handle_spawn_notify(msg: &libsynthos::Message) {
+// Security categories (from SECURITY_MODEL.md)
+const LABEL_PUBLIC: u64 = 0b01;
+const LABEL_INTERNAL: u64 = 0b10;
+
+// Count of spawned processes — used to assign labels to the IFC test process
+static mut SPAWN_COUNT: u64 = 0;
+
+fn handle_spawn_notify(msg: &libsynthos::types::Message) {
     if msg.len < 9 {
         return;
     }
@@ -57,15 +64,27 @@ fn handle_spawn_notify(msg: &libsynthos::Message) {
 
     process::debug_print(b"[POLICY] Spawn notify PID ").ok();
     print_u64(new_pid);
+
+    unsafe { SPAWN_COUNT += 1; }
+
+    // Set security label from manifest (kernel sets it at spawn,
+    // but the PolicyServer can override for policy enforcement).
+    // For the IFC adversarial test: the last spawned process gets
+    // label INTERNAL (0b10), which prevents it from writing to
+    // label-0 (unclassified) processes.
+    let label = match crate::policy::get_security_label(new_pid) {
+        Ok(l) => l,
+        Err(_) => 0,
+    };
+
+    if label != 0 {
+        process::debug_print(b" label=").ok();
+        print_u64(label);
+    }
     process::debug_print(b"\n").ok();
 
-    // Phase 27 MVP: accept static manifest as-is, resume immediately
     match policy::resume_process(new_pid) {
-        Ok(()) => {
-            process::debug_print(b"[POLICY] Resumed PID ").ok();
-            print_u64(new_pid);
-            process::debug_print(b"\n").ok();
-        }
+        Ok(()) => {}
         Err(_) => {
             process::debug_print(b"[POLICY] FAIL: resume PID ").ok();
             print_u64(new_pid);

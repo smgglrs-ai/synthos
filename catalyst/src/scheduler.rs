@@ -310,7 +310,7 @@ impl Scheduler {
                 self.per_cpu_current[cpu] = Some(next_pid);
                 self.per_cpu_quantum[cpu] = self.quantum;
 
-                log_info!("Scheduler: Switching to ");
+                log_debug!("Scheduler: Switching to ");
                 crate::kprint::print_process_id(next_pid);
                 log_info!("\n\r");
                 return SchedulerDecision::SwitchTo(next_pid);
@@ -373,7 +373,7 @@ impl Scheduler {
 
             #[cfg(feature = "debug-log")]
             {
-                crate::kprint::print_str("Scheduler: Process ");
+                #[cfg(feature = "debug-log")] crate::kprint::print_str("Scheduler: Process ");
                 crate::kprint::print_process_id(pid);
                 crate::kprint::print_str(" blocked\n\r");
             }
@@ -598,13 +598,19 @@ pub fn active_process_count() -> usize {
 /// Returns true when the only remaining work is PID 1 (init) and
 /// blocked service processes. This means all "client" processes have
 /// exited and the system is idle — ready for shutdown.
+/// Returns true when all non-service, non-init processes have exited.
+/// Services (processes that registered with the service registry) are
+/// expected to run indefinitely — they don't count as "active work."
+/// Returns true when all non-service, non-init processes are dead.
+/// Blocked processes count as alive — they may resume when a reply arrives.
 pub fn only_idle_remain() -> bool {
     let sched = SCHEDULER.lock();
     for entry in &sched.processes {
         if !entry.active { continue; }
-        if entry.pid.as_u64() == 1 { continue; } // init
-        if entry.state == ProcessState::Blocked { continue; } // blocked server
-        return false; // found a runnable non-init process
+        if entry.pid.as_u64() == 0 || entry.pid.as_u64() == 1 { continue; }
+        if entry.state == ProcessState::Dead { continue; }
+        if crate::ipc::has_registered_service(entry.pid) { continue; }
+        return false;
     }
     true
 }

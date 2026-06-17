@@ -312,6 +312,8 @@ pub struct ManifestHeader {
     pub version: u16,
     #[serde(default)]
     pub privileged: bool,
+    #[serde(default)]
+    pub security_label: u64,
 }
 
 fn default_manifest_version() -> u16 { 1 }
@@ -358,7 +360,7 @@ impl ManifestToml {
 
         let mut buf = Vec::new();
 
-        // Header (8 bytes)
+        // Header (16 bytes)
         buf.extend_from_slice(&self.manifest.version.to_le_bytes());
         let flags: u16 = if self.manifest.privileged { 0x0001 } else { 0 };
         buf.extend_from_slice(&flags.to_le_bytes());
@@ -366,6 +368,7 @@ impl ManifestToml {
         buf.push(self.cap_types.len() as u8);
         buf.push(self.services.len() as u8);
         buf.push(0); // reserved
+        buf.extend_from_slice(&self.manifest.security_label.to_le_bytes());
 
         // IPC targets (20 bytes each)
         for target in &self.ipc_targets {
