@@ -87,6 +87,32 @@ impl MessageQueue {
         self.count -= 1;
         msg
     }
+
+    /// Dequeue the first message from a specific sender.
+    /// Skips messages from other senders (they stay in the queue).
+    pub fn dequeue_from(&mut self, from: catalyst_verified::ProcessId) -> Option<Message> {
+        if self.is_empty() {
+            return None;
+        }
+        for i in 0..self.count {
+            let idx = (self.head + i) % MAX_QUEUE_SIZE;
+            if let Some(ref msg) = self.messages[idx] {
+                if msg.from == from {
+                    let msg = self.messages[idx].take();
+                    // Compact: shift earlier entries forward
+                    for j in (0..i).rev() {
+                        let src = (self.head + j) % MAX_QUEUE_SIZE;
+                        let dst = (self.head + j + 1) % MAX_QUEUE_SIZE;
+                        self.messages[dst] = self.messages[src].take();
+                    }
+                    self.head = (self.head + 1) % MAX_QUEUE_SIZE;
+                    self.count -= 1;
+                    return msg;
+                }
+            }
+        }
+        None
+    }
 }
 
 #[cfg(not(kani))]
@@ -463,15 +489,28 @@ pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
 /// acquisition. Prevents the TOCTOU race where a sender enqueues between
 /// the queue check and scheduler::block (TLA+ IPCScheduler finding).
 ///
+/// If the process has reply_from set (from SYS_CALL), only dequeues messages
+/// from that specific sender. Other messages stay in the queue.
+///
 /// Returns Ok(Some(msg)) if a message was available, Ok(None) if the process
 /// was blocked (caller must context-switch away).
 pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
+    let reply_from = crate::scheduler::get_reply_from(pid);
+
     let mut ipc = IPC.lock();
-    if let Some(msg) = ipc.receive(pid)? {
+    let process = ipc.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
+
+    let msg = if reply_from != 0 {
+        process.queue.dequeue_from(ProcessId::new(reply_from))
+    } else {
+        process.queue.dequeue()
+    };
+
+    if let Some(msg) = msg {
         return Ok(Some(msg));
     }
-    // Queue empty — block while holding IPC lock.
-    // Lock ordering: IPC → SCHEDULER (consistent with send path).
+
+    // Queue empty (or no matching message) — block while holding IPC lock.
     crate::scheduler::block(pid).map_err(|_| IpcError::ProcessNotFound)?;
     Ok(None)
 }
@@ -480,6 +519,9 @@ pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
 /// lock acquisition. Prevents the TOCTOU race where the server replies
 /// before the caller blocks (TLA+ IPCScheduler finding).
 ///
+/// Sets reply_from filter so the re-entry SYS_RECEIVE only picks up the
+/// reply from the target, not messages from other senders.
+///
 /// Returns Err on send failure, Ok(()) on successful send + block
 /// (caller must context-switch away and will re-enter via SYS_RECEIVE).
 pub fn send_and_block_for_reply(
@@ -487,6 +529,9 @@ pub fn send_and_block_for_reply(
     cap: &Capability,
     caller: ProcessId,
 ) -> Result<(), IpcError> {
+    let target = msg.to;
+    crate::scheduler::set_reply_from(caller, target.as_u64());
+
     let mut ipc = IPC.lock();
     ipc.send(msg, cap)?;
     crate::scheduler::block(caller).map_err(|_| IpcError::ProcessNotFound)?;

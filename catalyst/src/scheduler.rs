@@ -98,6 +98,10 @@ struct ProcessEntry {
     manifest: Option<ProcessManifest>,
     /// Held by PolicyServer pending approval (spawn-hold protocol)
     held_for_policy: bool,
+    /// When non-zero, this process is waiting for a reply from a specific PID
+    /// (set by SYS_CALL's send_and_block_for_reply). SYS_RECEIVE will only
+    /// dequeue messages from this sender, re-queuing others.
+    reply_from: u64,
     /// Mandatory security label — bitfield of security categories.
     /// IPC send checks: sender's categories ⊆ receiver's categories (no write-down).
     /// 0 = unclassified (default), bits represent security categories.
@@ -119,6 +123,7 @@ impl ProcessEntry {
             allocated_frames: 0,
             manifest: None,
             held_for_policy: false,
+            reply_from: 0,
             security_label: 0,
         }
     }
@@ -694,6 +699,7 @@ pub fn mark_dead(pid: ProcessId) {
         // reclaimed lazily by reclaim_dead_slot when the PID is reused.
         entry.manifest = None;
         entry.held_for_policy = false;
+        entry.reply_from = 0;
         entry.security_label = 0;
     }
 }
@@ -720,6 +726,24 @@ pub fn set_security_label(pid: ProcessId, label: u64) {
     let idx = pid.as_u64() as usize;
     if idx < MAX_PROCESSES {
         unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], label); }
+    }
+}
+
+pub fn set_reply_from(pid: ProcessId, from: u64) {
+    let mut sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].reply_from = from;
+    }
+}
+
+pub fn get_reply_from(pid: ProcessId) -> u64 {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].reply_from
+    } else {
+        0
     }
 }
 

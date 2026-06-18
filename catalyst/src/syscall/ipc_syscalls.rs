@@ -71,7 +71,6 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     match crate::ipc::send(msg, &cap) {
         Ok(()) => 0,
         Err(crate::ipc::IpcError::QueueFull) => ERR_OUT_OF_RESOURCES,
-        Err(crate::ipc::IpcError::ProcessNotFound) => ERR_INVALID_ARGUMENT,
         Err(_) => ERR_INVALID_ARGUMENT,
     }
 }
@@ -121,7 +120,8 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
     // to prevent TOCTOU race (TLA+ IPCScheduler finding).
     match crate::ipc::receive_or_block(receiver) {
         Ok(Some(msg)) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Message received from PID {}", msg.from.as_u64());
+            // Clear reply_from filter after receiving the expected reply
+            crate::scheduler::set_reply_from(receiver, 0);
 
             unsafe {
                 let ptr = msg_ptr as *mut u8;
