@@ -335,38 +335,17 @@ pub fn init_syscall_stack() {
 /// Syscall implementations
 /// Free all resources owned by a process (stacks, page tables)
 fn cleanup_process(pid: catalyst_verified::ProcessId) {
-    use catalyst_verified::{VirtAddr, PAGE_SIZE};
-
-    let resources = match crate::scheduler::get_process_resources(pid) {
-        Some(r) => r,
-        None => return,
-    };
-
-    let (stack_base, cr3, _kernel_stack_top, kernel_stack_base) = resources;
-
-    // Free user stack frames (4 pages) by translating virtual to physical
-    if let (Some(sb), Some(process_cr3)) = (stack_base, cr3) {
-        for i in 0..4u64 {
-            let vaddr = VirtAddr::new(sb.as_usize() + (i as usize * PAGE_SIZE));
-            if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) } {
-                unsafe { crate::memory::free_frame(phys); }
-            }
-        }
-    }
-
-    // Kernel stack deferred: we're still executing on it during sys_exit.
-    // Freed by free_old_kernel_stack() after context-switching to the next process.
-    let _ = kernel_stack_base;
-
-    // Apoptotic cleanup — returns all per-process pool backing pages
+    // Apoptotic cleanup — returns all per-process pool backing pages.
+    // Safe during sys_exit: pools are data structures, not the stack we're on.
     crate::process_pools::cleanup(pid);
 
-    if let Some(process_cr3) = cr3 {
-        let kernel_cr3 = crate::scheduler::get_kernel_cr3();
-        unsafe {
-            core::arch::asm!("mov cr3, {}", in(reg) kernel_cr3, options(nostack, preserves_flags));
-            crate::paging::free_process_page_tables(process_cr3);
-        }
+    // Switch to kernel CR3 so we're not using the dying process's page tables.
+    // Page tables, kernel stack, and user stack are NOT freed here — we're still
+    // running on them. They're reclaimed lazily when the PID slot is reused
+    // (scheduler::reclaim_dead_slot).
+    let kernel_cr3 = crate::scheduler::get_kernel_cr3();
+    unsafe {
+        core::arch::asm!("mov cr3, {}", in(reg) kernel_cr3, options(nostack, preserves_flags));
     }
 }
 
@@ -386,8 +365,6 @@ fn shutdown_all_processes(init_pid: catalyst_verified::ProcessId) {
 }
 
 fn sys_exit(code: u32) -> ! {
-    x86_64::instructions::interrupts::disable();
-
     let pid = crate::scheduler::current();
     log_info!("Process ");
     if let Some(p) = pid {
@@ -406,7 +383,6 @@ fn sys_exit(code: u32) -> ! {
             shutdown_all_processes(p);
         }
 
-        // Free process resources before blocking
         cleanup_process(p);
 
         // If this was the PolicyServer, resume any held processes

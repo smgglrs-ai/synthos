@@ -547,15 +547,36 @@ extern "x86-interrupt" fn page_fault_handler(
             crate::kprint::print_hex(rip);
             log_info!("\n\r");
 
+            // Full process termination (same as sys_exit)
+            crate::ipc::unregister_services_for_pid(pid);
+            crate::ipc::clear_policy_server(pid);
             let _ = crate::scheduler::block(pid);
+            crate::scheduler::mark_dead(pid);
+
+            if crate::scheduler::only_idle_remain() {
+                log_info!("All client processes exited, signaling init\n\r");
+                let init = catalyst_verified::ProcessId::new(1);
+                let mut msg = catalyst_verified::Message::new(
+                    catalyst_verified::ProcessId::new(0), init,
+                );
+                msg.data[0] = 0xFF;
+                msg.len = 1;
+                let cap = catalyst_verified::Capability::new(
+                    catalyst_verified::ProcessId::new(0), init,
+                );
+                let _ = crate::ipc::send(msg, &cap);
+            }
 
             match crate::scheduler::schedule() {
                 catalyst_verified::SchedulerDecision::SwitchTo(next) => {
                     unsafe { crate::scheduler::perform_context_switch(None, next) }
                 }
                 _ => {
-                    log_info!("All processes exited\n\r");
-                    crate::exit_qemu(crate::ExitCode::Success);
+                    if crate::scheduler::only_idle_remain() {
+                        log_info!("All processes exited\n\r");
+                        crate::exit_qemu(crate::ExitCode::Success);
+                    }
+                    loop { x86_64::instructions::hlt(); }
                 }
             }
         }

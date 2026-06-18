@@ -499,14 +499,70 @@ pub fn get_quantum_remaining() -> usize {
     SCHEDULER.lock().quantum_remaining()
 }
 
+/// Reclaim stale resources from a dead process that previously occupied this PID slot.
+/// Called before register_process when reusing a PID. Safe because we're running
+/// on the spawning process's kernel stack, not the dead process's.
+pub fn reclaim_dead_slot(pid: ProcessId) {
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES { return; }
+
+    let sched = SCHEDULER.lock();
+    let entry = &sched.processes[idx];
+
+    // Only reclaim if the slot is inactive (dead process) with stale resources
+    if entry.active { return; }
+
+    let old_cr3 = entry.cr3;
+    let old_kstack_base = entry.kernel_stack_base;
+    let old_stack_base = entry.stack_base;
+    drop(sched);
+
+    // Free user stack frames via the dead process's page tables
+    if let (Some(sb), Some(process_cr3)) = (old_stack_base, old_cr3) {
+        let stack_region_top = sb.as_usize() as u64 + (16 * catalyst_verified::PAGE_SIZE as u64);
+        for i in 0..4u64 {
+            let page_addr = stack_region_top - ((i + 1) * 4096);
+            let vaddr = catalyst_verified::VirtAddr::new(page_addr as usize);
+            if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) } {
+                unsafe { crate::memory::free_frame(phys); }
+            }
+        }
+    }
+
+    // Free per-process kernel stack + guard page
+    if let Some(kstack_base) = old_kstack_base {
+        unsafe {
+            crate::memory::free_contiguous_frames(
+                catalyst_verified::PhysAddr::new(kstack_base as usize),
+                KERNEL_STACK_TOTAL_PAGES,
+            );
+        }
+    }
+
+    // Free per-process page tables (PML4, PDPT0, PD0)
+    if let Some(process_cr3) = old_cr3 {
+        unsafe { crate::paging::free_process_page_tables(process_cr3); }
+    }
+
+    // Clear stale resource pointers
+    let mut sched = SCHEDULER.lock();
+    let entry = &mut sched.processes[idx];
+    entry.cr3 = None;
+    entry.kernel_stack_base = None;
+    entry.kernel_stack_top = None;
+    entry.stack_base = None;
+}
+
 /// Register a process with its page table root (CR3)
 pub fn register_process(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
+    reclaim_dead_slot(pid);
     SCHEDULER.lock().register_process(pid, cr3)
 }
 
 /// Register a process in Blocked+held state (not added to ready queue).
 /// Used by SYS_SPAWN when PolicyServer is active.
 pub fn register_process_held(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
+    reclaim_dead_slot(pid);
     SCHEDULER.lock().register_process_held(pid, cr3)
 }
 
@@ -634,10 +690,8 @@ pub fn mark_dead(pid: ProcessId) {
         entry.state = ProcessState::Dead;
         entry.active = false;
         entry.context = None;
-        entry.stack_base = None;
-        entry.cr3 = None;
-        entry.kernel_stack_top = None;
-        entry.kernel_stack_base = None;
+        // Preserve cr3, kernel_stack_base, kernel_stack_top, stack_base —
+        // reclaimed lazily by reclaim_dead_slot when the PID is reused.
         entry.manifest = None;
         entry.held_for_policy = false;
         entry.security_label = 0;

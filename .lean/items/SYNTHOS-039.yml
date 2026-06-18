@@ -1,0 +1,24 @@
+id: "SYNTHOS-039"
+title: "Fix SMP process exit race (TLB shootdown)"
+status: in_progress
+priority: high
+effort: M
+depends_on: []
+scope: ['catalyst/src/syscall/handler.rs', 'catalyst/src/scheduler.rs', 'catalyst/src/paging.rs']
+description: |
+  Concurrent process exit causes intermittent page faults on the AP.
+  cleanup_process frees page tables and sends a TLB shootdown IPI.
+  The AP may be mid-memory-access when the shootdown arrives, and the
+  freed PT frames can be reused before the AP completes its re-walk.
+
+  Also: kernel stack leak — cleanup_process can't free the kernel stack
+  because sys_exit is still running on it. Need deferred-free mechanism.
+
+  Fix approach:
+  1. Defer page table free: stash CR3 in process entry, free in
+     allocate_user_stack when PID slot is reused (lazy reclaim).
+  2. Same for kernel stack: stash base addr, free on PID reuse.
+  3. Only send TLB shootdown when actually needed (CR3 switch suffices
+     for the exiting process).
+
+  Verification: concurrent fs_test + ifc_test must pass 5/5 runs.

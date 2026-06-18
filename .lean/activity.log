@@ -203,3 +203,13 @@
     new_features: ["IFC labels", "synthfs-tool", "SYS_SPAWN_DATA", "readdir", "shared DMA", "runtime mount table", "adversarial IFC test", "shutdown protocol"]
     known_issues: ["IPC/scheduler TOCTOU race under concurrent clients"]
     next: ["Fix IPC race (TLA+ guided)", "Backlog review with IFC lens", "Enable AP scheduling"]
+
+- timestamp: "2026-06-18T10:00:00Z"
+  actor: claude
+  action: bugfix
+  summary: "IPC/scheduler TOCTOU race fixed: atomic receive_or_block and send_and_block_for_reply hold IPC lock across queue check + scheduler::block. Concurrent fs_test + ifc_test no longer hangs. Solo 11/11 pass. Kernel stack leak during sys_exit (acceptable for research OS). Exposed pre-existing SMP page fault on concurrent process exit (TLB shootdown race, tracked separately)."
+  details:
+    branch: "loop/2026-06-16-2"
+    files_changed: ["catalyst/src/ipc.rs", "catalyst/src/scheduler.rs", "catalyst/src/syscall/handler.rs", "catalyst/src/syscall/ipc_syscalls.rs"]
+    known_issues:
+      - "SMP page fault on concurrent process exit (intermittent, TLB shootdown timing)"
