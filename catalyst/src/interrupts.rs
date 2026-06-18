@@ -549,6 +549,7 @@ extern "x86-interrupt" fn page_fault_handler(
 
             // Full process termination (same as sys_exit)
             crate::ipc::unregister_services_for_pid(pid);
+            crate::ipc::unregister_process(pid);
             crate::ipc::clear_policy_server(pid);
             let _ = crate::scheduler::block(pid);
             crate::scheduler::mark_dead(pid);

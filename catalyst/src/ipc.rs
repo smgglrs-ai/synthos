@@ -269,12 +269,11 @@ impl IpcSystem {
             return Err(IpcError::ProcessNotFound);
         }
         let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
-            return Ok(());
-        }
         if !self.pool.is_allocated(handle) {
             self.pool.claim(idx).ok_or(IpcError::ProcessNotFound)?;
         }
+        // Always reinitialize — the slot may have stale state from a
+        // dead process (PID reuse). The queue must be empty on entry.
         self.processes[idx].pid = pid;
         self.processes[idx].state = ProcessState::Running;
         self.processes[idx].queue = MessageQueue::new();
@@ -541,6 +540,16 @@ pub fn send_and_block_for_reply(
 /// Register a process
 pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
     IPC.lock().register_process(pid)
+}
+
+/// Mark a process as dead in the IPC table (PID reuse cleanup)
+pub fn unregister_process(pid: ProcessId) {
+    let mut ipc = IPC.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES {
+        ipc.processes[idx].active = false;
+        ipc.processes[idx].state = ProcessState::Dead;
+    }
 }
 
 /// Share memory between two processes

@@ -28,14 +28,6 @@ fn print_u64(val: u64) {
     process::debug_print(&buf[i + 1..]).ok();
 }
 
-fn create_retry(name: &[u8], data: &[u8]) -> bool {
-    for _ in 0..10 {
-        if fs::create(name, data).is_ok() { return true; }
-        process::yield_now();
-    }
-    false
-}
-
 fn run_stress() -> (u32, u32) {
     let mut passed = 0u32;
     let mut failed = 0u32;
@@ -47,7 +39,7 @@ fn run_stress() -> (u32, u32) {
         let name = [b'/', b'd', b'a', b't', b'a', b'/', b's', b'0' + i];
         let data = [b'S', b't', b'r', b'e', b's', b's', b'0' + i];
 
-        if !create_retry(&name, &data) { ok = false; break; }
+        if fs::create(&name, &data).is_err() { ok = false; break; }
 
         let fd = match fs::open(&name, fs::O_RDONLY) {
             Ok(fd) => fd,
@@ -77,8 +69,8 @@ fn run_stress() -> (u32, u32) {
     for i in 0u8..3 {
         let n1 = [b'/', b'd', b'a', b't', b'a', b'/', b'a', b'0' + i];
         let n2 = [b'/', b'd', b'a', b't', b'a', b'/', b'b', b'0' + i];
-        if !create_retry(&n1, &[b'A', b'0' + i]) { ok = false; break; }
-        if !create_retry(&n2, &[b'B', b'0' + i]) { ok = false; break; }
+        if fs::create(&n1, &[b'A', b'0' + i]).is_err() { ok = false; break; }
+        if fs::create(&n2, &[b'B', b'0' + i]).is_err() { ok = false; break; }
         if fs::delete(&n1).is_err() { ok = false; break; }
         match fs::stat(&n2) {
             Ok((2, _)) => {}
@@ -96,7 +88,7 @@ fn run_stress() -> (u32, u32) {
     for i in 0u8..4 {
         let data = [b'V', b'0' + i];
         fs::delete(name).ok();
-        if !create_retry(name, &data) { ok = false; break; }
+        if fs::create(name, &data).is_err() { ok = false; break; }
         let fd = match fs::open(name, fs::O_RDONLY) {
             Ok(fd) => fd,
             Err(_) => { ok = false; break; }

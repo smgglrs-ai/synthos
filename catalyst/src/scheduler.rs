@@ -701,6 +701,11 @@ pub fn mark_dead(pid: ProcessId) {
         entry.held_for_policy = false;
         entry.reply_from = 0;
         entry.security_label = 0;
+        // Clear the lock-free label array used by check_ifc
+        let idx = pid.as_u64() as usize;
+        if idx < MAX_PROCESSES {
+            unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], 0); }
+        }
     }
 }
 

@@ -395,6 +395,7 @@ fn sys_exit(code: u32) -> ! {
         }
 
         crate::ipc::unregister_services_for_pid(p);
+        crate::ipc::unregister_process(p);
 
         let _ = crate::scheduler::block(p);
         crate::scheduler::mark_dead(p);
