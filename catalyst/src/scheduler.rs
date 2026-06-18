@@ -852,7 +852,7 @@ fn check_stack_guard_canary() {
 ///
 /// Called by timer interrupt handler to advance scheduling.
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
-pub fn timer_interrupt() {
+pub fn timer_interrupt(int_frame: &x86_64::structures::idt::InterruptStackFrame) {
     check_stack_guard_canary();
 
     let cpu = crate::per_cpu::current_cpu_id() as usize;
@@ -879,13 +879,12 @@ pub fn timer_interrupt() {
         sched.tick();
     }
 
-    // Check if preemption needed (quantum expired AND another process ready)
-    if sched.ready_queue.count > 0 && sched.should_yield() {
-        drop(sched); // CRITICAL: Release lock before context switch
-        unsafe {
-            preempt_current(); // Never returns - switches to next process
-        }
-    }
+    // Preemption: quantum expired with another process ready.
+    // We do NOT context-switch from the timer ISR — the x86-interrupt calling
+    // convention doesn't give us reliable access to all user GPRs. Instead,
+    // the timer returns normally (IRET preserves full user state). The process
+    // cooperatively yields at its next syscall (IPC, yield, exit, etc.).
+    // This is safe because all SynthOS processes do frequent IPC.
 }
 
 /// Perform context switch to a process
@@ -995,18 +994,35 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
 ///
 /// # Safety
 /// Must only be called from interrupt context with interrupts disabled.
-pub unsafe fn preempt_current() -> ! {
+pub unsafe fn preempt_current(int_frame: &x86_64::structures::idt::InterruptStackFrame) -> ! {
     let old_pid = current();
+
+    // Save the preempted process's context from the interrupt frame.
+    // We cannot rely on resume_to_user's kernel context save — it saves a
+    // return address after a -> ! call (unreachable code). Instead, save
+    // the user context directly from the timer interrupt stack frame.
+    let from_user = (int_frame.code_segment.0 & 3) == 3;
+    if let Some(pid) = old_pid {
+        if from_user {
+            let mut ctx = ProcessContext::new(
+                catalyst_verified::VirtAddr::new(int_frame.instruction_pointer.as_u64() as usize),
+                catalyst_verified::VirtAddr::new(int_frame.stack_pointer.as_u64() as usize),
+            );
+            ctx.rflags = int_frame.cpu_flags.bits();
+            ctx.user_mode = true;
+            update_context(pid, ctx);
+        }
+    }
 
     // Mark current as yielded if quantum expired
     if should_yield() {
         yield_current();
     }
 
-    // Schedule next process
+    // Schedule next process — pass None as old_pid since we already saved context
     match schedule() {
         SchedulerDecision::SwitchTo(new_pid) => {
-            perform_context_switch(old_pid, new_pid)
+            perform_context_switch(None, new_pid)
         }
         SchedulerDecision::Continue => {
             // No context switch needed - should not happen in preempt

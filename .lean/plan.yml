@@ -1,16 +1,10 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 10 active items
+# 9 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-039"
-    title: "Fix SMP process exit race (TLB shootdown)"
-    status: in_progress
-    priority: high
-    effort: M
-
   - id: "SYNTHOS-037"
     title: "StorageServer monomer (content-addressed filesystem)"
     status: planned

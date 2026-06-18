@@ -15,6 +15,7 @@ pub struct PerCpuData {
     pub scratch_rsp: u64,        // offset 8: per-CPU scratch for user RSP (used in asm)
     pub cpu_id: u8,              // offset 16
     pub apic_id: u8,             // offset 17
+    pub preempt_disable: u8,     // offset 18: >0 suppresses timer preemption
     pub kernel_stack_top: u64,   // offset 24 (aligned)
     pub current_pid: u64,        // offset 32
     pub initialized: bool,       // offset 40
@@ -27,6 +28,7 @@ impl PerCpuData {
             scratch_rsp: 0,
             cpu_id: 0,
             apic_id: 0,
+            preempt_disable: 0,
             kernel_stack_top: 0,
             current_pid: 0,
             initialized: false,
@@ -114,6 +116,36 @@ pub fn set_syscall_stack_top(top: u64) {
             options(nostack, preserves_flags)
         );
     }
+}
+
+pub fn preempt_disable() {
+    unsafe {
+        core::arch::asm!(
+            "inc byte ptr gs:[18]",
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+pub fn preempt_enable() {
+    unsafe {
+        core::arch::asm!(
+            "dec byte ptr gs:[18]",
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+pub fn is_preempt_disabled() -> bool {
+    let val: u64;
+    unsafe {
+        core::arch::asm!(
+            "movzx {out}, byte ptr gs:[18]",
+            out = out(reg) val,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    val > 0
 }
 
 #[allow(dead_code)]

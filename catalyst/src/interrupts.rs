@@ -782,9 +782,9 @@ unsafe fn init_pit(frequency_hz: u32) {
 }
 
 /// Timer interrupt handler
-extern "x86-interrupt" fn timer_interrupt_handler(_stack_frame: InterruptStackFrame) {
-    // Notify scheduler of timer tick
-    crate::scheduler::timer_interrupt();
+extern "x86-interrupt" fn timer_interrupt_handler(stack_frame: InterruptStackFrame) {
+    // Notify scheduler of timer tick (pass frame for preemption context save)
+    crate::scheduler::timer_interrupt(&stack_frame);
 
     // Forward to registered user-space processes (lockless, safe in interrupt context)
     notify_irq_forward(InterruptIndex::Timer.as_u8());
@@ -844,6 +844,18 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
 }
 
 /// TLB shootdown IPI vector.
+/// Send EOI to the Local APIC (end-of-interrupt).
+/// Must be called before any diverging path in an ISR (e.g., preempt_current).
+pub fn send_apic_eoi() {
+    if let Some(apic_virt_addr) = *APIC_VIRT_ADDR.lock() {
+        unsafe {
+            const APIC_EOI: usize = 0x0B0;
+            let eoi_ptr = (apic_virt_addr + APIC_EOI) as *mut u32;
+            core::ptr::write_volatile(eoi_ptr, 0);
+        }
+    }
+}
+
 pub const TLB_SHOOTDOWN_VECTOR: u8 = 0xFE;
 
 /// TLB shootdown handler — flushes all TLB entries on this CPU.

@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 29 completed items
+# 30 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -167,4 +167,11 @@ items:
     effort: L
     progress: 100
     depends_on: ['SYNTHOS-034', 'SYNTHOS-035']
+
+  - id: "SYNTHOS-039"
+    title: "Fix SMP process exit race (TLB shootdown)"
+    status: done
+    priority: high
+    effort: M
+    progress: 100
 

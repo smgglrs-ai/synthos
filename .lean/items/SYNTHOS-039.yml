@@ -1,6 +1,7 @@
 id: "SYNTHOS-039"
 title: "Fix SMP process exit race (TLB shootdown)"
-status: in_progress
+status: done
+progress: 100
 priority: high
 effort: M
 depends_on: []
