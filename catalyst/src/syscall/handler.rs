@@ -335,7 +335,7 @@ pub fn init_syscall_stack() {
 /// Syscall implementations
 /// Free all resources owned by a process (stacks, page tables)
 fn cleanup_process(pid: catalyst_verified::ProcessId) {
-    use catalyst_verified::{PhysAddr, VirtAddr, PAGE_SIZE};
+    use catalyst_verified::{VirtAddr, PAGE_SIZE};
 
     let resources = match crate::scheduler::get_process_resources(pid) {
         Some(r) => r,
@@ -354,18 +354,13 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
         }
     }
 
-    // Free per-process kernel stack + guard page
-    if let Some(kstack_base) = kernel_stack_base {
-        let kstack_phys = PhysAddr::new(kstack_base as usize);
-        unsafe { crate::memory::free_contiguous_frames(kstack_phys, crate::scheduler::KERNEL_STACK_TOTAL_PAGES); }
-    }
+    // Kernel stack deferred: we're still executing on it during sys_exit.
+    // Freed by free_old_kernel_stack() after context-switching to the next process.
+    let _ = kernel_stack_base;
 
     // Apoptotic cleanup — returns all per-process pool backing pages
     crate::process_pools::cleanup(pid);
 
-    // Switch to kernel CR3 before freeing page tables to prevent
-    // TLB walks through freed memory (the PT pool may immediately
-    // reuse the freed PML4 frame for the next process).
     if let Some(process_cr3) = cr3 {
         let kernel_cr3 = crate::scheduler::get_kernel_cr3();
         unsafe {

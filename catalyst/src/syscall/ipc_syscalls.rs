@@ -117,26 +117,24 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
     #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.as_u64());
     log_trace!("\n\r");
 
-    match crate::ipc::receive(receiver) {
+    // Atomic receive-or-block: holds IPC lock across queue check + block
+    // to prevent TOCTOU race (TLA+ IPCScheduler finding).
+    match crate::ipc::receive_or_block(receiver) {
         Ok(Some(msg)) => {
-            // Message available - write to user memory
             #[cfg(feature = "debug-log")] crate::serial_println!("SYS_RECEIVE: Message received from PID {}", msg.from.as_u64());
 
             unsafe {
                 let ptr = msg_ptr as *mut u8;
-
-                // Write message fields to user memory
-                // Layout: [from: u64, to: u64, len: u64, data: [u8; 64]]
-                core::ptr::write(ptr as *mut u64, msg.from.as_u64());           // +0: from
-                core::ptr::write(ptr.add(8) as *mut u64, msg.to.as_u64());     // +8: to
-                core::ptr::write(ptr.add(16) as *mut u64, msg.len as u64);      // +16: len
+                core::ptr::write(ptr as *mut u64, msg.from.as_u64());
+                core::ptr::write(ptr.add(8) as *mut u64, msg.to.as_u64());
+                core::ptr::write(ptr.add(16) as *mut u64, msg.len as u64);
                 core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), 64);
             }
 
-            0  // Success
+            0
         }
         Ok(None) => {
-            // Queue empty — block and context switch.
+            // Blocked — save context and context switch.
             unsafe {
                 let mut ctx = crate::scheduler::ProcessContext::new(
                     catalyst_verified::VirtAddr::new(0),
@@ -145,10 +143,6 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 super::handler::save_user_context_to(&mut ctx);
                 ctx.rip = super::handler::user_return_rip() - 2;
                 crate::scheduler::update_context(receiver, ctx);
-            }
-
-            if crate::scheduler::block(receiver).is_err() {
-                return ERR_INVALID_ARGUMENT;
             }
 
             match crate::scheduler::schedule() {
@@ -281,36 +275,23 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
 
     let cap = Capability::new(caller, target);
 
-    match crate::ipc::send(msg, &cap) {
+    // Atomic send-and-block: holds IPC lock across send + block to prevent
+    // TOCTOU race where server replies before caller blocks.
+    match crate::ipc::send_and_block_for_reply(msg, &cap, caller) {
         Ok(()) => {}
-        Err(_) => return ERR_OUT_OF_RESOURCES,
+        Err(crate::ipc::IpcError::QueueFull) => return ERR_OUT_OF_RESOURCES,
+        Err(_) => return ERR_INVALID_ARGUMENT,
     }
 
-    if let Err(_e) = crate::scheduler::block(caller) {
-        return ERR_INVALID_ARGUMENT;
-    }
-
-    // Save current context with return value pointing to a "check for reply" state.
-    // When unblocked, the syscall will be re-entered (RIP points to syscall instruction).
-    // We use the SYS_RECEIVE path instead: save context with rax=SYS_RECEIVE and
-    // rdi=reply_ptr so the re-entry receives and copies the reply.
-    //
-    // Simpler approach: use the existing SYS_RECEIVE blocking mechanism.
-    // SYS_RECEIVE already handles "block if no message, unblock when message arrives".
-    // After sending, we transition to a receive on the same syscall:
+    // Blocked — save context so re-entry uses SYS_RECEIVE to collect the reply.
     let mut ctx = crate::scheduler::ProcessContext::new(
         catalyst_verified::VirtAddr::new(0),
         catalyst_verified::VirtAddr::new(0),
     );
     unsafe { super::handler::save_user_context_to(&mut ctx); }
-
-    // Set the saved context so that when rescheduled, the process re-enters
-    // the syscall instruction with SYS_RECEIVE (rax) and reply_ptr (rdi).
-    // ctx.rip points to the instruction AFTER syscall (saved by SYSCALL as RCX).
-    // Subtract 2 to re-execute the `syscall` instruction (opcode 0F 05 = 2 bytes).
     ctx.rip -= 2;
     ctx.rax = 0x11; // SYS_RECEIVE
-    ctx.rdi = reply_ptr; // reply buffer pointer
+    ctx.rdi = reply_ptr;
     crate::scheduler::update_context(caller, ctx);
 
     match crate::scheduler::schedule() {
@@ -318,7 +299,6 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
         _ => {
-            // No other process available — spin until timer reschedules
             loop { x86_64::instructions::hlt(); }
         }
     }

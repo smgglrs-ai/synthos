@@ -459,6 +459,40 @@ pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
     IPC.lock().receive(pid)
 }
 
+/// Atomic receive-or-block: check queue and block under a single IPC lock
+/// acquisition. Prevents the TOCTOU race where a sender enqueues between
+/// the queue check and scheduler::block (TLA+ IPCScheduler finding).
+///
+/// Returns Ok(Some(msg)) if a message was available, Ok(None) if the process
+/// was blocked (caller must context-switch away).
+pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
+    let mut ipc = IPC.lock();
+    if let Some(msg) = ipc.receive(pid)? {
+        return Ok(Some(msg));
+    }
+    // Queue empty — block while holding IPC lock.
+    // Lock ordering: IPC → SCHEDULER (consistent with send path).
+    crate::scheduler::block(pid).map_err(|_| IpcError::ProcessNotFound)?;
+    Ok(None)
+}
+
+/// Atomic send-and-block: send request and block caller under a single IPC
+/// lock acquisition. Prevents the TOCTOU race where the server replies
+/// before the caller blocks (TLA+ IPCScheduler finding).
+///
+/// Returns Err on send failure, Ok(()) on successful send + block
+/// (caller must context-switch away and will re-enter via SYS_RECEIVE).
+pub fn send_and_block_for_reply(
+    msg: Message,
+    cap: &Capability,
+    caller: ProcessId,
+) -> Result<(), IpcError> {
+    let mut ipc = IPC.lock();
+    ipc.send(msg, cap)?;
+    crate::scheduler::block(caller).map_err(|_| IpcError::ProcessNotFound)?;
+    Ok(())
+}
+
 /// Register a process
 pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
     IPC.lock().register_process(pid)
@@ -505,16 +539,6 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
 
     MEM_CAP_TABLE.lock().grant(pid, cap)?;
     Ok(frame_addr)
-}
-
-/// Mark a process as blocked in the IPC state table.
-/// Used by SYS_CALL to ensure the IPC send path will unblock the process.
-pub fn set_blocked(pid: ProcessId) {
-    let mut ipc = IPC.lock();
-    let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES {
-        ipc.processes[idx].state = ProcessState::Blocked;
-    }
 }
 
 /// Grant a specific capability to a target process
@@ -1113,32 +1137,30 @@ mod verification {
         assert!(receiver_entry.state != ProcessState::Running);
     }
 
-    /// Property: Receive on empty queue blocks the process
+    /// Property: Receive on empty queue returns None (blocking is external)
     ///
-    /// TLA+ property: Receive(p) ∧ Len(queue[p])=0 => state'[p]="blocked"
+    /// ipc::receive() returns None on empty queue; the caller (sys_receive)
+    /// blocks via receive_or_block() which holds the IPC lock across the
+    /// queue check and scheduler::block call.
     #[kani::proof]
-    fn verify_receive_blocks_on_empty_queue() {
+    fn verify_receive_returns_none_on_empty_queue() {
         let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let pid = ProcessId::new(1);
 
         kani::assume(ipc.register_process(pid).is_ok());
 
-        // Ensure queue is empty
         let process = ipc.find_process(pid).unwrap();
         kani::assume(process.queue.is_empty());
-
-        // Set to running initially
         process.state = ProcessState::Running;
 
-        // Receive with empty queue
         let result = ipc.receive(pid);
 
-        // Property: Should return Ok(None) and process should be blocked
         assert!(result.is_ok());
         assert!(result.unwrap().is_none());
 
+        // State unchanged — blocking is done by scheduler, not ipc::receive
         let process = ipc.find_process(pid).unwrap();
-        assert!(process.state == ProcessState::Blocked);
+        assert!(process.state == ProcessState::Running);
     }
 
     /// Property: Blocked process has consistent state
@@ -1526,15 +1548,14 @@ mod verification {
         assert_eq!(result.unwrap_err(), IpcError::ProcessNotFound);
     }
 
-    /// Property: Receive on empty queue blocks process
+    /// Property: Receive on empty queue returns None without changing state
     #[kani::proof]
-    fn verify_receive_empty_blocks() {
+    fn verify_receive_empty_returns_none() {
         let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
         let receiver = ProcessId::new(1);
 
         ipc.register_process(receiver).unwrap();
 
-        // Set to Running (can only block from Running)
         {
             let entry = ipc.find_process(receiver).unwrap();
             entry.state = ProcessState::Running;
@@ -1542,13 +1563,12 @@ mod verification {
 
         let result = ipc.receive(receiver);
 
-        // Property: Receive returns Ok(None) when blocking
         assert!(result.is_ok());
         assert!(result.unwrap().is_none());
 
-        // Property: Process is now Blocked
+        // State unchanged — blocking done externally via receive_or_block
         let entry = ipc.find_process(receiver).unwrap();
-        assert_eq!(entry.state, ProcessState::Blocked);
+        assert_eq!(entry.state, ProcessState::Running);
     }
 
     /// Property: Capability table capacity

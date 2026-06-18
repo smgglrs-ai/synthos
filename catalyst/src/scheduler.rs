@@ -450,6 +450,7 @@ static PENDING_TICKS: [AtomicU8; crate::acpi::MAX_CPUS] = {
     [INIT; crate::acpi::MAX_CPUS]
 };
 
+
 /// Initialize scheduler
 pub fn init() {
     log_info!("Scheduler: Initializing...\n\r");
