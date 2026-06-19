@@ -1,6 +1,6 @@
 id: "SYNTHOS-033"
 title: "Track CHERI Rust capability hardware support"
-status: backlog
+status: planned
 priority: low
 effort: S
 source: "tech-watch-2026-06-12"

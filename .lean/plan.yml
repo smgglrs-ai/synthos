@@ -27,8 +27,26 @@ Remaining:
 
   - id: "SYNTHOS-032"
     title: "Track build-std RFC stabilization"
-    status: backlog
+    status: planned
     priority: medium
+    effort: S
+
+  - id: "SYNTHOS-030"
+    title: "Monitor KVerus for Rust OS verification"
+    status: planned
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-031"
+    title: "Track Redox EEVDF scheduler benchmarking methodology"
+    status: planned
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-033"
+    title: "Track CHERI Rust capability hardware support"
+    status: planned
+    priority: low
     effort: S
 
   - id: "SYNTHOS-040"
@@ -42,22 +60,4 @@ Remaining:
     title: "POSIX compatibility layer"
     status: backlog
     priority: low
-
-  - id: "SYNTHOS-030"
-    title: "Monitor KVerus for Rust OS verification"
-    status: backlog
-    priority: low
-    effort: S
-
-  - id: "SYNTHOS-031"
-    title: "Track Redox EEVDF scheduler benchmarking methodology"
-    status: backlog
-    priority: low
-    effort: S
-
-  - id: "SYNTHOS-033"
-    title: "Track CHERI Rust capability hardware support"
-    status: backlog
-    priority: low
-    effort: S
 
