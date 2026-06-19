@@ -380,10 +380,11 @@ impl IgbNic {
     pub fn recv(&mut self, buf: &mut [u8]) -> Option<usize> {
         let idx = ((self.rx_tail + 1) % NUM_RX_DESC as u16) as usize;
 
-        let desc = unsafe { &*(self.rx_ring.as_ptr::<RxDesc>().add(idx)) };
+        let desc_ptr = unsafe { self.rx_ring.as_ptr::<RxDesc>().add(idx) };
 
-        // Writeback format: status_error is in lower 32 bits of wb_info
-        let status = (desc.wb_info & 0xFF) as u8;
+        // Volatile read — NIC writes this field via DMA
+        let wb_info = unsafe { core::ptr::read_volatile(&(*desc_ptr).wb_info) };
+        let status = (wb_info & 0xFF) as u8;
 
         if status & RX_STATUS_DD == 0 {
             return None;
@@ -392,14 +393,13 @@ impl IgbNic {
         if status & RX_STATUS_EOP == 0 {
             let desc_mut = unsafe { &mut *(self.rx_ring.as_mut_ptr::<RxDesc>().add(idx)) };
             desc_mut.addr = self.rx_bufs.paddr() + (idx as u64 * 2048);
-            desc_mut.wb_info = 0;
+            unsafe { core::ptr::write_volatile(&mut desc_mut.wb_info, 0) };
             self.rx_tail = idx as u16;
             self.regs.write32(REG_RDT, self.rx_tail as u32);
             return None;
         }
 
-        // Writeback format: length is in bits 15:0 of upper 32 bits of wb_info
-        let len = ((desc.wb_info >> 32) & 0xFFFF) as usize;
+        let len = ((wb_info >> 32) & 0xFFFF) as usize;
         let copy_len = len.min(buf.len());
 
         let src = (self.rx_bufs.vaddr() + idx * 2048) as *const u8;
@@ -410,7 +410,7 @@ impl IgbNic {
         // Reset descriptor for reuse — restore buffer address
         let desc_mut = unsafe { &mut *(self.rx_ring.as_mut_ptr::<RxDesc>().add(idx)) };
         desc_mut.addr = self.rx_bufs.paddr() + (idx as u64 * 2048);
-        desc_mut.wb_info = 0;
+        unsafe { core::ptr::write_volatile(&mut desc_mut.wb_info, 0) };
         self.rx_tail = idx as u16;
         self.regs.write32(REG_RDT, self.rx_tail as u32);
 

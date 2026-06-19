@@ -35,13 +35,10 @@ fn print_ip(ip: &[u8; 4]) {
     }
 }
 
-/// Build and send an ICMP echo request via send_ip(), wait for reply.
+/// Send ICMP echo request via send_ip(), wait for reply.
 fn ping_once(client: &NetClient, seq: u16) -> bool {
-    // ICMP payload: type(1) + code(1) + checksum(2) + id(2) + seq(2) + data(4) = 12 bytes
     let mut icmp = [0u8; 12];
     icmp[0] = 8; // Echo Request
-    icmp[1] = 0; // Code
-    // checksum at [2..4], computed below
     icmp[4] = 0x00; icmp[5] = 0x01; // ID
     icmp[6] = (seq >> 8) as u8;
     icmp[7] = seq as u8;
@@ -51,15 +48,14 @@ fn ping_once(client: &NetClient, seq: u16) -> bool {
     icmp[2] = (ck >> 8) as u8;
     icmp[3] = ck as u8;
 
-    // send_ip handles Ethernet + IPv4 headers; protocol 1 = ICMP
-    let mut retries = 0;
-    loop {
+    // send_ip: driver prepends Ethernet+IPv4, does ARP lookup from its cache.
+    // The gateway MAC is already cached from the driver's self-test.
+    // If ArpNeeded, the driver sent an ARP request — retry after yielding.
+    for attempt in 0..10 {
         match client.send_ip(TARGET_IP, 1, &icmp) {
             Ok(()) => break,
-            Err(SendIpError::ArpNeeded) if retries < 5 => {
-                // Driver sent ARP request, wait and retry
-                for _ in 0..200 { process::yield_now(); }
-                retries += 1;
+            Err(SendIpError::ArpNeeded) if attempt < 9 => {
+                for _ in 0..500 { process::yield_now(); }
             }
             Err(_) => return false,
         }
@@ -67,10 +63,10 @@ fn ping_once(client: &NetClient, seq: u16) -> bool {
 
     // Wait for ICMP echo reply
     let mut rx = [0u8; 128];
-    for _ in 0..2000 {
+    for _ in 0..5000 {
         if let Ok(Some(len)) = client.recv_frame(&mut rx) {
             if len >= 42 && rx[12] == 0x08 && rx[13] == 0x00
-                && rx[23] == 1 && rx[34] == 0 // Echo Reply
+                && rx[23] == 1 && rx[34] == 0
             {
                 return true;
             }

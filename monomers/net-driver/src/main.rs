@@ -105,13 +105,13 @@ fn process_rx_frame(
 
     match ethertype {
         0x0806 => {
-            // ARP — process internally
             let mut reply = [0u8; 64];
             if let Some(reply_len) = arp_table.process_frame(
                 &frame[..final_len], nic.mac(), &OUR_IP, &mut reply,
             ) {
                 nic.send(&reply[..reply_len]).ok();
             }
+            deliver_to_client(&frame[..final_len], clients, pending_rx, pending_rx_len);
         }
         0x0800 => {
             // IPv4
@@ -143,18 +143,20 @@ fn deliver_to_client(
     pending_rx: &mut [u8],
     pending_rx_len: &mut usize,
 ) {
-    // Deliver to first registered client's RX slot
+    // Deliver to all registered clients (broadcast)
+    let mut delivered = false;
     for client in clients {
         if client.active {
             client.write_rx_data(data);
             client.header_mut().rx_ready = 1;
-            return;
+            delivered = true;
         }
     }
-    // No client — buffer in pending_rx
-    let copy = data.len().min(pending_rx.len());
-    pending_rx[..copy].copy_from_slice(&data[..copy]);
-    *pending_rx_len = copy;
+    if !delivered {
+        let copy = data.len().min(pending_rx.len());
+        pending_rx[..copy].copy_from_slice(&data[..copy]);
+        *pending_rx_len = copy;
+    }
 }
 
 #[no_mangle]
@@ -313,12 +315,13 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_RX_POLL => {
                 if let Some(idx) = find_client(&clients, msg.from) {
                     let client = &clients[idx];
-                    if pending_rx_len > 0 {
+                    if client.header().rx_ready != 0 {
+                        ipc::reply(caller, &[0]).ok();
+                    } else if pending_rx_len > 0 {
                         client.write_rx_data(&pending_rx[..pending_rx_len]);
                         pending_rx_len = 0;
                         ipc::reply(caller, &[0]).ok();
                     } else if let Some(pkt_len) = nic.recv(&mut rx_buf) {
-                        // Also learn ARP entries from received frames
                         let ethertype = ((rx_buf[12] as u16) << 8) | rx_buf[13] as u16;
                         if ethertype == 0x0806 {
                             let mut arp_reply = [0u8; 64];
@@ -328,7 +331,6 @@ pub extern "C" fn _start() -> ! {
                                 nic.send(&arp_reply[..reply_len]).ok();
                             }
                         }
-                        // Always deliver to client
                         client.write_rx_data(&rx_buf[..pkt_len]);
                         ipc::reply(caller, &[0]).ok();
                     } else {
@@ -359,14 +361,13 @@ pub extern "C" fn _start() -> ! {
                             match arp_table.lookup(&dst_ip) {
                                 Some(mac) => mac,
                                 None => {
-                                    // Send ARP request and reply with error
                                     let mac = *nic.mac();
                                     let mut arp_frame = [0u8; 64];
                                     let arp_len = arp::ArpTable::build_request(
                                         &mac, &OUR_IP, &dst_ip, &mut arp_frame,
                                     );
                                     nic.send(&arp_frame[..arp_len]).ok();
-                                    ipc::reply(caller, &[3]).ok(); // 3 = ARP needed
+                                    ipc::reply(caller, &[3]).ok();
                                     continue;
                                 }
                             }
