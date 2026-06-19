@@ -124,6 +124,13 @@ pub unsafe fn pci_config_write(bus: u8, device: u8, function: u8, offset: u8, va
     data_port.write(value);
 }
 
+/// Enable PCI bus mastering for a device (Command register bit 2).
+/// Required for devices that perform DMA.
+pub unsafe fn enable_bus_master(bus: u8, device: u8, function: u8) {
+    let cmd = pci_config_read(bus, device, function, 0x04);
+    pci_config_write(bus, device, function, 0x04, cmd | (1 << 2));
+}
+
 /// Probe a single bus/device/function and add to the table if present.
 unsafe fn probe_function(bus: u8, device: u8, function: u8) {
     let reg0 = pci_config_read(bus, device, function, 0x00);

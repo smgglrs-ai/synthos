@@ -41,6 +41,7 @@ pub const SYS_IO_OUT: u64 = 0x71;
 pub const SYS_IRQ_REGISTER: u64 = 0x72;
 pub const SYS_IRQ_ACK: u64 = 0x73;
 pub const SYS_IRQ_WAIT: u64 = 0x74;
+pub const SYS_WAIT_EVENTS: u64 = 0x75;
 
 /// Filesystem (0x80-0x8F)
 pub const SYS_OPEN: u64 = 0x80;

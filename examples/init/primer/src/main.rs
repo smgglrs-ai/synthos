@@ -5,8 +5,9 @@
 //!
 //! Boot order:
 //! 1. PolicyServer (from boot image, holds subsequent spawns)
-//! 2. NVMe driver (from boot image, provides blk0)
-//! 3. StorageServer (from boot image, provides fs)
+//! 2. Block driver (from boot image, provides blk0)
+//! 3. Network driver (from boot image, provides net0)
+//! 4. StorageServer (from boot image, provides fs)
 //! 4. Programs from /data/programs/ (read from disk, spawn via SYS_SPAWN_DATA)
 //! 5. Programs from boot image (fallback for anything not on disk)
 
@@ -43,9 +44,11 @@ fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
 }
 
-// Virtual address for the program load buffer (4 pages = 16KB)
-const LOAD_BUF_VADDR: u64 = 0x50_0000;
-const LOAD_BUF_PAGES: u64 = 4;
+// Virtual address for the program load buffer (32 pages = 128KB)
+// Incremented after each use to avoid remapping already-mapped pages
+const LOAD_BUF_BASE: u64 = 0x50_0000;
+const LOAD_BUF_PAGES: u64 = 32;
+static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
 
 /// Try to load a .poly file from persistent storage and spawn it.
 /// Uses shared memory for zero-copy bulk read (1 IPC round trip).
@@ -83,13 +86,17 @@ fn spawn_from_disk(name: &[u8]) -> bool {
     print_u64(file_size as u64);
     print_str(b"\n");
 
-    if file_size == 0 || file_size > (LOAD_BUF_PAGES as usize * 4096) {
+    let pages_needed = ((file_size + 4095) / 4096) as u64;
+    if file_size == 0 || pages_needed > LOAD_BUF_PAGES {
         fs::close(fd).ok();
         return false;
     }
 
+    let load_vaddr = unsafe { LOAD_BUF_NEXT };
+    unsafe { LOAD_BUF_NEXT += pages_needed * 4096; }
+
     // Allocate shared memory for the file data
-    let (cap_idx, phys) = match memory::shm_create(LOAD_BUF_VADDR, LOAD_BUF_PAGES) {
+    let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
         Ok(r) => r,
         Err(_) => {
             print_str(b"[PRIMER] shm_create failed\n");
@@ -117,7 +124,7 @@ fn spawn_from_disk(name: &[u8]) -> bool {
 
     // Spawn from the loaded binary in our shared memory
     let data = unsafe {
-        core::slice::from_raw_parts(LOAD_BUF_VADDR as *const u8, bytes_read)
+        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
     };
     match process::spawn_data(data) {
         Ok(_pid) => true,
@@ -168,12 +175,12 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Phase 1: NVMe driver (from boot image)
+    // Phase 1: Block driver (from boot image)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
-        if name_eq(&name, b"nvme_drv") {
-            print_str(b"[PRIMER] Spawning NVMe driver\n");
+        if name_eq(&name, b"blk_drv") {
+            print_str(b"[PRIMER] Spawning block driver\n");
             try_spawn(i);
             wait_for_service(b"blk0");
             print_str(b"[PRIMER] blk0 service ready\n");
@@ -181,7 +188,32 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Phase 2: StorageServer (from boot image)
+    // Phase 2: Network driver (from boot image, optional)
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"net_drv") {
+            print_str(b"[PRIMER] Spawning network driver\n");
+            try_spawn(i);
+            // Wait with timeout — NIC may not be present
+            let mut found = false;
+            for _ in 0..1000 {
+                if services::lookup(b"net0").is_ok() {
+                    found = true;
+                    break;
+                }
+                process::yield_now();
+            }
+            if found {
+                print_str(b"[PRIMER] net0 service ready\n");
+            } else {
+                print_str(b"[PRIMER] net0 not available (continuing)\n");
+            }
+            break;
+        }
+    }
+
+    // Phase 3: StorageServer (from boot image)
     for i in 0..count {
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
@@ -206,12 +238,58 @@ pub extern "C" fn _start() -> ! {
         // Skip boot services (already spawned) and self
         if name_eq(&name, b"primer") { continue; }
         if name_eq(&name, b"policy") { continue; }
-        if name_eq(&name, b"nvme_drv") { continue; }
+        if name_eq(&name, b"blk_drv") { continue; }
+        if name_eq(&name, b"net_drv") { continue; }
         if name_eq(&name, b"storage") { continue; }
 
         // Try loading from disk; fall back to boot image
         if !spawn_from_disk(name_str) {
             try_spawn(i);
+        }
+    }
+
+    // Phase 5: Discover and spawn additional programs from /data/programs/
+    // These are programs not in the boot image (e.g., user utilities)
+    let mut disk_names = [[0u8; 64]; 8];
+    let mut disk_lens = [0u8; 8];
+    if let Ok(found) = fs::readdir(b"/data/programs/", 0, &mut disk_names, &mut disk_lens) {
+        for i in 0..found as usize {
+            let name_len = disk_lens[i] as usize;
+            if name_len == 0 { continue; }
+            let name = &disk_names[i][..name_len];
+
+            // Skip if already spawned from boot image
+            let mut already_spawned = false;
+            for j in 0..count {
+                let mut boot_name = [0u8; 16];
+                programs::name(j, &mut boot_name).ok();
+                let boot_len = boot_name.iter().position(|&b| b == 0).unwrap_or(16);
+                // Compare: disk name is "foo.poly", boot name is "foo"
+                if name_len > 5 && &name[..name_len - 5] == &boot_name[..boot_len] {
+                    already_spawned = true;
+                    break;
+                }
+            }
+            if already_spawned { continue; }
+
+            // Readdir returns full catalog paths like "programs/ping.poly"
+            // Strip "programs/" prefix and ".poly" suffix to get the name
+            let stripped = if starts_with(name, b"programs/") {
+                &name[9..name_len]
+            } else {
+                name
+            };
+            let stripped_len = stripped.len();
+            let display_name = if stripped_len > 5 && &stripped[stripped_len-5..] == b".poly" {
+                &stripped[..stripped_len - 5]
+            } else {
+                stripped
+            };
+
+            print_str(b"[PRIMER] Spawning from disk: ");
+            process::debug_print(display_name).ok();
+            print_str(b"\n");
+            spawn_from_disk(display_name);
         }
     }
 

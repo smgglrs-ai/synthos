@@ -280,6 +280,7 @@ extern "C" fn syscall_dispatcher(
         SYS_IRQ_REGISTER => super::irq_syscalls::sys_irq_register(arg1),
         SYS_IRQ_ACK => super::irq_syscalls::sys_irq_ack(arg1),
         SYS_IRQ_WAIT => super::irq_syscalls::sys_irq_wait(),
+        SYS_WAIT_EVENTS => super::wait_syscalls::sys_wait_events(arg1, arg2, arg3, arg4),
         SYS_OPEN => super::fs_syscalls::sys_open(arg1, arg2, arg3),
         SYS_READ => super::fs_syscalls::sys_read(arg1, arg2, arg3),
         SYS_WRITE => super::fs_syscalls::sys_write(arg1, arg2, arg3),
@@ -749,6 +750,10 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             if size == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
+            // Enable bus mastering so the device can DMA
+            unsafe {
+                crate::pci::enable_bus_master(device.bus, device.device, device.function);
+            }
             let cap = catalyst_verified::MemoryCapability::new(
                 catalyst_verified::memory::MemoryRegion::new(
                     catalyst_verified::PhysAddr::new(base as usize),
@@ -767,6 +772,17 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
             }
+        }
+        // Enable PCI bus mastering for a device (needed after device reset)
+        0x45 => {
+            let device = match crate::pci::get_device(arg2 as usize) {
+                Some(d) => d,
+                None => return ERR_INVALID_ARGUMENT,
+            };
+            unsafe {
+                crate::pci::enable_bus_master(device.bus, device.device, device.function);
+            }
+            0
         }
         INFO_REQUEST_MSIX => {
             // arg2 = device index, arg3 = MSI-X table entry index
@@ -789,6 +805,29 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
             vector as u64
         }
+        // Non-blocking IPC receive: dequeue message if available
+        0x46 => {
+            let msg_ptr = arg2;
+            if msg_ptr == 0 || msg_ptr > 0x7FFF_FFFF_FFFF {
+                return ERR_INVALID_ARGUMENT;
+            }
+            match crate::ipc::try_receive(pid) {
+                Ok(Some(msg)) => {
+                    unsafe {
+                        let ptr = msg_ptr as *mut u8;
+                        core::ptr::write(ptr as *mut u64, msg.from.as_u64());
+                        core::ptr::write((ptr.add(8)) as *mut u64, msg.to.as_u64());
+                        core::ptr::write((ptr.add(16)) as *mut u64, msg.len as u64);
+                        core::ptr::copy_nonoverlapping(
+                            msg.data.as_ptr(), ptr.add(24), 64,
+                        );
+                    }
+                    0 // success, message written
+                }
+                Ok(None) => ERR_OUT_OF_RESOURCES, // no message available (not a real error)
+                Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
         _ => ERR_INVALID_ARGUMENT,
     }
 }
@@ -801,7 +840,7 @@ fn handle_syscall(syscall_num: u64, _a1: u64, _a2: u64, _a3: u64, _a4: u64, _a5:
         SYS_MAP | SYS_UNMAP | SYS_GRANT | SYS_REVOKE | SYS_SHM_CREATE |
         SYS_CAP_DERIVE | SYS_CAP_GRANT | SYS_CAP_REVOKE | SYS_CAP_IDENTIFY |
         SYS_GET_INFO | SYS_IO_IN | SYS_IO_OUT |
-        SYS_IRQ_REGISTER | SYS_IRQ_ACK | SYS_IRQ_WAIT |
+        SYS_IRQ_REGISTER | SYS_IRQ_ACK | SYS_IRQ_WAIT | SYS_WAIT_EVENTS |
         SYS_OPEN | SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_STAT => 0,
         _ => ERR_INVALID_SYSCALL,
     }

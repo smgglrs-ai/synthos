@@ -3,25 +3,22 @@
 //! User-space NVMe block device driver using PCIe MMIO transport.
 //! Discovers the NVMe controller via PCI, maps BAR0, configures
 //! admin + I/O queue pairs with MSI-X, and serves block I/O over IPC.
-//!
-//! Implements: Read, Write, Write Zeroes, Dataset Management (TRIM).
-//! Coded against NVMe command set (not PCIe transport) for future
-//! NVMe-over-Fabrics readiness.
 
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, memory, services, pci};
+use libsynthos::{process, ipc, memory, services, pci, print};
+use libsynthos::dma::DmaBuffer;
+use libsynthos::mmio::MmioRegion;
 
 const PAGE_SIZE: usize = 4096;
 
-// NVMe PCI class: 01h (mass storage), 08h (NVM), 02h (NVMe)
+// NVMe PCI class: 01h (mass storage), 08h (NVM)
 const NVME_CLASS: u8 = 0x01;
 const NVME_SUBCLASS: u8 = 0x08;
 
 // NVMe controller registers (BAR0 MMIO offsets)
 const REG_CAP: usize = 0x00;
-const REG_VS: usize = 0x08;
 const REG_CC: usize = 0x14;
 const REG_CSTS: usize = 0x1C;
 const REG_AQA: usize = 0x24;
@@ -55,25 +52,18 @@ const IO_DATASET_MGMT: u8 = 0x09;
 const ADMIN_QUEUE_SIZE: u16 = 16;
 const IO_QUEUE_SIZE: u16 = 16;
 
-// IPC command codes (compatible with blk client API)
+// IPC command codes
 const BLK_CMD_READ: u8 = 1;
 const BLK_CMD_WRITE: u8 = 2;
 const BLK_CMD_CAPACITY: u8 = 3;
 const BLK_CMD_WRITE_ZEROES: u8 = 4;
 const BLK_CMD_TRIM: u8 = 5;
-// Full-block I/O using the driver's own DMA buffer
-// Request: cmd(1) + lba(8) + count(2) = 11 bytes
-// Caller must map the driver's data buffer first (via BLK_CMD_GET_BUF)
 const BLK_CMD_DMA_READ: u8 = 6;
 const BLK_CMD_DMA_WRITE: u8 = 7;
-// Returns the physical address of the driver's data buffer
-// Reply: phys_lo(4) + phys_hi(4) = 8 bytes
 const BLK_CMD_GET_BUF: u8 = 8;
 
 // Virtual addresses for driver buffers
-// BAR0 needs 4 pages (16KB for registers + doorbells)
 const BAR0_VADDR: u64 = 0x50_0000;
-// Queue and data buffers start after BAR0 mapping
 const ASQ_VADDR: u64 = 0x50_4000;
 const ACQ_VADDR: u64 = 0x50_5000;
 const IOSQ_VADDR: u64 = 0x50_6000;
@@ -85,7 +75,7 @@ const IDENTIFY_VADDR: u64 = 0x50_9000;
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SqEntry {
-    cdw0: u32,    // opcode(7:0), fuse(9:8), psdt(15:14), cid(31:16)
+    cdw0: u32,
     nsid: u32,
     cdw2: u32,
     cdw3: u32,
@@ -127,20 +117,20 @@ struct CqEntry {
     sq_head: u16,
     sq_id: u16,
     cid: u16,
-    status_phase: u16,  // status(15:1), phase(0)
+    status_phase: u16,
 }
 
 struct NvmeController {
-    bar0: usize,
+    regs: MmioRegion,
     doorbell_stride: usize,
     nsid: u32,
     capacity_blocks: u64,
     block_size: u32,
-    asq_phys: u64,
-    acq_phys: u64,
-    iosq_phys: u64,
-    iocq_phys: u64,
-    data_phys: u64,
+    asq: DmaBuffer,
+    acq: DmaBuffer,
+    iosq: DmaBuffer,
+    iocq: DmaBuffer,
+    data: DmaBuffer,
     admin_sq_tail: u16,
     admin_cq_head: u16,
     admin_cq_phase: bool,
@@ -151,36 +141,12 @@ struct NvmeController {
 }
 
 impl NvmeController {
-    fn reg_read32(&self, offset: usize) -> u32 {
-        unsafe { core::ptr::read_volatile((self.bar0 + offset) as *const u32) }
-    }
-
-    fn reg_write32(&self, offset: usize, val: u32) {
-        unsafe { core::ptr::write_volatile((self.bar0 + offset) as *mut u32, val) }
-    }
-
-    fn reg_read64(&self, offset: usize) -> u64 {
-        unsafe { core::ptr::read_volatile((self.bar0 + offset) as *const u64) }
-    }
-
-    fn reg_write64(&self, offset: usize, val: u64) {
-        unsafe { core::ptr::write_volatile((self.bar0 + offset) as *mut u64, val) }
-    }
-
     fn sq_doorbell_offset(&self, qid: u16) -> usize {
         0x1000 + (2 * qid as usize) * self.doorbell_stride
     }
 
     fn cq_doorbell_offset(&self, qid: u16) -> usize {
         0x1000 + (2 * qid as usize + 1) * self.doorbell_stride
-    }
-
-    fn ring_admin_sq(&self) {
-        self.reg_write32(self.sq_doorbell_offset(0), self.admin_sq_tail as u32);
-    }
-
-    fn ring_io_sq(&self) {
-        self.reg_write32(self.sq_doorbell_offset(1), self.io_sq_tail as u32);
     }
 
     fn submit_admin(&mut self, cmd: SqEntry) -> u16 {
@@ -192,20 +158,18 @@ impl NvmeController {
 
         let idx = self.admin_sq_tail as usize;
         unsafe {
-            let sq = ASQ_VADDR as *mut SqEntry;
+            let sq = self.asq.as_mut_ptr::<SqEntry>();
             core::ptr::write_volatile(sq.add(idx), cmd);
         }
         self.admin_sq_tail = (self.admin_sq_tail + 1) % ADMIN_QUEUE_SIZE;
-        self.ring_admin_sq();
+        self.regs.write32(self.sq_doorbell_offset(0), self.admin_sq_tail as u32);
         cid
     }
 
     fn wait_admin_completion(&mut self, _cid: u16) -> Result<CqEntry, u16> {
         for _ in 0..1_000_000 {
             let entry = unsafe {
-                let cq = IOCQ_VADDR as *const CqEntry;
-                // Admin CQ is at ACQ_VADDR
-                let acq = ACQ_VADDR as *const CqEntry;
+                let acq = self.acq.as_ptr::<CqEntry>();
                 core::ptr::read_volatile(acq.add(self.admin_cq_head as usize))
             };
 
@@ -216,7 +180,7 @@ impl NvmeController {
                 if self.admin_cq_head == 0 {
                     self.admin_cq_phase = !self.admin_cq_phase;
                 }
-                self.reg_write32(self.cq_doorbell_offset(0), self.admin_cq_head as u32);
+                self.regs.write32(self.cq_doorbell_offset(0), self.admin_cq_head as u32);
 
                 if status != 0 {
                     return Err(status);
@@ -237,18 +201,18 @@ impl NvmeController {
 
         let idx = self.io_sq_tail as usize;
         unsafe {
-            let sq = IOSQ_VADDR as *mut SqEntry;
+            let sq = self.iosq.as_mut_ptr::<SqEntry>();
             core::ptr::write_volatile(sq.add(idx), cmd);
         }
         self.io_sq_tail = (self.io_sq_tail + 1) % IO_QUEUE_SIZE;
-        self.ring_io_sq();
+        self.regs.write32(self.sq_doorbell_offset(1), self.io_sq_tail as u32);
         cid
     }
 
     fn wait_io_completion(&mut self, _cid: u16) -> Result<CqEntry, u16> {
         for _ in 0..1_000_000 {
             let entry = unsafe {
-                let cq = IOCQ_VADDR as *const CqEntry;
+                let cq = self.iocq.as_ptr::<CqEntry>();
                 core::ptr::read_volatile(cq.add(self.io_cq_head as usize))
             };
 
@@ -259,7 +223,7 @@ impl NvmeController {
                 if self.io_cq_head == 0 {
                     self.io_cq_phase = !self.io_cq_phase;
                 }
-                self.reg_write32(self.cq_doorbell_offset(1), self.io_cq_head as u32);
+                self.regs.write32(self.cq_doorbell_offset(1), self.io_cq_head as u32);
 
                 if status != 0 {
                     return Err(status);
@@ -272,7 +236,7 @@ impl NvmeController {
     }
 
     fn read_blocks(&mut self, lba: u64, count: u16) -> Result<(), u16> {
-        self.read_blocks_dma(lba, count, self.data_phys)
+        self.read_blocks_dma(lba, count, self.data.paddr())
     }
 
     fn read_blocks_dma(&mut self, lba: u64, count: u16, phys_addr: u64) -> Result<(), u16> {
@@ -286,7 +250,7 @@ impl NvmeController {
     }
 
     fn write_blocks(&mut self, lba: u64, count: u16) -> Result<(), u16> {
-        self.write_blocks_dma(lba, count, self.data_phys)
+        self.write_blocks_dma(lba, count, self.data.paddr())
     }
 
     fn write_blocks_dma(&mut self, lba: u64, count: u16, phys_addr: u64) -> Result<(), u16> {
@@ -309,209 +273,115 @@ impl NvmeController {
     }
 
     fn trim_blocks(&mut self, lba: u64, count: u32) -> Result<(), u16> {
-        // DSM range descriptor in data buffer
         unsafe {
-            let range = DATA_VADDR as *mut u32;
-            core::ptr::write_volatile(range, 0);                     // context attributes
-            core::ptr::write_volatile(range.add(1), count);          // number of LBAs
-            core::ptr::write_volatile(range.add(2), lba as u32);     // starting LBA low
-            core::ptr::write_volatile(range.add(3), (lba >> 32) as u32); // starting LBA high
+            let range = self.data.as_mut_ptr::<u32>();
+            core::ptr::write_volatile(range, 0);
+            core::ptr::write_volatile(range.add(1), count);
+            core::ptr::write_volatile(range.add(2), lba as u32);
+            core::ptr::write_volatile(range.add(3), (lba >> 32) as u32);
         }
         let mut cmd = SqEntry::new(IO_DATASET_MGMT, 0, self.nsid);
-        cmd.prp1 = self.data_phys;
-        cmd.cdw10 = 0; // 1 range (0-indexed)
-        cmd.cdw11 = 1 << 2; // AD (Attribute Deallocate) bit
+        cmd.prp1 = self.data.paddr();
+        cmd.cdw10 = 0;
+        cmd.cdw11 = 1 << 2;
         let cid = self.submit_io(cmd);
         self.wait_io_completion(cid).map(|_| ())
     }
 }
 
-fn print_str(s: &[u8]) {
-    process::debug_print(s).ok();
-}
-
-fn print_u64(val: u64) {
-    let mut buf = [b'0'; 10];
-    let mut v = val;
-    for i in (0..10).rev() {
-        buf[i] = b'0' + (v % 10) as u8;
-        v /= 10;
-    }
-    let start = buf.iter().position(|&b| b != b'0').unwrap_or(9);
-    process::debug_print(&buf[start..]).ok();
-}
-
-fn print_hex(val: u64) {
-    let mut buf = [b'0'; 16];
-    for i in (0..16).rev() {
-        let nibble = ((val >> (i * 4)) & 0xF) as u8;
-        buf[15 - i] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
-    }
-    process::debug_print(b"0x").ok();
-    let start = buf.iter().position(|&b| b != b'0').unwrap_or(15);
-    process::debug_print(&buf[start..]).ok();
-}
-
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
-    print_str(b"[NVME] Starting NVMe driver\n");
+    print::str(b"[NVME] Starting NVMe driver\n");
 
-    // Find NVMe device via PCI (class 01h, subclass 08h)
-    let count = pci::device_count().unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: PCI query\n");
+    // Find NVMe device via PCI
+    let dev_idx = pci::find_by_class(NVME_CLASS, NVME_SUBCLASS).unwrap_or_else(|| {
+        print::str(b"[NVME] No NVMe device found\n");
         process::exit(1);
     });
 
-    let mut dev_idx = None;
-    for i in 0..count {
-        if let Ok(info) = pci::device_info(i) {
-            if info.class_code == NVME_CLASS && info.subclass == NVME_SUBCLASS {
-                dev_idx = Some(i);
-                break;
-            }
-        }
-    }
+    print::str(b"[NVME] Found NVMe at PCI index ");
+    print::u64(dev_idx as u64);
+    print::str(b"\n");
 
-    let dev_idx = dev_idx.unwrap_or_else(|| {
-        print_str(b"[NVME] No NVMe device found\n");
-        process::exit(1);
-    });
-
-    print_str(b"[NVME] Found NVMe at PCI index ");
-    print_u64(dev_idx as u64);
-    print_str(b"\n");
-
-    // Get BAR0 physical address BEFORE request_mmio (which does BAR size probe)
-    let bar0_phys = pci::bar_info(dev_idx, 0).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: BAR0 query\n");
-        process::exit(1);
-    });
-
-    print_str(b"[NVME] BAR0 phys: ");
-    print_hex(bar0_phys);
-    print_str(b"\n");
-
-    // Request MMIO capability for BAR0
-    let mmio_cap = pci::request_mmio(dev_idx, 0).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: MMIO request\n");
-        process::exit(1);
-    });
-
-    print_str(b"[NVME] MMIO cap index: ");
-    print_u64(mmio_cap as u64);
-    print_str(b"\n");
-
-    // Map BAR0 into our address space (4 pages for registers + doorbells)
-    memory::map_mmio(BAR0_VADDR, bar0_phys, 4, mmio_cap).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: BAR0 map\n");
+    // Map BAR0 (4 pages for registers + doorbells)
+    let regs = pci::map_bar(dev_idx, 0, BAR0_VADDR, 4).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: BAR0 map\n");
         process::exit(1);
     });
 
     // Read CAP register to get doorbell stride
-    let cap = unsafe { core::ptr::read_volatile((BAR0_VADDR as usize + REG_CAP) as *const u64) };
+    let cap = regs.read64(REG_CAP);
     let dstrd = ((cap >> 32) & 0xF) as usize;
     let doorbell_stride = 4 << dstrd;
     let mqes = (cap & 0xFFFF) as u16;
 
-    print_str(b"[NVME] CAP: MQES=");
-    print_u64(mqes as u64);
-    print_str(b", DSTRD=");
-    print_u64(dstrd as u64);
-    print_str(b"\n");
+    print::str(b"[NVME] CAP: MQES=");
+    print::u64(mqes as u64);
+    print::str(b", DSTRD=");
+    print::u64(dstrd as u64);
+    print::str(b"\n");
 
-    // Allocate queue memory via shm_create
-    let (_, asq_phys) = memory::shm_create(ASQ_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: ASQ alloc\n");
+    // Allocate queue and data buffers
+    let asq = DmaBuffer::allocate(ASQ_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: ASQ alloc\n");
         process::exit(1);
     });
-    let (_, acq_phys) = memory::shm_create(ACQ_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: ACQ alloc\n");
+    let acq = DmaBuffer::allocate(ACQ_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: ACQ alloc\n");
         process::exit(1);
     });
-    let (_, iosq_phys) = memory::shm_create(IOSQ_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: IOSQ alloc\n");
+    let iosq = DmaBuffer::allocate(IOSQ_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: IOSQ alloc\n");
         process::exit(1);
     });
-    let (_, iocq_phys) = memory::shm_create(IOCQ_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: IOCQ alloc\n");
+    let iocq = DmaBuffer::allocate(IOCQ_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: IOCQ alloc\n");
         process::exit(1);
     });
-    let (_, data_phys) = memory::shm_create(DATA_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: data alloc\n");
+    let data = DmaBuffer::allocate(DATA_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: data alloc\n");
         process::exit(1);
     });
-    let (_, identify_phys) = memory::shm_create(IDENTIFY_VADDR, 1).unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: identify alloc\n");
+    let identify = DmaBuffer::allocate(IDENTIFY_VADDR, 1).unwrap_or_else(|_| {
+        print::str(b"[NVME] FAIL: identify alloc\n");
         process::exit(1);
     });
-
-    // Zero all queue memory
-    unsafe {
-        core::ptr::write_bytes(ASQ_VADDR as *mut u8, 0, PAGE_SIZE);
-        core::ptr::write_bytes(ACQ_VADDR as *mut u8, 0, PAGE_SIZE);
-        core::ptr::write_bytes(IOSQ_VADDR as *mut u8, 0, PAGE_SIZE);
-        core::ptr::write_bytes(IOCQ_VADDR as *mut u8, 0, PAGE_SIZE);
-        core::ptr::write_bytes(DATA_VADDR as *mut u8, 0, PAGE_SIZE);
-        core::ptr::write_bytes(IDENTIFY_VADDR as *mut u8, 0, PAGE_SIZE);
-    }
-
-    let bar0 = BAR0_VADDR as usize;
 
     // === Controller initialization ===
 
     // 1. Disable controller (CC.EN = 0)
-    unsafe { core::ptr::write_volatile((bar0 + REG_CC) as *mut u32, 0) };
-
-    // Wait for CSTS.RDY = 0
-    for _ in 0..1_000_000 {
-        let csts = unsafe { core::ptr::read_volatile((bar0 + REG_CSTS) as *const u32) };
-        if csts & CSTS_RDY == 0 {
-            break;
-        }
-        core::hint::spin_loop();
-    }
+    regs.write32(REG_CC, 0);
+    regs.poll32(REG_CSTS, CSTS_RDY, 0, 1_000_000).ok();
 
     // 2. Configure Admin Queues
     let aqa = ((ADMIN_QUEUE_SIZE - 1) as u32) << 16 | (ADMIN_QUEUE_SIZE - 1) as u32;
-    unsafe {
-        core::ptr::write_volatile((bar0 + REG_AQA) as *mut u32, aqa);
-        core::ptr::write_volatile((bar0 + REG_ASQ) as *mut u64, asq_phys);
-        core::ptr::write_volatile((bar0 + REG_ACQ) as *mut u64, acq_phys);
-    }
+    regs.write32(REG_AQA, aqa);
+    regs.write64(REG_ASQ, asq.paddr());
+    regs.write64(REG_ACQ, acq.paddr());
 
     // 3. Enable controller
     let cc_val = CC_EN | CC_CSS_NVM | CC_MPS_4K | CC_AMS_RR | CC_SHN_NONE
         | CC_IOSQES_6 | CC_IOCQES_4;
-    unsafe { core::ptr::write_volatile((bar0 + REG_CC) as *mut u32, cc_val) };
+    regs.write32(REG_CC, cc_val);
 
-    // Wait for CSTS.RDY = 1
-    let mut ready = false;
-    for _ in 0..1_000_000 {
-        let csts = unsafe { core::ptr::read_volatile((bar0 + REG_CSTS) as *const u32) };
-        if csts & CSTS_RDY != 0 {
-            ready = true;
-            break;
-        }
-        core::hint::spin_loop();
-    }
-    if !ready {
-        print_str(b"[NVME] FAIL: controller not ready\n");
+    if regs.poll32(REG_CSTS, CSTS_RDY, CSTS_RDY, 1_000_000).is_err() {
+        print::str(b"[NVME] FAIL: controller not ready\n");
         process::exit(1);
     }
 
-    print_str(b"[NVME] Controller enabled\n");
+    print::str(b"[NVME] Controller enabled\n");
 
     let mut ctrl = NvmeController {
-        bar0,
+        regs,
         doorbell_stride,
         nsid: 1,
         capacity_blocks: 0,
         block_size: 512,
-        asq_phys,
-        acq_phys,
-        iosq_phys,
-        iocq_phys,
-        data_phys,
+        asq,
+        acq,
+        iosq,
+        iocq,
+        data,
         admin_sq_tail: 0,
         admin_cq_head: 0,
         admin_cq_phase: true,
@@ -523,110 +393,107 @@ pub extern "C" fn _start() -> ! {
 
     // 4. Identify Controller (CNS=1)
     let mut id_cmd = SqEntry::new(ADM_IDENTIFY, 0, 0);
-    id_cmd.prp1 = identify_phys;
-    id_cmd.cdw10 = 1; // CNS = Controller
+    id_cmd.prp1 = identify.paddr();
+    id_cmd.cdw10 = 1;
     let cid = ctrl.submit_admin(id_cmd);
     ctrl.wait_admin_completion(cid).unwrap_or_else(|e| {
-        print_str(b"[NVME] FAIL: Identify Controller, status=");
-        print_u64(e as u64);
-        print_str(b"\n");
+        print::str(b"[NVME] FAIL: Identify Controller, status=");
+        print::u64(e as u64);
+        print::str(b"\n");
         process::exit(1);
     });
 
-    // Read serial number from identify data (offset 4, 20 bytes)
-    print_str(b"[NVME] Controller identified: SN=");
-    let id_data = IDENTIFY_VADDR as *const u8;
+    print::str(b"[NVME] Controller identified: SN=");
+    let id_data = identify.as_ptr::<u8>();
     for i in 4..24 {
         let b = unsafe { core::ptr::read_volatile(id_data.add(i)) };
         if b == 0 || b == b' ' { break; }
         process::debug_print(&[b]).ok();
     }
-    print_str(b"\n");
+    print::str(b"\n");
 
     // 5. Identify Namespace 1 (CNS=0)
-    unsafe { core::ptr::write_bytes(IDENTIFY_VADDR as *mut u8, 0, PAGE_SIZE); }
+    identify.zero();
     let mut ns_cmd = SqEntry::new(ADM_IDENTIFY, 0, 1);
-    ns_cmd.prp1 = identify_phys;
-    ns_cmd.cdw10 = 0; // CNS = Namespace
+    ns_cmd.prp1 = identify.paddr();
+    ns_cmd.cdw10 = 0;
     let cid = ctrl.submit_admin(ns_cmd);
     ctrl.wait_admin_completion(cid).unwrap_or_else(|e| {
-        print_str(b"[NVME] FAIL: Identify Namespace, status=");
-        print_u64(e as u64);
-        print_str(b"\n");
+        print::str(b"[NVME] FAIL: Identify Namespace, status=");
+        print::u64(e as u64);
+        print::str(b"\n");
         process::exit(1);
     });
 
-    // Read namespace size (NSZE at offset 0, 8 bytes) and formatted LBA size
-    let nsze = unsafe { core::ptr::read_volatile((IDENTIFY_VADDR + 0) as *const u64) };
-    let flbas = unsafe { core::ptr::read_volatile((IDENTIFY_VADDR + 26) as *const u8) };
+    let nsze = unsafe { core::ptr::read_volatile(identify.as_ptr::<u64>()) };
+    let flbas = unsafe { core::ptr::read_volatile(identify.as_ptr::<u8>().add(26)) };
     let lbaf_idx = (flbas & 0xF) as usize;
     let lbaf_offset = 128 + lbaf_idx * 4;
-    let lbaf = unsafe { core::ptr::read_volatile((IDENTIFY_VADDR as usize + lbaf_offset) as *const u32) };
+    let lbaf = unsafe { core::ptr::read_volatile((identify.vaddr() + lbaf_offset) as *const u32) };
     let lba_shift = ((lbaf >> 16) & 0xFF) as u32;
     let block_size = 1u32 << lba_shift;
 
     ctrl.capacity_blocks = nsze;
     ctrl.block_size = block_size;
 
-    print_str(b"[NVME] NS1: ");
-    print_u64(nsze);
-    print_str(b" blocks, ");
-    print_u64(block_size as u64);
-    print_str(b" bytes/block (");
-    print_u64(nsze * block_size as u64 / 1024);
-    print_str(b" KB)\n");
+    print::str(b"[NVME] NS1: ");
+    print::u64(nsze);
+    print::str(b" blocks, ");
+    print::u64(block_size as u64);
+    print::str(b" bytes/block (");
+    print::u64(nsze * block_size as u64 / 1024);
+    print::str(b" KB)\n");
 
-    // 6. Request MSI-X vector for I/O completion queue
+    // 6. Request MSI-X vector
     let msix_vector = pci::request_msix(dev_idx, 0).unwrap_or_else(|_| {
-        print_str(b"[NVME] WARN: MSI-X request failed, using polled mode\n");
+        print::str(b"[NVME] WARN: MSI-X request failed, using polled mode\n");
         0
     });
     if msix_vector != 0 {
-        print_str(b"[NVME] MSI-X vector ");
-        print_u64(msix_vector as u64);
-        print_str(b" assigned\n");
-        // Register for IRQ forwarding
+        print::str(b"[NVME] MSI-X vector ");
+        print::u64(msix_vector as u64);
+        print::str(b" assigned\n");
         libsynthos::irq::register(msix_vector).ok();
     }
 
     // 7. Create I/O Completion Queue (QID=1)
     let mut cq_cmd = SqEntry::new(ADM_CREATE_IO_CQ, 0, 0);
-    cq_cmd.prp1 = iocq_phys;
-    cq_cmd.cdw10 = ((IO_QUEUE_SIZE - 1) as u32) << 16 | 1; // size | QID=1
-    cq_cmd.cdw11 = 1 | (1 << 1); // PC=1 (contiguous), IEN=1
+    cq_cmd.prp1 = ctrl.iocq.paddr();
+    cq_cmd.cdw10 = ((IO_QUEUE_SIZE - 1) as u32) << 16 | 1;
+    cq_cmd.cdw11 = 1 | (1 << 1);
     if msix_vector != 0 {
-        cq_cmd.cdw11 |= (msix_vector as u32) << 16; // IV (interrupt vector)
+        cq_cmd.cdw11 |= (msix_vector as u32) << 16;
     }
     let cid = ctrl.submit_admin(cq_cmd);
     ctrl.wait_admin_completion(cid).unwrap_or_else(|e| {
-        print_str(b"[NVME] FAIL: Create I/O CQ, status=");
-        print_u64(e as u64);
-        print_str(b"\n");
+        print::str(b"[NVME] FAIL: Create I/O CQ, status=");
+        print::u64(e as u64);
+        print::str(b"\n");
         process::exit(1);
     });
 
     // 8. Create I/O Submission Queue (QID=1, linked to CQ 1)
     let mut sq_cmd = SqEntry::new(ADM_CREATE_IO_SQ, 0, 0);
-    sq_cmd.prp1 = iosq_phys;
-    sq_cmd.cdw10 = ((IO_QUEUE_SIZE - 1) as u32) << 16 | 1; // size | QID=1
-    sq_cmd.cdw11 = 1 | (1 << 16); // PC=1, CQID=1
+    sq_cmd.prp1 = ctrl.iosq.paddr();
+    sq_cmd.cdw10 = ((IO_QUEUE_SIZE - 1) as u32) << 16 | 1;
+    sq_cmd.cdw11 = 1 | (1 << 16);
     let cid = ctrl.submit_admin(sq_cmd);
     ctrl.wait_admin_completion(cid).unwrap_or_else(|e| {
-        print_str(b"[NVME] FAIL: Create I/O SQ, status=");
-        print_u64(e as u64);
-        print_str(b"\n");
+        print::str(b"[NVME] FAIL: Create I/O SQ, status=");
+        print::u64(e as u64);
+        print::str(b"\n");
         process::exit(1);
     });
 
-    print_str(b"[NVME] I/O queue pair created\n");
+    print::str(b"[NVME] I/O queue pair created\n");
 
     // Register as block device service
     services::register(b"blk0").unwrap_or_else(|_| {
-        print_str(b"[NVME] FAIL: register service\n");
+        print::str(b"[NVME] FAIL: register service\n");
         process::exit(1);
     });
 
-    print_str(b"[NVME] Registered as 'blk0', entering service loop\n");
+    print::str(b"[NVME] Registered as 'blk0', entering service loop\n");
 
     // Service loop
     loop {
@@ -653,13 +520,13 @@ pub extern "C" fn _start() -> ! {
                     Ok(()) => {
                         let mut reply_buf = [0u8; 8];
                         unsafe {
-                            let data = DATA_VADDR as *const u8;
-                            reply_buf[0] = core::ptr::read_volatile(data);
-                            reply_buf[1] = core::ptr::read_volatile(data.add(1));
-                            reply_buf[2] = core::ptr::read_volatile(data.add(2));
-                            reply_buf[3] = core::ptr::read_volatile(data.add(3));
+                            let d = ctrl.data.as_ptr::<u8>();
+                            reply_buf[0] = core::ptr::read_volatile(d);
+                            reply_buf[1] = core::ptr::read_volatile(d.add(1));
+                            reply_buf[2] = core::ptr::read_volatile(d.add(2));
+                            reply_buf[3] = core::ptr::read_volatile(d.add(3));
                         }
-                        reply_buf[4] = 0; // success
+                        reply_buf[4] = 0;
                         ipc::reply(caller, &reply_buf).ok();
                     }
                     Err(_) => {
@@ -679,7 +546,7 @@ pub extern "C" fn _start() -> ! {
                 }
 
                 unsafe {
-                    core::ptr::write_bytes(DATA_VADDR as *mut u8, fill_byte, ctrl.block_size as usize);
+                    core::ptr::write_bytes(ctrl.data.as_mut_ptr::<u8>(), fill_byte, ctrl.block_size as usize);
                 }
 
                 match ctrl.write_blocks(sector, 1) {
@@ -742,19 +609,14 @@ pub extern "C" fn _start() -> ! {
                 };
             }
             BLK_CMD_GET_BUF => {
-                // Grant the data buffer capability to the caller
                 let caller_pid = msg.from;
-                // data_cap_idx is the capability index for the data buffer shm
                 match memory::grant(caller_pid, 6) {
                     Ok(granted_cap) => {
-                        // Pack: phys_lo(4) + cap_idx_u16(2) + phys_hi_u16(2)
-                        // Physical addresses < 4GB, so phys_hi is 0
-                        let phys_lo = (ctrl.data_phys & 0xFFFFFFFF) as u32;
+                        let phys_lo = (ctrl.data.paddr() & 0xFFFFFFFF) as u32;
                         let cap_u16 = granted_cap as u16;
                         let mut reply_buf = [0u8; 8];
                         reply_buf[0..4].copy_from_slice(&phys_lo.to_le_bytes());
                         reply_buf[4..6].copy_from_slice(&cap_u16.to_le_bytes());
-                        // bytes 6-7 reserved (zero)
                         ipc::reply(caller, &reply_buf).ok();
                     }
                     Err(_) => {
@@ -771,6 +633,6 @@ pub extern "C" fn _start() -> ! {
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
-    print_str(b"[NVME] PANIC!\n");
+    print::str(b"[NVME] PANIC!\n");
     loop { core::hint::spin_loop(); }
 }

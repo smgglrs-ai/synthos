@@ -65,6 +65,70 @@ impl ProcessContext {
 /// Ticks before a waiting process gets priority boost
 const AGING_THRESHOLD: usize = 50;
 
+/// Maximum event sources per wait_events call
+pub const MAX_WAIT_SOURCES: usize = 8;
+
+/// An event source kind for wait_events
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WaitEventKind {
+    None = 0,
+    Ipc = 1,
+    Irq = 2,
+}
+
+/// Deterministic vs best-effort event selection
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WaitMode {
+    Deterministic = 0,
+    BestEffort = 1,
+}
+
+/// A single event source with priority
+#[derive(Debug, Clone, Copy)]
+pub struct WaitEventSource {
+    pub kind: WaitEventKind,
+    pub priority: u8,
+    pub param: u64,
+}
+
+impl WaitEventSource {
+    pub const fn empty() -> Self {
+        WaitEventSource { kind: WaitEventKind::None, priority: 0, param: 0 }
+    }
+}
+
+/// Result of a fired event
+#[derive(Debug, Clone, Copy)]
+pub struct WaitEventResult {
+    pub kind: WaitEventKind,
+    pub param: u64,
+}
+
+/// Per-process wait_events state
+#[derive(Debug, Clone, Copy)]
+pub struct WaitEventsState {
+    pub sources: [WaitEventSource; MAX_WAIT_SOURCES],
+    pub source_count: u8,
+    pub mode: WaitMode,
+    pub fired: Option<WaitEventResult>,
+    /// User-space pointer for the result (saved across context switch)
+    pub result_ptr: u64,
+}
+
+impl WaitEventsState {
+    pub const fn new() -> Self {
+        WaitEventsState {
+            sources: [WaitEventSource::empty(); MAX_WAIT_SOURCES],
+            source_count: 0,
+            mode: WaitMode::Deterministic,
+            fired: None,
+            result_ptr: 0,
+        }
+    }
+}
+
 /// Number of usable pages for per-process kernel stacks (128KB — sized for ML-DSA-44 verify)
 pub const KERNEL_STACK_PAGES: usize = 32;
 /// Guard page below each kernel stack (canary-filled, detects overflow)
@@ -106,6 +170,10 @@ struct ProcessEntry {
     /// IPC send checks: sender's categories ⊆ receiver's categories (no write-down).
     /// 0 = unclassified (default), bits represent security categories.
     security_label: u64,
+    /// Active wait_events state (valid when waiting_on_events == true)
+    wait_events: WaitEventsState,
+    /// True when this process is blocked via SYS_WAIT_EVENTS
+    waiting_on_events: bool,
 }
 
 impl ProcessEntry {
@@ -125,6 +193,8 @@ impl ProcessEntry {
             held_for_policy: false,
             reply_from: 0,
             security_label: 0,
+            wait_events: WaitEventsState::new(),
+            waiting_on_events: false,
         }
     }
 }
@@ -363,6 +433,9 @@ impl Scheduler {
                 }
             }
         }
+
+        // Drain IRQ wakeup flags for processes blocked on wait_events
+        self.drain_irq_wakeups();
     }
 
     /// Yield: calling CPU voluntarily gives up its current process.
@@ -419,6 +492,54 @@ impl Scheduler {
             Ok(())
         } else {
             Err("Process not found")
+        }
+    }
+
+    /// Unblock a process waiting on wait_events, if the event kind matches.
+    /// Sets the fired result so the re-entering syscall knows what woke it.
+    pub fn unblock_for_event(&mut self, pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
+        if let Some(entry) = self.find_process(pid) {
+            if !entry.state.is_blocked() {
+                return Ok(());
+            }
+
+            if !entry.waiting_on_events {
+                entry.state = ProcessState::Runnable;
+                self.ready_queue.enqueue(pid).map_err(|_| "Ready queue full")?;
+                return Ok(());
+            }
+
+            // Check if this event kind is in the wait list
+            let matched = entry.wait_events.sources[..entry.wait_events.source_count as usize]
+                .iter()
+                .any(|s| match (s.kind, kind) {
+                    (WaitEventKind::Ipc, WaitEventKind::Ipc) => true,
+                    (WaitEventKind::Irq, WaitEventKind::Irq) => s.param == param,
+                    _ => false,
+                });
+
+            if !matched {
+                return Ok(());
+            }
+
+            entry.wait_events.fired = Some(WaitEventResult { kind, param });
+            entry.waiting_on_events = false;
+            entry.state = ProcessState::Runnable;
+            self.ready_queue.enqueue(pid).map_err(|_| "Ready queue full")?;
+            Ok(())
+        } else {
+            Err("Process not found")
+        }
+    }
+
+    /// Drain IRQ wakeup flags — called from tick() which already holds the lock.
+    fn drain_irq_wakeups(&mut self) {
+        for fwd in crate::interrupts::irq_forwards_iter() {
+            if fwd.wakeup_pending.swap(false, core::sync::atomic::Ordering::AcqRel) {
+                let pid = ProcessId::new(fwd.pid.load(core::sync::atomic::Ordering::Relaxed));
+                let vector = fwd.vector.load(core::sync::atomic::Ordering::Relaxed);
+                let _ = self.unblock_for_event(pid, WaitEventKind::Irq, vector as u64);
+            }
         }
     }
 
@@ -594,6 +715,11 @@ pub fn block(pid: ProcessId) -> Result<(), &'static str> {
 /// Unblock a process
 pub fn unblock(pid: ProcessId) -> Result<(), &'static str> {
     SCHEDULER.lock().unblock(pid)
+}
+
+/// Unblock a process with event-kind awareness (for wait_events support)
+pub fn unblock_for_event(pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
+    SCHEDULER.lock().unblock_for_event(pid, kind, param)
 }
 
 /// Get current running process
@@ -822,6 +948,33 @@ pub fn is_held_for_policy(pid: ProcessId) -> bool {
         sched.processes[idx].held_for_policy
     } else {
         false
+    }
+}
+
+/// Install wait_events state and block the process atomically.
+/// Called from sys_wait_events when no event is immediately ready.
+/// Caller must hold the context for re-entry (save registers before calling).
+pub fn install_wait_and_block(pid: ProcessId, state: WaitEventsState) -> Result<(), &'static str> {
+    let mut sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx >= MAX_PROCESSES || !sched.processes[idx].active {
+        return Err("Process not found");
+    }
+    sched.processes[idx].wait_events = state;
+    sched.processes[idx].waiting_on_events = true;
+    sched.block(pid)
+}
+
+/// Get the fired event result and saved result_ptr for a process.
+/// Clears the result after reading.
+pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
+    let mut sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        let result_ptr = sched.processes[idx].wait_events.result_ptr;
+        sched.processes[idx].wait_events.fired.take().map(|r| (r, result_ptr))
+    } else {
+        None
     }
 }
 

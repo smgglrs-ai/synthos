@@ -213,3 +213,124 @@
     files_changed: ["catalyst/src/ipc.rs", "catalyst/src/scheduler.rs", "catalyst/src/syscall/handler.rs", "catalyst/src/syscall/ipc_syscalls.rs"]
     known_issues:
       - "SMP page fault on concurrent process exit (intermittent, TLB shootdown timing)"
+
+- timestamp: "2026-06-18T14:00:00Z"
+  actor: claude
+  action: bugfix
+  summary: "SYNTHOS-039 SMP exit fixes: deferred resource cleanup (page tables, kernel stack freed at PID reuse), preempt_disable guard, APIC EOI before preemption, cooperative scheduling (removed broken timer preemption), proper page fault process termination. Solo 11/11 pass. Known: concurrent scheduling hang with multiple clients (separate issue, not a crash)."
+  details:
+    branch: "loop/2026-06-16-2"
+    commits: 3
+    fixed:
+      - "IPC TOCTOU race (atomic receive_or_block)"
+      - "SMP exit deadlock (no interrupts::disable in sys_exit)"
+      - "Use-after-free on kernel stack and page tables (deferred to PID reuse)"
+      - "Timer preemption context corruption (cooperative scheduling)"
+      - "Missing APIC EOI on preemption path"
+      - "Page fault handler leaving zombie processes"
+    known_issues:
+      - "Concurrent scheduling hang with multiple clients (NVMe in ready queue unexpectedly)"
+
+- timestamp: "2026-06-18T18:00:00Z"
+  actor: claude
+  action: session-end
+  summary: "Major session: fixed 6 concurrency bugs across IPC, scheduler, and SMP process lifecycle. Added fs_stress concurrent test (4 rounds). All 3 clients (fs_test 11/11, ifc_test 3/3, fs_stress 4/4) pass 5/5 concurrent runs on SMP=2."
+  details:
+    branch: "loop/2026-06-16-2"
+    commits: 5
+    fixed:
+      - "IPC TOCTOU race: atomic receive_or_block, send_and_block_for_reply"
+      - "SMP exit deadlock: removed interrupts::disable from sys_exit"
+      - "Use-after-free: deferred PT/kernel-stack cleanup to PID reuse (reclaim_dead_slot)"
+      - "Timer preemption context corruption: cooperative scheduling, preempt_disable, APIC EOI"
+      - "Cross-client message stealing: reply_from filter with dequeue_from"
+      - "Stale IFC labels on PID reuse: clear SECURITY_LABELS[] in mark_dead"
+      - "Stale IPC state on PID reuse: unregister_process + always-reinitialize in register_process"
+    new_features: ["fs_stress concurrent test", "per-CPU preempt_disable", "IPC reply_from filter", "dequeue_from selective message receive"]
+    next: ["Backlog items (SYNTHOS-024 network, SYNTHOS-025 driver framework)", "Consider TLA+ spec update for reply_from filter"]
+
+- timestamp: "2026-06-19T12:00:00Z"
+  actor: claude
+  action: phase-complete
+  item: "SYNTHOS-025"
+  summary: "Driver framework in libsynthos: MmioRegion, DmaBuffer, print helpers, PCI find_by_class/id + map_bar. Renamed monomers/nvme → monomers/blk-driver (main.rs service loop + nvme.rs backend). Created monomers/net-driver with igb.rs backend (Intel 82576). igb initializes in QEMU: PCI discovery, 32-page BAR0 mapping, MAC read (52:54:00:12:34:56), RX/TX descriptor rings, registered as net0. All tests pass (fs_test 11/11, ifc_test 3/3, fs_stress 4/4). Old monomers/nvme retained for reference."
+  details:
+    branch: "loop/2026-06-16-2"
+    new_modules: ["libsynthos/src/mmio.rs", "libsynthos/src/dma.rs", "libsynthos/src/print.rs"]
+    modified: ["libsynthos/src/pci.rs", "libsynthos/src/lib.rs", "bootloader-uefi/src/filesystem.rs", "examples/init/primer/src/main.rs", "scripts/test-catalyst-boot.sh"]
+    new_monomers: ["monomers/blk-driver", "monomers/net-driver"]
+    issues_found:
+      - "SHM vaddr 0x70_0000 fails MapFailed (page table coverage limit) — moved to 0x52_0000+"
+      - "igb BAR0 is 128KB, needs 32-page MMIO mapping (not 4 like NVMe)"
+      - "NIC reset busy-loop starves cooperative scheduler — use yield between checks"
+      - "igb link not up in QEMU user-mode networking (needs investigation)"
+
+- timestamp: "2026-06-19T14:00:00Z"
+  actor: claude
+  action: phase-complete
+  item: "SYNTHOS-024"
+  summary: "igb NIC driver validated end-to-end. Fixed three issues: (1) PCI bus mastering not enabled — added enable_bus_master to kernel PCI and INFO 0x45 syscall; (2) QEMU igb requires PHY autoneg via MDIC register (PHY addr 1, BMCR ANRESTART) and 500ms virtual time for STATUS.LU; (3) QEMU igb uses advanced writeback descriptor format regardless of SRRCTL.DESCTYPE — RX status at byte 8, length at bytes 12-13. Self-test sends broadcast ARP for 10.0.2.2, receives reply with MAC 52:55:0a:00:02:02. All 18 existing tests still pass."
+  details:
+    branch: "loop/2026-06-16-2"
+    kernel_changes:
+      - "catalyst/src/pci.rs: added enable_bus_master()"
+      - "catalyst/src/syscall/handler.rs: INFO 0x45 bus mastering syscall + enable in request_mmio"
+    libsynthos_changes:
+      - "pci.rs: added enable_bus_master() wrapper"
+    bugs_found:
+      - "PCI bus mastering never enabled — NVMe worked because QEMU NVMe handles it internally"
+      - "QEMU igb autoneg requires busy-spin to advance virtual clock (yield doesn't advance vCPU time)"
+      - "QEMU igb advanced writeback descriptor format: DD/EOP in wb_info byte 0, length in wb_info bytes 4-5"
+    next: ["IP stack", "Shared-memory bulk packet transfer for frames > 64 bytes"]
+
+- timestamp: "2026-06-19T16:00:00Z"
+  actor: claude
+  action: phase-complete
+  item: "SYNTHOS-024"
+  summary: "SYS_WAIT_EVENTS (0x75): multiplexed event wait with deterministic priority ordering. Blocks until any declared event source (IRQ, IPC) fires. Deterministic mode returns highest-priority ready event; best-effort mode returns first-found. Net-driver uses wait_events with IRQ priority 0, IPC priority 1. Non-blocking ipc::try_receive also added. All 18 tests pass."
+  details:
+    branch: "loop/2026-06-16-2"
+    kernel_changes:
+      - "scheduler.rs: WaitEventsState, WaitEventSource, WaitMode, WaitEventResult, install_wait_and_block, take_fired_event, unblock_for_event, drain_irq_wakeups in tick()"
+      - "interrupts.rs: wakeup_pending AtomicBool in IrqForwardEntry, set in notify_irq_forward, irq_forwards_iter, has_pending_irq_for_vector"
+      - "ipc.rs: has_pending_message, find_process_ref, try_receive, unblock_for_event in send path"
+      - "syscall/wait_syscalls.rs: sys_wait_events with two-phase scan + atomic block"
+      - "syscall/numbers.rs: SYS_WAIT_EVENTS = 0x75"
+    libsynthos_changes:
+      - "wait_events.rs: EventSource, WaitResult, WaitMode, wait()"
+      - "ipc.rs: try_receive() via INFO 0x46"
+    net_driver_changes:
+      - "igb.rs: MSI-X vector request, EIMS/IVAR0 RX interrupt enable"
+      - "main.rs: wait_events loop replaces yield-poll loop"
+    next: ["Shared-memory packet ring", "ARP table", "IP/ICMP", "Datapath hooks", "TLA+ WaitEvents spec"]
+
+- timestamp: "2026-06-19T18:00:00Z"
+  actor: claude
+  action: session-end
+  summary: "Major session: driver framework (SYNTHOS-025 DONE), igb NIC driver, network stack. wait_events (0x75) with TLA+ proof (9032 states, 4 invariants). Shared-memory packet ring. ARP table + ICMP echo reply + datapath hooks. net_test validates full TX/RX via shared memory. libdatapath backlog (SYNTHOS-040). All tests pass: ifc_test 3/3, net_test 3/3, fs_test 11/11, fs_stress 4/4."
+  details:
+    branch: "loop/2026-06-16-2"
+    items_done: ["SYNTHOS-025"]
+    items_progressed: ["SYNTHOS-024"]
+    items_created: ["SYNTHOS-040"]
+    new_files:
+      - "libsynthos/src/mmio.rs, dma.rs, print.rs, wait_events.rs, net.rs"
+      - "monomers/blk-driver/ (renamed from nvme)"
+      - "monomers/net-driver/src/ (igb.rs, ring.rs, arp.rs, ip.rs, hook.rs)"
+      - "examples/network/net_test/"
+      - "catalyst/src/syscall/wait_syscalls.rs"
+      - "formal/tla/WaitEvents.tla + .cfg"
+    kernel_changes:
+      - "SYS_WAIT_EVENTS (0x75): multiplexed event wait with deterministic priority"
+      - "ipc::try_receive, has_pending_message"
+      - "scheduler: WaitEventsState, unblock_for_event, drain_irq_wakeups"
+      - "interrupts: wakeup_pending, irq_forwards_iter, has_pending_irq_for_vector"
+      - "PCI bus mastering (enable_bus_master, INFO 0x45)"
+    bugs_found_and_fixed:
+      - "R10 (result_ptr) not preserved across context switch in wait_events"
+      - "SelectEvent reading stored waitSources instead of parameter (found by TLA+)"
+      - "QEMU igb: BAR0 128KB, PHY autoneg required, advanced writeback descriptors"
+      - "SHM vaddr 0x70_0000 outside page table coverage"
+      - "Grant flow: client must grant cap to server, not reverse"
+      - "IRQ auto-mask: need EIMS re-enable after ack"
+    next: ["ICMP ping validation from host", "IP_SEND IPC command", "libdatapath (SYNTHOS-040)"]

@@ -116,6 +116,36 @@ pub fn call(target: ProcessId, data: &[u8]) -> Result<Message, SyscallError> {
     }
 }
 
+/// Non-blocking receive: returns Ok(Some(msg)) if a message is available,
+/// Ok(None) if the queue is empty.
+pub fn try_receive() -> Result<Option<Message>, SyscallError> {
+    let mut msg = Message {
+        from: 0,
+        to: 0,
+        len: 0,
+        data: [0; 64],
+    };
+
+    const SYS_GET_INFO: u64 = 0xF2;
+    let ret = unsafe {
+        invoke(
+            SYS_GET_INFO,
+            0x46,
+            &mut msg as *mut Message as u64,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+
+    match ret {
+        0 => Ok(Some(msg)),
+        0xFFFF_FFFF_FFFF_FFFB => Ok(None), // OutOfResources = no message
+        _ => Err(SyscallError::from_code(ret)),
+    }
+}
+
 /// Reply to a caller (used by servers)
 ///
 /// # Arguments

@@ -1,6 +1,6 @@
 id: "SYNTHOS-038"
 title: "VFS routing and mount table"
-status: planned
+status: done
 priority: high
 effort: M
 scope: ['catalyst/src/syscall/fs_syscalls.rs', 'catalyst/src/ramfs.rs']

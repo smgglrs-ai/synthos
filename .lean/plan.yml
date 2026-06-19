@@ -1,39 +1,42 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 9 active items
+# 7 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-037"
-    title: "StorageServer monomer (content-addressed filesystem)"
-    status: planned
-    priority: high
-    effort: XL
-    depends_on: ['SYNTHOS-036']
-
-  - id: "SYNTHOS-038"
-    title: "VFS routing and mount table"
-    status: planned
-    priority: high
-    effort: M
-    depends_on: ['SYNTHOS-037']
-
   - id: "SYNTHOS-024"
     title: "Network stack"
-    status: backlog
+    status: in_progress
     priority: medium
+    progress: Done:
+- igb driver: PCI discovery, BAR0 128KB mapping, PHY autoneg, MSI-X, link up 1000Mbps
+- SYS_WAIT_EVENTS (0x75): deterministic multiplexed event wait, TLA+ proven (9032 states)
+- Shared-memory packet ring: 2-page ring, NetClient API, capability grant
+- ARP table: auto-learn, reply to requests for our IP
+- IPv4: header build/parse, checksum
+- ICMP echo reply
+- Datapath hooks: Verdict::Pass/Drop/Modified, RX/TX insertion points
+- net_test: 4 tests (connect, ARP send, ARP recv, ICMP ping) all pass
+- programs/ping: first real user program, loaded from SynthFS disk, 4/4 replies
+Remaining:
+- NET_CMD_IP_SEND (driver prepends Ethernet+IP headers)
+- More programs (arp, ifconfig)
+- TLA+ liveness properties for wait_events
 
-  - id: "SYNTHOS-025"
-    title: "User-space driver framework"
-    status: backlog
-    priority: medium
 
   - id: "SYNTHOS-032"
     title: "Track build-std RFC stabilization"
     status: backlog
     priority: medium
     effort: S
+
+  - id: "SYNTHOS-040"
+    title: "Verified datapath library (libdatapath)"
+    status: backlog
+    priority: medium
+    effort: XL
+    depends_on: ['SYNTHOS-024']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"

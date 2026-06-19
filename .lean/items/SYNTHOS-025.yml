@@ -1,7 +1,10 @@
 id: "SYNTHOS-025"
 title: "User-space driver framework"
-status: backlog
+status: done
 priority: medium
 scope: ['libsynthos/', 'monomers/']
 description: |
-  Generalize the serial driver pattern (Phase 12) into a framework for user-space drivers with capability-based I/O port and MMIO access.
+  Driver framework in libsynthos: MmioRegion (typed volatile register access), DmaBuffer
+  (shm_create wrapper), print helpers, PCI convenience functions (find_by_class/id, map_bar).
+  Refactored NVMe into monomers/blk-driver with nvme.rs backend. Created monomers/net-driver
+  with igb.rs backend (Intel 82576). Both use the shared framework. No traits, no dynamic dispatch.

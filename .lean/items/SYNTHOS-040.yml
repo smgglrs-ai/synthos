@@ -1,0 +1,16 @@
+id: "SYNTHOS-040"
+title: "Verified datapath library (libdatapath)"
+status: backlog
+priority: medium
+effort: XL
+depends_on: ['SYNTHOS-024']
+scope: ['libdatapath/']
+description: |
+  Crate of packet processing combinators with Kani-proven properties.
+  Combinators: filter(), rewrite(), nat(), mirror(), rate_limit().
+  Each returns fn(&mut [u8]) -> Verdict, composable via chain/pipeline.
+  Kani harnesses prove: termination, bounds safety, no packet corruption.
+  Polymer binary carries proof certificate; PolicyServer gates loading
+  on valid proof. Alternative to XDP/eBPF with stronger verification story
+  (eBPF verifier is 30K lines of unverified C; libdatapath uses Kani/CBMC).
+  Hook points already wired in net-driver (hook.rs: RX_HOOK, TX_HOOK).

@@ -52,11 +52,13 @@ use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 const MAX_IRQ_FORWARDS: usize = 16;
 
-struct IrqForwardEntry {
-    vector: AtomicU8,
-    pid: AtomicU64,
-    active: core::sync::atomic::AtomicBool,
-    pending_count: AtomicU64,
+pub struct IrqForwardEntry {
+    pub vector: AtomicU8,
+    pub pid: AtomicU64,
+    pub active: core::sync::atomic::AtomicBool,
+    pub pending_count: AtomicU64,
+    /// Set by IRQ handler (lock-free) when a wait_events-blocked process should wake
+    pub wakeup_pending: core::sync::atomic::AtomicBool,
 }
 
 impl IrqForwardEntry {
@@ -66,6 +68,7 @@ impl IrqForwardEntry {
             pid: AtomicU64::new(0),
             active: core::sync::atomic::AtomicBool::new(false),
             pending_count: AtomicU64::new(0),
+            wakeup_pending: core::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -82,6 +85,7 @@ pub fn register_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) -> Re
             entry.vector.store(vector, Ordering::Relaxed);
             entry.pid.store(pid.as_u64(), Ordering::Relaxed);
             entry.pending_count.store(0, Ordering::Relaxed);
+            entry.wakeup_pending.store(false, Ordering::Relaxed);
             entry.active.store(true, Ordering::Release);
             return Ok(());
         }
@@ -113,8 +117,28 @@ fn notify_irq_forward(vector: u8) {
             && entry.vector.load(Ordering::Relaxed) == vector
         {
             entry.pending_count.fetch_add(1, Ordering::Relaxed);
+            entry.wakeup_pending.store(true, Ordering::Release);
         }
     }
+}
+
+/// Iterate over IRQ forward entries (for scheduler drain_irq_wakeups)
+pub fn irq_forwards_iter() -> &'static [IrqForwardEntry; MAX_IRQ_FORWARDS] {
+    &IRQ_FORWARDS
+}
+
+/// Check if a process has a pending IRQ for a specific vector
+pub fn has_pending_irq_for_vector(pid: catalyst_verified::ProcessId, vector: u8) -> bool {
+    for entry in &IRQ_FORWARDS {
+        if entry.active.load(Ordering::Relaxed)
+            && entry.pid.load(Ordering::Relaxed) == pid.as_u64()
+            && entry.vector.load(Ordering::Relaxed) == vector
+            && entry.pending_count.load(Ordering::Relaxed) > 0
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Check if a process has pending IRQ notifications

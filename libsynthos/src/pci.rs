@@ -3,6 +3,7 @@
 //! Allows user-space drivers to enumerate PCI devices and request
 //! MMIO capabilities for device BAR regions.
 
+use crate::mmio::MmioRegion;
 use crate::syscall;
 use crate::types::SyscallError;
 
@@ -74,6 +75,58 @@ pub fn request_mmio(device_index: usize, bar_index: usize) -> Result<usize, Sysc
         Err(SyscallError::from_code(ret))
     } else {
         Ok(ret as usize)
+    }
+}
+
+/// Find a PCI device by class and subclass.
+pub fn find_by_class(class: u8, subclass: u8) -> Option<usize> {
+    let count = device_count().ok()?;
+    for i in 0..count {
+        if let Ok(info) = device_info(i) {
+            if info.class_code == class && info.subclass == subclass {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Find a PCI device by vendor and device ID.
+pub fn find_by_id(vendor: u16, device: u16) -> Option<usize> {
+    let count = device_count().ok()?;
+    for i in 0..count {
+        if let Ok(info) = device_info(i) {
+            if info.vendor_id == vendor && info.device_id == device {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Map a PCI BAR and return an MmioRegion.
+/// Chains bar_info -> request_mmio -> map_mmio -> MmioRegion.
+pub fn map_bar(device_index: usize, bar_index: usize, vaddr: u64, num_pages: u64)
+    -> Result<MmioRegion, SyscallError>
+{
+    let bar_phys = bar_info(device_index, bar_index)?;
+    let mmio_cap = request_mmio(device_index, bar_index)?;
+    crate::memory::map_mmio(vaddr, bar_phys, num_pages, mmio_cap)?;
+    Ok(unsafe { MmioRegion::new(vaddr as usize, num_pages as usize) })
+}
+
+const INFO_ENABLE_BUS_MASTER: u64 = 0x45;
+
+/// Enable PCI bus mastering for a device.
+/// Must be called after any device reset that clears PCI config space.
+pub fn enable_bus_master(device_index: usize) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, INFO_ENABLE_BUS_MASTER, device_index as u64, 0, 0, 0, 0)
+    };
+    if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
+        Err(SyscallError::from_code(ret))
+    } else {
+        Ok(())
     }
 }
 

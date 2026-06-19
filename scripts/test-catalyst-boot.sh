@@ -172,12 +172,17 @@ if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
     cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
     echo "  Copied primer.poly"
 fi
-if [ -f "$PROJECT_ROOT/monomers/nvme/nvme_driver.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/nvme/nvme_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NVME_DRIVER.POLY"
-    echo "  Copied nvme_driver.poly"
-elif [ -f "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/virtio-blk/virtio_blk.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/VIRTIO_BLK.POLY"
-    echo "  Copied virtio_blk.poly (legacy fallback)"
+if [ -f "$PROJECT_ROOT/monomers/blk-driver/blk_driver.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/blk-driver/blk_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_DRV.POLY"
+    echo "  Copied blk_driver.poly"
+fi
+if [ -f "$PROJECT_ROOT/monomers/net-driver/net_driver.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/net-driver/net_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NET_DRV.POLY"
+    echo "  Copied net_driver.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/network/net_test/net_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/network/net_test/net_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NET_TEST.POLY"
+    echo "  Copied net_test.poly"
 fi
 if [ -f "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_TEST.POLY"
@@ -212,13 +217,22 @@ if [ -x "$SYNTHFS_TOOL" ]; then
     echo "Creating SynthFS disk image..."
     $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 16
 
-    # Add .poly programs to the disk under programs/<name>
-    # Add all available .poly programs to the disk
+    # Add test programs to disk
     for poly in "$PROJECT_ROOT"/examples/storage/fs_test/fs_test.poly; do
         if [ -f "$poly" ]; then
             basename=$(basename "$poly")
             name="${basename%.poly}"
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly"
+        fi
+    done
+
+    # Add user programs from programs/ directory
+    for dir in "$PROJECT_ROOT"/programs/*/; do
+        name=$(basename "$dir")
+        poly="$dir/${name}.poly"
+        if [ -f "$poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly"
+            echo "  Disk: added ${name}.poly"
         fi
     done
 else
@@ -273,6 +287,8 @@ QEMU_ARGS=(
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
     -device nvme,serial=synthos0,drive=disk0
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
+    -device igb,netdev=net0
+    -netdev user,id=net0
 )
 
 if [ $HEADLESS -eq 1 ]; then

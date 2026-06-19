@@ -1,7 +1,22 @@
 id: "SYNTHOS-024"
 title: "Network stack"
-status: backlog
+status: in_progress
 priority: medium
-scope: ['monomers/']
+scope: ['monomers/net-driver/', 'libsynthos/src/net.rs', 'programs/']
 description: |
-  No networking capability. Need virtio-net driver and minimal TCP/IP or IPC-based networking monomer.
+  igb (Intel 82576) NIC driver + network stack for SynthOS.
+progress: |
+  Done:
+  - igb driver: PCI discovery, BAR0 128KB mapping, PHY autoneg, MSI-X, link up 1000Mbps
+  - SYS_WAIT_EVENTS (0x75): deterministic multiplexed event wait, TLA+ proven (9032 states)
+  - Shared-memory packet ring: 2-page ring, NetClient API, capability grant
+  - ARP table: auto-learn, reply to requests for our IP
+  - IPv4: header build/parse, checksum
+  - ICMP echo reply
+  - Datapath hooks: Verdict::Pass/Drop/Modified, RX/TX insertion points
+  - net_test: 4 tests (connect, ARP send, ARP recv, ICMP ping) all pass
+  - programs/ping: first real user program, loaded from SynthFS disk, 4/4 replies
+  Remaining:
+  - NET_CMD_IP_SEND (driver prepends Ethernet+IP headers)
+  - More programs (arp, ifconfig)
+  - TLA+ liveness properties for wait_events

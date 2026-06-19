@@ -294,6 +294,19 @@ impl IpcSystem {
         }
     }
 
+    fn find_process_ref(&self, pid: ProcessId) -> Option<&ProcessEntry> {
+        let idx = pid.as_u64() as usize;
+        if idx >= MAX_PROCESSES {
+            return None;
+        }
+        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
+        if self.pool.is_allocated(handle) && self.processes[idx].active {
+            Some(&self.processes[idx])
+        } else {
+            None
+        }
+    }
+
     pub fn send(&mut self, msg: Message, cap: &Capability) -> Result<(), IpcError> {
         if !msg.is_valid() {
             return Err(IpcError::InvalidMessage);
@@ -326,8 +339,12 @@ impl IpcSystem {
 
         receiver.queue.enqueue(msg)?;
 
-        // Unblock receiver via the scheduler (single source of truth).
-        let _ = crate::scheduler::unblock(msg.to);
+        // Unblock receiver — event-aware for wait_events support.
+        let _ = crate::scheduler::unblock_for_event(
+            msg.to,
+            crate::scheduler::WaitEventKind::Ipc,
+            msg.from.as_u64(),
+        );
 
         Ok(())
     }
@@ -512,6 +529,24 @@ pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
     // Queue empty (or no matching message) — block while holding IPC lock.
     crate::scheduler::block(pid).map_err(|_| IpcError::ProcessNotFound)?;
     Ok(None)
+}
+
+/// Non-blocking receive: dequeue a message if available, return None if empty.
+/// Does NOT block the caller.
+pub fn try_receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
+    let mut ipc = IPC.lock();
+    let process = ipc.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
+    Ok(process.queue.dequeue())
+}
+
+/// Check if a process has pending IPC messages (non-blocking, no dequeue).
+pub fn has_pending_message(pid: ProcessId) -> bool {
+    let ipc = IPC.lock();
+    if let Some(process) = ipc.find_process_ref(pid) {
+        !process.queue.is_empty()
+    } else {
+        false
+    }
 }
 
 /// Atomic send-and-block: send request and block caller under a single IPC

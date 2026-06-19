@@ -1,6 +1,6 @@
 id: "SYNTHOS-037"
 title: "StorageServer monomer (content-addressed filesystem)"
-status: planned
+status: done
 priority: high
 effort: XL
 scope: ['monomers/', 'formal/tla/', 'libsynthos/']

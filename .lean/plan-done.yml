@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 30 completed items
+# 33 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -126,6 +126,11 @@ items:
     progress: 100
     depends_on: ['SYNTHOS-018']
 
+  - id: "SYNTHOS-025"
+    title: "User-space driver framework"
+    status: done
+    priority: medium
+
   - id: "SYNTHOS-027"
     title: "Migrate Polymer signing from pqcrypto-dilithium to maintained ML-DSA"
     status: done
@@ -167,6 +172,20 @@ items:
     effort: L
     progress: 100
     depends_on: ['SYNTHOS-034', 'SYNTHOS-035']
+
+  - id: "SYNTHOS-037"
+    title: "StorageServer monomer (content-addressed filesystem)"
+    status: done
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-036']
+
+  - id: "SYNTHOS-038"
+    title: "VFS routing and mount table"
+    status: done
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-037']
 
   - id: "SYNTHOS-039"
     title: "Fix SMP process exit race (TLB shootdown)"
