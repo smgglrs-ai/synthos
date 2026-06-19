@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 33 completed items
+# 37 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -150,6 +150,30 @@ items:
     priority: medium
     effort: S
     progress: 100
+
+  - id: "SYNTHOS-030"
+    title: "Monitor KVerus for Rust OS verification"
+    status: done
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-031"
+    title: "Track Redox EEVDF scheduler benchmarking methodology"
+    status: done
+    priority: low
+    effort: S
+
+  - id: "SYNTHOS-032"
+    title: "Track build-std RFC stabilization"
+    status: done
+    priority: medium
+    effort: S
+
+  - id: "SYNTHOS-033"
+    title: "Track CHERI Rust capability hardware support"
+    status: done
+    priority: low
+    effort: S
 
   - id: "SYNTHOS-034"
     title: "MSI-X interrupt infrastructure"

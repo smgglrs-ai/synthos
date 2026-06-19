@@ -334,3 +334,14 @@
       - "Grant flow: client must grant cap to server, not reverse"
       - "IRQ auto-mask: need EIMS re-enable after ack"
     next: ["ICMP ping validation from host", "IP_SEND IPC command", "libdatapath (SYNTHOS-040)"]
+
+- timestamp: "2026-06-19T12:00:00Z"
+  actor: claude
+  action: loop-complete
+  summary: "Loop finished: 5 items completed (SYNTHOS-024 remaining work, SYNTHOS-030-033). Exit: no unblocked items."
+  details:
+    completed:
+      - "fix(syscall): preserved all user registers across syscall entry/exit — RDI/RSI/RDX/R10/R8/R9 were clobbered, causing page faults in any program using shm_create"
+      - "feat(net): NET_CMD_IP_SEND, NET_CMD_ARP_TABLE, arp/ifconfig programs, refactored ping to use send_ip()"
+      - "docs(lean): tech-watch updates for SYNTHOS-030 through 033"
+    branch: "loop/2026-06-16-2"

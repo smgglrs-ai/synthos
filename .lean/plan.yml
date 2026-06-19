@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 7 active items
+# 3 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -24,30 +24,6 @@ Remaining:
 - More programs (arp, ifconfig)
 - TLA+ liveness properties for wait_events
 
-
-  - id: "SYNTHOS-032"
-    title: "Track build-std RFC stabilization"
-    status: planned
-    priority: medium
-    effort: S
-
-  - id: "SYNTHOS-030"
-    title: "Monitor KVerus for Rust OS verification"
-    status: planned
-    priority: low
-    effort: S
-
-  - id: "SYNTHOS-031"
-    title: "Track Redox EEVDF scheduler benchmarking methodology"
-    status: planned
-    priority: low
-    effort: S
-
-  - id: "SYNTHOS-033"
-    title: "Track CHERI Rust capability hardware support"
-    status: planned
-    priority: low
-    effort: S
 
   - id: "SYNTHOS-040"
     title: "Verified datapath library (libdatapath)"
