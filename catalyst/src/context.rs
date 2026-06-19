@@ -197,14 +197,14 @@ mod verification {
 
     #[kani::proof]
     fn verify_context_size_for_assembly() {
-        assert_eq!(core::mem::size_of::<ProcessContext>(), 88);
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 136);
     }
 
     #[kani::proof]
     fn verify_option_context_layout() {
         let size = core::mem::size_of::<Option<ProcessContext>>();
         let align = core::mem::align_of::<Option<ProcessContext>>();
-        assert_eq!(size, 96);
+        assert_eq!(size, 144);
         assert_eq!(align, 8);
     }
 

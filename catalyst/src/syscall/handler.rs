@@ -108,17 +108,22 @@ pub fn set_syscall_stack_top(top: u64) {
 }
 
 // Per-process kernel stack layout (offsets from SYSCALL_STACK_TOP):
-//   -8  = rax      (offset -1)
-//   -16 = rdi      (offset -2)
-//   -24 = r15      (offset -3)
-//   -32 = r14      (offset -4)
-//   -40 = r13      (offset -5)
-//   -48 = r12      (offset -6)
-//   -56 = rbp      (offset -7)
-//   -64 = rbx      (offset -8)
-//   -72 = r11/flags(offset -9)
-//   -80 = rcx/rip  (offset -10)
-//   -88 = rsp      (offset -11)
+//   -8   = rax      (offset -1)
+//   -16  = rdi      (offset -2)
+//   -24  = rsi      (offset -3)
+//   -32  = rdx      (offset -4)
+//   -40  = r10      (offset -5)
+//   -48  = r8       (offset -6)
+//   -56  = r9       (offset -7)
+//   -64  = r15      (offset -8)
+//   -72  = r14      (offset -9)
+//   -80  = r13      (offset -10)
+//   -88  = r12      (offset -11)
+//   -96  = rbp      (offset -12)
+//   -104 = rbx      (offset -13)
+//   -112 = r11/flags(offset -14)
+//   -120 = rcx/rip  (offset -15)
+//   -128 = rsp      (offset -16)
 
 fn current_syscall_stack_top() -> u64 {
     let top: u64;
@@ -133,30 +138,35 @@ fn current_syscall_stack_top() -> u64 {
 }
 
 pub unsafe fn user_return_rip() -> u64 {
-    *((current_syscall_stack_top() as *const u64).offset(-10))
+    *((current_syscall_stack_top() as *const u64).offset(-15))
 }
 #[allow(dead_code)]
 pub unsafe fn user_return_rsp() -> u64 {
-    *((current_syscall_stack_top() as *const u64).offset(-11))
+    *((current_syscall_stack_top() as *const u64).offset(-16))
 }
 #[allow(dead_code)]
 pub unsafe fn user_return_rflags() -> u64 {
-    *((current_syscall_stack_top() as *const u64).offset(-9))
+    *((current_syscall_stack_top() as *const u64).offset(-14))
 }
 
 pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
     let top = current_syscall_stack_top() as *const u64;
     ctx.rax     = *top.offset(-1);
     ctx.rdi     = *top.offset(-2);
-    ctx.r15     = *top.offset(-3);
-    ctx.r14     = *top.offset(-4);
-    ctx.r13     = *top.offset(-5);
-    ctx.r12     = *top.offset(-6);
-    ctx.rbp     = *top.offset(-7);
-    ctx.rbx     = *top.offset(-8);
-    ctx.rflags  = *top.offset(-9);
-    ctx.rip     = *top.offset(-10);
-    ctx.rsp     = *top.offset(-11);
+    ctx.rsi     = *top.offset(-3);
+    ctx.rdx     = *top.offset(-4);
+    ctx.r10     = *top.offset(-5);
+    ctx.r8      = *top.offset(-6);
+    ctx.r9      = *top.offset(-7);
+    ctx.r15     = *top.offset(-8);
+    ctx.r14     = *top.offset(-9);
+    ctx.r13     = *top.offset(-10);
+    ctx.r12     = *top.offset(-11);
+    ctx.rbp     = *top.offset(-12);
+    ctx.rbx     = *top.offset(-13);
+    ctx.rflags  = *top.offset(-14);
+    ctx.rip     = *top.offset(-15);
+    ctx.rsp     = *top.offset(-16);
     ctx.user_mode = true;
 }
 
@@ -183,18 +193,23 @@ extern "C" fn syscall_entry() -> ! {
         // Step 3: Push ALL user registers onto per-process kernel stack.
         // Each process has its own kernel stack, so these values survive
         // preemption (unlike the old shared globals).
-        "push rax",                          // STACK_TOP - 8   (user_rax)
-        "push rdi",                          // STACK_TOP - 16  (user_rdi)
-        "push r15",                          // STACK_TOP - 24
-        "push r14",                          // STACK_TOP - 32
-        "push r13",                          // STACK_TOP - 40
-        "push r12",                          // STACK_TOP - 48
-        "push rbp",                          // STACK_TOP - 56
-        "push rbx",                          // STACK_TOP - 64
-        "push r11",                          // STACK_TOP - 72  (user RFLAGS)
-        "push rcx",                          // STACK_TOP - 80  (user RIP)
-        "push gs:[8]",                       // STACK_TOP - 88  (user RSP from per-CPU scratch)
-        "sub rsp, 8",                        // alignment pad → RSP = STACK_TOP - 96
+        // 16 pushes = 128 bytes → 16-byte aligned, no padding needed.
+        "push rax",                          // [rsp+120] user_rax (syscall#)
+        "push rdi",                          // [rsp+112] user_rdi (arg1)
+        "push rsi",                          // [rsp+104] user_rsi (arg2)
+        "push rdx",                          // [rsp+96]  user_rdx (arg3)
+        "push r10",                          // [rsp+88]  user_r10 (arg4)
+        "push r8",                           // [rsp+80]  user_r8  (arg5)
+        "push r9",                           // [rsp+72]  user_r9  (arg6)
+        "push r15",                          // [rsp+64]
+        "push r14",                          // [rsp+56]
+        "push r13",                          // [rsp+48]
+        "push r12",                          // [rsp+40]
+        "push rbp",                          // [rsp+32]
+        "push rbx",                          // [rsp+24]
+        "push r11",                          // [rsp+16]  user RFLAGS
+        "push rcx",                          // [rsp+8]   user RIP
+        "push gs:[8]",                       // [rsp+0]   user RSP
 
         // Step 4: Rearrange registers for System V calling convention
         "mov r9, r8",        // arg5 → 6th param
@@ -209,7 +224,6 @@ extern "C" fn syscall_entry() -> ! {
         // RAX now contains return value
 
         // Step 6: Restore all user registers from per-process kernel stack
-        "add rsp, 8",                // skip alignment padding
         "mov rcx, [rsp + 8]",        // user RIP for SYSRETQ
         "mov r11, [rsp + 16]",       // user RFLAGS for SYSRETQ
         "mov rbx, [rsp + 24]",
@@ -218,6 +232,13 @@ extern "C" fn syscall_entry() -> ! {
         "mov r13, [rsp + 48]",
         "mov r14, [rsp + 56]",
         "mov r15, [rsp + 64]",
+        "mov r9, [rsp + 72]",
+        "mov r8, [rsp + 80]",
+        "mov r10, [rsp + 88]",
+        "mov rdx, [rsp + 96]",
+        "mov rsi, [rsp + 104]",
+        "mov rdi, [rsp + 112]",
+        // RAX not restored — holds syscall return value
 
         // Step 7: Restore user RSP and return to user mode
         "pop rsp",

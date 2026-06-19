@@ -34,19 +34,23 @@ pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct ProcessContext {
-    pub rip: u64,       // offset 0
-    pub rsp: u64,       // offset 8
-    pub rflags: u64,    // offset 16
-    pub rax: u64,       // offset 24
-    pub rbx: u64,       // offset 32
-    pub rbp: u64,       // offset 40
-    pub r12: u64,       // offset 48
-    pub r13: u64,       // offset 56
-    pub r14: u64,       // offset 64
-    pub r15: u64,       // offset 72
-    pub user_mode: bool, // offset 80
-    pub rdi: u64,       // offset 88 — syscall arg1, saved for blocking receive
-    pub rsi: u64,       // offset 96 — syscall arg2
+    pub rip: u64,
+    pub rsp: u64,
+    pub rflags: u64,
+    pub rax: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+    pub user_mode: bool,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub r10: u64,
+    pub r8: u64,
+    pub r9: u64,
 }
 
 impl ProcessContext {
@@ -57,7 +61,7 @@ impl ProcessContext {
             rflags: 0x202,
             rax: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0,
             user_mode: true,
-            rdi: 0, rsi: 0,
+            rdi: 0, rsi: 0, rdx: 0, r10: 0, r8: 0, r9: 0,
         }
     }
 }
