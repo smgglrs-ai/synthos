@@ -279,16 +279,19 @@ NoBlockedWithPendingEvent ==
 (* Liveness Properties                                                    *)
 (**************************************************************************)
 
-\* 4. NoMissedEvents: if a process is blocked and its event fires,
-\*    it eventually becomes Running
+\* 4. NoMissedEvents: if an event fires for a blocked process waiting on
+\*    that event type, the process eventually becomes Running or Runnable.
+\*    Conditional on the event actually firing (an IPC message arriving or
+\*    an IRQ pending) — a process waiting for an event that never fires
+\*    stays blocked forever, which is correct behavior.
 NoMissedEventsIpc ==
     \A p \in Process :
-        (state[p] = "Blocked" /\ "Ipc" \in waitSources[p])
+        (state[p] = "Blocked" /\ "Ipc" \in waitSources[p] /\ ipcPending[p])
         ~> (state[p] = "Running" \/ state[p] = "Runnable")
 
 NoMissedEventsIrq ==
     \A p \in Process :
-        (state[p] = "Blocked" /\ "Irq" \in waitSources[p])
+        (state[p] = "Blocked" /\ "Irq" \in waitSources[p] /\ irqPending[p])
         ~> (state[p] = "Running" \/ state[p] = "Runnable")
 
 ========================================================================
