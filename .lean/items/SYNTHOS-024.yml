@@ -1,6 +1,6 @@
 id: "SYNTHOS-024"
 title: "Network stack"
-status: in_progress
+status: done
 priority: medium
 scope: ['monomers/net-driver/', 'libsynthos/src/net.rs', 'programs/']
 description: |

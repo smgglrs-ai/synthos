@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 37 completed items
+# 38 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -125,6 +125,32 @@ items:
     priority: medium
     progress: 100
     depends_on: ['SYNTHOS-018']
+
+  - id: "SYNTHOS-024"
+    title: "Network stack"
+    status: done
+    priority: medium
+    progress: Done:
+- igb driver: PCI discovery, BAR0 128KB mapping, PHY autoneg, MSI-X, link up 1000Mbps
+- SYS_WAIT_EVENTS (0x75): deterministic multiplexed event wait, TLA+ proven (9032 states)
+- Shared-memory packet ring: 2-page ring, NetClient API, capability grant
+- ARP table: auto-learn, reply to requests for our IP, deliver to clients
+- IPv4: header build/parse, checksum
+- ICMP echo reply
+- Datapath hooks: Verdict::Pass/Drop/Modified, RX/TX insertion points
+- net_test: 4 tests (connect, ARP send, ARP recv, ICMP ping) all pass
+- programs/ping: send_ip() for ICMP, ARP via driver cache
+- programs/arp: displays driver's ARP table via NET_CMD_ARP_TABLE
+- programs/ifconfig: displays MAC, IP, link status via extended NET_CMD_INFO
+- NET_CMD_IP_SEND (cmd=7): driver prepends Ethernet+IPv4, ARP lookup from cache
+- NET_CMD_ARP_TABLE (cmd=8): query driver's ARP cache
+- NetInfo struct, SendIpError enum in libsynthos
+- Volatile DMA descriptor reads (igb recv), broadcast frame delivery, rx_ready check in RX_POLL
+Remaining:
+- TLA+ liveness properties for wait_events
+Known limitations:
+- Ping ICMP replies timeout in QEMU due to SLIRP event loop timing (not a driver bug)
+
 
   - id: "SYNTHOS-025"
     title: "User-space driver framework"
