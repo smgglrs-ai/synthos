@@ -17,3 +17,34 @@ description: |
 notes: |
   - 80.2% figure uses best-of-3 methodology — real single-pass rate likely lower
   - Complementary to Kani (model checking) rather than replacement
+
+  ## Watch update 2026-06-19
+
+  ### KVerus tool status
+  - No public GitHub repository found. Paper-only as of this date.
+  - The related MathSpec-Bench benchmark is public (github.com/rikosellic/verus-mathspec-bench).
+  - Repo-level success rate is 51.0% (vs 4.5% baseline) — more realistic than single-file 80.2%.
+  - Verus toolchain fragility is a real issue: Asterinas's CortenMM needed 8 proof syncs in 6 months (~every 3 weeks).
+
+  ### Verus ecosystem (significant momentum)
+  - VerusBelt (PLDI 2026, June 8): semantic foundation for Verus's proof-oriented type extensions.
+  - VeriStruct (TACAS 2026, April): AI-assisted data structure module verification, 128/129 functions verified. GitHub available (ChuyueSun/VeriStruct). Directly relevant — could verify SynthOS typed pool and allocator modules.
+  - Atmosphere microkernel (SOSP 2025): full Verus-verified L4-style microkernel in Rust, 6K LOC, 7.5:1 proof-to-code ratio, big-lock synchronization. Closest architectural parallel to SynthOS.
+
+  ### Asterinas/vostd progress
+  - vostd (verified OSTD) repo active with 3,149 commits, focus on memory management + sync primitives.
+  - No mention of KVerus contributions — proofs appear to be manually written or via other tooling.
+  - CortenMM verification code and vostd merge planned but not yet begun.
+
+  ### Alternative Rust verification approaches
+  - Rust-to-Lean pipeline (arxiv 2605.30106, May 2026): Charon/Aeneas extract Rust to Lean 4, AI provers (Aleph, Aristotle) close proof obligations. Lean kernel checks all proofs. Applied to cryptographic primitives (Plonky3). Different approach from Verus — could complement Kani.
+  - CatCrypt (eprint 2026/604): Rust-to-Lean for cryptographic security proofs.
+
+  ### Assessment for SynthOS
+  - KVerus itself: still paper-only, no tool to evaluate. Continue watching.
+  - VeriStruct: more immediately actionable — open source, works on data structure modules, could target typed pool.
+  - Atmosphere: study their proof patterns and Verus idioms for microkernel verification.
+  - Verus no_std: confirmed viable — Atmosphere and Asterinas both operate in no_std/kernel context. Verus erases annotations for rustc, so no_std compilation works.
+
+  - Status: still watching (KVerus), investigate (VeriStruct, Atmosphere patterns)
+  - Next check: 2026-07-03

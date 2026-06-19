@@ -1,0 +1,46 @@
+date: "2026-06-19"
+mode: proactive
+item: "SYNTHOS-030"
+sources:
+  - url: "https://arxiv.org/abs/2605.03822"
+    title: "KVerus: Scalable and Resilient Formal Verification Proof Generation for Rust Code"
+    impact: HIGH
+    relationship: validates
+  - url: "https://dl.acm.org/doi/10.1145/3731569.3764821"
+    title: "Atmosphere: Practical Verified Kernels with Rust and Verus (SOSP 2025)"
+    impact: HIGH
+    relationship: complements
+  - url: "https://github.com/ChuyueSun/VeriStruct"
+    title: "VeriStruct: AI-assisted Automated Verification of Data-Structure Modules in Verus (TACAS 2026)"
+    impact: HIGH
+    relationship: complements
+  - url: "https://github.com/asterinas/vostd"
+    title: "vostd: Verified OSTD standard library for Asterinas OS"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://arxiv.org/abs/2605.30106"
+    title: "A Rust-to-Lean Verification Pipeline with AI Provers (May 2026)"
+    impact: MEDIUM
+    relationship: complements
+  - url: "https://verus-lang.github.io/verus/publications-and-projects/"
+    title: "Verus publications and projects (VerusBelt PLDI 2026)"
+    impact: MEDIUM
+    relationship: validates
+findings:
+  - title: "KVerus still paper-only — no public GitHub repo or usable tool"
+    action: watch
+    detail: "The arxiv paper is the sole artifact. Repo-level success rate (51%) is more realistic than headline 80.2%. Verus toolchain fragility (8 proof syncs in 6 months) is a practical concern."
+  - title: "VeriStruct is open source and verifies data structure modules"
+    action: investigate
+    detail: "TACAS 2026 paper, 128/129 functions verified across 11 data structure modules. GitHub available. Directly applicable to SynthOS typed pool and allocator modules. More immediately actionable than KVerus."
+  - title: "Atmosphere is a Verus-verified Rust microkernel (SOSP 2025)"
+    action: investigate
+    detail: "L4-style microkernel, 6K LOC, 7.5:1 proof-to-code ratio in Verus. Closest architectural parallel to SynthOS. Study their proof patterns, Verus idioms, and big-lock simplification strategy."
+  - title: "Verus confirmed viable for no_std kernel code"
+    action: enrich
+    detail: "Both Atmosphere and Asterinas operate in no_std/kernel contexts. Verus erases proof annotations before rustc, so no_std compilation is unaffected. Removes a key uncertainty for SynthOS adoption."
+  - title: "Rust-to-Lean pipeline emerging as alternative approach"
+    action: watch
+    detail: "Charon/Aeneas extract Rust to Lean 4, AI provers close obligations, Lean kernel checks proofs. Applied to crypto code. Different paradigm from Verus — could complement Kani's model checking."
+summary: |
+  KVerus remains paper-only with no public tool; VeriStruct (open source, TACAS 2026) and Atmosphere (verified Rust microkernel, SOSP 2025) are more immediately relevant for SynthOS verification planning.

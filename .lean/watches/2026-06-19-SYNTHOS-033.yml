@@ -1,0 +1,54 @@
+date: "2026-06-19"
+mode: proactive
+item: "SYNTHOS-033"
+sources:
+  - url: "https://rust.cheriot.org/2026/02/15/status-update.html"
+    title: "CHERIoT Rust Status Update #0"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://github.com/CHERIoT-Platform/cheri-rust"
+    title: "CHERIoT Rust compiler fork (active, last commit June 17)"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://github.com/rust-lang/rust/pull/143182"
+    title: "Upstream Rust PR: custom default address spaces (MERGED)"
+    impact: MEDIUM
+    relationship: complements
+  - url: "https://cheri-alliance.org/who-we-are/working-groups/rust-cheri/"
+    title: "CHERI Alliance Rust + CHERI Working Group"
+    impact: LOW
+    relationship: validates
+  - url: "https://cheri-alliance.org/cheri-sel4-and-cheri-microkit-released/"
+    title: "CHERI-seL4 and CHERI-Microkit released (Rust support)"
+    impact: LOW
+    relationship: complements
+  - url: "https://www.cl.cam.ac.uk/research/security/ctsrd/cheri/cheri-faq.html"
+    title: "CHERI FAQ — x86-64 remains architectural sketch only"
+    impact: LOW
+    relationship: irrelevant
+  - url: "https://design-reuse.com/news/56959/sci-semiconductor-cheri-risc-v-chip.html"
+    title: "SCI Semiconductor ICENI — first CHERIoT embedded chip"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://en.wikipedia.org/wiki/Capability_Hardware_Enhanced_RISC_Instructions"
+    title: "CHERI Wikipedia — Wyvern WARP first commercial CHERI-BSD SoC"
+    impact: LOW
+    relationship: validates
+findings:
+  - title: "CHERIoT Rust compiler actively developed, core+alloc compile"
+    action: watch
+    detail: "Target riscv32cheriot-unknown-cheriotrtos works. Tracking Rust 1.93/1.94. Funded by UKRI. Key upstream PR merged. Steady GitHub commits through June 2026."
+  - title: "Upstream Rust gaining CHERI-friendly abstractions"
+    action: watch
+    detail: "rust-lang/rust#143182 (custom address spaces) merged. Strict provenance work makes Rust more capability-aware at type level. Benefits SynthOS indirectly."
+  - title: "Commercial CHERI hardware emerging for RISC-V embedded"
+    action: watch
+    detail: "SCI ICENI (CHERIoT-Ibex RV32E) eval kits 2026. Wyvern WARP (CHERI-BSD RISC-V SoC) announced. Codasip X730 licensable core. All embedded/RISC-V, not x86_64."
+  - title: "No x86_64 CHERI progress"
+    action: dismiss
+    detail: "Cambridge architectural sketch unchanged. Intel/AMD focused on APX. No signals of x86_64 CHERI adoption. SynthOS software capability model remains the correct approach for x86_64."
+  - title: "CHERI microkernel ecosystem growing"
+    action: watch
+    detail: "CHERI-seL4 + CHERI-Microkit released with Rust support. Compartmentalization model aligns with SynthOS monomer isolation pattern."
+summary: |
+  CHERIoT Rust compiler actively developed (commits through June 17), core+alloc compile for riscv32cheriot target, key upstream Rust PR merged. Commercial CHERI RISC-V chips emerging but no x86_64 movement. Still watching — validates SynthOS capability model but no action needed.

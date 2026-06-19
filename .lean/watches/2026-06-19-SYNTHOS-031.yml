@@ -1,0 +1,43 @@
+date: "2026-06-19"
+mode: proactive
+item: "SYNTHOS-031"
+sources:
+  - url: "https://www.redox-os.org/news/this-month-260531/"
+    title: "This Month in Redox - May 2026"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://www.redox-os.org/news/eevdf/"
+    title: "RSoC 2026: EEVDF Scheduler"
+    impact: HIGH
+    relationship: complements
+  - url: "https://www.redox-os.org/news/rsoc-dwrr/"
+    title: "RSoC 2026: A new CPU scheduler for Redox (DWRR)"
+    impact: MEDIUM
+    relationship: complements
+  - url: "https://lwn.net/Articles/969062/"
+    title: "Completing the EEVDF scheduler (LWN)"
+    impact: MEDIUM
+    relationship: complements
+  - url: "https://www.phoronix.com/news/Linux-6.8-Scheduler"
+    title: "Linux 6.8 Scheduler Changes - EEVDF Fast Path"
+    impact: LOW
+    relationship: complements
+  - url: "https://doc.redox-os.org/book/scheduling.html"
+    title: "Redox OS Scheduling Documentation"
+    impact: LOW
+    relationship: complements
+findings:
+  - title: "Redox EEVDF merged but unoptimized"
+    action: watch
+    detail: "EEVDF is in Redox mainline since May 2026 with ~200 FPS Pixelcannon gain over DWRR. Optimization phase just starting. Wait for post-optimization numbers before evaluating algorithm for SynthOS."
+  - title: "schedrs benchmark concept transferable"
+    action: enrich
+    detail: "schedrs measures context-switch latency and scheduling ops/sec. This maps directly to SynthOS IPC-heavy workloads. When SynthOS needs scheduler benchmarks, adapt the schedrs approach (measure pure scheduling overhead under contention)."
+  - title: "Linux EEVDF eligibility-check regression"
+    action: watch
+    detail: "Linux saw measurable regression from EEVDF eligibility checks (206ms vs CFS 168ms). O(1) fast-path fix in 6.8. Relevant datapoint if SynthOS considers EEVDF-style deadline scheduling."
+  - title: "Pixelcannon not directly transferable"
+    action: dismiss
+    detail: "Pixelcannon is a 3D renderer measuring FPS — not applicable to SynthOS without a framebuffer. However, the 'throughput under contention' methodology pattern is reusable."
+summary: |
+  Redox EEVDF merged May 2026, optimization pending. schedrs ops/sec methodology is the most transferable piece for SynthOS. Linux EEVDF adoption provides useful regression datapoints. Still watching — next check after Redox June 2026 report.

@@ -1,0 +1,46 @@
+date: "2026-06-19"
+mode: proactive
+item: "SYNTHOS-032"
+sources:
+  - url: "https://blog.rust-lang.org/2026/05/18/project-goals-2026-04/"
+    title: "Project goals update — April 2026 (end of 2025H2)"
+    impact: HIGH
+    relationship: validates
+  - url: "https://rust-lang.github.io/rust-project-goals/2026/build-std.html"
+    title: "build-std — 2026 Rust Project Goal"
+    impact: HIGH
+    relationship: validates
+  - url: "https://github.com/rust-lang/cargo/pull/16675"
+    title: "Cargo PR 16675 — build-std implementation sketch (Draft)"
+    impact: MEDIUM
+    relationship: validates
+  - url: "https://github.com/rust-lang/cargo/pull/16557"
+    title: "Cargo PR 16557 — Add -Z json-target-spec gating"
+    impact: HIGH
+    relationship: threatens
+  - url: "https://rust-lang.github.io/rust-project-goals/2026/rust-for-linux-compiler-features.html"
+    title: "Stabilize Rust for Linux compiler features — 2026 Goal"
+    impact: MEDIUM
+    relationship: complements
+  - url: "https://blog.rust-lang.org/inside-rust/2026/05/13/program-management-update--april-2026/"
+    title: "Program management update — April 2026"
+    impact: LOW
+    relationship: validates
+findings:
+  - title: "RFC 3874 FCP complete, merge imminent"
+    action: watch
+    detail: "RFC 3874 finished Final Comment Period as of May 2026 update. Merge expected imminently. RFC 3875 still resolving comments. Both must be accepted before implementation can proceed in earnest."
+  - title: "Custom JSON target specs explicitly out of scope for build-std MVP"
+    action: watch
+    detail: "The 2026 build-std project goal page explicitly lists 'using the standard library with custom targets' as a possible follow-up goal, NOT part of the current MVP. This means even when build-std stabilizes, SynthOS will still need nightly for -Z json-target-spec. This extends the nightly dependency timeline beyond what was initially hoped."
+  - title: "JSON target specs gated behind -Z json-target-spec since Rust 1.95"
+    action: watch
+    detail: "Cargo PR 16557 (landed in Rust 1.95, 2026-04-16) proactively gated JSON target specs behind -Z json-target-spec to ensure they remain unstable even after build-std stabilizes. This is a deliberate decision — custom targets are being kept unstable separately from build-std."
+  - title: "Cargo implementation still in early draft stage"
+    action: watch
+    detail: "Cargo PR 16675 (opened 2026-02-25) remains in Draft status. The implementation sketch is being discussed with the Cargo team but substantial work remains. No timeline for stabilization — realistic estimate is late 2026 or 2027 for build-std MVP, custom target support later."
+  - title: "Linux kernel dropped nightly (Rust 1.93+ on stable) but only needs build-core"
+    action: watch
+    detail: "Linux 7.0 removed Rust's experimental designation and builds on stable Rust. However, the kernel only needs build-core (subset of build-std), not custom target support. RFL pressure accelerates build-std but does not help with json-target-spec stabilization."
+summary: |
+  RFC progress is incremental (3874 FCP done, 3875 still in review). Key finding: custom JSON target specs are explicitly excluded from the build-std MVP scope — SynthOS has TWO independent nightly blockers (-Z build-std AND -Z json-target-spec), extending the nightly dependency beyond the build-std stabilization timeline. Next check in 8 weeks (2026-08-19).

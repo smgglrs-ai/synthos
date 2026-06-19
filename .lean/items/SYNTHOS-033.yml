@@ -16,3 +16,36 @@ description: |
 notes: |
   - CHERIoT project: rust.cheriot.org
   - Currently 32-bit addresses vs 64-bit capabilities — different from SynthOS x86_64 target
+
+  ## Watch update 2026-06-19
+  CHERIoT Rust compiler:
+  - Active development: latest commit June 17 (atomic_ptr test, LLVM bump, exception handling)
+  - Target: riscv32cheriot-unknown-cheriotrtos — core + alloc libraries compile
+  - Tracking upstream Rust 1.93.beta / 1.94.nightly
+  - Key upstream PR rust-lang/rust#143182 (custom default address spaces) MERGED — removes a
+    major barrier for CHERI-like platforms in upstream Rust
+  - CHERI-specific intrinsics added to core; Sail simulator used for runtime tests
+  - No blog updates since Status Update #0 (Feb 2026), but GitHub shows steady commits
+  - Funded by UKRI £21M CHERI programme; SCI Semiconductor + University of Kent
+
+  CHERI hardware landscape:
+  - Arm Morello: research board only, no commercial roadmap from Arm
+  - SCI Semiconductor ICENI: first CHERIoT-Ibex (RV32E) embedded chip, eval kits expected 2026
+  - Wyvern WARP: first commercial CHERI-BSD native RISC-V SoC announced 2025, OEM programme
+  - Codasip X730: first licensable CHERI-RISC-V processor core
+  - x86_64 CHERI: remains an "architectural sketch" from Cambridge — no Intel/AMD adoption
+    signals; Intel/AMD focused on APX extensions instead
+
+  CHERI OS ecosystem:
+  - CHERI-seL4 + CHERI-Microkit released (open source, Rust hello example runs)
+  - CHERI-Microkit repo active (Rust language, last push May 2026)
+  - CheriBSD (FreeBSD-based) remains primary CHERI OS on Morello
+  - CHERI Linux exists for RISC-V
+
+  SynthOS relevance:
+  - No x86_64 CHERI hardware on the horizon — software capability model remains the path
+  - Upstream Rust changes (address ≠ pointer size, strict provenance) benefit SynthOS
+    indirectly by making Rust more capability-aware at the type level
+  - CHERI compartmentalization model aligns with SynthOS monomer isolation
+  - Status: still watching — no action needed until x86_64 CHERI or RISC-V port considered
+  - Next check: 2026-09-19 (quarterly)

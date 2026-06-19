@@ -16,3 +16,37 @@ description: |
 notes: |
   - Blog: https://www.redox-os.org/news/this-month-260531/
   - DWRR details: https://www.redox-os.org/news/rsoc-dwrr/
+  - EEVDF details: https://www.redox-os.org/news/eevdf/
+
+  ## Watch update 2026-06-19
+
+  ### Redox EEVDF status
+  - EEVDF merged into Redox as of May 2026, not yet optimized
+  - ~200 FPS gain over DWRR in Pixelcannon (1700 FPS with 1 CPU hogger, 1900 solo)
+  - DWRR baseline: 243→360 ops/sec (48% gain) via schedrs tool
+  - Optimization phase about to begin per RSoC 2026 timeline
+  - No June 2026 "This Month in Redox" post yet (May report published June 8)
+
+  ### Benchmarking tools
+  - **Pixelcannon**: 3D software renderer, hosted on gitlab.redox-os.org, measures interactive FPS under load
+  - **schedrs**: measures context-switch latency and scheduling ops/sec (pure overhead)
+  - Methodology: compare schedulers under light vs heavy load (CPU hogger processes via renice)
+  - Both tools are Redox-specific; schedrs concept is transferable to SynthOS (syscall-heavy IPC workload)
+
+  ### Linux EEVDF lessons (kernel 6.6+)
+  - Replaced CFS in Linux 6.6 (2023), still being refined through 6.8+
+  - Key regressions: eligibility check overhead (206ms vs CFS 168ms), ChromeOS gesture scrolling
+  - O(1) fast-path added in 6.8 for task selection
+  - DVFS interaction: virtual runtime doesn't account for frequency scaling
+  - sched_ext (BPF schedulers) merged in 6.12 partly because EEVDF can't cover all workloads
+  - Lesson: algorithmic approach cleaner than CFS heuristics, but real-world testing essential
+
+  ### SynthOS applicability
+  - schedrs-style ops/sec benchmark maps well to SynthOS IPC-heavy workloads
+  - Pixelcannon less relevant (no GPU/framebuffer), but the "FPS under contention" pattern
+    could be adapted to measure IPC throughput under scheduler contention
+  - Linux EEVDF DVFS issues irrelevant (no frequency scaling in SynthOS)
+  - Linux eligibility-check regression is a useful datapoint for algorithm selection
+
+  - Status: still watching — optimization results pending, check after June report
+  - Next check: 2026-07-15 (after June "This Month in Redox" publishes)
