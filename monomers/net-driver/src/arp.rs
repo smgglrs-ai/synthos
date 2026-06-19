@@ -26,6 +26,10 @@ impl ArpTable {
         ArpTable { entries: [ArpEntry::empty(); MAX_ARP_ENTRIES] }
     }
 
+    pub fn entries(&self) -> &[ArpEntry; MAX_ARP_ENTRIES] {
+        &self.entries
+    }
+
     pub fn lookup(&self, ip: &[u8; 4]) -> Option<[u8; 6]> {
         for e in &self.entries {
             if e.valid && e.ip == *ip {

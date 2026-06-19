@@ -7,10 +7,30 @@ use crate::memory;
 use crate::services;
 use crate::types::{ProcessId, SyscallError};
 
+/// NIC information returned by `NetClient::info()`
+pub struct NetInfo {
+    pub mac: [u8; 6],
+    pub link_up: bool,
+    pub ip: [u8; 4],
+}
+
+/// Result of an IP send operation
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendIpError {
+    /// ARP resolution needed — driver sent a request, caller should retry
+    ArpNeeded,
+    /// Send failed at the NIC level
+    SendFailed,
+    /// Syscall-level error
+    Syscall(SyscallError),
+}
+
 const NET_CMD_INFO: u8 = 1;
 const NET_CMD_REGISTER: u8 = 4;
 const NET_CMD_TX_READY: u8 = 5;
 const NET_CMD_RX_POLL: u8 = 6;
+const NET_CMD_IP_SEND: u8 = 7;
+const NET_CMD_ARP_TABLE: u8 = 8;
 const NET_CMD_UNREGISTER: u8 = 9;
 
 // Ring layout constants (must match net-driver/src/ring.rs)
@@ -132,12 +152,81 @@ impl NetClient {
         Ok(Some(copy_len))
     }
 
-    /// Get NIC info (MAC address, link status).
-    pub fn info(&self) -> Result<([u8; 6], bool), SyscallError> {
+    /// Send an IP packet — the driver prepends Ethernet + IPv4 headers.
+    /// If the destination MAC is unknown, the driver sends an ARP request
+    /// and returns `ArpNeeded`; the caller should retry after a short delay.
+    pub fn send_ip(
+        &self,
+        dst_ip: [u8; 4],
+        protocol: u8,
+        payload: &[u8],
+    ) -> Result<(), SendIpError> {
+        let meta_len = 4 + 1 + payload.len();
+        if meta_len > SLOT_MAX_DATA {
+            return Err(SendIpError::Syscall(SyscallError::InvalidArgument));
+        }
+
+        let slot_ptr = (self.ring_vaddr + TX_SLOT_OFFSET) as *mut u8;
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                &(meta_len as u16).to_le_bytes() as *const u8,
+                slot_ptr,
+                2,
+            );
+            core::ptr::copy_nonoverlapping(
+                dst_ip.as_ptr(),
+                slot_ptr.add(SLOT_DATA_OFFSET),
+                4,
+            );
+            core::ptr::write(slot_ptr.add(SLOT_DATA_OFFSET + 4), protocol);
+            if !payload.is_empty() {
+                core::ptr::copy_nonoverlapping(
+                    payload.as_ptr(),
+                    slot_ptr.add(SLOT_DATA_OFFSET + 5),
+                    payload.len(),
+                );
+            }
+            core::ptr::write_volatile(self.ring_vaddr as *mut u8, 1);
+        }
+
+        let reply = ipc::call(self.server_pid, &[NET_CMD_IP_SEND])
+            .map_err(SendIpError::Syscall)?;
+        match reply.data[0] {
+            0 => Ok(()),
+            3 => Err(SendIpError::ArpNeeded),
+            _ => Err(SendIpError::SendFailed),
+        }
+    }
+
+    /// Query the driver's ARP table. Returns up to 5 entries as (ip, mac) pairs.
+    pub fn arp_table(&self) -> Result<[([u8; 4], [u8; 6], bool); 5], SyscallError> {
+        let reply = ipc::call(self.server_pid, &[NET_CMD_ARP_TABLE])?;
+        let mut entries = [([0u8; 4], [0u8; 6], false); 5];
+        let mut off = 0;
+        let mut idx = 0;
+        let reply_len = reply.len as usize;
+        while off + 11 <= reply_len && idx < 5 {
+            if reply.data[off] == 1 {
+                entries[idx].0.copy_from_slice(&reply.data[off + 1..off + 5]);
+                entries[idx].1.copy_from_slice(&reply.data[off + 5..off + 11]);
+                entries[idx].2 = true;
+                idx += 1;
+            }
+            off += 11;
+        }
+        Ok(entries)
+    }
+
+    /// Get NIC info (MAC address, link status, IP address).
+    pub fn info(&self) -> Result<NetInfo, SyscallError> {
         let reply = ipc::call(self.server_pid, &[NET_CMD_INFO])?;
         let mut mac = [0u8; 6];
         mac.copy_from_slice(&reply.data[0..6]);
         let link_up = reply.data[6] != 0;
-        Ok((mac, link_up))
+        let mut ip = [0u8; 4];
+        if reply.len >= 12 {
+            ip.copy_from_slice(&reply.data[8..12]);
+        }
+        Ok(NetInfo { mac, link_up, ip })
     }
 }

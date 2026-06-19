@@ -28,6 +28,8 @@ const NET_CMD_RECV: u8 = 3;
 const NET_CMD_REGISTER: u8 = 4;
 const NET_CMD_TX_READY: u8 = 5;
 const NET_CMD_RX_POLL: u8 = 6;
+const NET_CMD_IP_SEND: u8 = 7;
+const NET_CMD_ARP_TABLE: u8 = 8;
 const NET_CMD_UNREGISTER: u8 = 9;
 
 const CLIENT_RING_BASE: u64 = 0x54_0000;
@@ -233,9 +235,11 @@ pub extern "C" fn _start() -> ! {
         match cmd {
             NET_CMD_INFO => {
                 let mac = nic.mac();
-                let mut reply = [0u8; 8];
+                let mut reply = [0u8; 12];
                 reply[0..6].copy_from_slice(mac);
                 reply[6] = if nic.link_up() { 1 } else { 0 };
+                reply[7] = 0; // reserved
+                reply[8..12].copy_from_slice(&OUR_IP);
                 ipc::reply(caller, &reply).ok();
             }
             NET_CMD_REGISTER => {
@@ -332,6 +336,100 @@ pub extern "C" fn _start() -> ! {
                     }
                 } else {
                     ipc::reply(caller, &[2]).ok();
+                }
+            }
+            NET_CMD_IP_SEND => {
+                if let Some(idx) = find_client(&clients, msg.from) {
+                    let client = &clients[idx];
+                    let mut meta_buf = [0u8; 2048];
+                    let total_len = client.read_tx_data(&mut meta_buf);
+                    client.header_mut().tx_ready = 0;
+
+                    if total_len < 5 {
+                        ipc::reply(caller, &[1]).ok();
+                    } else {
+                        let mut dst_ip = [0u8; 4];
+                        dst_ip.copy_from_slice(&meta_buf[0..4]);
+                        let protocol = meta_buf[4];
+                        let payload = &meta_buf[5..total_len];
+
+                        let dst_mac = if dst_ip == [255, 255, 255, 255] {
+                            [0xFF; 6]
+                        } else {
+                            match arp_table.lookup(&dst_ip) {
+                                Some(mac) => mac,
+                                None => {
+                                    // Send ARP request and reply with error
+                                    let mac = *nic.mac();
+                                    let mut arp_frame = [0u8; 64];
+                                    let arp_len = arp::ArpTable::build_request(
+                                        &mac, &OUR_IP, &dst_ip, &mut arp_frame,
+                                    );
+                                    nic.send(&arp_frame[..arp_len]).ok();
+                                    ipc::reply(caller, &[3]).ok(); // 3 = ARP needed
+                                    continue;
+                                }
+                            }
+                        };
+
+                        let payload_len = payload.len();
+                        let frame_len = 14 + 20 + payload_len;
+                        let mut frame = [0u8; 2048];
+
+                        // Ethernet header
+                        frame[0..6].copy_from_slice(&dst_mac);
+                        frame[6..12].copy_from_slice(nic.mac());
+                        frame[12] = 0x08; frame[13] = 0x00; // IPv4
+
+                        // IPv4 header
+                        ip::build_ipv4_header(
+                            &mut frame, &OUR_IP, &dst_ip, protocol, payload_len,
+                        );
+
+                        // Payload
+                        frame[34..34 + payload_len].copy_from_slice(payload);
+
+                        // TX hook
+                        let verdict = hook::run_tx_hook(&mut frame[..frame_len]);
+                        match verdict {
+                            hook::Verdict::Drop => {
+                                ipc::reply(caller, &[0]).ok();
+                            }
+                            hook::Verdict::Pass => {
+                                match nic.send(&frame[..frame_len]) {
+                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
+                                    Err(()) => ipc::reply(caller, &[2]).ok(),
+                                };
+                            }
+                            hook::Verdict::Modified(new_len) => {
+                                match nic.send(&frame[..new_len as usize]) {
+                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
+                                    Err(()) => ipc::reply(caller, &[2]).ok(),
+                                };
+                            }
+                        }
+                    }
+                } else {
+                    ipc::reply(caller, &[2]).ok();
+                }
+            }
+            NET_CMD_ARP_TABLE => {
+                // Return ARP table entries: each entry = [valid(1), ip(4), mac(6)] = 11 bytes
+                let mut reply = [0u8; 64];
+                let mut off = 0;
+                for entry in arp_table.entries() {
+                    if off + 11 > 64 { break; }
+                    if entry.valid {
+                        reply[off] = 1;
+                        reply[off + 1..off + 5].copy_from_slice(&entry.ip);
+                        reply[off + 5..off + 11].copy_from_slice(&entry.mac);
+                        off += 11;
+                    }
+                }
+                if off == 0 {
+                    ipc::reply(caller, &[0]).ok();
+                } else {
+                    ipc::reply(caller, &reply[..off]).ok();
                 }
             }
             NET_CMD_UNREGISTER => {
