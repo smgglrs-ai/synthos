@@ -1,0 +1,30 @@
+id: "SYNTHOS-041"
+title: "libdatapath: graph node abstraction + connection tracking"
+status: planned
+priority: medium
+effort: L
+depends_on: ['SYNTHOS-040']
+scope: ['libdatapath/']
+description: |
+  Extend libdatapath incrementally toward a real datapath:
+
+  Phase 1 — Graph node abstraction:
+  - Node trait: process(&mut [u8], &mut Metadata) -> Edge
+  - Edge enum replaces Verdict for multi-output routing (Forward, Drop, Local, Error)
+  - Static graph wiring (compile-time, no allocator needed)
+  - Kani: prove no cycles, all edges resolve to valid nodes
+
+  Phase 2 — Connection tracking:
+  - 5-tuple flow key (proto, src_ip, src_port, dst_ip, dst_port)
+  - Fixed-size flow table (no_std, no alloc)
+  - State: New, Established, Closing
+  - Kani: prove table never overflows, lookup is correct
+
+  Phase 3 — Error flows:
+  - Error node generates ICMP unreachable/TTL exceeded
+  - Bad checksum → Drop with counter (not silent)
+  - Kani: prove error packets are well-formed
+
+  Each phase is independently useful and independently verifiable.
+  Keep Verdict as the simple API for flat combinators; Node trait
+  is the richer API for graph-based processing.

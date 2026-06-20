@@ -1,0 +1,38 @@
+id: "SYNTHOS-042"
+title: "Evaluate DPDK grout as SynthOS application target"
+status: backlog
+priority: low
+effort: L
+scope: ['docs/']
+description: |
+  DPDK grout (github.com/DPDK/grout) is a graph router built on DPDK with
+  production-grade packet processing. Evaluate as a future SynthOS application:
+  a verified graph router where every processing node is Kani-proven.
+
+  Grout capabilities to study:
+  - Graph datapath model (rte_graph): nodes with typed edges, burst processing
+  - 9 modules: infra, ip, ip6, l2, l4, dhcp, policy, ipip, srv6
+  - Connection tracking for stateful NAT (5-tuple flow table, state machine)
+  - FIB routing lookup per VRF (multi-tenant)
+  - VXLAN/IP-in-IP/SRv6 tunneling
+  - Control plane separation (Unix socket API + CLI + FRR plugin)
+  - Hardware offload hooks (RX/TX checksum, VLAN offload)
+  - Performance: 22M+ pkt/s, 59.5 cycles/pkt in benchmarks
+
+  SynthOS differentiator: grout has zero formal verification. A verified
+  graph router — even covering just IPv4 forwarding + stateful NAT — would
+  be novel. The eBPF verifier is 30K lines of unverified C; a Kani-proven
+  equivalent is the thesis.
+
+  Key questions to answer:
+  - Can grout's graph model map to SynthOS's monomer architecture?
+  - What's the minimum viable verified router? (IPv4 forward + NAT + ARP)
+  - Can burst processing work with SynthOS's IPC model or does it need
+    shared-memory ring buffers (already have this in net-driver)?
+  - What NIC features does grout need that igb doesn't provide?
+
+  Output: architecture doc in docs/grout-evaluation.md
+notes: |
+  - Reference: https://github.com/DPDK/grout
+  - grout is C-based, Apache-2.0 licensed
+  - Study their graph node registration pattern for the Node trait design in SYNTHOS-041
