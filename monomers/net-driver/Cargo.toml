@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 libsynthos = { path = "../../libsynthos" }
+libdatapath = { path = "../../libdatapath" }
 
 [profile.release]
 panic = "abort"

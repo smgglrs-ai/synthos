@@ -1,18 +1,9 @@
 //! Datapath hooks — insertion points for verified packet processing
 //!
-//! Future libdatapath crates will provide fn(&mut [u8]) -> Verdict functions
-//! proven correct by Kani. For now, hooks are compiled-in and optional.
+//! Hooks accept Kani-proven fn(&mut [u8]) -> Verdict functions from libdatapath.
 
-/// Verdict returned by a datapath hook
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Verdict {
-    Pass,
-    Drop,
-    Modified(u16),
-}
-
-/// Datapath hook function signature
-pub type DatapathHook = fn(pkt: &mut [u8]) -> Verdict;
+pub use libdatapath::Verdict;
+pub use libdatapath::DatapathFn as DatapathHook;
 
 static mut RX_HOOK: Option<DatapathHook> = None;
 static mut TX_HOOK: Option<DatapathHook> = None;
