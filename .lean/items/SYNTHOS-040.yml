@@ -1,6 +1,6 @@
 id: "SYNTHOS-040"
 title: "Verified datapath library (libdatapath)"
-status: backlog
+status: done
 priority: medium
 effort: XL
 depends_on: ['SYNTHOS-024']
