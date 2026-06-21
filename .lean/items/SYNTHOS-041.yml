@@ -1,6 +1,6 @@
 id: "SYNTHOS-041"
 title: "libdatapath: graph node abstraction + connection tracking"
-status: planned
+status: done
 priority: medium
 effort: L
 depends_on: ['SYNTHOS-040']
