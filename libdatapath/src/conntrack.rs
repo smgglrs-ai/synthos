@@ -1,0 +1,307 @@
+#[cfg(not(kani))]
+const MAX_FLOWS: usize = 64;
+#[cfg(kani)]
+const MAX_FLOWS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FlowKey {
+    pub src_ip: [u8; 4],
+    pub dst_ip: [u8; 4],
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub protocol: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlowState {
+    Empty,
+    New,
+    Established,
+    Closing,
+}
+
+#[derive(Clone, Copy)]
+struct FlowEntry {
+    key: FlowKey,
+    reverse_key: FlowKey,
+    state: FlowState,
+    nat_ip: [u8; 4],
+    nat_port: u16,
+    packets: u32,
+}
+
+const EMPTY_KEY: FlowKey = FlowKey {
+    src_ip: [0; 4],
+    dst_ip: [0; 4],
+    src_port: 0,
+    dst_port: 0,
+    protocol: 0,
+};
+
+const EMPTY_ENTRY: FlowEntry = FlowEntry {
+    key: EMPTY_KEY,
+    reverse_key: EMPTY_KEY,
+    state: FlowState::Empty,
+    nat_ip: [0; 4],
+    nat_port: 0,
+    packets: 0,
+};
+
+pub struct FlowTable {
+    entries: [FlowEntry; MAX_FLOWS],
+}
+
+impl FlowTable {
+    pub const fn new() -> Self {
+        FlowTable {
+            entries: [EMPTY_ENTRY; MAX_FLOWS],
+        }
+    }
+
+    pub fn lookup(&self, key: &FlowKey) -> Option<(usize, FlowState)> {
+        let mut i = 0;
+        while i < MAX_FLOWS {
+            if self.entries[i].state != FlowState::Empty && flow_key_eq(&self.entries[i].key, key) {
+                return Some((i, self.entries[i].state));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn insert(&mut self, key: FlowKey, reverse: FlowKey) -> Option<usize> {
+        let mut i = 0;
+        while i < MAX_FLOWS {
+            if self.entries[i].state == FlowState::Empty {
+                self.entries[i] = FlowEntry {
+                    key,
+                    reverse_key: reverse,
+                    state: FlowState::New,
+                    nat_ip: [0; 4],
+                    nat_port: 0,
+                    packets: 0,
+                };
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    pub fn update_state(&mut self, idx: usize, state: FlowState) -> bool {
+        if idx >= MAX_FLOWS {
+            return false;
+        }
+        let current = self.entries[idx].state;
+        let valid = matches!(
+            (current, state),
+            (FlowState::New, FlowState::Established) | (FlowState::Established, FlowState::Closing)
+        );
+        if valid {
+            self.entries[idx].state = state;
+        }
+        valid
+    }
+
+    pub fn remove(&mut self, idx: usize) {
+        if idx < MAX_FLOWS {
+            self.entries[idx] = EMPTY_ENTRY;
+        }
+    }
+
+    pub fn set_nat(&mut self, idx: usize, ip: [u8; 4], port: u16) {
+        if idx < MAX_FLOWS && self.entries[idx].state != FlowState::Empty {
+            self.entries[idx].nat_ip = ip;
+            self.entries[idx].nat_port = port;
+        }
+    }
+
+    pub fn get_nat(&self, idx: usize) -> Option<([u8; 4], u16)> {
+        if idx >= MAX_FLOWS || self.entries[idx].state == FlowState::Empty {
+            return None;
+        }
+        Some((self.entries[idx].nat_ip, self.entries[idx].nat_port))
+    }
+
+    pub fn count_packet(&mut self, idx: usize) {
+        if idx < MAX_FLOWS && self.entries[idx].state != FlowState::Empty {
+            self.entries[idx].packets = self.entries[idx].packets.saturating_add(1);
+        }
+    }
+}
+
+fn flow_key_eq(a: &FlowKey, b: &FlowKey) -> bool {
+    a.src_ip == b.src_ip
+        && a.dst_ip == b.dst_ip
+        && a.src_port == b.src_port
+        && a.dst_port == b.dst_port
+        && a.protocol == b.protocol
+}
+
+pub fn extract_flow_key(frame: &[u8]) -> Option<FlowKey> {
+    if frame.len() < 38 {
+        return None;
+    }
+    let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
+    if ethertype != 0x0800 {
+        return None;
+    }
+    let protocol = frame[23];
+    if protocol != 6 && protocol != 17 {
+        return None;
+    }
+    let src_ip = [frame[26], frame[27], frame[28], frame[29]];
+    let dst_ip = [frame[30], frame[31], frame[32], frame[33]];
+    let src_port = ((frame[34] as u16) << 8) | frame[35] as u16;
+    let dst_port = ((frame[36] as u16) << 8) | frame[37] as u16;
+    Some(FlowKey {
+        src_ip,
+        dst_ip,
+        src_port,
+        dst_port,
+        protocol,
+    })
+}
+
+pub fn reverse_flow_key(key: &FlowKey) -> FlowKey {
+    FlowKey {
+        src_ip: key.dst_ip,
+        dst_ip: key.src_ip,
+        src_port: key.dst_port,
+        dst_port: key.src_port,
+        protocol: key.protocol,
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_insert_lookup_roundtrip() {
+        let mut table = FlowTable::new();
+        let key = FlowKey {
+            src_ip: [10, 0, 0, 1],
+            dst_ip: [10, 0, 0, 2],
+            src_port: 1234,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let rev = reverse_flow_key(&key);
+        let idx = table.insert(key, rev);
+        assert!(idx.is_some());
+        let idx = idx.unwrap();
+        let result = table.lookup(&key);
+        assert!(result.is_some());
+        let (found_idx, found_state) = result.unwrap();
+        assert!(found_idx == idx);
+        assert!(found_state == FlowState::New);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_table_capacity() {
+        let mut table = FlowTable::new();
+        let base_key = FlowKey {
+            src_ip: [10, 0, 0, 1],
+            dst_ip: [10, 0, 0, 2],
+            src_port: 1000,
+            dst_port: 80,
+            protocol: 6,
+        };
+
+        // Fill all MAX_FLOWS (4 under kani) slots
+        let mut i: u16 = 0;
+        while i < MAX_FLOWS as u16 {
+            let key = FlowKey {
+                src_port: base_key.src_port + i,
+                ..base_key
+            };
+            let rev = reverse_flow_key(&key);
+            let result = table.insert(key, rev);
+            assert!(result.is_some());
+            i += 1;
+        }
+
+        let overflow_key = FlowKey {
+            src_port: 9999,
+            ..base_key
+        };
+        let rev = reverse_flow_key(&overflow_key);
+        assert!(table.insert(overflow_key, rev).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_remove_clears() {
+        let mut table = FlowTable::new();
+        let key = FlowKey {
+            src_ip: [10, 0, 0, 1],
+            dst_ip: [10, 0, 0, 2],
+            src_port: 1234,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let rev = reverse_flow_key(&key);
+        let idx = table.insert(key, rev).unwrap();
+        table.remove(idx);
+        assert!(table.lookup(&key).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_reverse_key_swap() {
+        let key = FlowKey {
+            src_ip: [10, 0, 0, 1],
+            dst_ip: [192, 168, 1, 1],
+            src_port: 1234,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let rev = reverse_flow_key(&key);
+        assert!(rev.src_ip == key.dst_ip);
+        assert!(rev.dst_ip == key.src_ip);
+        assert!(rev.src_port == key.dst_port);
+        assert!(rev.dst_port == key.src_port);
+        assert!(rev.protocol == key.protocol);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_state_transitions() {
+        let mut table = FlowTable::new();
+        let key = FlowKey {
+            src_ip: [10, 0, 0, 1],
+            dst_ip: [10, 0, 0, 2],
+            src_port: 1234,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let rev = reverse_flow_key(&key);
+        let idx = table.insert(key, rev).unwrap();
+
+        // New -> Established: valid
+        assert!(table.update_state(idx, FlowState::Established));
+        assert!(table.lookup(&key).unwrap().1 == FlowState::Established);
+
+        // Established -> Closing: valid
+        assert!(table.update_state(idx, FlowState::Closing));
+        assert!(table.lookup(&key).unwrap().1 == FlowState::Closing);
+
+        // Reset for invalid transition tests
+        let idx2 = table.insert(
+            FlowKey { src_port: 5555, ..key },
+            reverse_flow_key(&FlowKey { src_port: 5555, ..key }),
+        ).unwrap();
+
+        // New -> Closing: invalid
+        assert!(!table.update_state(idx2, FlowState::Closing));
+
+        // New -> New: invalid
+        assert!(!table.update_state(idx2, FlowState::New));
+
+        // New -> Empty: invalid
+        assert!(!table.update_state(idx2, FlowState::Empty));
+    }
+}

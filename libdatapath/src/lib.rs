@@ -5,6 +5,9 @@ pub mod rewrite;
 pub mod nat;
 pub mod mirror;
 pub mod rate_limit;
+pub mod graph;
+pub mod conntrack;
+pub mod icmp_error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
