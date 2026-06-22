@@ -1,6 +1,7 @@
 use crate::syscall;
 use crate::types::SyscallError;
 
+const SYS_GET_INFO: u64 = 0xF2;
 const INFO_GET_FRAMEBUFFER: u64 = 0x50;
 const INFO_MAP_FRAMEBUFFER: u64 = 0x51;
 
@@ -31,7 +32,7 @@ impl Framebuffer {
         let mut buf = [0u8; 24];
         let ret = unsafe {
             syscall::invoke(
-                syscall::SYS_GET_INFO,
+                SYS_GET_INFO,
                 INFO_GET_FRAMEBUFFER,
                 buf.as_mut_ptr() as u64,
                 0, 0, 0, 0,
@@ -53,7 +54,7 @@ impl Framebuffer {
         // Step 2: ask kernel to map framebuffer pages into our address space
         let ret = unsafe {
             syscall::invoke(
-                syscall::SYS_GET_INFO,
+                SYS_GET_INFO,
                 INFO_MAP_FRAMEBUFFER,
                 map_vaddr,
                 0, 0, 0, 0,
@@ -67,10 +68,10 @@ impl Framebuffer {
     }
 
     pub fn put_pixel(&self, x: u32, y: u32, r: u8, g: u8, b: u8) {
-        if x >= self.info.width || y >= self.info.height {
+        if !pixel_in_bounds(x, y, self.info.width, self.info.height) {
             return;
         }
-        let offset = (y as usize) * (self.info.stride as usize) + (x as usize) * 4;
+        let offset = pixel_offset(x, y, self.info.stride);
         let ptr = self.virt_addr as *mut u8;
         unsafe {
             if self.info.pixel_format == PIXEL_FORMAT_BGR {
@@ -86,8 +87,7 @@ impl Framebuffer {
     }
 
     pub fn fill_rect(&self, x: u32, y: u32, w: u32, h: u32, r: u8, g: u8, b: u8) {
-        let x_end = (x + w).min(self.info.width);
-        let y_end = (y + h).min(self.info.height);
+        let (x_end, y_end) = clip_rect(x, y, w, h, self.info.width, self.info.height);
         let mut py = y;
         while py < y_end {
             let mut px = x;
@@ -102,3 +102,19 @@ impl Framebuffer {
     pub fn width(&self) -> u32 { self.info.width }
     pub fn height(&self) -> u32 { self.info.height }
 }
+
+pub fn pixel_offset(x: u32, y: u32, stride: u32) -> usize {
+    (y as usize) * (stride as usize) + (x as usize) * 4
+}
+
+pub fn pixel_in_bounds(x: u32, y: u32, width: u32, height: u32) -> bool {
+    x < width && y < height
+}
+
+pub fn clip_rect(x: u32, y: u32, w: u32, h: u32, fb_w: u32, fb_h: u32) -> (u32, u32) {
+    ((x + w).min(fb_w), (y + h).min(fb_h))
+}
+
+// Kani proofs for pixel_offset, pixel_in_bounds, clip_rect live in
+// catalyst-verified/src/framebuffer.rs (identical implementations,
+// verified under Kani's model checker).

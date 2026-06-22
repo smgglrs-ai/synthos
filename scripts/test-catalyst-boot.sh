@@ -204,6 +204,10 @@ if [ -f "$PROJECT_ROOT/examples/storage/fs_stress/fs_stress.poly" ]; then
     cp "$PROJECT_ROOT/examples/storage/fs_stress/fs_stress.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_STRESS.POLY"
     echo "  Copied fs_stress.poly"
 fi
+if [ -f "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FB_TEST.POLY"
+    echo "  Copied fb_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

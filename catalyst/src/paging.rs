@@ -184,6 +184,20 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
         PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
     );
 
+    // Allocate per-process PDPT for PML4[222] (user MMIO region: framebuffer, etc.)
+    const MMIO_PML4_INDEX: usize = 222;
+    let mmio_pdpt_frame = crate::memory::allocate_pt_frame()
+        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let mmio_pdpt_phys = mmio_pdpt_frame.as_usize() as u64;
+    let mmio_pdpt: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + mmio_pdpt_phys).as_mut_ptr();
+    for entry in mmio_pdpt.iter_mut() {
+        entry.set_unused();
+    }
+    new_pml4[MMIO_PML4_INDEX].set_addr(
+        X86PhysAddr::new(mmio_pdpt_phys),
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
+    );
+
     // Allocate per-process PDPT for PML4[223] (user stack region at 0x6F80..0x7000).
     // Without this, all processes share the kernel's PML4[223] entry and
     // intermediate page tables created for one process's stack corrupt others.

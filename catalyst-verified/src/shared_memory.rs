@@ -128,6 +128,9 @@ pub fn unpack_shm_return(packed: u64) -> (usize, u64) {
 #[cfg(kani)]
 mod verification {
     use super::*;
+    use crate::memory::{PhysAddr, Permissions, MemoryRegion};
+    use crate::capabilities::MemoryCapability;
+    use crate::types::ProcessId;
 
     /// SHM_CREATE: single-page region is fully covered by capability.
     #[kani::proof]

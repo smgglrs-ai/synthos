@@ -78,7 +78,7 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
     use uefi::cstr16;
 
-    static PROGRAMS: [(u64, &CStr16, &[u8]); 26] = [
+    static PROGRAMS: [(u64, &CStr16, &[u8]); 27] = [
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY"),  b"cpu_loop1"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY"),  b"cpu_loop2"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY"),   b"mem_test"),
@@ -104,6 +104,7 @@ pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\NET_TEST.POLY"),   b"net_test"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FS_STRESS.POLY"),  b"fs_stres"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\POLICY.POLY"),     b"policy"),
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FB_TEST.POLY"),    b"fb_test"),
         (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\PRIMER.POLY"),     b"primer"),
     ];
 
