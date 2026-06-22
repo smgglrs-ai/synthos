@@ -1,0 +1,23 @@
+id: "SYNTHOS-046"
+title: "Shell program"
+status: planned
+priority: high
+effort: M
+depends_on: ['SYNTHOS-045']
+scope: ['programs/shell/']
+description: |
+  Interactive command shell — the first "app" on the console.
+
+  Features:
+  - Prompt with current directory
+  - Built-in commands: ls, cat, cd, pwd, echo, clear, help, exit
+  - Program execution: spawn programs by name from SynthFS disk
+  - Line editing: backspace, basic cursor (home/end)
+  - Command history (fixed-size ring buffer, up/down arrows)
+  - Pipe stdout of spawned programs to console
+
+  Connects to "console" service for I/O. Uses SYS_OPEN/READ/STAT
+  for filesystem access, SYS_SPAWN_DATA for program execution.
+
+  Kani: verify line buffer bounds, history ring index
+  TLA+: not needed (sequential user interaction)

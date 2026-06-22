@@ -1,0 +1,21 @@
+id: "SYNTHOS-043"
+title: "GOP framebuffer passthrough in BootInfo"
+status: planned
+priority: high
+effort: M
+scope: ['bootloader-uefi/', 'interfaces/', 'catalyst/']
+description: |
+  Pass the UEFI GOP framebuffer address, stride, resolution, and pixel format
+  through BootInfo so the kernel and user-space can draw pixels after
+  ExitBootServices.
+
+  Steps:
+  - Add FramebufferInfo to BootInfo (interfaces crate): base_addr, stride,
+    width, height, pixel_format (RGB/BGR/bitmask)
+  - In bootloader: query GOP before ExitBootServices, populate FramebufferInfo
+  - In kernel: identity-map the framebuffer physical pages (may span several MB)
+  - Expose framebuffer info via SYS_GET_INFO subcommand
+  - Smoke test: kernel writes colored pixels to confirm framebuffer works
+
+  Kani: verify FramebufferInfo parsing, pixel offset calculations (no overflow)
+  TLA+: not needed for this phase (no protocol)

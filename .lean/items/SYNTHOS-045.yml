@@ -1,0 +1,38 @@
+id: "SYNTHOS-045"
+title: "Console server monomer (framebuffer terminal)"
+status: planned
+priority: high
+effort: L
+depends_on: ['SYNTHOS-043', 'SYNTHOS-044']
+scope: ['monomers/console-server/', 'libsynthos/']
+description: |
+  Full-screen framebuffer terminal — the first interactive SynthOS experience.
+  Receives keyboard events from kbd0 and program output via IPC,
+  renders text to the GOP framebuffer using noto-sans-mono-bitmap.
+
+  Components:
+  1. Font rendering: noto-sans-mono-bitmap (pre-rasterized, no_std, no alloc,
+     no float) — compile-time glyph bitmaps for ASCII range
+  2. Character grid: fixed-size grid (cols x rows based on resolution / glyph size)
+  3. VT100 escape sequence parser: verified state machine for cursor movement,
+     colors (ANSI 16), clear screen, scroll. Subset of ECMA-48.
+  4. Scrollback buffer: ring buffer of lines (fixed size, e.g., 1000 lines)
+  5. IPC protocol: programs connect to "console" service, send bytes (stdout),
+     receive KeyEvents (stdin)
+
+  Architecture:
+  - console-server owns the framebuffer mapping (SYS_MAP for GOP pages)
+  - Uses wait_events to multiplex kbd0 IRQ events + client IPC
+  - Renders glyphs by blitting pre-rasterized bitmaps to framebuffer memory
+  - Double-buffering via back buffer to avoid tearing
+
+  Kani proofs:
+  - Escape sequence parser: all states reachable, no stuck states
+  - Pixel write bounds: no write outside framebuffer dimensions
+  - Character grid: cursor always within bounds after any operation
+  - Scroll: ring buffer index never overflows
+
+  TLA+ spec:
+  - Console protocol: producer (program) / consumer (renderer) with
+    flow control. Properties: no lost characters, cursor always valid,
+    scroll preserves line order.

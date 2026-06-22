@@ -1,0 +1,22 @@
+id: "SYNTHOS-044"
+title: "virtio-input keyboard driver monomer"
+status: planned
+priority: high
+effort: M
+depends_on: ['SYNTHOS-043']
+scope: ['monomers/kbd-driver/', 'libsynthos/']
+description: |
+  User-space keyboard driver using virtio-input PCI device.
+
+  Steps:
+  - PCI discovery for virtio-input (vendor 0x1AF4, device 0x1052)
+  - Virtqueue setup (reuse pattern from virtio-blk if applicable)
+  - Read virtio_input_event structs (type, code, value) from RX virtqueue
+  - Translate Linux-compatible evdev keycodes to a SynthOS KeyEvent struct
+  - Serve keyboard events over IPC as "kbd0" service
+  - QEMU flags: -device virtio-keyboard-pci
+
+  KeyEvent struct: { keycode: u16, pressed: bool, modifiers: u8 }
+
+  Kani: verify keycode translation table bounds, virtqueue descriptor safety
+  TLA+: not needed (stateless event forwarding)
