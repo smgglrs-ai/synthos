@@ -289,6 +289,7 @@ QEMU_ARGS=(
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
     -device igb,netdev=net0
     -netdev user,id=net0
+    -vga std
 )
 
 if [ $HEADLESS -eq 1 ]; then

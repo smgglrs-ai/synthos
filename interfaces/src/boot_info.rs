@@ -127,6 +127,31 @@ impl ProgramInfo {
     }
 }
 
+/// UEFI GOP framebuffer information
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct FramebufferInfo {
+    pub base_addr: u64,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bpp: u8,
+    pub pixel_format: u8,
+    pub _pad: [u8; 2],
+}
+
+pub const PIXEL_FORMAT_RGB: u8 = 0;
+pub const PIXEL_FORMAT_BGR: u8 = 1;
+
+impl FramebufferInfo {
+    pub const fn zeroed() -> Self {
+        FramebufferInfo {
+            base_addr: 0, stride: 0, width: 0, height: 0,
+            bpp: 0, pixel_format: 0, _pad: [0; 2],
+        }
+    }
+}
+
 /// Boot information passed from bootloader to kernel
 ///
 /// # Memory Layout
@@ -202,6 +227,15 @@ pub struct BootInfo {
 
     /// Maximum physical frames per process (0 = use default 1024)
     pub max_frames_per_process: u32,
+
+    // ===== Framebuffer (GOP) =====
+
+    /// 1 if framebuffer info is valid, 0 otherwise
+    pub fb_present: u8,
+    pub _fb_pad: [u8; 7],
+
+    /// GOP framebuffer info (valid only if fb_present == 1)
+    pub framebuffer: FramebufferInfo,
 }
 
 impl BootInfo {
@@ -234,6 +268,10 @@ impl BootInfo {
             // Runtime limits (0 = use defaults)
             max_shm_pages: 0,
             max_frames_per_process: 0,
+            // Framebuffer
+            fb_present: 0,
+            _fb_pad: [0; 7],
+            framebuffer: FramebufferInfo::zeroed(),
         }
     }
 

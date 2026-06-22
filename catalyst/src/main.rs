@@ -61,6 +61,7 @@ mod system_limits;
 mod per_cpu;
 mod smp;
 mod ap_trampoline;
+pub mod framebuffer;
 mod process_pools;
 mod trace;
 mod compiler_builtins;
@@ -270,6 +271,13 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     trace::init(boot_info);
     acpi::init(boot_info.acpi_rsdp_addr);
     pci::init();
+
+    // Initialize framebuffer if GOP provided one
+    if boot_info.fb_present == 1 {
+        framebuffer::init(&boot_info.framebuffer);
+        // Smoke test: draw a colored bar at the top
+        framebuffer::fill_rect(0, 0, boot_info.framebuffer.width, 4, 0x00, 0x80, 0xFF);
+    }
 
     // Initialize per-CPU data for BSP
     let bsp_apic_id = acpi::get_cpu_info(0).map(|c| c.apic_id).unwrap_or(0);
