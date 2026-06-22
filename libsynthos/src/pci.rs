@@ -131,6 +131,8 @@ pub fn enable_bus_master(device_index: usize) -> Result<(), SyscallError> {
 }
 
 const INFO_REQUEST_MSIX: u64 = 0x44;
+const INFO_PCI_CONFIG_READ: u64 = 0x48;
+const INFO_PCI_BAR_SIZE: u64 = 0x49;
 
 /// Request an MSI-X interrupt vector for a PCI device.
 ///
@@ -146,4 +148,92 @@ pub fn request_msix(device_index: usize, table_entry: u16) -> Result<u8, Syscall
     } else {
         Ok(ret as u8)
     }
+}
+
+/// Read a 32-bit value from PCI configuration space.
+/// Offset must be 4-byte aligned and ≤ 0xFC.
+pub fn config_read(device_index: usize, offset: u8) -> Result<u32, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, INFO_PCI_CONFIG_READ, device_index as u64, offset as u64, 0, 0, 0)
+    };
+    if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
+        Err(SyscallError::from_code(ret))
+    } else {
+        Ok(ret as u32)
+    }
+}
+
+/// Query the size of a PCI BAR in bytes.
+pub fn bar_size(device_index: usize, bar_index: usize) -> Result<u64, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, INFO_PCI_BAR_SIZE, device_index as u64, bar_index as u64, 0, 0, 0)
+    };
+    if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
+        Err(SyscallError::from_code(ret))
+    } else {
+        Ok(ret)
+    }
+}
+
+/// Find the first PCI capability with the given ID.
+/// Returns the config space offset of the capability header, or None.
+pub fn find_capability(device_index: usize, cap_id: u8) -> Option<u8> {
+    let status = config_read(device_index, 0x04).ok()? >> 16;
+    if status & (1 << 4) == 0 { return None; }
+    let mut offset = (config_read(device_index, 0x34).ok()? & 0xFF) as u8;
+    offset &= 0xFC; // must be dword-aligned
+    while offset != 0 {
+        let cap_header = config_read(device_index, offset).ok()?;
+        if (cap_header & 0xFF) as u8 == cap_id {
+            return Some(offset);
+        }
+        offset = ((cap_header >> 8) & 0xFC) as u8;
+    }
+    None
+}
+
+/// Find all PCI capabilities with the given ID.
+/// Returns the number found (up to buf.len()). Each entry is (offset, cap_header).
+pub fn find_all_capabilities(device_index: usize, cap_id: u8, buf: &mut [(u8, u32)]) -> usize {
+    let status = match config_read(device_index, 0x04) {
+        Ok(v) => v >> 16,
+        Err(_) => return 0,
+    };
+    if status & (1 << 4) == 0 { return 0; }
+    let mut offset = match config_read(device_index, 0x34) {
+        Ok(v) => (v & 0xFC) as u8,
+        Err(_) => return 0,
+    };
+    let mut count = 0;
+    while offset != 0 && count < buf.len() {
+        let cap_header = match config_read(device_index, offset) {
+            Ok(v) => v,
+            Err(_) => break,
+        };
+        if (cap_header & 0xFF) as u8 == cap_id {
+            buf[count] = (offset, cap_header);
+            count += 1;
+        }
+        offset = ((cap_header >> 8) & 0xFC) as u8;
+    }
+    count
+}
+
+static mut NEXT_BAR_VADDR: u64 = 0x50_0000;
+
+/// Allocate a virtual address range for BAR mapping.
+/// Returns a page-aligned virtual address. Thread-unsafe (single-process use).
+pub fn alloc_bar_vaddr(num_pages: u64) -> u64 {
+    let vaddr = unsafe { NEXT_BAR_VADDR };
+    unsafe { NEXT_BAR_VADDR += num_pages * 4096; }
+    vaddr
+}
+
+/// Map a PCI BAR with auto-allocated virtual address.
+/// Pass vaddr=0 to auto-allocate.
+pub fn map_bar_auto(device_index: usize, bar_index: usize, num_pages: u64)
+    -> Result<MmioRegion, SyscallError>
+{
+    let vaddr = alloc_bar_vaddr(num_pages);
+    map_bar(device_index, bar_index, vaddr, num_pages)
 }

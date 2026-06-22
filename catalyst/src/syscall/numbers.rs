@@ -71,6 +71,8 @@ pub const INFO_PCI_DEVICE_INFO: u64 = 0x41;
 pub const INFO_PCI_BAR_INFO: u64 = 0x42;
 pub const INFO_REQUEST_MMIO: u64 = 0x43;
 pub const INFO_REQUEST_MSIX: u64 = 0x44;
+pub const INFO_PCI_CONFIG_READ: u64 = 0x48;
+pub const INFO_PCI_BAR_SIZE: u64 = 0x49;
 
 /// Display (0x50-0x5F)
 pub const INFO_GET_FRAMEBUFFER: u64 = 0x50;

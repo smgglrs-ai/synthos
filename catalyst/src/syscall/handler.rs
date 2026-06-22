@@ -826,6 +826,32 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
             vector as u64
         }
+        INFO_PCI_CONFIG_READ => {
+            let dev_idx = arg2 as usize;
+            let offset = arg3 as u8;
+            if offset & 3 != 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            match crate::pci::get_device(dev_idx) {
+                Some(d) => unsafe {
+                    crate::pci::pci_config_read(d.bus, d.device, d.function, offset) as u64
+                },
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_PCI_BAR_SIZE => {
+            let dev_idx = arg2 as usize;
+            let bar_idx = arg3 as usize;
+            match crate::pci::get_device(dev_idx) {
+                Some(d) => {
+                    let size = unsafe {
+                        crate::pci::bar_size(d.bus, d.device, d.function, bar_idx as u8)
+                    };
+                    size as u64
+                }
+                None => ERR_INVALID_ARGUMENT,
+            }
+        }
         // Non-blocking IPC receive: dequeue message if available
         0x46 => {
             let msg_ptr = arg2;
