@@ -1,14 +1,54 @@
 use interfaces::boot_info::FramebufferInfo;
+use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+use x86_64::VirtAddr as X86VirtAddr;
+use x86_64::PhysAddr as X86PhysAddr;
+
+const PAGE_SIZE: u64 = 4096;
+
+// Virtual base for the framebuffer mapping. Uses PML4[2] which is unused
+// by the kernel (PML4[0]) and user stack (PML4[223]). Only the pages
+// needed for stride * height bytes are actually mapped.
+const FB_VIRT_BASE: u64 = 0x0000_0100_0000_0000;
 
 static mut FB_INFO: Option<FramebufferInfo> = None;
 
 pub fn init(info: &FramebufferInfo) {
-    unsafe {
-        FB_INFO = Some(*info);
-    }
-    crate::serial_println!("Framebuffer: {}x{} @ {:#x} (stride={}, bpp={}, fmt={})",
+    let fb_size = (info.stride as u64) * (info.height as u64);
+    let num_pages = (fb_size + PAGE_SIZE - 1) / PAGE_SIZE;
+
+    crate::serial_println!("Framebuffer: {}x{} phys={:#x} (stride={}, bpp={}, fmt={}, {}KB, {} pages)",
         info.width, info.height, info.base_addr,
-        info.stride, info.bpp, info.pixel_format);
+        info.stride, info.bpp, info.pixel_format,
+        fb_size / 1024, num_pages);
+
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::NO_EXECUTE
+        | PageTableFlags::WRITE_THROUGH;
+
+    let mut mapped = 0u64;
+    while mapped < num_pages {
+        let virt = FB_VIRT_BASE + mapped * PAGE_SIZE;
+        let phys = info.base_addr + mapped * PAGE_SIZE;
+        let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(virt));
+        let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(phys));
+        unsafe {
+            let mut allocator = crate::paging::CatalystFrameAllocator;
+            if let Err(e) = crate::paging::map_page_current_cr3(page, frame, flags, &mut allocator) {
+                crate::serial_println!("Framebuffer: map failed at page {}: {:?}", mapped, e);
+                return;
+            }
+        }
+        mapped += 1;
+    }
+
+    let mut mapped_info = *info;
+    mapped_info.base_addr = FB_VIRT_BASE;
+
+    unsafe {
+        FB_INFO = Some(mapped_info);
+    }
+    crate::serial_println!("Framebuffer: mapped {} pages phys={:#x} -> virt={:#x}", num_pages, info.base_addr, FB_VIRT_BASE);
 }
 
 pub fn info() -> Option<FramebufferInfo> {
