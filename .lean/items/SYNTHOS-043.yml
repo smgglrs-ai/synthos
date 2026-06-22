@@ -1,6 +1,6 @@
 id: "SYNTHOS-043"
 title: "GOP framebuffer passthrough in BootInfo"
-status: planned
+status: done
 priority: high
 effort: M
 scope: ['bootloader-uefi/', 'interfaces/', 'catalyst/']
