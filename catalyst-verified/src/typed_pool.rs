@@ -291,7 +291,8 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(10)]
     fn verify_conservation_after_growth() {
-        let mut pool = TypedPool::new(512);
+        // slot_size=1024 → 4 slots/page → 2 pages = 8 slots = MAX_SLOTS under Kani
+        let mut pool = TypedPool::new(1024);
         assert_eq!(pool.capacity(), 0);
         assert_eq!(pool.free_count() + pool.allocated_count(), 0);
 
@@ -303,7 +304,7 @@ mod verification {
         if let Some(_h) = pool.allocate() {
             assert_eq!(pool.free_count() + pool.allocated_count(), cap1);
 
-            pool.add_page(0x2000);
+            assert!(pool.add_page(0x2000));
             let cap2 = pool.capacity();
             assert!(cap2 > cap1);
             assert_eq!(pool.free_count() + pool.allocated_count(), cap2);
@@ -406,7 +407,8 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(10)]
     fn verify_destroy_returns_all_pages() {
-        let mut pool = make_pool(512, 2);
+        // slot_size=1024 → 4 slots/page → 2 pages = 8 slots ≤ MAX_SLOTS under Kani
+        let mut pool = make_pool(1024, 2);
         let page0 = pool.backing_pages[0];
         let page1 = pool.backing_pages[1];
 
