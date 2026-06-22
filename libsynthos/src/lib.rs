@@ -40,6 +40,7 @@ pub mod wait_events; // Multiplexed event waiting (IRQ + IPC)
 pub mod net;      // Network client API (send/receive frames via net0)
 pub mod blk;      // Block device client (read/write sectors via blk0 service)
 pub mod policy;   // PolicyServer operations (register, set/get manifest, resume)
+pub mod framebuffer; // GOP framebuffer access (query info, map, draw pixels)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

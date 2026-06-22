@@ -72,6 +72,10 @@ pub const INFO_PCI_BAR_INFO: u64 = 0x42;
 pub const INFO_REQUEST_MMIO: u64 = 0x43;
 pub const INFO_REQUEST_MSIX: u64 = 0x44;
 
+/// Display (0x50-0x5F)
+pub const INFO_GET_FRAMEBUFFER: u64 = 0x50;
+pub const INFO_MAP_FRAMEBUFFER: u64 = 0x51;
+
 /// Error codes (high values to avoid confusion with success)
 pub const ERR_INVALID_SYSCALL: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 pub const ERR_INVALID_CAPABILITY: u64 = 0xFFFF_FFFF_FFFF_FFFE;

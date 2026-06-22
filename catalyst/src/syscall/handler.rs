@@ -849,6 +849,69 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 Err(_) => ERR_INVALID_ARGUMENT,
             }
         }
+        INFO_GET_FRAMEBUFFER => {
+            // arg2 = user buffer pointer (must fit FramebufferInfo: 24 bytes)
+            if arg2 == 0 || arg2 > 0x7FFF_FFFF_FFFF {
+                return ERR_INVALID_ARGUMENT;
+            }
+            match crate::framebuffer::info() {
+                Some(fb) => {
+                    let ptr = arg2 as *mut u8;
+                    unsafe {
+                        core::ptr::write(ptr as *mut u64, fb.base_addr);
+                        core::ptr::write((ptr.add(8)) as *mut u32, fb.stride);
+                        core::ptr::write((ptr.add(12)) as *mut u32, fb.width);
+                        core::ptr::write((ptr.add(16)) as *mut u32, fb.height);
+                        core::ptr::write(ptr.add(20), fb.bpp);
+                        core::ptr::write(ptr.add(21), fb.pixel_format);
+                    }
+                    0
+                }
+                None => ERR_OUT_OF_RESOURCES,
+            }
+        }
+        INFO_MAP_FRAMEBUFFER => {
+            // arg2 = virtual address to map framebuffer at (page-aligned)
+            let vaddr = arg2;
+            if vaddr == 0 || !vaddr.is_multiple_of(4096) || vaddr > 0x7FFF_FFFF_FFFF {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let fb = match crate::framebuffer::info() {
+                Some(fb) => fb,
+                None => return ERR_OUT_OF_RESOURCES,
+            };
+            let fb_size = (fb.stride as u64) * (fb.height as u64);
+            let num_pages = (fb_size + 4095) / 4096;
+            let page_flags = x86_64::structures::paging::PageTableFlags::PRESENT
+                | x86_64::structures::paging::PageTableFlags::WRITABLE
+                | x86_64::structures::paging::PageTableFlags::USER_ACCESSIBLE
+                | x86_64::structures::paging::PageTableFlags::NO_EXECUTE
+                | x86_64::structures::paging::PageTableFlags::WRITE_THROUGH;
+
+            let mut i = 0u64;
+            while i < num_pages {
+                let page_vaddr = vaddr + i * 4096;
+                let page_phys = fb.base_addr + i * 4096;
+                let page = x86_64::structures::paging::Page::<x86_64::structures::paging::Size4KiB>::containing_address(
+                    x86_64::VirtAddr::new(page_vaddr),
+                );
+                let frame = x86_64::structures::paging::PhysFrame::<x86_64::structures::paging::Size4KiB>::containing_address(
+                    x86_64::PhysAddr::new(page_phys),
+                );
+                unsafe {
+                    let mut allocator = crate::paging::CatalystFrameAllocator;
+                    if let Err(_) = crate::paging::map_page_current_cr3(
+                        page, frame, page_flags, &mut allocator,
+                    ) {
+                        return ERR_OUT_OF_RESOURCES;
+                    }
+                }
+                i += 1;
+            }
+            crate::serial_println!("SYS_GET_INFO: Mapped {} framebuffer pages at {:#x} for PID {}",
+                num_pages, vaddr, pid.as_u64());
+            num_pages
+        }
         _ => ERR_INVALID_ARGUMENT,
     }
 }

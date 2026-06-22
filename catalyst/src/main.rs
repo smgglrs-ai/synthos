@@ -272,11 +272,8 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     acpi::init(boot_info.acpi_rsdp_addr);
     pci::init();
 
-    // Initialize framebuffer if GOP provided one
     if boot_info.fb_present == 1 {
         framebuffer::init(&boot_info.framebuffer);
-        // Smoke test: draw a colored bar at the top
-        framebuffer::fill_rect(0, 0, boot_info.framebuffer.width, 4, 0x00, 0x80, 0xFF);
     }
 
     // Initialize per-CPU data for BSP
