@@ -2,6 +2,7 @@
 
 use libsynthos::dma::DmaBuffer;
 use libsynthos::mmio::MmioRegion;
+use libsynthos::pci;
 use libsynthos::print;
 use libsynthos::process;
 
@@ -83,10 +84,10 @@ const NUM_RX_DESC: usize = 8;
 const NUM_TX_DESC: usize = 8;
 const DESC_SIZE: usize = 16;
 
-const RX_RING_VADDR: u64 = 0x52_0000;
-const TX_RING_VADDR: u64 = 0x52_1000;
-const RX_BUF_VADDR: u64 = 0x52_2000;
-const TX_BUF_VADDR: u64 = 0x52_6000;
+static mut RX_RING_VADDR: u64 = 0;
+static mut TX_RING_VADDR: u64 = 0;
+static mut RX_BUF_VADDR: u64 = 0;
+static mut TX_BUF_VADDR: u64 = 0;
 
 /// RX descriptor — read format (what we write) and writeback format (what QEMU writes).
 /// QEMU igb always uses the advanced writeback format in the second 8 bytes:
@@ -183,16 +184,23 @@ impl IgbNic {
         regs.poll32(REG_MDIC, MDIC_READY, MDIC_READY, 100_000).ok();
 
         // 5. Allocate DMA buffers
-        let rx_ring = DmaBuffer::allocate(RX_RING_VADDR, 1).unwrap_or_else(|_| {
+        unsafe {
+            RX_RING_VADDR = pci::alloc_bar_vaddr(1);
+            TX_RING_VADDR = pci::alloc_bar_vaddr(1);
+            RX_BUF_VADDR = pci::alloc_bar_vaddr(4);
+            TX_BUF_VADDR = pci::alloc_bar_vaddr(4);
+        }
+
+        let rx_ring = DmaBuffer::allocate(unsafe { RX_RING_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: RX ring alloc\n"); process::exit(1);
         });
-        let tx_ring = DmaBuffer::allocate(TX_RING_VADDR, 1).unwrap_or_else(|_| {
+        let tx_ring = DmaBuffer::allocate(unsafe { TX_RING_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: TX ring alloc\n"); process::exit(1);
         });
-        let rx_bufs = DmaBuffer::allocate(RX_BUF_VADDR, 4).unwrap_or_else(|_| {
+        let rx_bufs = DmaBuffer::allocate(unsafe { RX_BUF_VADDR }, 4).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: RX buf alloc\n"); process::exit(1);
         });
-        let tx_bufs = DmaBuffer::allocate(TX_BUF_VADDR, 4).unwrap_or_else(|_| {
+        let tx_bufs = DmaBuffer::allocate(unsafe { TX_BUF_VADDR }, 4).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: TX buf alloc\n"); process::exit(1);
         });
 

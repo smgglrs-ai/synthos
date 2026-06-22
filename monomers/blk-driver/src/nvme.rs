@@ -2,6 +2,7 @@
 
 use libsynthos::dma::DmaBuffer;
 use libsynthos::mmio::MmioRegion;
+use libsynthos::pci;
 use libsynthos::print;
 use libsynthos::process;
 
@@ -38,13 +39,13 @@ const IO_DATASET_MGMT: u8 = 0x09;
 const ADMIN_QUEUE_SIZE: u16 = 16;
 const IO_QUEUE_SIZE: u16 = 16;
 
-// Virtual addresses for driver buffers
-const ASQ_VADDR: u64 = 0x50_4000;
-const ACQ_VADDR: u64 = 0x50_5000;
-const IOSQ_VADDR: u64 = 0x50_6000;
-const IOCQ_VADDR: u64 = 0x50_7000;
-const DATA_VADDR: u64 = 0x50_8000;
-const IDENTIFY_VADDR: u64 = 0x50_9000;
+// DMA buffer virtual addresses — allocated dynamically at init time
+static mut ASQ_VADDR: u64 = 0;
+static mut ACQ_VADDR: u64 = 0;
+static mut IOSQ_VADDR: u64 = 0;
+static mut IOCQ_VADDR: u64 = 0;
+static mut DATA_VADDR: u64 = 0;
+static mut IDENTIFY_VADDR: u64 = 0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -127,22 +128,32 @@ impl NvmeController {
         print::u64(dstrd as u64);
         print::str(b"\n");
 
-        let asq = DmaBuffer::allocate(ASQ_VADDR, 1).unwrap_or_else(|_| {
+        // Allocate DMA buffer virtual addresses dynamically
+        unsafe {
+            ASQ_VADDR = pci::alloc_bar_vaddr(1);
+            ACQ_VADDR = pci::alloc_bar_vaddr(1);
+            IOSQ_VADDR = pci::alloc_bar_vaddr(1);
+            IOCQ_VADDR = pci::alloc_bar_vaddr(1);
+            DATA_VADDR = pci::alloc_bar_vaddr(1);
+            IDENTIFY_VADDR = pci::alloc_bar_vaddr(1);
+        }
+
+        let asq = DmaBuffer::allocate(unsafe { ASQ_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: ASQ alloc\n"); process::exit(1);
         });
-        let acq = DmaBuffer::allocate(ACQ_VADDR, 1).unwrap_or_else(|_| {
+        let acq = DmaBuffer::allocate(unsafe { ACQ_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: ACQ alloc\n"); process::exit(1);
         });
-        let iosq = DmaBuffer::allocate(IOSQ_VADDR, 1).unwrap_or_else(|_| {
+        let iosq = DmaBuffer::allocate(unsafe { IOSQ_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: IOSQ alloc\n"); process::exit(1);
         });
-        let iocq = DmaBuffer::allocate(IOCQ_VADDR, 1).unwrap_or_else(|_| {
+        let iocq = DmaBuffer::allocate(unsafe { IOCQ_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: IOCQ alloc\n"); process::exit(1);
         });
-        let data = DmaBuffer::allocate(DATA_VADDR, 1).unwrap_or_else(|_| {
+        let data = DmaBuffer::allocate(unsafe { DATA_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: data alloc\n"); process::exit(1);
         });
-        let identify = DmaBuffer::allocate(IDENTIFY_VADDR, 1).unwrap_or_else(|_| {
+        let identify = DmaBuffer::allocate(unsafe { IDENTIFY_VADDR }, 1).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: identify alloc\n"); process::exit(1);
         });
 

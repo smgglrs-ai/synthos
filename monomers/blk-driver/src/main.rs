@@ -10,7 +10,6 @@ mod nvme;
 
 use libsynthos::{process, ipc, memory, services, pci, print};
 
-const BAR0_VADDR: u64 = 0x50_0000;
 
 // NVMe PCI class
 const NVME_CLASS: u8 = 0x01;
@@ -35,7 +34,7 @@ pub extern "C" fn _start() -> ! {
         print::str(b"[BLK] Found NVMe at PCI index ");
         print::u64(idx as u64);
         print::str(b"\n");
-        let regs = pci::map_bar(idx, 0, BAR0_VADDR, 4).unwrap_or_else(|_| {
+        let regs = pci::map_bar_auto(idx, 0, 4).unwrap_or_else(|_| {
             print::str(b"[BLK] FAIL: BAR0 map\n");
             process::exit(1);
         });

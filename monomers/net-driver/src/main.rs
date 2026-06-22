@@ -17,7 +17,6 @@ use libsynthos::{process, ipc, memory, services, pci, print, irq};
 use libsynthos::wait_events::{EventSource, WaitMode};
 use ring::ClientRing;
 
-const BAR0_VADDR: u64 = 0x50_0000;
 
 const INTEL_VENDOR: u16 = 0x8086;
 const IGB_82576_DEVICE: u16 = 0x10C9;
@@ -167,7 +166,7 @@ pub extern "C" fn _start() -> ! {
         print::str(b"[NET] Found igb (82576) at PCI index ");
         print::u64(idx as u64);
         print::str(b"\n");
-        let regs = pci::map_bar(idx, 0, BAR0_VADDR, 32).unwrap_or_else(|_| {
+        let regs = pci::map_bar_auto(idx, 0, 32).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: BAR0 map\n");
             process::exit(1);
         });
