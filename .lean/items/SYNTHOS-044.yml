@@ -1,6 +1,6 @@
 id: "SYNTHOS-044"
 title: "virtio-input keyboard driver monomer"
-status: planned
+status: done
 priority: high
 effort: M
 depends_on: ['SYNTHOS-043']

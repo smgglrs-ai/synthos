@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 41 completed items
+# 42 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -263,4 +263,11 @@ Known limitations:
     status: done
     priority: high
     effort: M
+
+  - id: "SYNTHOS-044"
+    title: "virtio-input keyboard driver monomer"
+    status: done
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-043']
 

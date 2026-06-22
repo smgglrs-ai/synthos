@@ -11,17 +11,22 @@ cd "$PROJECT_ROOT"
 # Parse arguments
 NO_BUILD=0
 HEADLESS=0
+INJECT_KEYS=0
 
 for arg in "$@"; do
     case $arg in
         --no-build)
             NO_BUILD=1
             shift
-            ;; 
+            ;;
         --headless)
             HEADLESS=1
             shift
-            ;; 
+            ;;
+        --inject-keys)
+            INJECT_KEYS=1
+            shift
+            ;;
     esac
 done
 
@@ -208,6 +213,14 @@ if [ -f "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FB_TEST.POLY"
     echo "  Copied fb_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/monomers/kbd-driver/kbd_driver.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/kbd-driver/kbd_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/KBD_DRV.POLY"
+    echo "  Copied kbd_driver.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/KBD_TEST.POLY"
+    echo "  Copied kbd_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
@@ -294,20 +307,54 @@ QEMU_ARGS=(
     -device igb,netdev=net0
     -netdev user,id=net0
     -vga std
+    -device virtio-keyboard-pci
 )
 
 if [ $HEADLESS -eq 1 ]; then
     QEMU_ARGS+=(-display none)
 fi
 
+if [ $INJECT_KEYS -eq 1 ]; then
+    QEMU_ARGS+=(-monitor unix:$TMPDIR/monitor.sock,server,nowait)
+fi
+
 echo "Using OVMF: $OVMF_CODE (format: $OVMF_FORMAT)"
 echo "Command: qemu-system-x86_64 ${QEMU_ARGS[*]}"
-echo 
+echo
 
-qemu-system-x86_64 "${QEMU_ARGS[@]}" || QEMU_EXIT=$?
+if [ $INJECT_KEYS -eq 1 ] && command -v socat &>/dev/null; then
+    # Background QEMU + inject keystrokes via monitor
+    qemu-system-x86_64 "${QEMU_ARGS[@]}" &
+    QEMU_PID=$!
 
-# Capture exit code (default to 1 if not set by || above)
-QEMU_EXIT=${QEMU_EXIT:-$?}
+    # Wait for monitor socket
+    for i in $(seq 1 50); do
+        [ -S "$TMPDIR/monitor.sock" ] && break
+        sleep 0.1
+    done
+
+    # Inject keystrokes in background, then exit subshell
+    (
+        sleep 1
+        for attempt in 1 2 3 4 5 6 7 8; do
+            [ -S "$TMPDIR/monitor.sock" ] || break
+            printf "sendkey a\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1 || break
+            sleep 0.2
+            printf "sendkey ret\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1 || break
+            sleep 0.5
+        done
+    ) &
+    INJECT_PID=$!
+
+    # Wait for QEMU to exit
+    wait $QEMU_PID
+    QEMU_EXIT=$?
+    kill $INJECT_PID 2>/dev/null
+    wait $INJECT_PID 2>/dev/null
+else
+    qemu-system-x86_64 "${QEMU_ARGS[@]}" || QEMU_EXIT=$?
+    QEMU_EXIT=${QEMU_EXIT:-$?}
+fi
 
 echo
 echo "========================================="

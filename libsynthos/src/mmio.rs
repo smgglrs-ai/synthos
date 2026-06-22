@@ -21,6 +21,22 @@ impl MmioRegion {
         self.size_pages
     }
 
+    pub fn read8(&self, offset: usize) -> u8 {
+        unsafe { core::ptr::read_volatile((self.base + offset) as *const u8) }
+    }
+
+    pub fn write8(&self, offset: usize, val: u8) {
+        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u8, val) }
+    }
+
+    pub fn read16(&self, offset: usize) -> u16 {
+        unsafe { core::ptr::read_volatile((self.base + offset) as *const u16) }
+    }
+
+    pub fn write16(&self, offset: usize, val: u16) {
+        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u16, val) }
+    }
+
     pub fn read32(&self, offset: usize) -> u32 {
         unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
     }

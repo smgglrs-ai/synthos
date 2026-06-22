@@ -169,6 +169,33 @@ pub fn configure_device_msix(
 
     let table_phys = bar_base + cap.table_offset as u64;
 
+    // Map the MSI-X table page into kernel address space
+    // BAR addresses may be above the 1GB identity map
+    let table_page_phys = table_phys & !0xFFF;
+    let table_page_offset = (table_phys & 0xFFF) as usize;
+    let table_virt = {
+        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+        use x86_64::VirtAddr as X86VirtAddr;
+        use x86_64::PhysAddr as X86PhysAddr;
+
+        // Use a dedicated kernel virtual address for MSI-X table access
+        static MSIX_MAP_VADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0x0000_0100_0010_0000);
+        let vaddr = MSIX_MAP_VADDR.fetch_add(0x1000, core::sync::atomic::Ordering::SeqCst);
+
+        let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(vaddr));
+        let frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(table_page_phys));
+        let flags = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::WRITE_THROUGH;
+        unsafe {
+            let mut allocator = crate::paging::CatalystFrameAllocator;
+            crate::paging::map_page_current_cr3(page, frame, flags, &mut allocator)
+                .map_err(|_| "failed to map MSI-X table page")?;
+        }
+        vaddr + table_page_offset as u64
+    };
+
     let apic_id = unsafe {
         if let Some(apic_virt) = crate::interrupts::apic_virt_addr() {
             let id_ptr = (apic_virt + 0x020) as *const u32;
@@ -179,11 +206,19 @@ pub fn configure_device_msix(
     };
 
     unsafe {
-        write_table_entry(table_phys as *mut u8, table_entry, vector, apic_id);
+        write_table_entry(table_virt as *mut u8, table_entry, vector, apic_id);
     }
 
     enable_msix(dev.bus, dev.device, dev.function, cap.config_offset);
     disable_function_mask(dev.bus, dev.device, dev.function, cap.config_offset);
+
+    log_info!("MSI-X: BAR");
+    crate::kprint::print_u64(cap.table_bar as u64);
+    log_info!(" phys=");
+    crate::kprint::print_hex(table_phys);
+    log_info!(" virt=");
+    crate::kprint::print_hex(table_virt);
+    log_info!("\n\r");
 
     log_info!("MSI-X: device ");
     crate::kprint::print_u64(device_index as u64);
