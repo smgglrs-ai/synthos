@@ -1,6 +1,6 @@
 id: "SYNTHOS-045"
 title: "Console server monomer (framebuffer terminal)"
-status: planned
+status: done
 priority: high
 effort: L
 depends_on: ['SYNTHOS-043', 'SYNTHOS-044']

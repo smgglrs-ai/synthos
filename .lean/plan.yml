@@ -7,7 +7,8 @@ version: 1
 items:
   - id: "SYNTHOS-045"
     title: "Console server monomer (framebuffer terminal)"
-    status: planned
+    status: done
+    progress: 100
     priority: high
     effort: L
     depends_on: ['SYNTHOS-043', 'SYNTHOS-044']

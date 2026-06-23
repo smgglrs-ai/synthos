@@ -221,6 +221,14 @@ if [ -f "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/KBD_TEST.POLY"
     echo "  Copied kbd_test.poly"
 fi
+if [ -f "$PROJECT_ROOT/monomers/console-server/console_server.poly" ]; then
+    cp "$PROJECT_ROOT/monomers/console-server/console_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CONSOLE.POLY"
+    echo "  Copied console_server.poly"
+fi
+if [ -f "$PROJECT_ROOT/examples/display/console_test/console_test.poly" ]; then
+    cp "$PROJECT_ROOT/examples/display/console_test/console_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CON_TEST.POLY"
+    echo "  Copied console_test.poly"
+fi
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
