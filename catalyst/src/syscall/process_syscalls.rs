@@ -24,6 +24,11 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
 
     crate::process_pools::init(new_pid);
 
+    if let Some(caller_pid) = crate::scheduler::current() {
+        let parent_console = crate::scheduler::get_console_pid(caller_pid);
+        crate::scheduler::set_console_pid(new_pid, parent_console);
+    }
+
     if crate::ipc::grant_initial_capability(new_pid).is_err() {
         crate::serial_println!("SYS_SPAWN: Failed to grant capability");
     }

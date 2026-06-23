@@ -24,10 +24,40 @@ use font::FontRenderer;
 use grid::Grid;
 
 const FB_VADDR: u64 = 0x6F00_0000_0000;
+const MAX_PID_STYLES: usize = 16;
 
 static mut GRID: Grid = Grid::new();
 static mut SHIFT_HELD: bool = false;
 static mut CTRL_HELD: bool = false;
+
+static mut PID_STYLES: [(u64, grid::Style); MAX_PID_STYLES] =
+    [(0, grid::Style::default()); MAX_PID_STYLES];
+
+unsafe fn load_pid_style(pid: u64) {
+    for entry in &PID_STYLES {
+        if entry.0 == pid {
+            GRID.style = entry.1;
+            return;
+        }
+    }
+    GRID.style = grid::Style::default();
+}
+
+unsafe fn save_pid_style(pid: u64) {
+    for entry in &mut PID_STYLES {
+        if entry.0 == pid {
+            entry.1 = GRID.style;
+            return;
+        }
+    }
+    for entry in &mut PID_STYLES {
+        if entry.0 == 0 {
+            entry.0 = pid;
+            entry.1 = GRID.style;
+            return;
+        }
+    }
+}
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -103,7 +133,23 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
 
+        let sender_pid = msg.from;
+
+        if msg.data[0] == CMD_KERNEL_WRITE {
+            // Fire-and-forget from kernel debug_print — no reply
+            let text = &msg.data[1..len];
+            unsafe {
+                load_pid_style(sender_pid);
+                GRID.write_text(text);
+                save_pid_style(sender_pid);
+                renderer.render_dirty_rows(&fb, &mut GRID);
+            }
+            continue;
+        }
+
+        unsafe { load_pid_style(sender_pid); }
         let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd) };
+        unsafe { save_pid_style(sender_pid); }
         ipc::reply(caller, &reply_data).ok();
 
         unsafe { renderer.render_dirty_rows(&fb, &mut GRID); }

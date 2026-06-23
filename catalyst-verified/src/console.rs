@@ -188,6 +188,95 @@ mod verification {
         assert!(result >= cursor_col);
     }
 
+    // --- Shell line buffer proofs ---
+
+    #[kani::proof]
+    fn verify_line_insert_bounded() {
+        let len: usize = kani::any();
+        let cursor: usize = kani::any();
+        let max_line: usize = 128;
+        kani::assume(len < max_line);
+        kani::assume(cursor <= len);
+        let new_len = len + 1;
+        assert!(new_len <= max_line);
+        assert!(cursor + 1 <= new_len);
+    }
+
+    #[kani::proof]
+    fn verify_line_backspace_bounded() {
+        let len: usize = kani::any();
+        let cursor: usize = kani::any();
+        kani::assume(len <= 128);
+        kani::assume(cursor > 0 && cursor <= len);
+        let new_cursor = cursor - 1;
+        let new_len = len - 1;
+        assert!(new_cursor < len);
+        assert!(new_len < 128);
+        assert!(new_cursor <= new_len);
+    }
+
+    #[kani::proof]
+    fn verify_history_ring_bounded() {
+        let write_pos: usize = kani::any();
+        let count: usize = kani::any();
+        let history_size: usize = 16;
+        kani::assume(write_pos < history_size);
+        kani::assume(count <= history_size);
+        let next_write = (write_pos + 1) % history_size;
+        assert!(next_write < history_size);
+        let new_count = if count < history_size { count + 1 } else { count };
+        assert!(new_count <= history_size);
+    }
+
+    #[kani::proof]
+    fn verify_arg_parser_bounded() {
+        let input_len: usize = kani::any();
+        let max_args: usize = 8;
+        let max_arg_len: usize = 64;
+        kani::assume(input_len <= 128);
+        let mut argc = 0usize;
+        let mut i = 0usize;
+        while i < input_len && argc < max_args {
+            argc += 1;
+            i += 1;
+        }
+        assert!(argc <= max_args);
+    }
+
+    // --- Console routing proofs ---
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn verify_kernel_write_chunks_bounded() {
+        let msg_len: u64 = kani::any();
+        kani::assume(msg_len > 0 && msg_len <= 189);
+        let mut offset = 0u64;
+        let mut chunks = 0u32;
+        while offset < msg_len {
+            let chunk = (msg_len - offset).min(63);
+            assert!(chunk >= 1 && chunk <= 63);
+            offset += chunk;
+            chunks += 1;
+        }
+        assert!(offset == msg_len);
+        assert!(chunks <= 3);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn verify_kernel_write_total_bytes() {
+        let msg_len: u64 = kani::any();
+        kani::assume(msg_len > 0 && msg_len <= 189);
+        let mut total_sent = 0u64;
+        let mut offset = 0u64;
+        while offset < msg_len {
+            let chunk = (msg_len - offset).min(63);
+            total_sent += chunk;
+            offset += chunk;
+        }
+        assert!(total_sent == msg_len);
+    }
+
     #[kani::proof]
     fn verify_tab_stop_alignment() {
         let cursor_col: usize = kani::any();

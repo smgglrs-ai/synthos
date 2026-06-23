@@ -1,0 +1,337 @@
+use libsynthos::console::{ConsoleClient, Rgb, STYLE_BOLD, STYLE_DIM};
+use libsynthos::{fs, process, memory};
+
+fn write_u64(con: &ConsoleClient, val: u64) {
+    let mut buf = [b'0'; 20];
+    let mut v = val;
+    if v == 0 {
+        con.write(b"0").ok();
+        return;
+    }
+    let mut i = 19;
+    while v > 0 {
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if i == 0 { break; }
+        i -= 1;
+    }
+    con.write(&buf[i + 1..]).ok();
+}
+
+pub fn cmd_help(con: &ConsoleClient) {
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.write(b"Built-in commands:\n").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+
+    let cmds: &[(&[u8], &[u8])] = &[
+        (b"help", b"Show this help"),
+        (b"clear", b"Clear screen"),
+        (b"echo <text>", b"Print text"),
+        (b"pwd", b"Print working directory"),
+        (b"cd <path>", b"Change directory"),
+        (b"ls [path]", b"List directory contents"),
+        (b"cat <file>", b"Display file contents"),
+        (b"stat <file>", b"Show file info"),
+        (b"run <prog>", b"Run program from disk"),
+        (b"ps", b"List processes"),
+        (b"info", b"System information"),
+        (b"exit", b"Exit shell"),
+    ];
+
+    for (name, desc) in cmds {
+        con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+        con.write(b"  ").ok();
+        con.write(name).ok();
+        // Pad to 16 chars
+        let pad = if name.len() < 16 { 16 - name.len() } else { 1 };
+        for _ in 0..pad { con.write(b" ").ok(); }
+        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), 0).ok();
+        con.write(desc).ok();
+        con.write(b"\n").ok();
+    }
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+}
+
+pub fn cmd_echo(con: &ConsoleClient, args: &[[u8; 64]], lens: &[usize]) {
+    for (i, len) in lens.iter().enumerate() {
+        if i > 0 { con.write(b" ").ok(); }
+        con.write(&args[i][..*len]).ok();
+    }
+    con.write(b"\n").ok();
+}
+
+pub fn cmd_pwd(con: &ConsoleClient) {
+    con.write(super::get_cwd()).ok();
+    con.write(b"\n").ok();
+}
+
+pub fn cmd_cd(path: &[u8]) {
+    if path == b"/" || path == b".." {
+        super::set_cwd(b"/");
+    } else if path.starts_with(b"/") {
+        super::set_cwd(path);
+    } else {
+        let cwd = super::get_cwd();
+        let mut full = [0u8; 64];
+        let cwd_len = cwd.len();
+        full[..cwd_len].copy_from_slice(cwd);
+        if cwd_len > 0 && cwd[cwd_len - 1] != b'/' {
+            full[cwd_len] = b'/';
+            let path_len = path.len().min(64 - cwd_len - 1);
+            full[cwd_len + 1..cwd_len + 1 + path_len].copy_from_slice(&path[..path_len]);
+            super::set_cwd(&full[..cwd_len + 1 + path_len]);
+        } else {
+            let path_len = path.len().min(64 - cwd_len);
+            full[cwd_len..cwd_len + path_len].copy_from_slice(&path[..path_len]);
+            super::set_cwd(&full[..cwd_len + path_len]);
+        }
+    }
+}
+
+pub fn cmd_ls(con: &ConsoleClient, path: &[u8]) {
+    let dir = if path.is_empty() {
+        let cwd = super::get_cwd();
+        if cwd == b"/" { b"/data/" as &[u8] } else { cwd }
+    } else if path.starts_with(b"/") {
+        path
+    } else {
+        path
+    };
+
+    // Ensure trailing slash for readdir prefix
+    let mut prefix = [0u8; 64];
+    let mut prefix_len = dir.len().min(62);
+    prefix[..prefix_len].copy_from_slice(&dir[..prefix_len]);
+    if prefix_len > 0 && prefix[prefix_len - 1] != b'/' {
+        prefix[prefix_len] = b'/';
+        prefix_len += 1;
+    }
+
+    let mut names = [[0u8; 64]; 8];
+    let mut name_lens = [0u8; 8];
+
+    match fs::readdir(&prefix[..prefix_len], 0, &mut names, &mut name_lens) {
+        Ok(count) => {
+            if count == 0 {
+                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                con.write(b"(empty)\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                return;
+            }
+            for i in 0..count as usize {
+                let name = &names[i][..name_lens[i] as usize];
+                con.style(Rgb::new(0x55, 0xFF, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+                con.write(b"  ").ok();
+                con.write(name).ok();
+                con.write(b"\n").ok();
+            }
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"ls: cannot list '").ok();
+            con.write(&prefix[..prefix_len]).ok();
+            con.write(b"'\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+    }
+}
+
+pub fn cmd_cat(con: &ConsoleClient, path: &[u8]) {
+    let full = resolve_path(path);
+    let full_len = full.1;
+    let full_path = &full.0[..full_len];
+
+    match fs::open(full_path, fs::O_RDONLY) {
+        Ok(fd) => {
+            let mut buf = [0u8; 60];
+            loop {
+                match fs::read(fd, &mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => { con.write(&buf[..n]).ok(); }
+                    Err(_) => break,
+                }
+            }
+            fs::close(fd).ok();
+            con.write(b"\n").ok();
+        }
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"cat: no such file: ").ok();
+            con.write(full_path).ok();
+            con.write(b"\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+    }
+}
+
+pub fn cmd_stat(con: &ConsoleClient, path: &[u8]) {
+    let full = resolve_path(path);
+    let full_len = full.1;
+    let full_path = &full.0[..full_len];
+
+    match fs::stat(full_path) {
+        Ok((size, _flags)) => {
+            con.write(b"  ").ok();
+            con.write(full_path).ok();
+            con.write(b": ").ok();
+            write_u64(con, size);
+            con.write(b" bytes\n").ok();
+        }
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"stat: not found: ").ok();
+            con.write(full_path).ok();
+            con.write(b"\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+    }
+}
+
+pub fn cmd_ps(con: &ConsoleClient) {
+    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.write(b"  PID  NAME\n").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+
+    let count = libsynthos::programs::count();
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        libsynthos::programs::name(i, &mut name).ok();
+        let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
+        con.write(b"  ").ok();
+        write_u64(con, i);
+        let pad = if i < 10 { 4 } else { 3 };
+        for _ in 0..pad { con.write(b" ").ok(); }
+        con.write(&name[..name_len]).ok();
+        con.write(b"\n").ok();
+    }
+}
+
+pub fn cmd_info(con: &ConsoleClient) {
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.write(b"SynthOS").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.write(b" Research Microkernel\n").ok();
+
+    con.write(b"  PID: ").ok();
+    write_u64(con, process::getpid().as_u64());
+    con.write(b"\n").ok();
+
+    match con.get_size() {
+        Ok((cols, rows)) => {
+            con.write(b"  Console: ").ok();
+            write_u64(con, cols as u64);
+            con.write(b"x").ok();
+            write_u64(con, rows as u64);
+            con.write(b"\n").ok();
+        }
+        _ => {}
+    }
+}
+
+const LOAD_BUF_VADDR: u64 = 0x50_0000;
+const LOAD_BUF_PAGES: u64 = 32;
+static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_VADDR;
+
+pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
+    let mut path = [0u8; 64];
+    let prefix = b"/data/programs/";
+    let name_len = name.len().min(64 - prefix.len());
+    path[..prefix.len()].copy_from_slice(prefix);
+    path[prefix.len()..prefix.len() + name_len].copy_from_slice(&name[..name_len]);
+    let full_len = prefix.len() + name_len;
+
+    let file_size = match fs::stat(&path[..full_len]) {
+        Ok((size, _)) => size as usize,
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"run: not found: ").ok();
+            con.write(&path[..full_len]).ok();
+            con.write(b"\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            return;
+        }
+    };
+
+    if file_size == 0 || file_size > (LOAD_BUF_PAGES as usize * 4096) {
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.write(b"run: file too large\n").ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        return;
+    }
+
+    let pages_needed = ((file_size + 4095) / 4096) as u64;
+    let load_vaddr = unsafe { LOAD_BUF_NEXT };
+    unsafe { LOAD_BUF_NEXT += pages_needed * 4096; }
+
+    let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
+        Ok(r) => r,
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"run: memory allocation failed\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            return;
+        }
+    };
+
+    let fd = match fs::open(&path[..full_len], fs::O_RDONLY) {
+        Ok(fd) => fd,
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"run: open failed\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            return;
+        }
+    };
+
+    let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
+        Ok(n) => n,
+        Err(_) => {
+            fs::close(fd).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"run: read failed\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            return;
+        }
+    };
+    fs::close(fd).ok();
+
+    let data = unsafe {
+        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
+    };
+    match process::spawn_data(data) {
+        Ok(pid) => {
+            con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"Started PID ").ok();
+            write_u64(con, pid.as_u64());
+            con.write(b"\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"run: spawn failed\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+    }
+}
+
+fn resolve_path(path: &[u8]) -> ([u8; 64], usize) {
+    let mut full = [0u8; 64];
+    if path.starts_with(b"/") {
+        let len = path.len().min(64);
+        full[..len].copy_from_slice(&path[..len]);
+        (full, len)
+    } else {
+        let cwd = super::get_cwd();
+        let cwd_len = cwd.len();
+        full[..cwd_len].copy_from_slice(cwd);
+        let mut off = cwd_len;
+        if off > 0 && full[off - 1] != b'/' && off < 63 {
+            full[off] = b'/';
+            off += 1;
+        }
+        let path_len = path.len().min(64 - off);
+        full[off..off + path_len].copy_from_slice(&path[..path_len]);
+        (full, off + path_len)
+    }
+}

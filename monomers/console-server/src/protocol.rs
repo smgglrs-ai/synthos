@@ -11,6 +11,7 @@ pub const CMD_WRITE_STYLED: u8 = 10;
 pub const CMD_CURSOR_SAVE: u8 = 11;
 pub const CMD_CURSOR_RESTORE: u8 = 12;
 pub const CMD_CLEAR: u8 = 13;
+pub const CMD_KERNEL_WRITE: u8 = 14;
 
 pub const STYLE_BOLD: u8 = 1 << 0;
 pub const STYLE_DIM: u8 = 1 << 1;

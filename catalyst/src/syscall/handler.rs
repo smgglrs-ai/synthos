@@ -518,6 +518,7 @@ fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
     if msg_len > MAX_MESSAGE_LEN { return ERR_INVALID_ARGUMENT; }
     if msg_ptr == 0 { return ERR_INVALID_ARGUMENT; }
 
+    // Always write to serial (earlycon — test infrastructure depends on this)
     unsafe {
         let ptr = msg_ptr as *const u8;
         for i in 0..msg_len as usize {
@@ -525,7 +526,36 @@ fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
         }
     }
 
+    // Console routing: also send to console service if configured
+    if let Some(caller) = crate::scheduler::current() {
+        let console_pid = crate::scheduler::get_console_pid(caller);
+        if console_pid != 0 && caller.as_u64() != console_pid {
+            send_to_console(caller, console_pid, msg_ptr, msg_len);
+        }
+    }
+
     0
+}
+
+fn send_to_console(caller: catalyst_verified::ProcessId, console_pid: u64,
+                   msg_ptr: u64, msg_len: u64) {
+    let target = catalyst_verified::ProcessId::new(console_pid);
+    let cap = catalyst_verified::Capability::new(caller, target);
+    let mut offset = 0u64;
+    while offset < msg_len {
+        let chunk = (msg_len - offset).min(63) as usize;
+        let mut msg = catalyst_verified::Message::new(caller, target);
+        msg.data[0] = 14; // CMD_KERNEL_WRITE (fire-and-forget)
+        unsafe {
+            let src = msg_ptr + offset;
+            for i in 0..chunk {
+                msg.data[1 + i] = *((src + i as u64) as *const u8);
+            }
+        }
+        msg.len = 1 + chunk;
+        let _ = crate::ipc::send(msg, &cap);
+        offset += chunk as u64;
+    }
 }
 
 fn is_policy_server(pid: catalyst_verified::ProcessId) -> bool {
@@ -937,6 +967,16 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             crate::serial_println!("SYS_GET_INFO: Mapped {} framebuffer pages at {:#x} for PID {}",
                 num_pages, vaddr, pid.as_u64());
             num_pages
+        }
+        // Console routing
+        0x60 => {
+            // SET_CONSOLE: arg2 = console service PID (0 to clear)
+            let target = arg2;
+            if target != 0 && !crate::scheduler::is_active(catalyst_verified::ProcessId::new(target)) {
+                return ERR_INVALID_ARGUMENT;
+            }
+            crate::scheduler::set_console_pid(pid, target);
+            0
         }
         _ => ERR_INVALID_ARGUMENT,
     }

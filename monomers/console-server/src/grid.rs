@@ -26,6 +26,7 @@ impl Cell {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Style {
     pub fg: Rgb,
     pub bg: Rgb,

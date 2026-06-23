@@ -139,6 +139,22 @@ pub fn spawn(program_index: u64) -> Result<ProcessId, SyscallError> {
     }
 }
 
+/// Set the console service PID for this process. Child processes spawned
+/// after this call inherit the console PID. debug_print output is routed
+/// to both serial (always) and the console service (if set).
+/// Pass 0 to clear (serial-only).
+pub fn set_console(console_pid: u64) -> Result<(), SyscallError> {
+    const SYS_GET_INFO: u64 = 0xF2;
+    const INFO_SET_CONSOLE: u64 = 0x60;
+    let ret = unsafe {
+        invoke(SYS_GET_INFO, INFO_SET_CONSOLE, console_pid, 0, 0, 0, 0)
+    };
+    match SyscallError::from_raw(ret) {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 /// Spawn a process from a .poly binary in the caller's memory.
 pub fn spawn_data(data: &[u8]) -> Result<ProcessId, SyscallError> {
     let ret = unsafe {

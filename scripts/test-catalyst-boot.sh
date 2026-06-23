@@ -229,6 +229,8 @@ if [ -f "$PROJECT_ROOT/examples/display/console_test/console_test.poly" ]; then
     cp "$PROJECT_ROOT/examples/display/console_test/console_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CON_TEST.POLY"
     echo "  Copied console_test.poly"
 fi
+# Shell is interactive (never exits) — excluded from automated boot test.
+# Use test-console-fb.sh or manual QEMU for shell testing.
 
 # Also copy from legacy location if present
 if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then

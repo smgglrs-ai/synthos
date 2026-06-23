@@ -353,3 +353,19 @@
   summary: "Console server monomer. Framebuffer terminal with noto-sans-mono-bitmap font, VT100/ANSI parser (cursor, erase, SGR 16/256/24-bit color), character grid (160x75 max), US keyboard layout, IPC service (write/read_key/get_size/clear). libsynthos::console client API added. Boot test 11/11 passes."
   iteration: 1
   max_iterations: 20
+
+- timestamp: "2026-06-23T14:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-046"
+  summary: "Shell program. Interactive command interpreter on console service. Built-in commands: help, clear, echo, pwd, cd, ls, cat, stat, ps, info, exit. Line editing with insert/delete/home/end. Command history (16 entries, up/down arrows). Ctrl+C/Ctrl+L. Styled prompt (blue path, green arrow). Verified in QEMU with keyboard injection via monitor + framebuffer screenshot."
+  iteration: 2
+  max_iterations: 20
+
+- timestamp: "2026-06-23T17:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-046"
+  summary: "Shell program + console routing framework. Kernel console_pid field (inherited at spawn), dual output in debug_print (serial + console IPC), SET_CONSOLE info subcommand, CMD_KERNEL_WRITE fire-and-forget in console server. Shell run command spawns programs from SynthFS, output appears on framebuffer. Verified: shell runs ping with output visible on framebuffer screenshot. 18 Kani proofs (cursor, blend, scroll, line buffer, history ring, arg parser, kernel write chunks). TLA+ ConsoleRouting: 1.49B states, 348M distinct, 3 invariants verified."
+  iteration: 2
+  max_iterations: 20

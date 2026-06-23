@@ -1,6 +1,6 @@
 id: "SYNTHOS-046"
 title: "Shell program"
-status: planned
+status: done
 priority: high
 effort: M
 depends_on: ['SYNTHOS-045']

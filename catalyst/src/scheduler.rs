@@ -174,6 +174,9 @@ struct ProcessEntry {
     /// IPC send checks: sender's categories ⊆ receiver's categories (no write-down).
     /// 0 = unclassified (default), bits represent security categories.
     security_label: u64,
+    /// PID of the console service this process routes debug_print output to.
+    /// 0 = serial-only (earlycon). Inherited by children at spawn.
+    console_pid: u64,
     /// Active wait_events state (valid when waiting_on_events == true)
     wait_events: WaitEventsState,
     /// True when this process is blocked via SYS_WAIT_EVENTS
@@ -197,6 +200,7 @@ impl ProcessEntry {
             held_for_policy: false,
             reply_from: 0,
             security_label: 0,
+            console_pid: 0,
             wait_events: WaitEventsState::new(),
             waiting_on_events: false,
         }
@@ -831,6 +835,7 @@ pub fn mark_dead(pid: ProcessId) {
         entry.held_for_policy = false;
         entry.reply_from = 0;
         entry.security_label = 0;
+        entry.console_pid = 0;
         // Clear the lock-free label array used by check_ifc
         let idx = pid.as_u64() as usize;
         if idx < MAX_PROCESSES {
@@ -896,6 +901,24 @@ pub fn get_security_label(pid: ProcessId) -> u64 {
     let idx = pid.as_u64() as usize;
     if idx < MAX_PROCESSES {
         unsafe { core::ptr::read_volatile(&SECURITY_LABELS[idx]) }
+    } else {
+        0
+    }
+}
+
+pub fn set_console_pid(pid: ProcessId, console: u64) {
+    let mut sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].console_pid = console;
+    }
+}
+
+pub fn get_console_pid(pid: ProcessId) -> u64 {
+    let sched = SCHEDULER.lock();
+    let idx = pid.as_u64() as usize;
+    if idx < MAX_PROCESSES && sched.processes[idx].active {
+        sched.processes[idx].console_pid
     } else {
         0
     }

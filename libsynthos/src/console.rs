@@ -68,6 +68,10 @@ impl ConsoleClient {
         })
     }
 
+    pub fn pid(&self) -> u64 {
+        self.server_pid.as_u64()
+    }
+
     pub fn write(&self, text: &[u8]) -> Result<(), SyscallError> {
         let mut offset = 0;
         while offset < text.len() {
