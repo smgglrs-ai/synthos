@@ -226,7 +226,65 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Phase 3: Load programs from /data/programs/ on persistent storage
+    // Phase 4: Keyboard + Console (from boot image, optional)
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"kbd_drv") {
+            print_str(b"[PRIMER] Spawning keyboard driver\n");
+            try_spawn(i);
+            let mut found = false;
+            for _ in 0..1000 {
+                if services::lookup(b"kbd0").is_ok() { found = true; break; }
+                process::yield_now();
+            }
+            if found { print_str(b"[PRIMER] kbd0 service ready\n"); }
+            break;
+        }
+    }
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"console") {
+            print_str(b"[PRIMER] Spawning console server\n");
+            try_spawn(i);
+            let mut found = false;
+            for _ in 0..1000 {
+                if services::lookup(b"console").is_ok() { found = true; break; }
+                process::yield_now();
+            }
+            if found { print_str(b"[PRIMER] console service ready\n"); }
+            break;
+        }
+    }
+
+    // Phase 5: CredentialStore + LoginService (optional, for session support)
+    let mut has_login = false;
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"creds") {
+            print_str(b"[PRIMER] Spawning CredentialStore\n");
+            try_spawn(i);
+            wait_for_service(b"creds");
+            print_str(b"[PRIMER] creds service ready\n");
+            break;
+        }
+    }
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, b"login") {
+            print_str(b"[PRIMER] Spawning LoginService\n");
+            try_spawn(i);
+            wait_for_service(b"login");
+            print_str(b"[PRIMER] login service ready\n");
+            has_login = true;
+            break;
+        }
+    }
+
+    // Phase 5: Load programs from /data/programs/ on persistent storage
     // Try known program names from disk first
     print_str(b"[PRIMER] Checking /data/programs/...\n");
     for i in 0..count {
@@ -235,12 +293,17 @@ pub extern "C" fn _start() -> ! {
         let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
         let name_str = &name[..name_len];
 
-        // Skip boot services (already spawned) and self
+        // Skip boot services (already spawned), self, and login-managed programs
         if name_eq(&name, b"primer") { continue; }
         if name_eq(&name, b"policy") { continue; }
         if name_eq(&name, b"blk_drv") { continue; }
         if name_eq(&name, b"net_drv") { continue; }
         if name_eq(&name, b"storage") { continue; }
+        if name_eq(&name, b"kbd_drv") { continue; }
+        if name_eq(&name, b"console") { continue; }
+        if name_eq(&name, b"shell") { continue; }
+        if name_eq(&name, b"login") { continue; }
+        if name_eq(&name, b"creds") { continue; }
 
         // Try loading from disk; fall back to boot image
         if !spawn_from_disk(name_str) {

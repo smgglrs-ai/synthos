@@ -59,8 +59,13 @@ pub extern "C" fn _start() -> ! {
     process::set_console(con.pid()).ok();
     print::str(b"[SHELL] Console routing set\n");
 
+    let session_id = process::get_session().unwrap_or(0);
+    print::str(b"[SHELL] Session ");
+    print::u64(session_id);
+    print::str(b"\n");
+
     con.clear().ok();
-    draw_banner(&con);
+    draw_banner(&con, session_id);
 
     let mut line_buf = line::LineBuffer::new();
     let mut history = line::History::new();
@@ -174,11 +179,22 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
-fn draw_banner(con: &ConsoleClient) {
+fn draw_banner(con: &ConsoleClient, session_id: u64) {
     con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
     con.write(b"SynthOS").ok();
     con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
     con.write(b" v0.1\n").ok();
+    if session_id > 0 {
+        con.style(Rgb::new(0x55, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+        con.write(b" session ").ok();
+        let mut buf = [b'0'; 3];
+        let mut v = session_id;
+        let mut i = 2;
+        while v > 0 { buf[i] = b'0' + (v % 10) as u8; v /= 10; if i == 0 { break; } i -= 1; }
+        let start = buf.iter().position(|&b| b != b'0').unwrap_or(2);
+        con.write(&buf[start..]).ok();
+    }
+    con.write(b"\n").ok();
     con.style(Rgb::new(0x55, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_DIM).ok();
     con.write(b"Type 'help' for commands\n\n").ok();
     con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
@@ -264,6 +280,8 @@ fn execute(con: &ConsoleClient, input: &[u8]) {
                 con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
             }
         }
+        b"whoami" => commands::cmd_whoami(con),
+        b"logout" => commands::cmd_logout(con),
         b"ps" => commands::cmd_ps(con),
         b"info" => commands::cmd_info(con),
         b"exit" => process::exit(0),

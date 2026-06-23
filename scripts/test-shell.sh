@@ -48,6 +48,8 @@ for src_dst in \
     "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
     "monomers/kbd-driver/kbd_driver.poly:KBD_DRV.POLY" \
     "monomers/console-server/console_server.poly:CONSOLE.POLY" \
+    "monomers/credential-store/credential_store.poly:CREDS.POLY" \
+    "monomers/login-service/login_service.poly:LOGIN.POLY" \
     "programs/shell/shell.poly:SHELL.POLY" \
     "examples/init/primer/primer.poly:PRIMER.POLY"; do
     src="${src_dst%%:*}"
@@ -106,19 +108,19 @@ if ! [ -S "$TMPDIR/monitor.sock" ]; then
     exit 1
 fi
 
-# Wait for shell to connect to console
-echo "Waiting for shell startup..."
-for i in $(seq 1 150); do
-    if [ -f "$TMPDIR/serial.log" ] && grep -q "\[SHELL\] Connected" "$TMPDIR/serial.log" 2>/dev/null; then
-        echo "Shell ready"
+# Wait for login service to be ready
+echo "Waiting for login service..."
+for i in $(seq 1 200); do
+    if [ -f "$TMPDIR/serial.log" ] && grep -q "\[LOGIN\] Service ready" "$TMPDIR/serial.log" 2>/dev/null; then
+        echo "Login ready"
         break
     fi
     sleep 0.2
 done
 
-if ! grep -q "\[SHELL\] Connected" "$TMPDIR/serial.log" 2>/dev/null; then
-    echo "Shell did not start. Serial:"
-    cat "$TMPDIR/serial.log" 2>/dev/null | tail -20
+if ! grep -q "\[LOGIN\] Service ready" "$TMPDIR/serial.log" 2>/dev/null; then
+    echo "Login service did not start. Serial:"
+    cat "$TMPDIR/serial.log" 2>/dev/null | tail -30
     kill $QEMU_PID 2>/dev/null || true
     wait $QEMU_PID 2>/dev/null || true
     exit 1
@@ -127,7 +129,7 @@ fi
 sleep 2
 
 inject_key() {
-    printf "sendkey $1\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1
+    printf "sendkey $1\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1 || true
     sleep 0.15
 }
 
@@ -156,20 +158,25 @@ inject_enter() {
 
 echo "Injecting commands..."
 
-# Type "help" and press enter
+# Login first
+inject_string "admin"
+inject_enter
+
+inject_string "admin"
+inject_enter
+
+sleep 2
+
+# Type "whoami"
+inject_string "whoami"
+inject_enter
+
+# Type "help"
 inject_string "help"
 inject_enter
 
-# Type "info" and press enter
+# Type "info"
 inject_string "info"
-inject_enter
-
-# Type "pwd" and press enter
-inject_string "pwd"
-inject_enter
-
-# Type "echo Hello SynthOS" and press enter
-inject_string "echo Hello SynthOS"
 inject_enter
 
 # Run ping from disk
@@ -179,10 +186,17 @@ inject_enter
 sleep 5
 
 # Capture screenshot
-if [ -S "$TMPDIR/monitor.sock" ] && kill -0 $QEMU_PID 2>/dev/null; then
-    printf "screendump $SCREENDUMP\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1
-    sleep 0.5
-    echo "Screenshot captured"
+echo "QEMU PID: $QEMU_PID, socket: $(test -S "$TMPDIR/monitor.sock" && echo YES || echo NO)"
+if kill -0 $QEMU_PID 2>/dev/null; then
+    if [ -S "$TMPDIR/monitor.sock" ]; then
+        printf "screendump $SCREENDUMP\n" | socat - UNIX-CONNECT:$TMPDIR/monitor.sock >/dev/null 2>&1
+        sleep 1
+        echo "Screenshot captured ($(stat -c%s "$SCREENDUMP" 2>/dev/null || echo 0) bytes)"
+    else
+        echo "No monitor socket"
+    fi
+else
+    echo "QEMU not running"
 fi
 
 echo

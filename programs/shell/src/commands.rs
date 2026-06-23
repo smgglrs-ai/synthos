@@ -33,9 +33,11 @@ pub fn cmd_help(con: &ConsoleClient) {
         (b"cat <file>", b"Display file contents"),
         (b"stat <file>", b"Show file info"),
         (b"run <prog>", b"Run program from disk"),
+        (b"whoami", b"Session info"),
+        (b"logout", b"End session"),
         (b"ps", b"List processes"),
         (b"info", b"System information"),
-        (b"exit", b"Exit shell"),
+        (b"exit", b"Detach shell"),
     ];
 
     for (name, desc) in cmds {
@@ -313,6 +315,37 @@ pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
             con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
         }
     }
+}
+
+pub fn cmd_whoami(con: &ConsoleClient) {
+    let session_id = libsynthos::process::get_session().unwrap_or(0);
+    let pid = libsynthos::process::getpid().as_u64();
+    con.write(b"  PID: ").ok();
+    write_u64(con, pid);
+    con.write(b"\n  Session: ").ok();
+    if session_id > 0 {
+        write_u64(con, session_id);
+    } else {
+        con.write(b"none (system)").ok();
+    }
+    con.write(b"\n").ok();
+}
+
+pub fn cmd_logout(con: &ConsoleClient) {
+    let session_id = libsynthos::process::get_session().unwrap_or(0);
+    if session_id == 0 {
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.write(b"Not in a session\n").ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        return;
+    }
+    con.write(b"Logging out...\n").ok();
+    // Send logout request to LoginService
+    if let Ok(login_pid) = libsynthos::services::lookup(b"login") {
+        let login = libsynthos::ProcessId::new(login_pid);
+        libsynthos::ipc::send(login, &[0xFE]).ok(); // logout signal
+    }
+    process::exit(0);
 }
 
 fn resolve_path(path: &[u8]) -> ([u8; 64], usize) {
