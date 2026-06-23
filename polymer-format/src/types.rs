@@ -145,6 +145,7 @@ pub const MAX_MANIFEST_CAP_TYPES: usize = 8;
 pub const MAX_MANIFEST_SERVICES: usize = 8;
 
 pub const MANIFEST_FLAG_PRIVILEGED: u16 = 0x0001;
+pub const MANIFEST_FLAG_SESSION_INDEPENDENT: u16 = 0x0002;
 
 pub const MANIFEST_DIR_SEND: u8 = 0x01;
 pub const MANIFEST_DIR_RECEIVE: u8 = 0x02;
@@ -238,6 +239,10 @@ impl ProcessManifest {
 
     pub fn is_privileged(&self) -> bool {
         self.flags & MANIFEST_FLAG_PRIVILEGED != 0
+    }
+
+    pub fn is_session_independent(&self) -> bool {
+        self.flags & MANIFEST_FLAG_SESSION_INDEPENDENT != 0
     }
 
     /// Parse manifest from section data

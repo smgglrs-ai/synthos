@@ -1,0 +1,43 @@
+id: "SYNTHOS-047"
+title: "Capability-based session model"
+status: planned
+priority: high
+effort: L
+depends_on: ['SYNTHOS-046']
+scope: ['catalyst/src/scheduler.rs', 'catalyst/src/syscall/', 'catalyst/src/ipc.rs', 'monomers/policy-server/', 'monomers/login-service/', 'monomers/credential-store/', 'libsynthos/', 'programs/shell/']
+description: |
+  Multi-user sessions without UNIX uid/gid. A session is a capability
+  bundle: manifest + security_label + console_pid + session_id.
+
+  Key design decisions:
+  - Sessions are NOT bound to shells. The shell attaches/detaches.
+    Background processes survive shell exit.
+  - Logout is explicit session termination (kills all session processes).
+    Exiting the shell just detaches.
+  - Elevated privileges = new session with broader manifest on same
+    console. No sudo, no nesting, no hierarchy.
+  - Session migration = update console_pid for all session members.
+  - ps filtered by session_id (own + system visible by default).
+
+  Kernel changes (~70 lines):
+  1. session_id: u64 on ProcessEntry (inherited at spawn, immutable)
+  2. session_id: u64 on ServiceEntry (session-scoped lookup)
+  3. terminate_session() — atomic bulk kill
+  4. TERMINATE_SESSION info subcommand (PolicyServer only)
+  5. Session-aware lookup_service() (prefer session-local, fall back global)
+
+  User-space components:
+  1. LoginService monomer — login prompt per console, session lifecycle
+  2. CredentialStore monomer — credential verification from SynthFS
+     (/data/users/<name>.manifest + .key), Plan 9 factotum-inspired
+  3. PolicyServer extended — session_id allocation, spawn with session
+     envelope, elevation support
+  4. Shell extended — whoami, logout, attach/detach, ps filtering
+
+  Formal verification:
+  - Kani: session_id inheritance, scoped lookup isolation, bulk termination
+  - TLA+ SessionLifecycle: login, spawn tree, detach, reattach, logout,
+    elevation. Invariants: session isolation, complete termination,
+    global services preserved, confinement (EROS-inspired)
+
+  Design doc: docs/design/session-model.md

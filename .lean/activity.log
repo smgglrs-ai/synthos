@@ -369,3 +369,11 @@
   summary: "Shell program + console routing framework. Kernel console_pid field (inherited at spawn), dual output in debug_print (serial + console IPC), SET_CONSOLE info subcommand, CMD_KERNEL_WRITE fire-and-forget in console server. Shell run command spawns programs from SynthFS, output appears on framebuffer. Verified: shell runs ping with output visible on framebuffer screenshot. 18 Kani proofs (cursor, blend, scroll, line buffer, history ring, arg parser, kernel write chunks). TLA+ ConsoleRouting: 1.49B states, 348M distinct, 3 invariants verified."
   iteration: 2
   max_iterations: 20
+
+- timestamp: "2026-06-23T19:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-047"
+  summary: "Session model kernel infrastructure. session_id field on ProcessEntry (inherited at spawn), session-scoped service registry (prefer session-local, fall back global), SET_SESSION/GET_SESSION/TERMINATE_SESSION info subcommands (PolicyServer-only for set/terminate), atomic terminate_session in scheduler, MANIFEST_FLAG_SESSION_INDEPENDENT. PolicyServer extended with CMD_CREATE_SESSION/SET_PROCESS_SESSION/TERMINATE_SESSION IPC commands. libsynthos policy.rs + process.rs session wrappers. All existing tests pass."
+  iteration: 3
+  max_iterations: 20

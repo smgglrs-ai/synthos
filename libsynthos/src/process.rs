@@ -155,6 +155,16 @@ pub fn set_console(console_pid: u64) -> Result<(), SyscallError> {
     }
 }
 
+/// Get the current process's session ID (0 = no session).
+pub fn get_session() -> Result<u64, SyscallError> {
+    const SYS_GET_INFO: u64 = 0xF2;
+    let ret = unsafe { invoke(SYS_GET_INFO, 0x63, 0, 0, 0, 0, 0) };
+    match SyscallError::from_raw(ret) {
+        Some(err) => Err(err),
+        None => Ok(ret),
+    }
+}
+
 /// Spawn a process from a .poly binary in the caller's memory.
 pub fn spawn_data(data: &[u8]) -> Result<ProcessId, SyscallError> {
     let ret = unsafe {

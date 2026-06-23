@@ -71,3 +71,20 @@ pub fn get_security_label(target_pid: u64) -> Result<u64, SyscallError> {
         None => Ok(ret),
     }
 }
+
+pub fn set_session(target_pid: u64, session_id: u64) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, 0x61, target_pid, session_id, 0, 0, 0)
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+pub fn terminate_session(session_id: u64) -> Result<u64, SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(SYS_GET_INFO, 0x62, session_id, 0, 0, 0, 0)
+    };
+    match SyscallError::from_raw(ret) {
+        Some(e) => Err(e),
+        None => Ok(ret),
+    }
+}
