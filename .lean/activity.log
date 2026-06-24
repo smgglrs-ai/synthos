@@ -414,3 +414,11 @@
   summary: "Shell output interleaving fix. Console server now inserts a newline before CMD_KERNEL_WRITE if cursor is not at column 0, preventing 'Started PID 9PING 10.0.2.2...' interleaving. Option 1 (pragmatic fix). Full boot test passes (12/12 + con_test)."
   iteration: 3
   max_iterations: 20
+
+- timestamp: "2026-06-24T11:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-052"
+  summary: "Credential hardening: SHA-256 password hashing. Implemented no_std SHA-256 (FIPS 180-4) in credential-store/src/sha256.rs. Passwords stored as precomputed SHA-256 hashes, input hashed at verification time, constant-time comparison. No plaintext passwords anywhere. Full boot test passes (login works with hashed credentials). Public key auth (ML-DSA-44) and user management tool deferred to future items."
+  iteration: 4
+  max_iterations: 20

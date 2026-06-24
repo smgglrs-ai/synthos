@@ -1,16 +1,19 @@
 //! CredentialStore — credential verification service
 //!
-//! Verifies user credentials and returns the user's session manifest.
-//! For v1: hardcoded users. Future: reads from /data/users/ on SynthFS.
+//! Verifies user credentials by hashing the provided password with
+//! SHA-256 and comparing against stored hashes. Never stores or
+//! compares plaintext passwords.
 //!
 //! IPC protocol:
 //!   CMD_VERIFY (0x01): bytes 1 = name_len, 2..2+name_len = username,
-//!     then pass_len, then password hash
+//!     then pass_len, then password (plaintext over IPC, hashed here)
 //!   Reply: byte 0 = status (0=valid, 1=invalid),
 //!     bytes 1..9 = security_label (u64 LE) if valid
 
 #![no_std]
 #![no_main]
+
+mod sha256;
 
 use libsynthos::{process, ipc, services, print};
 
@@ -18,15 +21,56 @@ const CMD_VERIFY: u8 = 0x01;
 
 struct UserEntry {
     name: &'static [u8],
-    password: &'static [u8],
+    password_hash: [u8; 32],
     security_label: u64,
 }
 
 const USERS: [UserEntry; 3] = [
-    UserEntry { name: b"admin", password: b"admin", security_label: 0x03 },
-    UserEntry { name: b"user", password: b"user", security_label: 0x01 },
-    UserEntry { name: b"guest", password: b"guest", security_label: 0x00 },
+    // sha256("admin")
+    UserEntry {
+        name: b"admin",
+        password_hash: [
+            0x8c, 0x69, 0x76, 0xe5, 0xb5, 0x41, 0x04, 0x15,
+            0xbd, 0xe9, 0x08, 0xbd, 0x4d, 0xee, 0x15, 0xdf,
+            0xb1, 0x67, 0xa9, 0xc8, 0x73, 0xfc, 0x4b, 0xb8,
+            0xa8, 0x1f, 0x6f, 0x2a, 0xb4, 0x48, 0xa9, 0x18,
+        ],
+        security_label: 0x03,
+    },
+    // sha256("user")
+    UserEntry {
+        name: b"user",
+        password_hash: [
+            0x04, 0xf8, 0x99, 0x6d, 0xa7, 0x63, 0xb7, 0xa9,
+            0x69, 0xb1, 0x02, 0x8e, 0xe3, 0x00, 0x75, 0x69,
+            0xea, 0xf3, 0xa6, 0x35, 0x48, 0x6d, 0xda, 0xb2,
+            0x11, 0xd5, 0x12, 0xc8, 0x5b, 0x9d, 0xf8, 0xfb,
+        ],
+        security_label: 0x01,
+    },
+    // sha256("guest")
+    UserEntry {
+        name: b"guest",
+        password_hash: [
+            0x84, 0x98, 0x3c, 0x60, 0xf7, 0xda, 0xad, 0xc1,
+            0xcb, 0x86, 0x98, 0x62, 0x1f, 0x80, 0x2c, 0x0d,
+            0x9f, 0x9a, 0x3c, 0x3c, 0x29, 0x5c, 0x81, 0x07,
+            0x48, 0xfb, 0x04, 0x81, 0x15, 0xc1, 0x86, 0xec,
+        ],
+        security_label: 0x00,
+    },
 ];
+
+fn hash_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    // Constant-time comparison to prevent timing side-channels
+    let mut diff = 0u8;
+    let mut i = 0;
+    while i < 32 {
+        diff |= a[i] ^ b[i];
+        i += 1;
+    }
+    diff == 0
+}
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -67,10 +111,12 @@ pub extern "C" fn _start() -> ! {
         }
         let pass = &msg.data[pass_offset + 1..pass_offset + 1 + pass_len];
 
+        let input_hash = sha256::sha256(pass);
+
         let mut found = false;
         let mut label = 0u64;
         for user in &USERS {
-            if user.name == name && user.password == pass {
+            if user.name == name && hash_eq(&user.password_hash, &input_hash) {
                 found = true;
                 label = user.security_label;
                 break;

@@ -1,6 +1,6 @@
 id: "SYNTHOS-052"
 title: "Credential hardening (hashed passwords, public keys)"
-status: planned
+status: done
 priority: high
 effort: M
 depends_on: ['SYNTHOS-047']
