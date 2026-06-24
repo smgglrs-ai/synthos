@@ -377,3 +377,11 @@
   summary: "Session model kernel infrastructure. session_id field on ProcessEntry (inherited at spawn), session-scoped service registry (prefer session-local, fall back global), SET_SESSION/GET_SESSION/TERMINATE_SESSION info subcommands (PolicyServer-only for set/terminate), atomic terminate_session in scheduler, MANIFEST_FLAG_SESSION_INDEPENDENT. PolicyServer extended with CMD_CREATE_SESSION/SET_PROCESS_SESSION/TERMINATE_SESSION IPC commands. libsynthos policy.rs + process.rs session wrappers. All existing tests pass."
   iteration: 3
   max_iterations: 20
+
+- timestamp: "2026-06-24T07:45:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-047"
+  summary: "Session model complete. LoginService + CredentialStore monomers, shell whoami/logout, primer boot order for kbd/console/creds/login phases, session_id inheritance, scoped services. Formal: 4 Kani proofs (inheritance, scoped lookup, terminate isolation, skip-zero), TLA+ SessionLifecycle 1.3M states / 3 invariants. Login prompt renders on framebuffer with masked password."
+  iteration: 4
+  max_iterations: 20

@@ -21,6 +21,14 @@ items:
     effort: M
     depends_on: ['SYNTHOS-045']
 
+  - id: "SYNTHOS-047"
+    title: "Capability-based session model"
+    status: done
+    progress: 100
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-046']
+
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"
     status: backlog

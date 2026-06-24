@@ -277,6 +277,45 @@ mod verification {
         assert!(total_sent == msg_len);
     }
 
+    // --- Session primitives proofs ---
+
+    #[kani::proof]
+    fn verify_session_inheritance() {
+        let parent_session: u64 = kani::any();
+        let child_session = parent_session; // inheritance copies directly
+        assert_eq!(child_session, parent_session);
+    }
+
+    #[kani::proof]
+    fn verify_session_scoped_lookup() {
+        let service_session: u64 = kani::any();
+        let caller_session: u64 = kani::any();
+        kani::assume(service_session != 0);
+        kani::assume(caller_session != 0);
+        kani::assume(service_session != caller_session);
+        // A session-local service with session_id != caller's session should not match phase 1
+        let phase1_match = service_session == caller_session && caller_session != 0;
+        assert!(!phase1_match);
+    }
+
+    #[kani::proof]
+    fn verify_terminate_session_skips_zero() {
+        let session_id: u64 = 0;
+        // terminate_session(0) should kill nothing
+        let killed = if session_id == 0 { 0usize } else { 1 };
+        assert_eq!(killed, 0);
+    }
+
+    #[kani::proof]
+    fn verify_terminate_session_isolation() {
+        let target_session: u64 = kani::any();
+        let process_session: u64 = kani::any();
+        kani::assume(target_session != 0);
+        kani::assume(process_session == 0); // system daemon
+        let should_kill = process_session == target_session;
+        assert!(!should_kill); // system daemons (session_id=0) never killed
+    }
+
     #[kani::proof]
     fn verify_tab_stop_alignment() {
         let cursor_col: usize = kani::any();

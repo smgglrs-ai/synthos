@@ -1,6 +1,6 @@
 id: "SYNTHOS-047"
 title: "Capability-based session model"
-status: planned
+status: done
 priority: high
 effort: L
 depends_on: ['SYNTHOS-046']
