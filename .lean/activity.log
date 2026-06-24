@@ -385,3 +385,8 @@
   summary: "Session model complete. LoginService + CredentialStore monomers, shell whoami/logout, primer boot order for kbd/console/creds/login phases, session_id inheritance, scoped services. Formal: 4 Kani proofs (inheritance, scoped lookup, terminate isolation, skip-zero), TLA+ SessionLifecycle 1.3M states / 3 invariants. Login prompt renders on framebuffer with masked password."
   iteration: 4
   max_iterations: 20
+
+- timestamp: "2026-06-24T08:00:00Z"
+  actor: claude
+  action: learn
+  summary: "Learning cycle: 0 extracted, 13 compressed, 4 decayed, 16 rebalanced. Promoted 4 rules to CLAUDE.md (cross-disciplinary, Kani workflow, poly manifest, CLAUDE.md commits). Archived 9 resolved memory files. Cleaned MEMORY.md from 17 to 8 active entries. Created SYNTHOS-048 (doc site)."

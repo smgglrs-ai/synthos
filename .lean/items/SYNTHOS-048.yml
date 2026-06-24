@@ -1,0 +1,22 @@
+id: "SYNTHOS-048"
+title: "Documentation site (Zola)"
+status: planned
+priority: high
+effort: L
+depends_on: ['SYNTHOS-047']
+scope: ['docs/']
+description: |
+  Zola-based documentation site following the tempura pattern.
+  Architecture docs explain how subsystems work. ADRs in .lean/decisions/
+  remain the decision log; docs explain the system for readers.
+
+  Structure:
+  - architecture/: design principles, boot chain, component map
+  - kernel/: scheduler, IPC, capabilities, paging, sessions
+  - subsystems/: console, shell, storage, networking, drivers
+  - security/: capability model, manifests, IFC labels, sessions
+  - verification/: TLA+ specs explained, Kani proof strategy
+  - development/: building, testing, adding monomers, polymer format
+
+  Content from: CLAUDE.md (architecture section), design docs
+  (session-model.md), ADR rationale, formal/tla/ spec headers.

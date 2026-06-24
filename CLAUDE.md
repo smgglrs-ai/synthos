@@ -29,10 +29,14 @@ cargo build -p catalyst --features trace-log  # + per-event traces (context swit
 # Mode 1: Metadata — timestamp, PID, syscall#, arg1, result, duration
 # Mode 2: Full — all 6 syscall register arguments + metadata
 
-# Polymer linker
+# Polymer linker (check for .toml manifest — pass --manifest if found)
 polymer-link link <elf> -o <output.poly>
 polymer-link link <elf> -o <output.poly> --sign <key>
+polymer-link link <elf> -o <output.poly> --sign <key> --manifest <manifest.toml>
 polymer-link keygen --pubkey <pub> --seckey <key>
+
+# Kani verification (NOT cargo kani — build-std conflicts)
+./scripts/run-kani.sh -p catalyst-verified --harness <name>
 ```
 
 ## Architecture
@@ -55,6 +59,7 @@ The bootloader loads the Polymer kernel and user programs from the ESP, creates 
 exits boot services, switches CR3 via a naked asm trampoline, and jumps to the kernel.
 
 ### Key Design Decisions
+- **Cross-disciplinary first** — research principles from biology, physics, mathematics before defaulting to established CS patterns (no buddy/slab, no uid/gid, no VT100)
 - **Polymer binary format** instead of ELF for kernel+user binaries (no relocations, PQ signatures)
 - **Static relocation model** — Polymer has no relocation support by design
 - **All statics must be const-initialized** (`Mutex::new()` is const fn)
@@ -63,6 +68,10 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Direct serial I/O** — kernel uses port 0x3F8 directly (no UEFI ConOut after boot)
 - **Typed pool allocator** — cross-disciplinary design (thermodynamics/biology/Noether), not buddy/slab from Linux legacy
 - **Process pool lifecycle** — per-process pools initialized at spawn, destroyed atomically at exit (apoptosis)
+- **Structured console protocol** — typed IPC commands, not VT100 escape sequences; per-PID style isolation
+- **Console routing** — kernel console_pid inherited at spawn, dual output (serial always + console if set)
+- **Capability-based sessions** — session_id on ProcessEntry, scoped services, no UNIX uid/gid
+- **CLAUDE.md in feature commits** — never commit CLAUDE.md separately; include in the feature commit
 
 ### Memory Layout
 The kernel uses a custom linker script (`catalyst/linker.ld`) with base at 0x200000.
