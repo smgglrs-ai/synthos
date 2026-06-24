@@ -38,4 +38,10 @@ docs/public/
 
 # Agent artifacts
 .agentready/
-monomers/storage-server/Cargo.lock
+.playwright-mcp/
+
+# Cargo.lock for non-published crates
+monomers/*/Cargo.lock
+programs/*/Cargo.lock
+examples/*/Cargo.lock
+examples/*/*/Cargo.lock
