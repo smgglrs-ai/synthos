@@ -30,6 +30,7 @@ pub mod size_class_allocator;
 pub mod shared_memory;
 pub mod framebuffer;
 pub mod console;
+pub mod compositor;
 
 // Re-export all public items for convenience
 pub use types::*;

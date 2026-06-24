@@ -1,0 +1,81 @@
+id: "SYNTHOS-060"
+title: "Virtio-GPU driver monomer (2D mode)"
+status: planned
+priority: medium
+effort: L
+depends_on: ['SYNTHOS-056']
+component: monomer  # registers as "gpu0" service, virtio-gpu 2D
+scope: ['monomers/gpu-driver/', 'libsynthos/src/gpu.rs']
+description: |
+  Implement a virtio-gpu driver as a user-space monomer, following the
+  same pattern as blk-driver and net-driver. Initially 2D mode only
+  (no virgl/venus 3D). This gives SynthOS a GPU device in QEMU for
+  testing the GPU-accelerated compositor path.
+
+  Virtio-GPU 2D command set (minimal viable driver):
+  1. VIRTIO_GPU_CMD_GET_DISPLAY_INFO → discover scanout dimensions
+  2. VIRTIO_GPU_CMD_RESOURCE_CREATE_2D → create GPU-side 2D resource
+  3. VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING → attach guest pages
+  4. VIRTIO_GPU_CMD_SET_SCANOUT → bind resource to display output
+  5. VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D → copy guest memory → GPU
+  6. VIRTIO_GPU_CMD_RESOURCE_FLUSH → display the resource on screen
+  7. VIRTIO_GPU_CMD_RESOURCE_UNREF → destroy resource
+
+  Architecture:
+  - PCI probe: virtio-gpu (vendor 0x1AF4, device 0x1050)
+  - Virtqueues: controlq (commands/responses), cursorq (cursor updates)
+  - Uses existing libsynthos::virtio module for PCI modern transport
+    and split virtqueue management (same as net-driver, blk-driver)
+  - Registers as "gpu0" service
+
+  Memory model:
+  - Guest allocates pages for GPU resources via SYS_MAP
+  - RESOURCE_ATTACH_BACKING passes physical page addresses to device
+    (may need kernel support: guest-physical address lookup for mapped
+    pages — new INFO_GET_PHYSADDR subcommand or extend existing MMIO)
+  - Compositor's shm buffers can be directly attached as GPU resources
+    (zero-copy: compositor creates shm → gpu-driver attaches as GPU
+    resource → TRANSFER_TO_HOST_2D → RESOURCE_FLUSH)
+
+  Display handoff from GOP:
+  - Currently console-server writes directly to GOP framebuffer
+  - With virtio-gpu: compositor creates a GPU resource matching
+    display dimensions, composites into it, flushes via virtio-gpu
+  - Both GOP-direct and virtio-gpu paths supported, selected by
+    which drivers are available (service graph from SYNTHOS-058
+    handles this naturally)
+
+  Fence synchronization:
+  - Each command can carry a fence_id
+  - Device signals fence completion via virtqueue used buffer
+  - Driver maintains fence table to track outstanding operations
+  - Compositor waits for fence before reusing a resource
+
+  Multi-display:
+  - Virtio-gpu supports multiple scanouts (up to 16)
+  - GET_DISPLAY_INFO returns array of scanout configs
+  - Each scanout gets its own resource + SET_SCANOUT binding
+
+  Manifest [service] section:
+    [service]
+    provides = "gpu0"
+    requires = ["policy"]
+    optional = true
+
+  Kani proofs:
+  - Virtqueue descriptor chain construction: no OOB, correct chaining
+  - Resource table: no double-create, no use-after-unref
+  - Fence table: no double-signal, bounded size
+
+  TLA+ VirtioGPU:
+  - Command-response ordering on controlq
+  - Fence monotonicity: fence IDs increase, signaled in order
+  - Resource lifecycle: created → backed → scanout → flushed → unref
+  - No resource leak on driver shutdown
+
+  Deliverables:
+  - Monomer: monomers/gpu-driver/
+  - Client library: libsynthos/src/gpu.rs
+  - TLA+ spec: VirtioGPU.tla
+  - Kani harnesses for virtqueue, resource table, fence table
+  - QEMU integration: add -device virtio-gpu-pci to boot script

@@ -1,0 +1,109 @@
+id: "SYNTHOS-059"
+title: "Capability Tunnel Protocol (CTP) specification"
+status: planned
+priority: high
+effort: XL
+depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
+component: monomer + tool  # ctp-server monomer ("ctp" service) + ctp-client/ctp-cli host tools
+scope: ['monomers/ctp-server/', 'tools/ctp-client/', 'tools/ctp-cli/', 'interfaces/src/ctp.rs', 'formal/tla/']
+description: |
+  Define and implement the Capability Tunnel Protocol — a remote
+  access protocol that projects a capability-scoped view of SynthOS
+  over a TLS 1.3 connection. CTP carries the same typed IPC messages
+  used locally, serialized with minimal framing for the network.
+
+  Design principles:
+  - Not a remote desktop protocol (pixel streaming) — it's capability-
+    scoped IPC over the network. The remote client interacts with
+    monomers through the same protocol a local process would use.
+  - Not SSH — no command interpreter on the wire, no shell injection
+    possible. Only typed IPC messages.
+  - Closest precedent: Plan 9's 9P protocol (resources as files over
+    network with factotum-style capability auth) and SSH certificates
+    (restrict + selective re-enable = deny-all + grant-capabilities).
+  - Lesson from Fuchsia's Overnet: don't build mesh routing. Point-to-
+    point with capability exchange at connection time is sufficient.
+    Fuchsia deprecated Overnet (RFC-0228) because mesh was over-
+    engineered for actual use cases.
+
+  Capability token structure:
+    {
+      subject: "alice",
+      session_scope: {
+        services: ["fs", "blk0", "display"],
+        ipc_targets: [3, 5, 12],
+        max_surfaces: 4,
+      },
+      issued_at: u64,
+      expires_at: u64,
+      signature: [u8; 2420]  // ML-DSA-44 (same crypto as Polymer signing)
+    }
+  Created by PolicyServer (holds signing key). CTP server verifies
+  signature and creates a scoped session via PolicyServer.
+
+  Wire format:
+  - Frame: [length:u32 LE][channel:u8][payload:N bytes]
+  - Fixed 72-byte frames for standard IPC: 4-byte length + 2-byte
+    channel + 2-byte msg-type + 64-byte payload. Zero parsing overhead
+    for the common case. CBOR only for the capability negotiation
+    handshake (variable-length, happens once).
+  - Channel multiplexing (inspired by SPICE's multi-channel approach):
+    - Channel 0: control (session setup, heartbeat, capability negotiation)
+    - Channel 1: IPC (typed 64-byte messages, same as local)
+    - Channel 2: display (surface protocol from SYNTHOS-055)
+    - Channel 3: input (keyboard/mouse events from SYNTHOS-057)
+    - Channel 4: bulk data (file transfer, large shm contents, LZ4)
+
+  CTP server monomer:
+  - Registers as "ctp" service (session_id=0, global)
+  - Listens on a TCP port via net-driver
+  - On connection: TLS 1.3 handshake, receives capability token as
+    first application message (post-handshake, no TLS extension needed),
+    verifies ML-DSA-44 signature, creates scoped session via PolicyServer
+  - Proxies IPC: remote commands → local IPC dispatch (filtered by
+    token's service list and IPC targets)
+  - Proxies display: surface events forwarded to/from compositor
+  - Proxies input: remote keyboard/mouse forwarded to input-router
+
+  TLS implementation:
+  - embedded-tls crate (pure Rust, no_std, TLS 1.3 only) for the
+    server-side. Alternatively Rustls with alloc (libsynthos has alloc).
+  - Start with option that works; optimize later.
+
+  Comparison with existing protocols:
+  - SPICE: pixel-oriented with QXL command ring, QEMU-specific,
+    multi-socket channels, mature. CTP is structure-oriented, OS-native.
+    SPICE excels at VM display mirroring with adaptive video/vector
+    mode switching; CTP excels at capability-scoped management.
+  - SSH: command-oriented, certificate principals ≈ capability scope.
+    CTP has no interpreter — typed IPC only.
+  - 9P: resource-as-file over network, afid as capability handle.
+    CTP uses IPC channels instead of file operations but shares the
+    per-connection namespace scoping philosophy.
+
+  External clients (non-SynthOS):
+  - CTP client library in Rust (std, cross-platform)
+  - CLI client: `ctp connect <host> --token <file>`
+  - TUI client: renders display protocol surfaces as terminal UI
+  - Web client: SYNTHOS-063
+
+  TLA+ CapabilityTunnel:
+  - Capability scoping: remote session cannot access services/PIDs
+    outside its token's scope
+  - Token expiry: expired token → session termination
+  - No capability escalation over the wire
+  - Channel ordering: in-order within channel, causal across channels
+  - Clean shutdown on disconnect (surfaces destroyed, session terminated)
+
+  Kani proofs:
+  - Token parsing: no panic on malformed tokens
+  - Frame parsing: no buffer overrun on malformed frames
+  - Capability scope filtering correctness
+
+  Deliverables:
+  - Protocol spec: docs/design/ctp-protocol.md
+  - TLA+ spec: CapabilityTunnel.tla
+  - Wire format types: interfaces/src/ctp.rs
+  - Server monomer: monomers/ctp-server/
+  - Client library (std Rust): tools/ctp-client/
+  - CLI client: tools/ctp-cli/

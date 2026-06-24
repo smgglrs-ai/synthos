@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 #[allow(unsafe_code)]
 pub mod boot_info;
 
+pub mod display_protocol;
+pub mod input_event;
+pub mod service_manifest;
+
 /// Capability token - an unforgeable authorization to access a resource
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Capability {

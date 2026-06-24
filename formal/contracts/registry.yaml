@@ -294,6 +294,56 @@ contracts:
         description: Server's pending request always matches caller's call target
     regression_test: examples/services/echo_server + examples/services/echo_client
 
+  # Layer 5: Display protocol (compositor + input routing)
+  - name: display-protocol
+    layer: 5
+    source: monomers/compositor/src/main.rs
+    tla_spec: formal/tla/DisplayProtocol.tla
+    assumes:
+      - contract: shared-memory
+        properties: [region_conservation, refcount_safety]
+        reason: Surface buffers are shm regions managed by typed pool
+      - contract: sync-ipc
+        properties: [call_reply_ptr_saved, no_reply_without_request]
+        reason: Display commands use synchronous IPC (SYS_CALL/REPLY)
+    guarantees:
+      - property: surface_lifecycle_valid
+        tla_invariant: SurfaceLifecycleValid
+        description: Surfaces follow Free → Created → Configured → Active → Free
+      - property: buffer_ownership_exclusive
+        tla_invariant: BufferOwnershipExclusive
+        description: Buffer accessed by exactly one party (client or compositor) at a time
+      - property: z_order_total
+        proof: verify_z_order_insert_maintains_sort
+        tla_invariant: ZOrderNoTies
+        description: Z-order has no ties among active surfaces
+      - property: no_dangling_surface
+        tla_invariant: NoDanglingFrameDone
+        description: No FRAME_DONE pending for a destroyed surface
+      - property: damage_bounded
+        proof: verify_damage_accumulate_bounded
+        tla_invariant: DamageBounded
+        description: Damage rect count never exceeds MAX_DAMAGE_RECTS
+      - property: alpha_blend_bounded
+        proof: verify_alpha_blend_channel_no_overflow
+        description: Alpha blending never overflows u8
+
+  - name: input-routing
+    layer: 5
+    source: monomers/input-router/src/main.rs
+    tla_spec: formal/tla/InputRouting.tla
+    assumes:
+      - contract: sync-ipc
+        properties: [call_reply_ptr_saved, no_reply_without_request]
+        reason: Device event submission and client polling use IPC
+    guarantees:
+      - property: focus_singular
+        tla_invariant: FocusSingular
+        description: At most one surface holds focus at any time
+      - property: queue_bounded
+        tla_invariant: QueueBounded
+        description: Per-device event queues never exceed maximum length
+
 # Composition verification:
 #
 # Layer 0   (frame-allocator):       proven outright (19 Kani proofs)
@@ -303,6 +353,7 @@ contracts:
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
 # Layer 3.5 (sync-ipc):             proven assuming layer 3 (7 TLA+ invariants, 155,421 states)
 # Layer 4   (shared-memory):         proven assuming layers 0+1 (10 Kani proofs, 7 TLA+ invariants)
+# Layer 5   (display+input):         planned, assuming layers 3.5+4 (TLA+ stubs created)
 #
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the

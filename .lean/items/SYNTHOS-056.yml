@@ -1,0 +1,92 @@
+id: "SYNTHOS-056"
+title: "Software compositor monomer"
+status: planned
+priority: high
+effort: XL
+depends_on: ['SYNTHOS-055']
+component: monomer  # registers as "display" service, owns framebuffer composition
+scope: ['monomers/compositor/', 'catalyst-verified/', 'libsynthos/src/display.rs']
+description: |
+  Implement a software compositor as a user-space monomer that replaces
+  console-server as the framebuffer owner. Registers as "display"
+  service, implements the display protocol from SYNTHOS-055, and
+  composes multiple surfaces into the GOP framebuffer using CPU-only
+  rendering.
+
+  Architecture (follows existing monomer pattern):
+  - PCI probe: none (uses GOP framebuffer like console-server)
+  - Service registration: "display" (session_id=0, global)
+  - IPC loop: receives display protocol commands, maintains scene graph
+  - Output: writes composed pixels to framebuffer
+
+  Core data structures:
+  - SurfaceTable: fixed-size array of Surface entries (max 64 surfaces)
+    Each surface: { id, owner_pid, buffer_shm_id, x, y, w, h, z_order,
+    opacity, damage_rect, committed: bool }
+  - CompositionOrder: sorted array of surface indices by z_order
+  - DamageAccumulator: per-output dirty region tracking (region list,
+    max 32 rects, merged when exceeding limit)
+
+  Composition algorithm (per frame, when any surface committed):
+  1. Sort surfaces by z_order (insertion sort — small N)
+  2. For each damaged region:
+     a. Find surfaces that intersect the damage rect
+     b. Composite back-to-front using alpha blending
+     c. Write result directly to framebuffer
+  3. Send FRAME_DONE to each client that committed this frame
+
+  Alpha blending (safe Rust, no SIMD initially):
+    result.r = (src.r * src.a + dst.r * (255 - src.a)) / 255
+  Per-pixel, unrolled for RGBA. ~50 Mpixel/s on modern CPU (enough
+  for 1-2 surfaces at 1080p@30fps; 4K needs GPU path from SYNTHOS-061).
+
+  Occlusion culling: skip compositing for regions fully covered by an
+  opaque surface higher in z_order. Significant win for overlapping
+  windows.
+
+  Direct scanout: when exactly one opaque surface covers the entire
+  output and needs no transform, use its buffer directly as the
+  framebuffer source (zero-copy). This is the fast path for fullscreen
+  applications and the console-over-display compatibility mode.
+
+  Console compatibility bridge:
+  - Console-server becomes a display protocol client (or is retired)
+  - A new "console-surface" module creates a surface, renders text
+    to its shm buffer using the existing grid/font code, submits via
+    display protocol
+  - The compositor treats it as any other surface — no special casing
+
+  Buffer ownership protocol:
+  - Client creates shm region (SYS_SHM_CREATE), writes pixels into it
+  - Client sends SURFACE_SET_BUFFER + SURFACE_COMMIT to compositor
+  - Compositor reads from shm buffer during composition
+  - Compositor sends FRAME_DONE — client may now modify buffer again
+  - Double-buffering: client allocates two shm buffers, alternates
+
+  Session scoping:
+  - Each surface is tagged with the creating process's session_id
+  - The compositor enforces: only processes in the same session can
+    see each other's surfaces (via z_order queries)
+  - System surfaces (session_id=0) render above session surfaces
+    (system notifications, login screen)
+
+  Kani proofs (in catalyst-verified):
+  - Alpha blend never overflows u8
+  - Surface table insert/remove maintains sorted z_order invariant
+  - Damage accumulation: union of damage rects covers all dirty pixels
+  - No out-of-bounds framebuffer write (x+w <= fb.width, y+h <= fb.height)
+  - Buffer ownership: no concurrent shm access between client/compositor
+
+  TLA+ SoftwareCompositor:
+  - Composition ordering is total (no z_order ties after conflict resolution)
+  - Frame pacing: compositor never reads buffer while client writes
+  - Surface lifecycle transitions are valid (no commit before configure)
+  - Session isolation: surface visibility follows session_id scoping
+
+  Deliverables:
+  - Monomer: monomers/compositor/
+  - Verified algorithms: catalyst-verified/src/compositor.rs
+  - Kani harnesses for blend, z-order, damage, bounds
+  - TLA+ spec: SoftwareCompositor.tla
+  - Primer update: compositor spawned in Phase 4 (replaces or wraps
+    console-server)

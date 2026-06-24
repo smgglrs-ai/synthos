@@ -1,0 +1,65 @@
+id: "SYNTHOS-063"
+title: "CTP web client (browser-based remote access)"
+status: planned
+priority: low
+effort: XL
+depends_on: ['SYNTHOS-059']
+component: tool (external)  # browser app + optional WebSocket bridge, runs on non-SynthOS host
+scope: ['tools/ctp-web/', 'tools/ctp-ws-bridge/']
+description: |
+  Build a browser-based CTP client that renders display protocol
+  surfaces as HTML Canvas elements. Provides remote access to SynthOS
+  from any modern browser without installing a native client.
+
+  Architecture:
+  - WebSocket bridge: CTP uses TLS 1.3 over TCP; browsers speak
+    WebSocket. Options:
+    a. Lightweight Rust bridge (runs on client host) translates
+       WebSocket ↔ CTP TCP frames
+    b. CTP server monomer natively accepts WebSocket upgrade on a
+       separate port
+  - Client-side: single-page application (vanilla JS + WASM) that:
+    a. Connects to CTP server via WebSocket
+    b. Receives display protocol commands on channel 2
+    c. Renders surfaces as Canvas 2D elements positioned absolutely
+    d. Captures keyboard/mouse, sends as input events on channel 3
+
+  This is NOT ChromeOS. No browser engine runs on SynthOS. The browser
+  runs on the user's machine as a thin renderer for CTP display
+  protocol. SynthOS has no HTML, no CSS, no DOM.
+
+  How it differs from other approaches:
+  - ChromeOS: native compositor (Ash) IS the browser UI. Desktop and
+    browser are one thing. SynthOS: desktop is the compositor; browser
+    is just one possible remote viewer.
+  - Fuchsia: native compositor (Scenic/Flatland) + FIDL sessions, no
+    web client. CTP web client gives SynthOS a remote story Fuchsia
+    lacks out of the box.
+  - noVNC: pixel-streaming VNC in browser. CTP web client receives
+    structured commands — more bandwidth-efficient for TUI/management,
+    less efficient for video playback.
+
+  Display rendering in browser:
+  - Each CTP surface → HTML Canvas element
+  - Buffer updates (damage rects, LZ4-compressed pixels) decompressed
+    in WASM and painted to canvas
+  - Surface transforms → CSS position:absolute, z-index, opacity
+  - For text-heavy UIs: consider client-side text rendering from
+    structured commands to avoid pixel transfer entirely
+
+  Performance:
+  - LZ4 decompression in WASM
+  - RequestAnimationFrame for synchronized rendering
+  - Adaptive quality under high latency (CTP control channel carries
+    latency measurements)
+  - Designed for management UIs and dashboards, not video/gaming
+
+  Security:
+  - Capability token in WebSocket initial message
+  - All CTP scoping applies (token-bounded service access)
+  - CSP headers prevent XSS
+
+  Deliverables:
+  - Web client: tools/ctp-web/ (HTML + JS + WASM LZ4)
+  - WebSocket bridge if needed: tools/ctp-ws-bridge/
+  - Documentation: setup, browser compat, security model

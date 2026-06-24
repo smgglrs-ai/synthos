@@ -1,0 +1,73 @@
+id: "SYNTHOS-064"
+title: "Graphical desktop session (window management policy monomer)"
+status: planned
+priority: low
+effort: XL
+depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
+component: monomer  # session-scoped "desktop" service, window management policy
+scope: ['monomers/desktop-session/', 'programs/']
+description: |
+  Implement a graphical desktop as a policy monomer that manages
+  surface layout, window decorations, and user interaction. Built
+  entirely on the compositor, input-router, and session model.
+
+  Key insight: the desktop is NOT a privileged component. It's a
+  regular monomer that uses the display protocol to manage surfaces.
+  The compositor enforces isolation; the desktop provides UX.
+
+  Architecture:
+  - desktop-session monomer, session-scoped (one per user session)
+  - Creates background surface (wallpaper), panel surface (taskbar)
+  - Manages window decorations (title bar, buttons) as surfaces
+    layered above application surfaces
+  - Handles window management input (Alt+Tab, drag, resize, focus)
+    via input-router
+
+  Window management policy (state machine, switchable at runtime):
+  - Floating: windows positioned freely, draggable, resizable
+  - Tiling: windows snap to grid (like i3/sway)
+  - Fullscreen: single window covers output, direct scanout eligible
+
+  Window decorations:
+  - Server-side: desktop-session creates decoration surfaces (title
+    bar, borders) positioned relative to application surface
+  - Apps don't know about decorations — they create content surfaces
+  - Click on decoration → desktop-session handles (move, resize, close)
+  - Click on content → forwarded to app via input-router
+
+  Application launcher:
+  - Panel surface shows available programs
+  - Click spawns program in current session (SYS_SPAWN_DATA)
+  - Running programs shown as taskbar entries
+
+  Session integration:
+  - Login → PolicyServer creates session → desktop-session spawned
+  - Logout → all surfaces destroyed, session terminated
+  - Session switch (Ctrl+Alt+F1-F8): compositor switches which
+    session's composition root is displayed
+
+  Local CTP loop (from our Layer 9 discussion):
+  - desktop-session communicates with compositor via display protocol
+    — same protocol CTP carries remotely
+  - Remote CTP client sees the same surface tree as local display
+  - Screen sharing: read-only capability on session's surfaces
+  - Kiosk mode: max_surfaces=1 in capability token, no desktop-session
+
+  TLA+ DesktopSession:
+  - Focus is singular per session (exactly one window focused)
+  - Decoration surfaces always match their app surface position/size
+  - Session isolation (compositor enforces, verify the invariant)
+  - Window lifecycle: created → decorated → focused → closed
+
+  Manifest [service] section:
+    [service]
+    provides = "desktop"
+    requires = ["policy", "display", "input"]
+    optional = true
+
+  Deliverables:
+  - Monomer: monomers/desktop-session/
+  - Window decoration rendering
+  - Window management FSM (floating, tiling, fullscreen)
+  - Application launcher
+  - TLA+ spec: DesktopSession.tla

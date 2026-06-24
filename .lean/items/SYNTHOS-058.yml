@@ -1,0 +1,132 @@
+id: "SYNTHOS-058"
+title: "Primer service graph (manifest-driven dependency resolution)"
+status: planned
+priority: medium
+effort: L
+depends_on: ['SYNTHOS-047']
+component: primer  # init process refactor + polymer-link manifest extension
+scope: ['examples/init/primer/', 'interfaces/', 'tools/polymer-link/']
+description: |
+  Replace Primer's hardcoded phase sequence with a dependency-driven
+  service graph. Each monomer's Polymer manifest declares what service
+  it provides and what services it requires. Primer reads manifests,
+  builds a DAG, and spawns monomers in parallel where dependencies
+  allow.
+
+  Current problem: Primer has ~300 lines of hand-sequenced spawn code
+  with per-monomer name matching (name_eq(&name, b"blk_drv")), explicit
+  phase ordering, and skip lists. Adding a new monomer means editing
+  Primer's source. This doesn't scale.
+
+  Inspiration: systemd's dependency resolution (parallel startup,
+  After/Requires) but much simpler — no unit files, no targets, no
+  socket activation, no cgroups. The manifest IS the unit file.
+
+  Manifest extension (added to existing .toml format):
+    [service]
+    provides = "blk0"           # service name this monomer registers
+    requires = ["policy"]       # must be running before spawn
+    wants = ["net0"]            # spawn after if available, don't block
+    optional = true             # false = boot fails if spawn fails
+                                # true = continue without (like net-driver)
+
+  Examples:
+    # policy-server — no dependencies, first to spawn
+    [service]
+    provides = "policy"
+    requires = []
+    optional = false
+
+    # blk-driver — needs policy (for manifest enforcement)
+    [service]
+    provides = "blk0"
+    requires = ["policy"]
+    optional = false
+
+    # console-server — needs kbd, can start without storage
+    [service]
+    provides = "console"
+    requires = ["policy", "kbd0"]
+    wants = []
+    optional = true
+
+    # login-service — needs creds and console
+    [service]
+    provides = "login"
+    requires = ["policy", "creds", "console"]
+    optional = true
+
+  Primer algorithm:
+  1. Enumerate available programs (boot image + /data/programs/)
+  2. Parse each program's embedded manifest [service] section
+     (Polymer format already has a manifest section — extend it)
+  3. Build dependency graph: nodes = monomers, edges = requires/wants
+  4. Topological sort with parallel tiers:
+     Tier 0: no dependencies → spawn all in parallel
+     Tier 1: depends only on tier-0 → spawn when tier-0 ready
+     Tier N: depends on tier-(N-1) → spawn when dependencies ready
+  5. For each monomer spawned:
+     - If required: wait_for_service(provides) — blocks tier progression
+     - If optional: wait_with_timeout(provides, 1000 yields)
+     - If wants dependency not available: skip silently
+  6. Cycle detection: if graph has cycles, print diagnostic and halt
+
+  On-demand activation (future, simpler than socket activation):
+  - A monomer can declare `activation = "on-demand"` in its manifest
+  - Primer registers a stub for the service name
+  - When another process first does services::lookup() for that name,
+    the kernel notifies Primer (new IPC: ACTIVATE_SERVICE)
+  - Primer spawns the monomer and replaces the stub with the real PID
+  - This avoids loading monomers that may never be needed (e.g.,
+    gpu-driver on a headless server) without requiring profiles
+
+  What this is NOT:
+  - Not systemd targets: no "graphical.target" grouping. The graph
+    resolves naturally — if no monomer requires "display", the
+    compositor never spawns.
+  - Not socket activation: no pre-created sockets. On-demand activation
+    triggers on service lookup, not on connection.
+  - Not process supervision: if a monomer crashes, it stays dead.
+    (Restart policies are a separate future item if needed.)
+
+  Polymer-link integration:
+  - polymer-link already reads .toml manifests (--manifest flag)
+  - Extend the manifest parser to accept [service] section
+  - Embed service metadata in the Polymer binary's manifest section
+  - Primer reads it from the loaded binary (no separate .toml needed
+    at runtime — everything baked into the .poly file)
+
+  Headless emerges naturally:
+  - Boot image without kbd_drv/console/compositor → no display
+    monomers spawn, nothing depends on them, graph resolves to
+    server-only services
+  - No profile files, no boot menu — just a different set of .poly
+    files on the boot partition
+  - To switch modes: add/remove .poly files from the ESP
+
+  TLA+ ServiceGraph:
+  - All required services eventually start (liveness, assuming no
+    circular dependencies)
+  - Dependency ordering respected (no monomer spawned before all its
+    requires are ready)
+  - Cycle detection terminates and reports the cycle
+  - On-demand activation: lookup triggers spawn within bounded time
+  - No duplicate service registration (provides name is unique)
+
+  Kani proofs:
+  - Topological sort on bounded graph (max 32 monomers): terminates
+  - Cycle detection correctness: detects all cycles, no false positives
+  - Service name matching: no buffer overrun on manifest parsing
+
+  Backward compatibility:
+  - If no [service] section in manifest, Primer falls back to current
+    hardcoded sequence for that monomer
+  - Gradual migration: add [service] to manifests one at a time
+
+  Deliverables:
+  - Manifest [service] schema: interfaces/src/service_manifest.rs
+  - Primer rewrite: dependency graph builder + parallel spawn engine
+  - Polymer-link extension: parse + embed [service] section
+  - TLA+ spec: ServiceGraph.tla
+  - Kani harnesses for toposort, cycle detection
+  - Migrate existing monomers: add [service] to all manifest .toml files

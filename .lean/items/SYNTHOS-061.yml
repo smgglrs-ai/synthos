@@ -1,0 +1,84 @@
+id: "SYNTHOS-061"
+title: "DualPipeline compositor verification (software ↔ GPU equivalence)"
+status: planned
+priority: medium
+effort: L
+depends_on: ['SYNTHOS-056', 'SYNTHOS-060']
+component: tool + verified  # host-side verification harness + catalyst-verified trait contracts
+scope: ['catalyst-verified/src/compositor.rs', 'tools/compositor-verify/']
+description: |
+  Apply Tempura's DualPipeline verification pattern to prove that the
+  software compositor (SYNTHOS-056) and the GPU-accelerated path (via
+  SYNTHOS-060) produce equivalent pixel output.
+
+  Tempura's DualPipeline (engine/src/dual_pipeline.rs):
+  - Two-level: kernel-level (DualPipelineRunner compares trait-object
+    implementations with seeded random inputs, epsilon-gated max_abs_diff)
+    and model-level (full pipeline comparison with per-layer trace
+    snapshots and token_match check).
+  - VerificationTier: Compiled → Tested → Proven.
+  - CompositionVerifier: checks dimensional compatibility between
+    adjacent pipeline stages (ops[i].output == ops[i+1].input).
+
+  Compositor trait contracts (in catalyst-verified):
+    trait Blend {
+      fn composite(src: &[Pixel], dst: &mut [Pixel], alpha: &[u8],
+                   op: BlendOp) -> Result<(), CompError>;
+    }
+    trait Transform {
+      fn affine(src: &Surface, matrix: &[i32; 6], dst: &mut Surface)
+        -> Result<(), CompError>;
+    }
+    trait Compose {
+      fn compose_layers(layers: &[LayerRef], output: &mut [Pixel],
+                        out_w: u32, out_h: u32) -> Result<(), CompError>;
+    }
+
+  Implementations:
+  - CpuCompositor: safe Rust, no SIMD. The specification. Kani-provable.
+    Uses integer Porter-Duff src-over with premultiplied alpha:
+      out = src_pm + ((dst * (255 - src_alpha) + 128) >> 8)
+  - GpuCompositor: uses virtio-gpu 2D operations. Same trait.
+    Validated via DualPipeline comparison against CpuCompositor.
+
+  Pixel comparison tolerance:
+  - Integer alpha blending: exact match expected (both paths use
+    integer arithmetic). Allow ±1 per channel for hardware rounding
+    differences. Flag ±2 as failure.
+  - Stricter than Khronos CTS (which allows ±1-3 for filtered ops)
+    because our operations are simple at this stage.
+
+  DualPipeline test flow:
+  1. Generate test scene: N surfaces with known pixel content,
+     random positions, z_orders, opacities (seeded RNG)
+  2. CpuCompositor.compose_layers() → reference output
+  3. GpuCompositor.compose_layers() → GPU output
+  4. Per-pixel comparison within tolerance
+  5. Report: pass/fail, max deviation, VerificationTier
+
+  Property-based testing (algebraic properties):
+  - Associativity: compose(compose(A,B), C) == compose(A, compose(B,C))
+    for Porter-Duff src-over
+  - Identity: compositing with transparent surface = no change
+  - Occlusion: opaque surface at higher z hides lower (output same
+    with or without lower surface in occluded region)
+  - Idempotency: clip(clip(S, R), R) == clip(S, R)
+  - Non-commutativity: reordering z changes output (validate this)
+
+  VerificationTier assignment:
+  - Blend: Proven (Kani proves CpuBlend, DualPipeline validates GPU)
+  - Scale: Tested (DualPipeline only — too many paths for Kani)
+  - Full compose: Tested (DualPipeline on full scene)
+
+  Kani scope:
+  - CAN verify: blend overflow, z-order totality, damage rect bounds,
+    Porter-Duff alpha range [0,255], clipping correctness
+  - CANNOT verify: visual correctness, GPU shader equivalence,
+    unbounded scene graphs, float color space conversion
+
+  Deliverables:
+  - Compositor trait contracts: catalyst-verified/src/compositor.rs
+  - CpuCompositor: catalyst-verified/src/compositor_cpu.rs
+  - DualPipeline harness: tools/compositor-verify/
+  - Kani harnesses for blend, bounds, z-order
+  - Property-based test suite

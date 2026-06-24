@@ -1,40 +1,58 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 4 active items
+# 19 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-045"
-    title: "Console server monomer (framebuffer terminal)"
-    status: done
-    progress: 100
-    priority: high
-    effort: L
-    depends_on: ['SYNTHOS-043', 'SYNTHOS-044']
-
-  - id: "SYNTHOS-046"
-    title: "Shell program"
-    status: done
-    progress: 100
-    priority: high
-    effort: M
-    depends_on: ['SYNTHOS-045']
-
-  - id: "SYNTHOS-047"
-    title: "Capability-based session model"
-    status: done
-    progress: 100
-    priority: high
-    effort: L
-    depends_on: ['SYNTHOS-046']
-
   - id: "SYNTHOS-048"
     title: "Documentation site (Zola)"
     status: planned
     priority: high
     effort: L
     depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-052"
+    title: "Credential hardening (hashed passwords, public keys)"
+    status: planned
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-053"
+    title: "Shell output interleaving fix"
+    status: planned
+    priority: high
+    effort: S
+    depends_on: ['SYNTHOS-046']
+
+  - id: "SYNTHOS-055"
+    title: "Display protocol specification (typed scene graph)"
+    status: planned
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-045']
+
+  - id: "SYNTHOS-056"
+    title: "Software compositor monomer"
+    status: planned
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-055']
+
+  - id: "SYNTHOS-057"
+    title: "Unified input subsystem"
+    status: planned
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-055']
+
+  - id: "SYNTHOS-059"
+    title: "Capability Tunnel Protocol (CTP) specification"
+    status: planned
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
 
   - id: "SYNTHOS-049"
     title: "ADR consolidation (ADR-002 through ADR-004)"
@@ -57,26 +75,54 @@ items:
     effort: M
     depends_on: ['SYNTHOS-047']
 
-  - id: "SYNTHOS-052"
-    title: "Credential hardening"
-    status: planned
-    priority: high
-    effort: M
-    depends_on: ['SYNTHOS-047']
-
-  - id: "SYNTHOS-053"
-    title: "Shell output interleaving fix"
-    status: planned
-    priority: high
-    effort: S
-    depends_on: ['SYNTHOS-046']
-
   - id: "SYNTHOS-054"
     title: "Shell background job tracking"
     status: planned
     priority: medium
     effort: M
     depends_on: ['SYNTHOS-046', 'SYNTHOS-047']
+
+  - id: "SYNTHOS-058"
+    title: "Primer service graph (manifest-driven dependency resolution)"
+    status: planned
+    priority: medium
+    effort: L
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-060"
+    title: "Virtio-GPU driver monomer (2D mode)"
+    status: planned
+    priority: medium
+    effort: L
+    depends_on: ['SYNTHOS-056']
+
+  - id: "SYNTHOS-061"
+    title: "DualPipeline compositor verification (software ↔ GPU equivalence)"
+    status: planned
+    priority: medium
+    effort: L
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-060']
+
+  - id: "SYNTHOS-062"
+    title: "TUI server dashboard (first display protocol client)"
+    status: planned
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
+
+  - id: "SYNTHOS-063"
+    title: "CTP web client (browser-based remote access)"
+    status: planned
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-059']
+
+  - id: "SYNTHOS-064"
+    title: "Graphical desktop session (window management policy monomer)"
+    status: planned
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"

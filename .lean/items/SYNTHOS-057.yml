@@ -1,0 +1,84 @@
+id: "SYNTHOS-057"
+title: "Unified input subsystem"
+status: planned
+priority: high
+effort: L
+depends_on: ['SYNTHOS-055']
+component: monomer  # input-router ("input" service) + mouse-driver monomer
+scope: ['monomers/input-router/', 'monomers/mouse-driver/', 'libsynthos/src/input.rs', 'formal/tla/']
+description: |
+  Create a unified input routing monomer that replaces direct
+  kbd0 → console-server wiring with a general-purpose input
+  dispatch system supporting keyboard, mouse, and future devices.
+
+  Current state: kbd-driver registers as "kbd0", console-server reads
+  from kbd0 directly. This works for a single-consumer terminal but
+  breaks with multiple windows (which surface gets the keystroke?).
+
+  Architecture:
+  - input-router monomer registers as "input" service (session_id=0)
+  - Input devices (kbd-driver, future mouse-driver) send raw events
+    to input-router instead of registering as services directly
+  - input-router maintains a focus stack and dispatches events to
+    the focused surface's owning process
+  - The compositor tells input-router which surface has focus via
+    hit-testing and focus-change IPC
+
+  Event encoding (fits in 64-byte IPC messages):
+  - Keyboard: [type=1, scancode:u16, keycode:u16, modifiers:u8,
+    pressed:u8, timestamp:u64] = 14 bytes
+  - Mouse: [type=2, dx:i16, dy:i16, buttons:u8, scroll_v:i8,
+    scroll_h:i8, timestamp:u64] = 16 bytes
+  - Touch: [type=3, slot:u8, x:u32, y:u32, pressure:u16,
+    event:u8(down/move/up), timestamp:u64] = 20 bytes
+  All event types fit comfortably in 64 bytes with room for extension.
+
+  Focus model:
+  - The compositor owns focus state (which surface_id is focused)
+  - On click: compositor does hit-test (point-in-rect on input regions),
+    sends FOCUS_CHANGE(surface_id) to input-router
+  - On keyboard shortcut (Alt+Tab): input-router intercepts before
+    dispatch, sends to compositor for window switching
+  - Focus stack: ordered list of surface_ids, top = focused
+  - Global hotkeys: configurable key combinations that always go to
+    a specific handler regardless of focus (e.g., Ctrl+Alt+Del)
+
+  Input filters (accessibility):
+  - Sticky keys: modifier stays active after release (filter state machine)
+  - Slow keys: require key held for N ms before registering
+  - Bounce keys: ignore rapid re-presses within N ms
+  - Mouse keys: arrow keys generate mouse movement events
+  - Filters are configurable per-session (accessibility settings
+    stored in session manifest)
+  - Each filter is a pure function: Event → Option<Event> (composable)
+
+  Formally verifiable properties:
+  - Every input event reaches exactly one handler (no drops, no dupes)
+  - Focus transitions are atomic (no event delivered to old focus
+    after FOCUS_CHANGE)
+  - Filter pipelines terminate (bounded state machines)
+  - Global hotkey interception is correct (never forwarded to app)
+
+  TLA+ InputRouting:
+  - Event delivery: all events from device reach exactly one consumer
+  - Focus consistency: focus_surface_id always references a valid surface
+  - Filter ordering: filters compose left-to-right, each sees output
+    of previous
+  - No event reordering: timestamps monotonically increasing at consumer
+
+  Kani proofs:
+  - Event encoding/decoding roundtrip fidelity
+  - Filter state machine bounds (no unbounded growth)
+  - Hit-test arithmetic (point-in-rect) never panics
+  - Focus stack push/pop maintains invariants (no duplicates, bounded size)
+
+  Primer update: input-router spawned in Phase 4 after kbd-driver,
+  before compositor. kbd-driver sends to input-router instead of
+  registering as a direct service.
+
+  Deliverables:
+  - Monomer: monomers/input-router/
+  - Client library: libsynthos/src/input.rs
+  - TLA+ spec: InputRouting.tla
+  - Kani harnesses for event encoding, filter FSMs, hit-test
+  - Mouse driver monomer: monomers/mouse-driver/ (PS/2 mouse, later USB)

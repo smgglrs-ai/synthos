@@ -1,0 +1,81 @@
+id: "SYNTHOS-055"
+title: "Display protocol specification (typed scene graph)"
+status: planned
+priority: high
+effort: L
+depends_on: ['SYNTHOS-045']
+component: spec  # protocol spec + TLA+ + client library (no runtime component)
+scope: ['formal/tla/', 'interfaces/', 'libsynthos/src/display.rs']
+description: |
+  Define a typed display protocol for SynthOS that extends the console
+  protocol pattern to graphical composition. The protocol carries
+  scene-graph fragments — not pixel buffers and not escape sequences.
+
+  The console protocol (CMD_WRITE, CMD_STYLE, CMD_CURSOR_TO, etc.)
+  proved that typed IPC commands over 64-byte messages work for terminal
+  rendering. The display protocol generalizes this to 2D graphical
+  surfaces with composition.
+
+  Inspiration: Fuchsia's Flatland (FIDL-based, View Tree hierarchy,
+  ContentId/TransformId references, typed create/set/present cycle)
+  rather than Wayland's approach (shared-memory pixel buffers with
+  surface attach/commit). Flatland separates structure (transforms,
+  viewports) from content (pixel buffers), which maps naturally to
+  SynthOS's typed IPC.
+
+  Protocol primitives (all fit in 64-byte IPC messages):
+  - SURFACE_CREATE(surface_id) → creates a compositor surface
+  - SURFACE_DESTROY(surface_id) → removes a surface
+  - SURFACE_SET_BUFFER(surface_id, shm_id, width, height, format) →
+    attaches a shared-memory pixel buffer to a surface
+  - SURFACE_SET_TRANSFORM(surface_id, x, y, w, h, z_order) →
+    positions the surface in the composition space
+  - SURFACE_SET_OPACITY(surface_id, opacity_u8) → 0-255
+  - SURFACE_DAMAGE(surface_id, x, y, w, h) → marks dirty region
+  - SURFACE_COMMIT(surface_id) → atomically applies pending state
+  - FRAME_DONE(surface_id, timestamp) → compositor → client callback
+  - INPUT_REGION(surface_id, x, y, w, h) → for hit-testing
+  - GET_DISPLAY_INFO() → returns display dimensions, refresh rate
+
+  Multi-message sequences for large data:
+  - Text rendering: surface with pre-rendered glyph atlas in shm buffer
+  - Widget trees: each widget is a subsurface with its own buffer
+  - The protocol does NOT attempt to encode high-level widget semantics
+    in the wire format — that's a client-side concern
+
+  64-byte message layout example (SURFACE_SET_TRANSFORM):
+    [0]    = CMD_SURFACE_SET_TRANSFORM (u8)
+    [1..5] = surface_id (u32)
+    [5..9] = x (i32, signed for off-screen)
+    [9..13] = y (i32)
+    [13..17] = width (u32)
+    [17..21] = height (u32)
+    [21..25] = z_order (i32, signed for layering)
+    [25..64] = reserved
+
+  Hybrid approach for performance:
+  - Typed protocol for structure (create, position, z-order, opacity)
+  - Shared-memory buffers for pixel content (same shm_create syscall)
+  - Damage rects to avoid full-buffer copies
+  - Direct scanout bypass when a single surface covers entire output
+
+  Console compatibility: the existing console server becomes a display
+  protocol client — it creates one fullscreen surface, renders text
+  into its shm buffer, and submits via the display protocol. This
+  preserves backward compatibility while enabling graphical surfaces
+  alongside the terminal.
+
+  TLA+ DisplayProtocol:
+  - Surface lifecycle (created → configured → committed → destroyed)
+  - No dangling surface references after destroy
+  - Z-order is a total order at all times (no ties)
+  - Damage regions are correctly accumulated between commits
+  - Frame pacing: FRAME_DONE before client submits next frame
+  - Buffer ownership: client owns buffer between commits, compositor
+    owns between commit and frame_done (no concurrent access)
+
+  Deliverables:
+  - TLA+ spec: DisplayProtocol.tla
+  - Protocol constants: interfaces/src/display_protocol.rs
+  - Client library: libsynthos/src/display.rs
+  - Design document: docs/design/display-protocol.md

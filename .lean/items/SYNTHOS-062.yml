@@ -1,0 +1,48 @@
+id: "SYNTHOS-062"
+title: "TUI server dashboard (first display protocol client)"
+status: planned
+priority: medium
+effort: M
+depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
+component: program  # user-facing application, consumes "display" + "input" services
+scope: ['programs/tui-dashboard/', 'libsynthos/src/display.rs']
+description: |
+  Build a server dashboard TUI as the first non-console graphical
+  application. Validates the display protocol end-to-end by exercising
+  surface creation, text rendering, and input handling through the
+  compositor.
+
+  The TUI dashboard is a display protocol client that:
+  - Creates a fullscreen surface via compositor ("display" service)
+  - Renders system status into its shm buffer using bitmap font
+  - Handles keyboard input via input-router ("input" service)
+  - Refreshes on timer and on events
+
+  Dashboard panels:
+  - Process list: PID, name, session_id, state, CPU time
+  - Memory: typed pool utilization, page frame usage
+  - Services: registered services, session scoping
+  - Network: interface status, packet counts (if net0 available)
+  - Storage: filesystem usage, mount points (if fs available)
+
+  Rendering:
+  - Same noto-sans-mono bitmap font as console-server
+  - Renders directly into shm buffer (no intermediate grid)
+  - Layout: fixed panels, Tab to switch focus, arrows to scroll
+
+  Input: all via input-router (SYNTHOS-057), not direct kbd0.
+  Q to quit, R to force refresh, Tab/arrows for navigation.
+
+  Info syscalls needed:
+  - New INFO_PROCESS_LIST subcommand (or PID iteration)
+  - New INFO_MEMORY_STATS subcommand
+  - Existing SYS_GET_TIME for uptime
+
+  This serves dual purpose:
+  1. Validates display protocol + input routing end-to-end
+  2. Immediate utility for server monitoring
+
+  Deliverables:
+  - Program: programs/tui-dashboard/
+  - New syscall subcommands for process/memory introspection
+  - Manifest with [service] section (no provides, requires display+input)

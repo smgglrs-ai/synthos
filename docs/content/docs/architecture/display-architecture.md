@@ -1,0 +1,594 @@
++++
+title = "Display Architecture"
+description = "Typed scene-graph compositor, input routing, CTP remote access, and GPU acceleration."
+weight = 40
++++
+
+## Problem
+
+Console-server owns the framebuffer directly. It renders a character grid
+into a linear framebuffer obtained via `INFO_MAP_FRAMEBUFFER` and handles
+keyboard input from `kbd0`. There is no surface abstraction, no composition,
+no overlapping windows, and no remote access path.
+
+Adding any graphical UI — a TUI dashboard, a window manager, a remote
+desktop — requires a compositor layer between applications and the
+framebuffer. Without it, only one program can draw at a time, and every
+program that wants pixel output must reimplement framebuffer management.
+
+The console protocol (14 typed IPC commands) proved that structured
+messages over 64-byte IPC can drive a display pipeline. The display
+architecture generalizes this pattern from character grids to arbitrary
+pixel surfaces.
+
+## Design Principle
+
+Display is a **capability-scoped service graph**, not a monolithic server.
+The compositor composes surfaces; it does not render content. Content
+rendering is the client's responsibility. This separation enables:
+
+    display = compositor + input-router + per-session surfaces
+
+The compositor owns the framebuffer (or delegates to a GPU driver). Clients
+create surfaces, write pixels into shared memory buffers, and submit damage
+rects. The compositor reads those buffers and composites them into the final
+frame. Input flows through a dedicated input-router monomer that delivers
+events to the focused surface's owning process.
+
+This decomposition means session-isolated surfaces, remote access via CTP
+(Capability Tunnel Protocol), and GPU acceleration can each be added
+without changing the display protocol.
+
+## Prior Art
+
+Five display systems inform the design. All modern systems converge on
+the same separation: **composition is distinct from rendering, damage
+tracking drives efficiency, typed protocols replace escape sequences.**
+
+### Fuchsia Flatland
+
+FIDL-based scene graph. Clients create ContentId/TransformId pairs and
+attach them to a View Tree hierarchy. Feed-forward commands accumulate
+until `Present()` commits them atomically. Scenic is the sole display
+controller client — all graphical output flows through it.
+
+Buffer management via Sysmem — a shared allocator that negotiates format
+and memory constraints between producer and consumer. Clients never
+touch the framebuffer directly.
+
+*Lesson:* Atomic commit of accumulated commands. The client builds up
+state changes and flushes once, not per-change. Feed-forward avoids
+round-trips.
+
+### Wayland
+
+`wl_surface` + `wl_buffer` + `wl_compositor`. Clients attach a buffer
+to a surface, mark damaged regions via `damage_buffer`, then call
+`commit` to atomically publish all pending state. Double-buffered:
+the committed state is immutable until the compositor releases the
+buffer via `wl_buffer.release`.
+
+Shared memory (`wl_shm`) for software rendering, DMA-BUF for GPU
+buffers. Direct scanout for fullscreen surfaces bypasses composition
+entirely.
+
+*Lesson:* Damage accumulation before commit. Multiple damage rects
+collected, then committed atomically. Buffer ownership handoff is
+explicit — client owns the buffer until commit, compositor owns it
+until release.
+
+### X11 (rejected patterns)
+
+Shared root window. Implicit grab state. No isolation between clients —
+any client can read any window's pixels, inject input events, or
+reposition other windows. The security model assumes all clients are
+trusted.
+
+*Lesson:* What NOT to do. Global shared state, implicit grabs, and
+trust-all-clients are the antithesis of capability-based isolation.
+
+### Plan 9 rio
+
+Windows as multiplexed file servers. Each window is a namespace entry.
+Creating a window mounts a new instance of the draw device. Clean
+isolation — each process sees only its own window.
+
+*Lesson:* Per-window namespace isolation is elegant. But file-based
+protocols add overhead for pixel content (read/write syscalls per
+frame). IPC with shared memory is a better fit for pixel data.
+
+### EROS / CapROS
+
+Constructor-based display compartments. Window creation requires a
+capability from the display constructor. Capability-scoped surface
+allocation — a process can only create surfaces it has authority for.
+
+*Lesson:* Closest to SynthOS's philosophy. Surface creation is a
+capability-gated operation, not a global namespace allocation.
+
+### Convergence
+
+| System   | Composition          | Buffer Model       | Protocol     | Isolation       |
+|----------|----------------------|--------------------|--------------|-----------------|
+| Flatland | Scene graph + Scenic | Sysmem negotiated  | FIDL typed   | View Tree       |
+| Wayland  | wl_compositor        | shm or DMA-BUF     | Wire typed   | Per-client       |
+| X11      | Root window merge    | Shared pixmaps     | Xlib/XCB     | None            |
+| Plan 9   | rio multiplexer      | File I/O           | 9P           | Per-namespace   |
+| EROS     | Constructor yield    | Capability-scoped  | IPC          | Per-constructor |
+
+All modern systems separate composition from rendering. All use damage
+tracking to avoid full-frame redraws. All trend toward typed protocols.
+SynthOS adopts the Wayland damage-accumulate-commit model over 64-byte
+IPC, with EROS-style capability scoping for surface creation.
+
+## Architecture
+
+### Display Protocol Messages
+
+All messages fit in 64-byte IPC payloads. Clients use `SYS_CALL`
+(request-reply) for commands; the compositor uses `SYS_SEND`
+(fire-and-forget) for notifications.
+
+```
+Client → Compositor (SYS_CALL):
+  SURFACE_CREATE(width, height, format)      → surface_id
+  SURFACE_DESTROY(surface_id)                → ok
+  SET_BUFFER(surface_id, shm_id)             → ok
+  SET_TRANSFORM(surface_id, x, y, z_order)   → ok
+  SURFACE_DAMAGE(surface_id, x, y, w, h)     → ok
+  SURFACE_COMMIT(surface_id)                 → ok
+
+Compositor → Client (SYS_SEND):
+  FRAME_DONE(surface_id)
+  SURFACE_ENTER(surface_id, output_id)
+  SURFACE_LEAVE(surface_id, output_id)
+```
+
+### Message Flow
+
+```
+Client                          Compositor              Framebuffer
+  │                                │                        │
+  │── SURFACE_CREATE(w,h,fmt) ────→│                        │
+  │←─ surface_id ─────────────────│                        │
+  │                                │                        │
+  │── SET_BUFFER(sid, shm_id) ───→│                        │
+  │←─ ok ─────────────────────────│                        │
+  │                                │                        │
+  │  (writes pixels to shm)       │                        │
+  │                                │                        │
+  │── SURFACE_DAMAGE(rect) ──────→│  (accumulates)         │
+  │── SURFACE_DAMAGE(rect) ──────→│  (accumulates)         │
+  │                                │                        │
+  │── SURFACE_COMMIT(sid) ───────→│                        │
+  │←─ ok ─────────────────────────│                        │
+  │                                │── composite ──────────→│
+  │←─ FRAME_DONE(sid) ───────────│                        │
+  │                                │                        │
+  │  (safe to write shm again)   │                        │
+```
+
+### Buffer Ownership State Machine
+
+```
+                    COMMIT                    FRAME_DONE
+  ClientOwned ──────────────→ CompositorOwned ──────────────→ ClientOwned
+       │                                                          │
+       │  (client writes pixels)                (client may write)│
+       └──────────────────────────────────────────────────────────┘
+```
+
+With double-buffering, the client always has one buffer to write to while
+the compositor reads the other. `SET_BUFFER` swaps the active buffer.
+
+### Service Graph
+
+```
+                          ┌──────────────┐
+  kbd-driver ────────────→│              │        FOCUS_CHANGE
+  mouse-driver ──────────→│ input-router │←────────────────── compositor
+                          │              │                        │
+                          └──────┬───────┘                        │
+                                 │                                │
+                     (SYS_SEND to│focused process)                │
+                                 │                                │
+                                 ▼                                ▼
+                          ┌──────────────┐                 ┌──────────────┐
+                          │   clients    │                 │ framebuffer  │
+                          │ (shell, tui, │                 │ (or gpu0)    │
+                          │  apps...)    │                 └──────────────┘
+                          └──────────────┘
+```
+
+### Session Scoping
+
+Surfaces are scoped to the session of the creating process. The compositor
+enforces visibility isolation — session N's surfaces are never composited
+into session M's output.
+
+```
+Session 0 (system):
+  compositor, input-router, policy-server
+  System surfaces (login prompt, status bar) — always visible
+
+Session 1 (alice):
+  shell, app1 → create surfaces via display protocol
+  Surfaces only visible when session 1 is the active session
+
+Session 2 (bob):
+  shell, app2 → create surfaces via display protocol
+  Surfaces only visible when session 2 is the active session
+
+Compositor z-order:
+  [system surfaces (session 0)] > [active session surfaces]
+```
+
+Session switching is a compositor operation: change which session's
+surfaces are composited, notify input-router of the new focus set.
+
+### Damage Accumulation
+
+The compositor maintains a `DamageAccumulator` per surface:
+
+- Each `SURFACE_DAMAGE(x, y, w, h)` adds a rect (13 bytes in IPC)
+- Up to 32 rects accumulate before commit
+- If 32 rects exceeded, merge all into bounding box
+- `SURFACE_COMMIT` flushes: compositor reads damaged shm regions,
+  composites into framebuffer, clears accumulator
+- Undamaged regions are not re-read — compositor uses its own
+  cached copy of the last composite
+
+### Console-Server Migration
+
+Console-server transitions from framebuffer owner to display protocol
+client. The internal architecture changes; the external API does not.
+
+```
+Before:                              After:
+┌────────────────────┐               ┌────────────────────┐
+│   console-server   │               │   console-server   │
+│                    │               │                    │
+│ ConsoleClient API  │               │ ConsoleClient API  │ ← unchanged
+│        │           │               │        │           │
+│  grid + font render│               │  grid + font render│ ← unchanged
+│        │           │               │        │           │
+│  framebuffer write │               │  shm buffer write  │ ← changed
+│  (direct mapping)  │               │  + SURFACE_DAMAGE  │
+│                    │               │  + SURFACE_COMMIT  │
+│  kbd0 IPC          │               │  input-router IPC  │ ← changed
+└────────────────────┘               └────────────────────┘
+```
+
+Shell and other text programs still use the ConsoleClient API.
+They do not know or care that pixels now flow through the compositor.
+
+## What the User Sees
+
+### Boot with Compositor
+
+```
+UEFI → bootloader → kernel → primer (PID 1)
+  primer spawns (session_id=0):
+    compositor       → registers as "display", maps framebuffer
+    input-router     → registers as "input"
+    kbd-driver       → sends scancodes to input-router
+    console-server   → creates fullscreen surface via compositor
+    LoginService     → displays login prompt via console-server
+```
+
+**Boot screen (identical to today):**
+```
+┌──────────────────────────────────────────────────┐
+│                                                  │
+│  SynthOS v0.1                                    │
+│                                                  │
+│  login: _                                        │
+│                                                  │
+└──────────────────────────────────────────────────┘
+```
+
+The user sees the same terminal they see today. Console-server creates
+a fullscreen surface and renders text into it. The difference is
+invisible: pixels flow through the compositor instead of direct
+framebuffer writes.
+
+**After login, TUI dashboard launched:**
+```
+┌──────────────────────────────────────────────────┐
+│  ┌─ System Monitor ──────────────────────────┐   │
+│  │  CPU: ████░░░░░░  42%    Mem: 128/512 MB  │   │
+│  │  PIDs: 14         Uptime: 00:23:15        │   │
+│  └───────────────────────────────────────────-┘   │
+│                                                  │
+│  / > run dashboard.poly                          │
+│  Dashboard started (PID 15, surface 3)           │
+│  / > _                                           │
+│                                                  │
+└──────────────────────────────────────────────────┘
+```
+
+The TUI dashboard creates its own surface, overlaid on the console.
+The compositor manages z-order. Keyboard input goes to whichever
+surface has focus (managed by input-router).
+
+## Kernel Changes
+
+**None.** The entire display stack is user-space monomers communicating
+over existing IPC primitives. The kernel already provides everything
+needed:
+
+| Mechanism              | Syscall                | Used by                  |
+|------------------------|------------------------|--------------------------|
+| Framebuffer mapping    | INFO_MAP_FRAMEBUFFER   | Compositor               |
+| Shared memory          | SYS_SHM_CREATE         | Clients (pixel buffers)  |
+| Request-reply IPC      | SYS_CALL / SYS_REPLY   | Client → compositor      |
+| Fire-and-forget IPC    | SYS_SEND               | Compositor → client      |
+| Service registry       | register/lookup_service | All display monomers     |
+| Session ID on process  | ProcessEntry.session_id | Surface visibility       |
+
+No new syscalls. No kernel modifications. The display protocol is
+entirely a user-space convention built on existing kernel mechanisms.
+
+## User-Space Components
+
+| Component       | Type              | Service              | Status     |
+|-----------------|-------------------|----------------------|------------|
+| compositor      | monomer           | "display" (global)   | SYNTHOS-056|
+| input-router    | monomer           | "input" (global)     | SYNTHOS-057|
+| mouse-driver    | monomer           | (sends to input-router)| SYNTHOS-057|
+| gpu-driver      | monomer           | "gpu0" (global)      | SYNTHOS-060|
+| ctp-server      | monomer           | "ctp" (global)       | SYNTHOS-059|
+| desktop-session | monomer           | "desktop" (per-session)| SYNTHOS-064|
+| tui-dashboard   | program           | —                    | SYNTHOS-062|
+| console-server  | monomer (modified)| "console" (global)   | adapted    |
+
+**compositor:** Owns the framebuffer. Manages surface table (create,
+destroy, z-order). Reads shm buffers on commit, composites via
+Porter-Duff alpha blending, writes result to framebuffer. Sends
+FRAME_DONE notifications. Sends FOCUS_CHANGE to input-router on
+hit-test surface changes.
+
+**input-router:** Receives raw input events from kbd-driver and
+mouse-driver. Maintains the current focus surface. Delivers keyboard
+events to the focused surface's process, mouse events to the
+hit-test surface. Focus changes arrive from compositor via SYS_SEND.
+
+**mouse-driver:** PS/2 or virtio mouse input. Sends structured events
+(dx, dy, buttons) to input-router. Does not track cursor position —
+that is the compositor's responsibility (cursor is a special surface).
+
+**gpu-driver:** virtio-gpu device driver. Exposes GPU resources to
+the compositor. Used for hardware-accelerated composition when the
+DualPipeline verification proves GPU equivalence.
+
+**ctp-server:** Capability Tunnel Protocol server. Forwards display
+protocol messages and compressed pixel data over the network. A
+remote CTP client creates surfaces on behalf of a remote user.
+Session-scoped — remote sessions get their own session_id.
+
+**desktop-session:** Per-session window manager. Manages window
+decorations, tiling/stacking, and session-local UI. Optional — the
+compositor works without it (surfaces positioned by clients).
+
+**console-server (modified):** Creates a fullscreen surface instead
+of mapping the framebuffer directly. Renders text grid into an shm
+buffer. Submits damage rects for changed character cells. Receives
+keyboard input from input-router instead of kbd0 directly.
+
+## Formal Verification Plan
+
+### TLA+ Specifications
+
+**DisplayProtocol.tla** — Surface lifecycle and buffer ownership:
+- States: `NoSurface`, `Created`, `BufferSet`, `Accumulating`, `Committed`
+- Invariants:
+  - BufferOwnership: at most one owner (client XOR compositor) per buffer
+  - NoDuplicateSurface: surface_id unique within compositor table
+  - DamageWithinBounds: accumulated damage rects within surface dimensions
+  - AtomicCommit: partial commit state never visible to other surfaces
+  - ZOrderTotality: no two surfaces share the same z-order value
+
+**InputRouting.tla** — Event delivery and focus management:
+- States: `Idle`, `Focused(surface_id)`, `FocusChanging`
+- Invariants:
+  - SingleFocus: exactly one surface focused at any time
+  - EventDelivery: every input event delivered to exactly one process
+  - NoFocusDeadlock: focus change always completes (SYS_SEND is non-blocking)
+  - FilterTermination: input filter chains terminate (bounded length)
+
+**VirtioGPU.tla** — GPU command ordering:
+- Invariants:
+  - FenceMonotonicity: fence IDs strictly increasing
+  - ResourceLifecycle: no use-after-free of GPU resources
+  - CommandOrdering: dependent commands submitted in order
+
+**CapabilityTunnel.tla** — CTP security:
+- Invariants:
+  - NoEscalation: CTP cannot grant capabilities beyond the session's manifest
+  - TokenExpiry: expired tokens rejected (no replay attacks)
+  - SessionScoping: CTP surfaces belong to the remote user's session
+
+### Kani Proofs
+
+- **Alpha blend no overflow:** Porter-Duff `src_over` with u8 channels,
+  intermediate u16 arithmetic, prove result fits u8 for all inputs
+- **Z-order totality:** after insertion/removal, sorted surface list
+  has no duplicate z-order values
+- **Damage rect bounds:** accumulated rects never extend beyond
+  (surface_width, surface_height) after clamping
+- **Surface table insert/remove:** capacity never exceeded, no
+  dangling references after remove, lookup after insert succeeds
+- **Event encoding/decoding roundtrip:** encode followed by decode
+  yields the original event for all valid event types
+
+### DualPipeline Verification
+
+Software compositor vs GPU compositor pixel equivalence, following
+Tempura's pattern: trait contracts define the composition interface,
+`CpuCompositor` serves as the specification, `GpuCompositor` as the
+optimized implementation.
+
+| Operation | CpuCompositor | GpuCompositor | Tolerance    | Tier    |
+|-----------|---------------|---------------|--------------|---------|
+| Blend     | Porter-Duff   | GPU shader    | ±1/channel   | Proven  |
+| Scale     | Bilinear      | GPU sampler   | ±2/channel   | Tested  |
+| Compose   | Surface merge | GPU render    | ±1/channel   | Tested  |
+
+"Proven" = Kani exhaustive proof of equivalence within tolerance.
+"Tested" = property-based random testing (proptest) over sampled inputs.
+
+## Design Decisions
+
+### D1: Typed scene-graph protocol, not pixel-streaming
+
+Clients send typed commands (`SURFACE_CREATE`, `SET_TRANSFORM`,
+`SURFACE_DAMAGE`, `SURFACE_COMMIT`) over 64-byte IPC messages, with
+pixel content in shared memory buffers.
+
+Same pattern as the console protocol (14 structured commands, proven in
+production). Bandwidth-efficient — send structure and damage rects, not
+entire frames. CTP-friendly — forward typed commands over the network,
+reconstruct surfaces on the remote end. Accessibility-friendly — screen
+readers can query the surface tree for structure.
+
+*Rejected: Raw pixel streaming (Wayland DMA-BUF style).* Does not fit
+64-byte IPC messages. No structural accessibility. Poor fit for remote
+access — streaming compressed frames requires high bandwidth.
+
+*Rejected: High-level widget protocol.* Too opinionated. Limits client
+freedom. Harder to verify — widget semantics are complex. Clients
+should render what they want and let the compositor compose it.
+
+### D2: Async notifications via SYS_SEND, not SYS_CALL
+
+`FRAME_DONE` and `FOCUS_CHANGE` use fire-and-forget `SYS_SEND`. All
+client-to-compositor commands use `SYS_CALL` (request-reply).
+
+This prevents deadlock. If the compositor uses `SYS_CALL` to notify
+the input-router of focus changes, and the input-router uses `SYS_CALL`
+to send events to the compositor, neither can proceed — both are waiting
+for a reply from the other. `SYS_SEND` is non-blocking, breaking the
+cycle.
+
+*Rejected: All-synchronous (SYS_CALL everywhere).* Deadlock risk between
+compositor and input-router. The notification path has no meaningful
+"reply" — `FRAME_DONE` is informational, not a request.
+
+### D3: Console-server becomes display protocol client, not retired
+
+Console-server keeps its grid layout and font rendering code. It creates
+a surface via the display protocol, renders text into an shm buffer, and
+submits damage rects. Keyboard input comes from input-router instead of
+directly from kbd0.
+
+This reuses existing, working code. Shell and other text programs still
+use the ConsoleClient API — the API does not change, only the backing
+implementation. Backward compatibility is preserved without any changes
+to text-mode clients.
+
+*Rejected: Retire console-server and build a terminal from scratch.*
+Wasteful duplication. Breaks existing programs. Console-server already
+handles grid layout, cursor positioning, styled output, and scrollback.
+None of that needs to change.
+
+### D4: Damage accumulation before commit (Wayland pattern)
+
+Multiple `SURFACE_DAMAGE` commands accumulate dirty regions until
+`SURFACE_COMMIT` flushes them all atomically. The compositor maintains
+a `DamageAccumulator` per surface: up to 32 rects, merge to bounding
+box if exceeded.
+
+This fits the 64-byte message constraint — one rect per message uses
+13 bytes (x: u16, y: u16, w: u16, h: u16, surface_id: u32, cmd: u8).
+Proven pattern from Wayland's `wl_surface.damage_buffer` + `commit`.
+Atomic commit ensures no partial updates are rendered.
+
+*Rejected: Single damage rect per commit.* Insufficient for complex UIs
+with multiple changed regions (e.g., cursor blink + status bar update).
+
+*Rejected: Variable-length damage list in single message.* Does not fit
+64 bytes for more than ~3 rects with headers. Multiple messages with
+accumulation is simpler and proven.
+
+### D5: Focus management via SYS_SEND, not SYS_CALL
+
+Compositor sends `FOCUS_CHANGE` to input-router via `SYS_SEND` when
+hit-test determines a new focused surface. Input-router sends keyboard
+and mouse events to the focused surface's process via `SYS_SEND`.
+
+This decouples compositor and input-router. No circular dependency.
+Focus changes and input delivery are inherently asynchronous — there is
+no meaningful "reply" to a focus change notification or a keystroke
+delivery.
+
+*Rejected: Input-router queries compositor for focus on every event.*
+Adds latency — IPC round-trip per keystroke on the hot path. The focus
+state changes rarely compared to input event frequency; push-based
+notification is correct.
+
+## Consequences
+
+### Positive
+
+- **Surface composition enables multi-window UI.** Overlapping surfaces
+  with z-order, transparency, and damage tracking. TUI dashboard, system
+  monitor, and console can coexist on screen.
+
+- **CTP carries display protocol natively.** Remote access does not need
+  a separate protocol — forward the same typed commands over the network.
+  Surface state is reconstructable from the command stream.
+
+- **GPU acceleration via DualPipeline proof.** Software compositor serves
+  as the verified specification. GPU compositor is proven equivalent
+  within tolerance. Correctness guaranteed by construction.
+
+- **Session isolation for surfaces.** Each session's surfaces are scoped
+  by session_id. Multi-user desktop isolation comes from the existing
+  session model — no new isolation mechanism needed.
+
+- **Console backward compatibility preserved.** Existing shell and text
+  programs continue to work unchanged. Console-server's API is the
+  stability boundary.
+
+### Negative
+
+- **Double-buffering doubles per-surface memory.** A 1920×1080 BGRA
+  surface is ~8 MB. With double-buffering, ~16 MB per surface. Four
+  surfaces at 1080p: ~64 MB. This is significant on a 512 MB system.
+
+- **Added latency.** Path is now: client → shm write → IPC to compositor
+  → composite → framebuffer write. Versus the current: console-server →
+  framebuffer write. One extra IPC round-trip and one extra memory copy.
+
+- **Compositor is a single point of failure.** If the compositor crashes,
+  all graphical output stops. Mitigation: primer (PID 1) restarts it,
+  clients reconnect and recreate surfaces. Serial console remains
+  functional (earlycon guarantee).
+
+### Risks
+
+- **Synchronous IPC bottleneck.** The compositor processes one IPC message
+  at a time. Many clients submitting damage simultaneously may cause
+  visible lag. Mitigation: event-driven composition — accumulate all
+  pending messages, then composite once per frame, not once per message.
+  Target: 60 Hz composition regardless of message rate.
+
+- **CTP pixel bandwidth.** Forwarding compressed pixel data over the
+  network may be too slow for full graphical desktops. Mitigation:
+  adaptive quality (reduce resolution or color depth under bandwidth
+  pressure). For text-heavy UIs, consider forwarding console protocol
+  commands directly — text compresses far better than pixels.
+
+- **Typed pool memory pressure.** Each surface buffer is an shm region
+  backed by typed pool pages. A 4K surface (3840×2160×4) needs ~33 MB
+  per buffer. Current pool sizing may need tuning. Mitigation: enforce
+  per-session surface count and total pixel budget in PolicyServer.
+
+### References
+
+- Fuchsia Flatland API: fuchsia.dev/reference/fidl/fuchsia.ui.composition
+- Wayland Protocol: wayland.freedesktop.org/docs/html/
+- wlroots scene-graph: gitlab.freedesktop.org/wlroots/wlroots
+- SynthOS Console Protocol: monomers/console-server/src/protocol.rs
+- SynthOS Session Model: docs/design/session-model.md
+- Tempura DualPipeline: smgglrs-ai/tempura engine/src/dual_pipeline.rs
