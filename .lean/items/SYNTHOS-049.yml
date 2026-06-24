@@ -1,6 +1,6 @@
 id: "SYNTHOS-049"
 title: "ADR consolidation (ADR-002 through ADR-004)"
-status: planned
+status: done
 priority: medium
 effort: S
 depends_on: ['SYNTHOS-048']

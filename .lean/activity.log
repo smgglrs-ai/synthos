@@ -422,3 +422,11 @@
   summary: "Credential hardening: SHA-256 password hashing. Implemented no_std SHA-256 (FIPS 180-4) in credential-store/src/sha256.rs. Passwords stored as precomputed SHA-256 hashes, input hashed at verification time, constant-time comparison. No plaintext passwords anywhere. Full boot test passes (login works with hashed credentials). Public key auth (ML-DSA-44) and user management tool deferred to future items."
   iteration: 4
   max_iterations: 20
+
+- timestamp: "2026-06-24T11:30:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-049"
+  summary: "ADR consolidation. Wrote ADR-003 (Axiom OS divergence — adopt/defer/supersede analysis, 7 decisions), ADR-004 (intent enforcement — kernel-cached manifests, 5 decisions), ADR-005 (typed pool allocator — cross-disciplinary design, 4 decisions). Renumbered from 002-004 to 003-005 since ADR-002 was already taken by display architecture."
+  iteration: 5
+  max_iterations: 20

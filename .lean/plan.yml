@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 15 active items
+# 14 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -25,13 +25,6 @@ items:
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
-
-  - id: "SYNTHOS-049"
-    title: "ADR consolidation (ADR-002 through ADR-004)"
-    status: planned
-    priority: medium
-    effort: S
-    depends_on: ['SYNTHOS-048']
 
   - id: "SYNTHOS-050"
     title: "Console scrollback buffer"
