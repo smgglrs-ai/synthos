@@ -1,6 +1,6 @@
 id: "SYNTHOS-048"
 title: "Documentation site (Zola)"
-status: planned
+status: done
 priority: high
 effort: L
 depends_on: ['SYNTHOS-047']

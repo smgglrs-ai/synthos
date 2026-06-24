@@ -1,6 +1,6 @@
 id: "SYNTHOS-055"
 title: "Display protocol specification (typed scene graph)"
-status: planned
+status: done
 priority: high
 effort: L
 depends_on: ['SYNTHOS-045']

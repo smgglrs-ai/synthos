@@ -44,6 +44,7 @@ pub mod framebuffer; // GOP framebuffer access (query info, map, draw pixels)
 pub mod virtio;   // Virtio PCI modern transport (split virtqueues)
 pub mod kbd;      // Keyboard input (via kbd0 service)
 pub mod console;  // Console terminal (via console service)
+pub mod display;  // Display compositor (via display service)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};
