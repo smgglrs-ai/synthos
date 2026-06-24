@@ -1,0 +1,125 @@
++++
+title = "Kani Model Checking"
+weight = 20
++++
+
+SynthOS uses [Kani](https://model-checking.github.io/kani/) for bounded model checking of Rust code. Kani translates Rust functions into verification conditions and uses CBMC (C Bounded Model Checker) to exhaustively check all possible inputs within specified bounds. This catches memory safety violations, arithmetic overflows, assertion failures, and unreachable code in `unsafe` blocks.
+
+## Harness Overview
+
+The project contains 507 Kani harnesses distributed across three crate groups:
+
+| Crate | Harnesses | What is Verified |
+|---|---|---|
+| `catalyst-verified` | 116 | Pure safe Rust algorithms: typed pool allocator, compartment lifecycle, capability types, memory region properties, size-class allocator |
+| `catalyst` | 360 | Kernel implementation: boot memory setup, scheduler state, IPC message queues, paging operations, syscall dispatch, process management, VMA tracking |
+| `bootloader-uefi` | 31 | UEFI bootloader: Polymer binary parsing, page table construction, memory map handling, boot parameter validation |
+
+### Verified Packages
+
+When run without arguments, `run-kani.sh` verifies all packages that contain harnesses:
+
+- `catalyst-verified` -- verified algorithm library
+- `catalyst` -- microkernel
+- `bootloader-uefi-verify` -- bootloader verification harnesses
+- `polymer-format-verify` -- Polymer binary format parser
+- `harness-stubs` -- stub types for verification
+- `libdatapath` -- data path library
+
+## How Harnesses Work
+
+A Kani harness is a Rust function annotated with `#[kani::proof]` that sets up symbolic inputs, applies constraints with `kani::assume`, and asserts properties. Kani then exhaustively checks the assertion for all inputs satisfying the assumptions.
+
+Example from `catalyst-verified/src/allocator.rs`:
+
+```rust
+#[cfg(kani)]
+#[kani::proof]
+fn verify_no_double_allocation_bounded() {
+    let mut allocator = BitmapAllocator::new(KANI_NUM_FRAMES);
+    let frame1 = allocator.allocate();
+    let frame2 = allocator.allocate();
+
+    if let (Some(f1), Some(f2)) = (frame1, frame2) {
+        assert!(f1 != f2, "Two allocations must return different frames");
+    }
+}
+```
+
+This harness proves that the bitmap frame allocator never returns the same frame number from two successive allocations, regardless of the allocator's initial state.
+
+### Harness Patterns
+
+Harnesses in SynthOS follow several patterns depending on what they verify:
+
+**Conservation invariants** verify that a quantity is preserved across operations. These correspond to Noether-inspired conservation laws in the typed pool and compartment subsystems:
+
+```rust
+#[kani::proof]
+fn verify_conservation_after_alloc() {
+    // free_count + allocated_count == capacity, before and after alloc
+}
+```
+
+**Safety properties** verify that unsafe operations do not cause undefined behavior:
+
+```rust
+#[kani::proof]
+fn verify_memory_region_bounds() {
+    // All returned addresses are within the declared region
+}
+```
+
+**Type invariants** verify that data structure invariants hold after every operation:
+
+```rust
+#[kani::proof]
+fn verify_handle_tracks_state() {
+    // Allocated slot handles are always within valid range
+}
+```
+
+## Why `run-kani.sh` Instead of `cargo kani`
+
+The kernel workspace uses `.cargo/config.toml` with `build-std = ["core", "alloc"]` to build the standard library for the custom kernel target. This conflicts with Kani, which provides its own instrumented `core` library.
+
+The `scripts/run-kani.sh` script resolves this by temporarily moving `.cargo/config.toml` out of the way during verification:
+
+```bash
+# From scripts/run-kani.sh
+CONFIG_FILE="$PROJECT_ROOT/.cargo/config.toml"
+BACKUP_FILE="$PROJECT_ROOT/.cargo/config.toml.kani-backup"
+
+if [ -f "$CONFIG_FILE" ]; then
+    mv "$CONFIG_FILE" "$BACKUP_FILE"
+    trap "mv '$BACKUP_FILE' '$CONFIG_FILE'" EXIT
+fi
+```
+
+The script also checks that the installed Kani version matches the expected version (currently 0.67.0) and restores the config file on exit via a trap handler.
+
+## Running Harnesses
+
+Verify all harnesses across all packages:
+
+```bash
+./scripts/run-kani.sh
+```
+
+Verify a specific package:
+
+```bash
+./scripts/run-kani.sh -p catalyst-verified
+```
+
+Verify a single harness by name:
+
+```bash
+./scripts/run-kani.sh -p catalyst-verified --harness verify_no_double_allocation_bounded
+```
+
+## Unsafe Coverage
+
+Of the 79 unsafe blocks in verified source files, 38 (48%) are covered by Kani harnesses that exercise the code paths containing the unsafe operations. The remaining unsafe blocks are primarily in hardware interaction code (port I/O, page table manipulation) that requires runtime context not available during symbolic verification. These are covered by boot tests that run in QEMU and verify correct behavior through exit codes and serial output.
+
+Run `./analyze-coverage.sh --kani` for a full source coverage report.

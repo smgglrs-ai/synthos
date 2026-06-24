@@ -1,0 +1,94 @@
++++
+title = "TLA+ Specifications"
+weight = 10
++++
+
+SynthOS uses [TLA+](https://lamport.azurewebsites.net/tla/tla.html) for protocol-level model checking. Each specification models a kernel subsystem as a state machine and defines invariants (safety properties) and liveness properties that TLC exhaustively checks across all reachable states.
+
+There are 37 TLA+ specification files defining 105 properties across 14 verified specifications.
+
+## Specifications by Subsystem
+
+### Scheduler
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `Scheduler.tla` | TypeOK, ReadyQueueConsistency, NoStarvation | Round-robin scheduler with ready queue, preemption, and fairness |
+| `Scheduler_Interrupt_Atomicity.tla` | AtomicityInvariant, StateConsistency | Proves context switch and interrupt handling are atomic with respect to scheduler state |
+| `SchedulerIPC_LockOrder.tla` | NoDeadlock, LockOrderInvariant | Verifies lock acquisition order between scheduler and IPC prevents deadlock |
+| `PreemptionRace.tla` | NoLostWakeup, PreemptionSafety | Models race conditions between timer preemption and voluntary yield |
+| `WaitEvents.tla` | WaitCorrectness, EventDelivery | Models process wait/wake semantics for event-driven blocking |
+
+### IPC and Communication
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `IPCProtocol.tla` | MessageDelivery, QueueBounded, NoMessageLoss | Core asynchronous message-passing protocol with bounded queues |
+| `IPCScheduler.tla` | UnblockOnSend, BlockOnEmptyReceive | Cross-subsystem interaction between IPC and scheduler state transitions |
+| `SyncIPC.tla` | CallReplyPtrSaved, NoReplyWithoutRequest, NoSelfCall | Synchronous CALL/REPLY round-trip protocol with 6 invariants |
+| `IPC_Memory_Safety.tla` | NoPermissionEscalation, MemoryIsolation, SharedMemoryRequiresCapability | Memory capability safety during IPC operations; verified with 46M states |
+| `ConsoleProtocol.tla` | MessageOrdering, TypeSafety | Structured console IPC command protocol (typed commands, not VT100) |
+| `ConsoleRouting.tla` | RoutingCorrectness, DualOutput | Per-PID console routing with serial fallback |
+
+### Memory Management
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `PageFrameAllocator.tla` | NoDoubleAllocation, CountInvariant, ExhaustionSafety | Bitmap frame allocator: conservation, bounded allocation, exhaustion handling |
+| `ContiguousAllocator.tla` | ContiguousReturnsContiguous, NoOverlap | Extension for contiguous multi-frame allocation |
+| `DualPoolAllocator.tla` | CrossPoolConservation, ClassIsolation | Dual-pool (kernel + user) allocation with cross-pool conservation |
+| `TypedPool.tla` | Conservation, HandleValidity, PhaseSpace, FrameConservation | Cross-disciplinary typed pool allocator with Noether conservation and apoptotic destroy |
+| `Memory_Paging_Safety.tla` | PageTableIsolation, MappingConsistency | Virtual memory paging safety at the page table level |
+| `PageTable.tla` | EntryConsistency, FlagCorrectness | Page table entry structure and flag manipulation |
+| `PageTableIsolation.tla` | CrossProcessIsolation, KernelMappingIntegrity | Per-process page table isolation and kernel mapping protection |
+| `PageFaultLocking.tla` | NoDeadlock, LockOrderConsistency | Lock ordering during page fault handling |
+| `SharedMemory.tla` | RegionConservation, RefcountNonNeg, DestroyRequiresZeroRefcount, HandleMonotonicity | Shared memory regions with reference counting and capability-based access |
+
+### Security and Capabilities
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `MemoryCapability.tla` | NoEscalation, OwnershipConsistency | Memory capability derivation and permission subsetting |
+| `ManifestEnforcement.tla` | EnforcementCompleteness, NoBypass | Intent manifest enforcement at IPC and capability boundaries |
+| `ManifestEnforcementDefs.tla` | (definitions module) | Shared definitions for manifest enforcement specifications |
+| `PolicyServer.tla` | PolicyConsistency, DecisionDeterminism | User-space policy server for dynamic access control decisions |
+| `SessionLifecycle.tla` | SessionIsolation, LoginLogoutCorrectness | Capability-based session lifecycle (no UNIX uid/gid) |
+| `ServiceRegistry.tla` | RegistrationUniqueness, LookupCorrectness | Named service registration and lookup for IPC endpoint discovery |
+
+### Boot and Initialization
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `Bootloader.tla` | BootServicesRequired, PageTablesBeforeJump, EntryPointBeforeJump | UEFI boot sequence: firmware to kernel handoff with page table setup |
+| `SpawnLifecycle.tla` | SpawnCorrectness, ResourceCleanup | Process spawn and teardown lifecycle |
+| `SMPStartup.tla` | APStartupSafety, BSPHandoff | Symmetric multiprocessing startup protocol |
+
+### Interrupts and I/O
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `InterruptHandling.tla` | HandlerSafety, NoNestedInterrupts | Interrupt dispatch and handler registration |
+| `IrqForwarding.tla` | ForwardingCorrectness, AckOrdering | IRQ forwarding from kernel to user-space drivers |
+| `SyscallRegisterSave.tla` | RegisterPreservation, CallerSaved | Syscall entry/exit register save and restore correctness |
+| `SyscallSemantics.tla` | DispatchCorrectness, ReturnValueConsistency | Syscall dispatch semantics across the 16-syscall interface |
+| `TLBShootdown.tla` | ShootdownCompleteness, NoStaleEntries | TLB invalidation protocol for multi-core page table updates |
+
+### Storage and Tracing
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `RAMFilesystem.tla` | FileConsistency, HandleUniqueness | In-memory filesystem with file descriptor lifecycle |
+| `MetadataLog.tla` | LogOrdering, Durability | Append-only metadata log for storage operations |
+| `TraceChannel.tla` | NoDataLoss, BoundedBuffer | Runtime trace channel with zero-overhead-when-off design |
+
+## Running TLC
+
+To verify a specification, run TLC with the corresponding `.cfg` configuration file:
+
+```bash
+tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg
+```
+
+Most specifications complete in under a second. The largest specification, `IPC_Memory_Safety.tla`, explores 46 million states and takes approximately 37 minutes with 4 workers.
+
+All TLA+ specifications are checked automatically in CI on every commit via the `verification.yml` GitHub Actions workflow.

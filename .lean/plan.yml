@@ -51,7 +51,7 @@ items:
     depends_on: ['SYNTHOS-045']
 
   - id: "SYNTHOS-051"
-    title: "Session elevation (sudo equivalent)"
+    title: "Session derivation (elevate, sandbox, containers)"
     status: planned
     priority: medium
     effort: M

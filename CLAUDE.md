@@ -72,6 +72,7 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Console routing** — kernel console_pid inherited at spawn, dual output (serial always + console if set)
 - **Capability-based sessions** — session_id on ProcessEntry, scoped services, no UNIX uid/gid
 - **CLAUDE.md in feature commits** — never commit CLAUDE.md separately; include in the feature commit
+- **Documentation site** — when a commit changes architecture, syscalls, subsystems, security, verification, or development workflows, update the corresponding page(s) under `docs/content/docs/` in the same commit. Run `cd docs && zola build` to verify no broken links.
 
 ### Memory Layout
 The kernel uses a custom linker script (`catalyst/linker.ld`) with base at 0x200000.

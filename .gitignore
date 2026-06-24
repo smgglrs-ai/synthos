@@ -33,6 +33,9 @@ _apalache-out/
 # Test artifacts
 boot-test.log
 
+# Zola build output
+docs/public/
+
 # Agent artifacts
 .agentready/
 monomers/storage-server/Cargo.lock

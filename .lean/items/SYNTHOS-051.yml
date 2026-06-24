@@ -1,27 +1,54 @@
 id: "SYNTHOS-051"
-title: "Session elevation (sudo equivalent)"
+title: "Session derivation (elevate, sandbox, containers)"
 status: planned
 priority: medium
 effort: M
 depends_on: ['SYNTHOS-047']
-scope: ['programs/shell/', 'monomers/login-service/', 'monomers/credential-store/']
+scope: ['programs/shell/', 'monomers/login-service/', 'monomers/credential-store/', 'monomers/policy-server/']
 description: |
-  Create a new session with broader manifest, attached to the same
-  console. No sudo, no nesting — just a separate session with elevated
-  capabilities.
+  Session derivation is the single primitive for elevation, sandboxing,
+  and containerization. A derived session is a new session with a
+  different manifest, attached to the same or different console.
 
-  Flow:
-  1. User types `elevate` in shell
-  2. Shell prompts for password (via console read_key, masked)
-  3. Shell sends credentials to CredentialStore for admin verification
-  4. If valid: PolicyServer creates new session with admin manifest
-  5. PolicyServer spawns new shell with elevated session_id
-  6. Original shell blocks, waiting for elevated session to end
-  7. When elevated shell exits, original shell resumes
+  There is no separate container runtime. A "container" is a process
+  tree running in a derived session with a restricted manifest. A
+  "container image" is a .poly binary + a manifest .toml. The
+  enforcement comes from the same kernel mechanisms used everywhere:
+  capabilities, manifests, IFC labels, session-scoped services.
 
-  The elevated session has its own session_id, broader IPC targets,
-  higher security label, but same console_pid. Two sessions on one
-  console sequentially.
+  Comparison with traditional containers:
+  - Filesystem isolation: session-scoped service registry controls
+    which fs service is visible (or not visible at all)
+  - Network isolation: IPC target restriction (net0 in manifest or not)
+  - Resource limits: PolicyServer enforces at spawn time
+  - Identity: session_id + security_label
+  - Nesting: derive a further-restricted session from a sandbox
 
-  Shell prompt changes to indicate elevation (e.g., "#" instead of ">",
-  different color).
+  Derivation directions:
+  1. Restrict (sandbox/container) — always allowed, capability
+     monotonicity: derived manifest ⊆ parent manifest
+  2. Elevate — requires credential verification via CredentialStore,
+     derived manifest ⊇ parent manifest
+
+  Shell commands:
+  - `sandbox <program>`: derive restricted session, run program in it
+  - `elevate`: derive broader session after authentication, spawn
+    new shell with elevated prompt (# instead of >, red color)
+  - Exit from either returns to the original session
+
+  PolicyServer flow (same for both directions):
+  1. Shell requests derived session with target manifest
+  2. PolicyServer validates: restriction always OK, elevation requires
+     CredentialStore verification
+  3. PolicyServer creates new session_id with derived manifest
+  4. Shell spawns child or new shell in the derived session
+
+  Kani proofs:
+  - Capability monotonicity: sandbox manifest ⊆ parent manifest
+  - Elevation requires authentication (cannot derive ⊇ without creds)
+  - Derived session gets its own session_id (no leaking to parent)
+
+  TLA+ SessionDerivation:
+  - Restrict preserves parent invariants
+  - Elevate only succeeds with valid credentials
+  - Derived session termination does not affect parent
