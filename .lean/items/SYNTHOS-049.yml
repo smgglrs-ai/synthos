@@ -1,0 +1,19 @@
+id: "SYNTHOS-049"
+title: "ADR consolidation (ADR-002 through ADR-004)"
+status: planned
+priority: medium
+effort: S
+depends_on: ['SYNTHOS-048']
+scope: ['.lean/decisions/']
+description: |
+  Write missing ADRs from the learning cycle's rebalance findings:
+  - ADR-002: Axiom OS divergence — what SynthOS adopted, deferred,
+    and superseded from the Axiom OS spec
+  - ADR-003: Typed pool allocator — cross-disciplinary design
+    (thermodynamics/biology/Noether) over buddy/slab
+  - ADR-004: Intent enforcement — kernel-cached manifests vs
+    PolicyServer IPC round-trips
+
+  Content already exists in memory files; this is restructuring
+  into proper ADR format (Status/Date/Context/Decision/Consequences).
+  Link from docs site architecture pages (SYNTHOS-048).

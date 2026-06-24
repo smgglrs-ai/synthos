@@ -1,0 +1,20 @@
+id: "SYNTHOS-050"
+title: "Console scrollback buffer"
+status: planned
+priority: medium
+effort: M
+depends_on: ['SYNTHOS-045']
+scope: ['monomers/console-server/']
+description: |
+  Ring buffer of lines above the visible grid. When the grid scrolls,
+  the top line moves to scrollback. User can scroll back to review
+  history (Page Up/Page Down or shift+arrow via keyboard).
+
+  Originally specified in SYNTHOS-045 (1000-line ring buffer) but
+  deferred. Design considerations:
+  - Static allocation: 1000 lines × 160 cols × 3 bytes = ~480KB BSS
+  - Or dynamic via heap allocator (alloc module exists)
+  - Scrollback view mode vs live mode (need UI indication)
+  - Per-PID style data in scrollback cells
+
+  Kani: ring buffer index never overflows, scroll preserves line order.

@@ -29,6 +29,55 @@ items:
     effort: L
     depends_on: ['SYNTHOS-046']
 
+  - id: "SYNTHOS-048"
+    title: "Documentation site (Zola)"
+    status: planned
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-049"
+    title: "ADR consolidation (ADR-002 through ADR-004)"
+    status: planned
+    priority: medium
+    effort: S
+    depends_on: ['SYNTHOS-048']
+
+  - id: "SYNTHOS-050"
+    title: "Console scrollback buffer"
+    status: planned
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-045']
+
+  - id: "SYNTHOS-051"
+    title: "Session elevation (sudo equivalent)"
+    status: planned
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-052"
+    title: "Credential hardening"
+    status: planned
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-053"
+    title: "Shell output interleaving fix"
+    status: planned
+    priority: high
+    effort: S
+    depends_on: ['SYNTHOS-046']
+
+  - id: "SYNTHOS-054"
+    title: "Shell background job tracking"
+    status: planned
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-046', 'SYNTHOS-047']
+
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"
     status: backlog

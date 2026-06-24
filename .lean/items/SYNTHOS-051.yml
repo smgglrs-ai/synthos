@@ -1,0 +1,27 @@
+id: "SYNTHOS-051"
+title: "Session elevation (sudo equivalent)"
+status: planned
+priority: medium
+effort: M
+depends_on: ['SYNTHOS-047']
+scope: ['programs/shell/', 'monomers/login-service/', 'monomers/credential-store/']
+description: |
+  Create a new session with broader manifest, attached to the same
+  console. No sudo, no nesting — just a separate session with elevated
+  capabilities.
+
+  Flow:
+  1. User types `elevate` in shell
+  2. Shell prompts for password (via console read_key, masked)
+  3. Shell sends credentials to CredentialStore for admin verification
+  4. If valid: PolicyServer creates new session with admin manifest
+  5. PolicyServer spawns new shell with elevated session_id
+  6. Original shell blocks, waiting for elevated session to end
+  7. When elevated shell exits, original shell resumes
+
+  The elevated session has its own session_id, broader IPC targets,
+  higher security label, but same console_pid. Two sessions on one
+  console sequentially.
+
+  Shell prompt changes to indicate elevation (e.g., "#" instead of ">",
+  different color).

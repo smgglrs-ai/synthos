@@ -1,0 +1,25 @@
+id: "SYNTHOS-052"
+title: "Credential hardening (hashed passwords, public keys)"
+status: planned
+priority: high
+effort: M
+depends_on: ['SYNTHOS-047']
+scope: ['monomers/credential-store/', 'tools/']
+description: |
+  CredentialStore currently compares plaintext passwords. Replace with:
+
+  1. Password hashing: store bcrypt/argon2id hashes in /data/users/<name>.key
+     (or simpler: SHA-256 since we already have hashing in StorageServer).
+     CredentialStore hashes the input and compares hashes, never stores
+     plaintext.
+
+  2. Public key authentication: store ed25519 public keys. Login presents
+     a challenge, client signs with private key. Enables future SSH-like
+     remote sessions.
+
+  3. User management tool: host-side CLI to create/modify user profiles
+     on the SynthFS disk (like synthfs-tool but for users).
+
+  Security label in user profile controls session capabilities.
+  CredentialStore manifest restricts IPC to LoginService only.
+  Bell-LaPadula label set to maximum (nothing can read down to it).

@@ -1,0 +1,27 @@
+id: "SYNTHOS-053"
+title: "Shell output interleaving fix"
+status: planned
+priority: high
+effort: S
+depends_on: ['SYNTHOS-046']
+scope: ['monomers/console-server/', 'catalyst/src/syscall/handler.rs']
+description: |
+  When the shell runs a program (e.g., `run ping.poly`), the shell's
+  styled "Started PID 9" reply and ping's kernel-routed debug_print
+  output race on the same cursor position, producing "Started PID
+  9PING 10.0.2.2..." on one line.
+
+  Root cause: CMD_KERNEL_WRITE (fire-and-forget from kernel) and
+  CMD_WRITE (shell's reply via IPC call) are processed in arrival
+  order with no coordination.
+
+  Fix options:
+  1. Console server inserts a newline before CMD_KERNEL_WRITE if the
+     cursor is not at column 0 (simple, handles most cases)
+  2. Shell emits a newline after "Started PID N" before the child
+     can produce output (race still possible but less visible)
+  3. Console server buffers CMD_KERNEL_WRITE output and flushes on
+     newline boundaries (more complex, cleaner output)
+
+  Option 1 is the pragmatic fix. Option 3 is the correct solution
+  for Starship-quality output.

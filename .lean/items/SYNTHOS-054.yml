@@ -1,0 +1,27 @@
+id: "SYNTHOS-054"
+title: "Shell background job tracking"
+status: planned
+priority: medium
+effort: M
+depends_on: ['SYNTHOS-046', 'SYNTHOS-047']
+scope: ['programs/shell/']
+description: |
+  The shell's `run` command spawns programs but doesn't track them.
+  The session model supports background processes surviving shell
+  exit (attach/detach), but the shell has no awareness of running
+  children.
+
+  Features:
+  1. `jobs` command: list running child processes (PID, name, status)
+  2. `run` tracks spawned PIDs in a job table (ring buffer, 16 slots)
+  3. `wait <pid>`: block until a specific job completes
+  4. Job completion notification: when a child exits, shell displays
+     "[N] Done <name>" on the next prompt (non-blocking check)
+  5. `kill <pid>`: send exit signal to a running job
+
+  Requires: kernel support for process exit notification (IPC message
+  from kernel to parent when child exits) or polling via a new
+  INFO subcommand (GET_PROCESS_STATE).
+
+  The session_id grouping already exists — `jobs` could query all
+  processes in the current session via a kernel info subcommand.
