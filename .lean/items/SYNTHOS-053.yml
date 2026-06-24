@@ -1,6 +1,6 @@
 id: "SYNTHOS-053"
 title: "Shell output interleaving fix"
-status: planned
+status: done
 priority: high
 effort: S
 depends_on: ['SYNTHOS-046']

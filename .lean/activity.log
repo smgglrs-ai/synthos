@@ -406,3 +406,11 @@
   summary: "Display protocol specification completed. TLA+ DisplayProtocol.tla (235 lines, 5 invariants), interfaces/display_protocol.rs (263 lines, 12 commands + types), display-architecture.md (595 lines, prior art survey + 5 design decisions). Created missing deliverable: libsynthos/src/display.rs client library (DisplayClient struct, 10 IPC methods following console.rs pattern). cargo build --workspace passes."
   iteration: 2
   max_iterations: 20
+
+- timestamp: "2026-06-24T10:30:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-053"
+  summary: "Shell output interleaving fix. Console server now inserts a newline before CMD_KERNEL_WRITE if cursor is not at column 0, preventing 'Started PID 9PING 10.0.2.2...' interleaving. Option 1 (pragmatic fix). Full boot test passes (12/12 + con_test)."
+  iteration: 3
+  max_iterations: 20

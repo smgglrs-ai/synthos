@@ -136,10 +136,15 @@ pub extern "C" fn _start() -> ! {
         let sender_pid = msg.from;
 
         if msg.data[0] == CMD_KERNEL_WRITE {
-            // Fire-and-forget from kernel debug_print — no reply
+            // Fire-and-forget from kernel debug_print — no reply.
+            // Insert newline if cursor is mid-line to prevent
+            // interleaving with shell output on the same row.
             let text = &msg.data[1..len];
             unsafe {
                 load_pid_style(sender_pid);
+                if GRID.cursor_col > 0 {
+                    GRID.write_text(b"\n");
+                }
                 GRID.write_text(text);
                 save_pid_style(sender_pid);
                 renderer.render_dirty_rows(&fb, &mut GRID);
