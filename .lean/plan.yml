@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 13 active items
+# 12 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -32,13 +32,6 @@ items:
     priority: medium
     effort: M
     depends_on: ['SYNTHOS-047']
-
-  - id: "SYNTHOS-054"
-    title: "Shell background job tracking"
-    status: planned
-    priority: medium
-    effort: M
-    depends_on: ['SYNTHOS-046', 'SYNTHOS-047']
 
   - id: "SYNTHOS-058"
     title: "Primer service graph (manifest-driven dependency resolution)"

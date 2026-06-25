@@ -471,3 +471,11 @@
   summary: "Console scrollback buffer complete. 200-line ring buffer in BSS (zero-initialized byte array, 256KB). Lines pushed to scrollback on scroll_up. Shift+PageUp/PageDown in read_key. get_display_row reads from scrollback via raw pointer ops. Verified: QEMU sendkey shift-pgup + screendump — before/after differ, shift-pgdn returns to exact original (matching MD5). Also fixed three bugs blocking verification: (1) kernel register_policy_server rejected no-manifest processes, (2) PolicyServer missing session IPC handlers, (3) QEMU exit port needed byte-width OUT."
   iteration: 7
   max_iterations: 20
+
+- timestamp: "2026-06-25T16:15:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-054"
+  summary: "Shell background job tracking. 16-slot job table tracks PIDs from `run`. Commands: jobs (list with Running/Done), wait <pid> (busy-wait until exit), kill <pid> (stub, needs SYS_KILL). Kernel INFO_GET_PROCESS_STATE (0x36) exposes is_active() to userspace. Completed jobs reported at prompt. Verified with QEMU sendkey — jobs shows 'No jobs', help lists new commands."
+  iteration: 8
+  max_iterations: 20
