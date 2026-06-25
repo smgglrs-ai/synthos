@@ -16,6 +16,11 @@ pub fn check_ipc_target(manifest: &ProcessManifest, target_pid: ProcessId) -> bo
     let target = target_pid.as_u64();
     let count = manifest.ipc_target_count as usize;
 
+    // Empty allowlist = unrestricted (no explicit IPC restrictions)
+    if count == 0 {
+        return true;
+    }
+
     for i in 0..count {
         if i >= MAX_MANIFEST_IPC_TARGETS {
             break;
@@ -74,6 +79,10 @@ pub fn check_cap_type(manifest: &ProcessManifest, cap_type: u8, requested_perms:
     }
 
     let count = manifest.cap_type_count as usize;
+
+    if count == 0 {
+        return true;
+    }
 
     for i in 0..count {
         if i >= MAX_MANIFEST_CAP_TYPES {

@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "console"
+
+[service]
+provides = "console"
+requires = ["policy", "kbd0"]
+optional = true

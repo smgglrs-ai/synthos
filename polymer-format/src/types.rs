@@ -146,6 +146,10 @@ pub const MAX_MANIFEST_SERVICES: usize = 8;
 
 pub const MANIFEST_FLAG_PRIVILEGED: u16 = 0x0001;
 pub const MANIFEST_FLAG_SESSION_INDEPENDENT: u16 = 0x0002;
+pub const MANIFEST_FLAG_HAS_SERVICE_GRAPH: u16 = 0x0004;
+
+pub const MAX_SERVICE_REQUIRES: usize = 8;
+pub const MAX_SERVICE_WANTS: usize = 4;
 
 pub const MANIFEST_DIR_SEND: u8 = 0x01;
 pub const MANIFEST_DIR_RECEIVE: u8 = 0x02;
@@ -219,6 +223,12 @@ pub struct ProcessManifest {
     pub ipc_targets: [ManifestIpcTarget; MAX_MANIFEST_IPC_TARGETS],
     pub cap_types: [ManifestCapType; MAX_MANIFEST_CAP_TYPES],
     pub services: [[u8; 16]; MAX_MANIFEST_SERVICES],
+    pub service_provides: [u8; 16],
+    pub service_requires: [[u8; 16]; MAX_SERVICE_REQUIRES],
+    pub service_requires_count: u8,
+    pub service_wants: [[u8; 16]; MAX_SERVICE_WANTS],
+    pub service_wants_count: u8,
+    pub service_optional: bool,
 }
 
 impl ProcessManifest {
@@ -234,7 +244,17 @@ impl ProcessManifest {
             ipc_targets: [ManifestIpcTarget::zeroed(); MAX_MANIFEST_IPC_TARGETS],
             cap_types: [ManifestCapType::zeroed(); MAX_MANIFEST_CAP_TYPES],
             services: [[0u8; 16]; MAX_MANIFEST_SERVICES],
+            service_provides: [0; 16],
+            service_requires: [[0; 16]; MAX_SERVICE_REQUIRES],
+            service_requires_count: 0,
+            service_wants: [[0; 16]; MAX_SERVICE_WANTS],
+            service_wants_count: 0,
+            service_optional: false,
         }
+    }
+
+    pub fn has_service_graph(&self) -> bool {
+        self.flags & MANIFEST_FLAG_HAS_SERVICE_GRAPH != 0
     }
 
     pub fn is_privileged(&self) -> bool {
@@ -316,12 +336,50 @@ impl ProcessManifest {
             manifest.services[i].copy_from_slice(&data[off..off + 16]);
         }
 
+        if flags & MANIFEST_FLAG_HAS_SERVICE_GRAPH != 0 {
+            let sg_start = svc_end;
+            // Service graph trailer: provides[16] + requires_count[1] + wants_count[1] + optional[1] + reserved[1]
+            let sg_header_size = 16 + 4;
+            if data.len() < sg_start + sg_header_size {
+                return None;
+            }
+            manifest.service_provides.copy_from_slice(&data[sg_start..sg_start + 16]);
+            let req_count = data[sg_start + 16];
+            let want_count = data[sg_start + 17];
+            let optional = data[sg_start + 18] != 0;
+
+            if req_count as usize > MAX_SERVICE_REQUIRES || want_count as usize > MAX_SERVICE_WANTS {
+                return None;
+            }
+
+            let req_start = sg_start + sg_header_size;
+            let req_end = req_start + req_count as usize * 16;
+            let want_start = req_end;
+            let want_end = want_start + want_count as usize * 16;
+
+            if data.len() < want_end {
+                return None;
+            }
+
+            for i in 0..req_count as usize {
+                let off = req_start + i * 16;
+                manifest.service_requires[i].copy_from_slice(&data[off..off + 16]);
+            }
+            for i in 0..want_count as usize {
+                let off = want_start + i * 16;
+                manifest.service_wants[i].copy_from_slice(&data[off..off + 16]);
+            }
+            manifest.service_requires_count = req_count;
+            manifest.service_wants_count = want_count;
+            manifest.service_optional = optional;
+        }
+
         Some(manifest)
     }
 
-    /// Serialize manifest to bytes
-    pub fn to_bytes(&self) -> [u8; 488] {
-        let mut buf = [0u8; 488];
+    /// Serialize manifest to bytes (max 700 bytes)
+    pub fn to_bytes(&self) -> [u8; 700] {
+        let mut buf = [0u8; 700];
         buf[0..2].copy_from_slice(&self.version.to_le_bytes());
         buf[2..4].copy_from_slice(&self.flags.to_le_bytes());
         buf[4] = self.ipc_target_count;
@@ -354,14 +412,39 @@ impl ProcessManifest {
             off += MANIFEST_SERVICE_SIZE;
         }
 
+        if self.has_service_graph() {
+            buf[off..off + 16].copy_from_slice(&self.service_provides);
+            buf[off + 16] = self.service_requires_count;
+            buf[off + 17] = self.service_wants_count;
+            buf[off + 18] = if self.service_optional { 1 } else { 0 };
+            buf[off + 19] = 0;
+            off += 20;
+
+            for i in 0..self.service_requires_count as usize {
+                buf[off..off + 16].copy_from_slice(&self.service_requires[i]);
+                off += 16;
+            }
+            for i in 0..self.service_wants_count as usize {
+                buf[off..off + 16].copy_from_slice(&self.service_wants[i]);
+                off += 16;
+            }
+        }
+
         buf
     }
 
-    /// Actual byte size of the serialized manifest (header + entries)
+    /// Actual byte size of the serialized manifest (header + entries + service graph)
     pub fn byte_size(&self) -> usize {
-        MANIFEST_HEADER_SIZE
+        let base = MANIFEST_HEADER_SIZE
             + self.ipc_target_count as usize * MANIFEST_IPC_TARGET_SIZE
             + self.cap_type_count as usize * MANIFEST_CAP_TYPE_SIZE
-            + self.service_count as usize * MANIFEST_SERVICE_SIZE
+            + self.service_count as usize * MANIFEST_SERVICE_SIZE;
+        if self.has_service_graph() {
+            base + 20
+                + self.service_requires_count as usize * 16
+                + self.service_wants_count as usize * 16
+        } else {
+            base
+        }
     }
 }

@@ -22,7 +22,7 @@ pub fn register_policy_server() -> Result<(), SyscallError> {
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
 }
 
-pub fn set_manifest(target_pid: u64, manifest: &[u8; 488]) -> Result<(), SyscallError> {
+pub fn set_manifest(target_pid: u64, manifest: &[u8; 700]) -> Result<(), SyscallError> {
     let ret = unsafe {
         syscall::invoke(
             SYS_GET_INFO,
@@ -35,7 +35,7 @@ pub fn set_manifest(target_pid: u64, manifest: &[u8; 488]) -> Result<(), Syscall
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
 }
 
-pub fn get_manifest(target_pid: u64, buf: &mut [u8; 488]) -> Result<(), SyscallError> {
+pub fn get_manifest(target_pid: u64, buf: &mut [u8; 700]) -> Result<(), SyscallError> {
     let ret = unsafe {
         syscall::invoke(
             SYS_GET_INFO,

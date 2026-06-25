@@ -31,6 +31,7 @@ pub mod shared_memory;
 pub mod framebuffer;
 pub mod console;
 pub mod compositor;
+pub mod service_graph;
 
 // Re-export all public items for convenience
 pub use types::*;

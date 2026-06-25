@@ -71,6 +71,7 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Structured console protocol** — typed IPC commands, not VT100 escape sequences; per-PID style isolation
 - **Console routing** — kernel console_pid inherited at spawn, dual output (serial always + console if set)
 - **Capability-based sessions** — session_id on ProcessEntry, scoped services, no UNIX uid/gid
+- **Service graph boot** — Primer reads `[service]` from Polymer manifests, builds dependency DAG, spawns in topological order; falls back to legacy hardcoded sequence for programs without manifests
 - **CLAUDE.md in feature commits** — never commit CLAUDE.md separately; include in the feature commit
 - **Documentation site** — when a commit changes architecture, syscalls, subsystems, security, verification, or development workflows, update the corresponding page(s) under `docs/content/docs/` in the same commit. Run `cd docs && zola build` to verify no broken links.
 
@@ -88,7 +89,7 @@ via section headers (no relocations needed because of static relocation model).
 | 0x50-0x53 | cap_derive, cap_grant, cap_revoke, cap_identify |
 | 0x70-0x74 | io_in, io_out, irq_register, irq_ack, irq_wait |
 | 0x80-0x84 | open, read, write, close, stat |
-| 0xF0-0xF2 | debug_print, get_time, get_info (subcommands: register_service, lookup_service, request_io_ports) |
+| 0xF0-0xF2 | debug_print, get_time, get_info (subcommands: register_service, lookup_service, request_io_ports, program_manifest) |
 
 All syscalls routed through `syscall_dispatcher` in `catalyst/src/syscall/handler.rs`.
 

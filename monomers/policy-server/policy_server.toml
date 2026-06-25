@@ -4,3 +4,8 @@ privileged = true
 
 [[services]]
 name = "policy"
+
+[service]
+provides = "policy"
+requires = []
+optional = false

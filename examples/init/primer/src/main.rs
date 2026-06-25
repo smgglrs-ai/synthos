@@ -1,185 +1,85 @@
 //! Primer — SynthOS init process
 //!
-//! First user-space process. Boots core services from the boot image,
-//! then loads additional programs from persistent storage.
-//!
-//! Boot order:
-//! 1. PolicyServer (from boot image, holds subsequent spawns)
-//! 2. Block driver (from boot image, provides blk0)
-//! 3. Network driver (from boot image, provides net0)
-//! 4. StorageServer (from boot image, provides fs)
-//! 4. Programs from /data/programs/ (read from disk, spawn via SYS_SPAWN_DATA)
-//! 5. Programs from boot image (fallback for anything not on disk)
+//! First user-space process. Reads service declarations from Polymer
+//! manifests, builds a dependency DAG, and spawns monomers in
+//! topological order. Falls back to hardcoded spawn for programs
+//! without a [service] manifest section.
 
 #![no_std]
 #![no_main]
 
 use libsynthos::{process, programs, services, fs, memory, ipc};
 
-fn starts_with(name: &[u8], prefix: &[u8]) -> bool {
-    name.len() >= prefix.len() && &name[..prefix.len()] == prefix
+const MAX_NODES: usize = 32;
+const MAX_NAME: usize = 16;
+const MAX_REQUIRES: usize = 8;
+const MAX_WANTS: usize = 4;
+
+#[derive(Clone, Copy)]
+struct ServiceDecl {
+    provides: [u8; MAX_NAME],
+    requires: [[u8; MAX_NAME]; MAX_REQUIRES],
+    requires_count: u8,
+    wants: [[u8; MAX_NAME]; MAX_WANTS],
+    wants_count: u8,
+    optional: bool,
 }
 
-fn name_eq(buf: &[u8; 16], target: &[u8]) -> bool {
-    let len = buf.iter().position(|&b| b == 0).unwrap_or(16);
-    &buf[..len] == target
-}
-
-fn wait_for_service(svc: &[u8]) {
-    loop {
-        match services::lookup(svc) {
-            Ok(_) => return,
-            Err(_) => process::yield_now(),
+impl ServiceDecl {
+    const fn empty() -> Self {
+        ServiceDecl {
+            provides: [0; MAX_NAME],
+            requires: [[0; MAX_NAME]; MAX_REQUIRES],
+            requires_count: 0,
+            wants: [[0; MAX_NAME]; MAX_WANTS],
+            wants_count: 0,
+            optional: false,
         }
     }
 }
 
-fn try_spawn(index: u64) {
-    if process::spawn(index).is_err() {
-        process::debug_print(b"[PRIMER] spawn failed\n").ok();
+#[derive(Clone, Copy)]
+struct GraphNode {
+    program_index: u16,
+    name: [u8; MAX_NAME],
+    decl: ServiceDecl,
+    tier: u8,
+    spawned: bool,
+    ready: bool,
+    from_boot: bool,
+}
+
+impl GraphNode {
+    const fn empty() -> Self {
+        GraphNode {
+            program_index: 0,
+            name: [0; MAX_NAME],
+            decl: ServiceDecl::empty(),
+            tier: 0,
+            spawned: false,
+            ready: false,
+            from_boot: true,
+        }
     }
+}
+
+fn name_eq_buf(buf: &[u8; 16], target: &[u8]) -> bool {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(16);
+    len == target.len() && &buf[..len] == target
+}
+
+fn name_eq_arr(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let a_len = a.iter().position(|&b| b == 0).unwrap_or(16);
+    let b_len = b.iter().position(|&b| b == 0).unwrap_or(16);
+    a_len == b_len && a[..a_len] == b[..b_len]
+}
+
+fn name_is_empty(name: &[u8; 16]) -> bool {
+    name[0] == 0
 }
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
-}
-
-// Virtual address for the program load buffer (32 pages = 128KB)
-// Incremented after each use to avoid remapping already-mapped pages
-const LOAD_BUF_BASE: u64 = 0x50_0000;
-const LOAD_BUF_PAGES: u64 = 128;
-static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
-
-/// Spawn a service: try boot programs (ESP) first, fall back to disk.
-/// Returns true if the service registered successfully.
-fn spawn_service(boot_count: u64, boot_name: &[u8], disk_name: &[u8], service_name: &[u8]) -> bool {
-    // Try boot programs first
-    let mut found_boot = false;
-    for i in 0..boot_count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, boot_name) {
-            print_str(b"[PRIMER] Spawning ");
-            print_str(boot_name);
-            print_str(b" (boot)\n");
-            try_spawn(i);
-            found_boot = true;
-            break;
-        }
-    }
-    // Fall back to disk
-    if !found_boot {
-        print_str(b"[PRIMER] Spawning ");
-        print_str(disk_name);
-        print_str(b" (disk)\n");
-        if !spawn_from_disk(disk_name) {
-            return false;
-        }
-    }
-    // Wait for service registration
-    for _ in 0..5000 {
-        if services::lookup(service_name).is_ok() {
-            print_str(b"[PRIMER] ");
-            print_str(service_name);
-            print_str(b" service ready\n");
-            return true;
-        }
-        process::yield_now();
-    }
-    print_str(b"[PRIMER] WARN: ");
-    print_str(service_name);
-    print_str(b" did not register\n");
-    false
-}
-
-/// Try to load a .poly file from persistent storage and spawn it.
-/// Uses shared memory for zero-copy bulk read (1 IPC round trip).
-fn spawn_from_disk(name: &[u8]) -> bool {
-    let mut path = [0u8; 64];
-    let prefix = b"/data/programs/";
-    let suffix = b".poly";
-    let total = prefix.len() + name.len() + suffix.len();
-    if total > 64 { return false; }
-
-    path[..prefix.len()].copy_from_slice(prefix);
-    path[prefix.len()..prefix.len() + name.len()].copy_from_slice(name);
-    path[prefix.len() + name.len()..total].copy_from_slice(suffix);
-
-    // Open the file
-    let fd = match fs::open(&path[..total], fs::O_RDONLY) {
-        Ok(fd) => fd,
-        Err(_) => {
-            print_str(b"[PRIMER] disk open failed: ");
-            print_str(&path[..total]);
-            print_str(b"\n");
-            return false;
-        }
-    };
-
-    // Get file size
-    let file_size = match fs::stat(&path[..total]) {
-        Ok((size, _)) => size as usize,
-        Err(_) => {
-            print_str(b"[PRIMER] disk stat failed\n");
-            fs::close(fd).ok(); return false;
-        }
-    };
-    print_str(b"[PRIMER] file size: ");
-    print_u64(file_size as u64);
-    print_str(b"\n");
-
-    let pages_needed = ((file_size + 4095) / 4096) as u64;
-    if file_size == 0 || pages_needed > LOAD_BUF_PAGES {
-        print_str(b"[PRIMER] file too large: ");
-        print_u64(pages_needed);
-        print_str(b" pages (max ");
-        print_u64(LOAD_BUF_PAGES);
-        print_str(b")\n");
-        fs::close(fd).ok();
-        return false;
-    }
-
-    let load_vaddr = unsafe { LOAD_BUF_NEXT };
-    unsafe { LOAD_BUF_NEXT += pages_needed * 4096; }
-
-    // Allocate shared memory for the file data
-    let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
-        Ok(r) => r,
-        Err(_) => {
-            print_str(b"[PRIMER] shm_create failed\n");
-            fs::close(fd).ok(); return false;
-        }
-    };
-
-    // One IPC call: StorageServer maps our pages and reads file into them
-    let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
-        Ok(n) => n,
-        Err(_) => {
-            print_str(b"[PRIMER] read_into failed\n");
-            fs::close(fd).ok(); return false;
-        }
-    };
-    fs::close(fd).ok();
-
-    if bytes_read == 0 { return false; }
-
-    print_str(b"[PRIMER] Spawning from disk: ");
-    print_str(name);
-    print_str(b" (");
-    print_u64(bytes_read as u64);
-    print_str(b" bytes)\n");
-
-    // Spawn from the loaded binary in our shared memory
-    let data = unsafe {
-        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
-    };
-    match process::spawn_data(data) {
-        Ok(_pid) => true,
-        Err(_) => {
-            print_str(b"[PRIMER] spawn_data failed\n");
-            false
-        }
-    }
 }
 
 fn print_u64(val: u64) {
@@ -196,127 +96,495 @@ fn print_u64(val: u64) {
     process::debug_print(&buf[i + 1..]).ok();
 }
 
+fn print_name(name: &[u8; 16]) {
+    let len = name.iter().position(|&b| b == 0).unwrap_or(16);
+    process::debug_print(&name[..len]).ok();
+}
+
+// Virtual address for the program load buffer
+const LOAD_BUF_BASE: u64 = 0x50_0000;
+const LOAD_BUF_PAGES: u64 = 128;
+static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
+
+fn spawn_from_disk(name: &[u8]) -> bool {
+    let mut path = [0u8; 64];
+    let prefix = b"/data/programs/";
+    let suffix = b".poly";
+    let total = prefix.len() + name.len() + suffix.len();
+    if total > 64 { return false; }
+
+    path[..prefix.len()].copy_from_slice(prefix);
+    path[prefix.len()..prefix.len() + name.len()].copy_from_slice(name);
+    path[prefix.len() + name.len()..total].copy_from_slice(suffix);
+
+    let fd = match fs::open(&path[..total], fs::O_RDONLY) {
+        Ok(fd) => fd,
+        Err(_) => return false,
+    };
+
+    let file_size = match fs::stat(&path[..total]) {
+        Ok((size, _)) => size as usize,
+        Err(_) => { fs::close(fd).ok(); return false; }
+    };
+
+    let pages_needed = ((file_size + 4095) / 4096) as u64;
+    if file_size == 0 || pages_needed > LOAD_BUF_PAGES {
+        fs::close(fd).ok();
+        return false;
+    }
+
+    let load_vaddr = unsafe { LOAD_BUF_NEXT };
+    unsafe { LOAD_BUF_NEXT += pages_needed * 4096; }
+
+    let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
+        Ok(r) => r,
+        Err(_) => { fs::close(fd).ok(); return false; }
+    };
+
+    let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
+        Ok(n) => n,
+        Err(_) => { fs::close(fd).ok(); return false; }
+    };
+    fs::close(fd).ok();
+
+    if bytes_read == 0 { return false; }
+
+    let data = unsafe {
+        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
+    };
+    process::spawn_data(data).is_ok()
+}
+
+/// Parse a ProcessManifest's service graph fields from raw manifest bytes.
+/// Returns a ServiceDecl if the HAS_SERVICE_GRAPH flag (0x0004) is set.
+fn parse_service_decl(data: &[u8]) -> Option<ServiceDecl> {
+    if data.len() < 16 { return None; }
+
+    let flags = u16::from_le_bytes([data[2], data[3]]);
+    if flags & 0x0004 == 0 { return None; }
+
+    let ipc_count = data[4] as usize;
+    let cap_count = data[5] as usize;
+    let svc_count = data[6] as usize;
+
+    if ipc_count > 16 || cap_count > 8 || svc_count > 8 { return None; }
+
+    let svc_end = 16 + ipc_count * 20 + cap_count * 4 + svc_count * 16;
+    let sg_start = svc_end;
+
+    // Service graph trailer: provides[16] + req_count[1] + want_count[1] + optional[1] + reserved[1]
+    if data.len() < sg_start + 20 { return None; }
+
+    let mut decl = ServiceDecl::empty();
+    decl.provides.copy_from_slice(&data[sg_start..sg_start + 16]);
+
+    let req_count = data[sg_start + 16] as usize;
+    let want_count = data[sg_start + 17] as usize;
+    decl.optional = data[sg_start + 18] != 0;
+
+    if req_count > MAX_REQUIRES || want_count > MAX_WANTS { return None; }
+
+    let req_start = sg_start + 20;
+    let req_end = req_start + req_count * 16;
+    let want_start = req_end;
+    let want_end = want_start + want_count * 16;
+
+    if data.len() < want_end { return None; }
+
+    let mut i = 0;
+    while i < req_count {
+        let off = req_start + i * 16;
+        decl.requires[i].copy_from_slice(&data[off..off + 16]);
+        i += 1;
+    }
+    decl.requires_count = req_count as u8;
+
+    i = 0;
+    while i < want_count {
+        let off = want_start + i * 16;
+        decl.wants[i].copy_from_slice(&data[off..off + 16]);
+        i += 1;
+    }
+    decl.wants_count = want_count as u8;
+
+    Some(decl)
+}
+
+/// Iterative tier assignment (topological sort).
+/// Returns false if a cycle is detected.
+fn assign_tiers(nodes: &mut [GraphNode; MAX_NODES], count: usize) -> bool {
+    let mut i = 0;
+    while i < count { nodes[i].tier = 0; i += 1; }
+
+    let mut changed = true;
+    let mut rounds: usize = 0;
+    while changed && rounds < MAX_NODES {
+        changed = false;
+        rounds += 1;
+        let mut i = 0;
+        while i < count {
+            let mut max_dep_tier: u8 = 0;
+            let mut has_dep = false;
+            let mut r = 0;
+            while r < nodes[i].decl.requires_count as usize {
+                let req = &nodes[i].decl.requires[r];
+                if !name_is_empty(req) {
+                    let mut p = 0;
+                    while p < count {
+                        if p != i && !name_is_empty(&nodes[p].decl.provides)
+                            && name_eq_arr(&nodes[p].decl.provides, req)
+                        {
+                            has_dep = true;
+                            let t = nodes[p].tier.saturating_add(1);
+                            if t > max_dep_tier { max_dep_tier = t; }
+                            break;
+                        }
+                        p += 1;
+                    }
+                }
+                r += 1;
+            }
+            if has_dep && max_dep_tier != nodes[i].tier {
+                nodes[i].tier = max_dep_tier;
+                changed = true;
+            }
+            i += 1;
+        }
+    }
+    !changed
+}
+
+fn deps_ready(node: &GraphNode, nodes: &[GraphNode; MAX_NODES], count: usize) -> bool {
+    let mut r = 0;
+    while r < node.decl.requires_count as usize {
+        let req = &node.decl.requires[r];
+        if !name_is_empty(req) {
+            let mut found = false;
+            let mut p = 0;
+            while p < count {
+                if !name_is_empty(&nodes[p].decl.provides)
+                    && name_eq_arr(&nodes[p].decl.provides, req)
+                {
+                    if nodes[p].ready { found = true; }
+                    break;
+                }
+                p += 1;
+            }
+            if !found { return false; }
+        }
+        r += 1;
+    }
+    true
+}
+
+fn wait_for_service(svc: &[u8]) {
+    loop {
+        match services::lookup(svc) {
+            Ok(_) => return,
+            Err(_) => process::yield_now(),
+        }
+    }
+}
+
+fn wait_for_service_timeout(svc: &[u8], max_yields: usize) -> bool {
+    for _ in 0..max_yields {
+        if services::lookup(svc).is_ok() { return true; }
+        process::yield_now();
+    }
+    false
+}
+
+fn starts_with(name: &[u8], prefix: &[u8]) -> bool {
+    name.len() >= prefix.len() && &name[..prefix.len()] == prefix
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     print_str(b"[PRIMER] Starting\n");
 
-    // Register mount points
     fs::mount(b"/tmp/", b"ramfs").ok();
     fs::mount(b"/data/", b"fs").ok();
 
-    let count = programs::count();
+    let boot_count = programs::count();
     print_str(b"[PRIMER] Boot programs: ");
-    print_u64(count);
+    print_u64(boot_count);
     print_str(b"\n");
 
-    // Phase 0: PolicyServer (must be first — holds all subsequent spawns)
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"policy") {
-            print_str(b"[PRIMER] Spawning PolicyServer\n");
-            try_spawn(i);
-            wait_for_service(b"policy");
-            print_str(b"[PRIMER] PolicyServer ready\n");
-            break;
-        }
-    }
+    // Phase 1: Enumerate boot programs and read their manifests
+    let mut nodes = [GraphNode::empty(); MAX_NODES];
+    let mut node_count: usize = 0;
+    let mut has_graph = false;
 
-    // Phase 1: Block driver (from boot image)
-    for i in 0..count {
+    for i in 0..boot_count {
+        if node_count >= MAX_NODES { break; }
         let mut name = [0u8; 16];
         programs::name(i, &mut name).ok();
-        if name_eq(&name, b"blk_drv") {
-            print_str(b"[PRIMER] Spawning block driver\n");
-            try_spawn(i);
-            wait_for_service(b"blk0");
-            print_str(b"[PRIMER] blk0 service ready\n");
-            break;
-        }
-    }
 
-    // Phase 2: Network driver (from boot image, optional)
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"net_drv") {
-            print_str(b"[PRIMER] Spawning network driver\n");
-            try_spawn(i);
-            // Wait with timeout — NIC may not be present
-            let mut found = false;
-            for _ in 0..1000 {
-                if services::lookup(b"net0").is_ok() {
-                    found = true;
-                    break;
-                }
-                process::yield_now();
-            }
-            if found {
-                print_str(b"[PRIMER] net0 service ready\n");
+        // Skip primer itself
+        if name_eq_buf(&name, b"primer") { continue; }
+
+        let mut manifest_buf = [0u8; 700];
+        let manifest_len = programs::manifest(i, &mut manifest_buf);
+
+        let decl = if manifest_len > 0 {
+            if let Some(d) = parse_service_decl(&manifest_buf[..manifest_len]) {
+                has_graph = true;
+                d
             } else {
-                print_str(b"[PRIMER] net0 not available (continuing)\n");
+                ServiceDecl::empty()
             }
+        } else {
+            ServiceDecl::empty()
+        };
+
+        nodes[node_count] = GraphNode {
+            program_index: i as u16,
+            name,
+            decl,
+            tier: 0,
+            spawned: false,
+            ready: false,
+            from_boot: true,
+        };
+        node_count += 1;
+    }
+
+    if has_graph {
+        graph_spawn(&mut nodes, node_count, boot_count);
+    } else {
+        legacy_spawn(&mut nodes, node_count, boot_count);
+    }
+
+    // Phase 3: Discover additional programs from /data/programs/
+    disk_discovery(&nodes, node_count);
+
+    print_str(b"[PRIMER] All spawned, waiting for shutdown\n");
+
+    loop {
+        match ipc::receive() {
+            Ok(msg) => {
+                if msg.data[0] == 0xFF {
+                    print_str(b"[PRIMER] Shutdown signal received\n");
+                    process::exit(0);
+                }
+            }
+            Err(_) => process::yield_now(),
+        }
+    }
+}
+
+/// DAG-based spawn: topological sort, then spawn tier by tier.
+fn graph_spawn(nodes: &mut [GraphNode; MAX_NODES], count: usize, _boot_count: u64) {
+    print_str(b"[PRIMER] Service graph mode\n");
+
+    if !assign_tiers(nodes, count) {
+        print_str(b"[PRIMER] FATAL: dependency cycle detected\n");
+        process::exit(1);
+    }
+
+    // Find max tier
+    let mut max_t: u8 = 0;
+    let mut i = 0;
+    while i < count {
+        if nodes[i].tier > max_t { max_t = nodes[i].tier; }
+        i += 1;
+    }
+
+    print_str(b"[PRIMER] Tiers: ");
+    print_u64(max_t as u64 + 1);
+    print_str(b"\n");
+
+    // Spawn tier by tier
+    let mut tier: u8 = 0;
+    while tier <= max_t {
+        // Spawn all programs in this tier
+        let mut i = 0;
+        while i < count {
+            if nodes[i].tier == tier && !nodes[i].spawned {
+                if deps_ready(&nodes[i], nodes, count) {
+                    print_str(b"[PRIMER] T");
+                    print_u64(tier as u64);
+                    print_str(b" spawning ");
+                    print_name(&nodes[i].name);
+                    print_str(b"\n");
+
+                    // Try disk first, fall back to boot image
+                    let name_len = nodes[i].name.iter().position(|&b| b == 0).unwrap_or(16);
+                    if !spawn_from_disk(&nodes[i].name[..name_len]) {
+                        if process::spawn(nodes[i].program_index as u64).is_err() {
+                            print_str(b"[PRIMER] spawn failed: ");
+                            print_name(&nodes[i].name);
+                            print_str(b"\n");
+                            if !nodes[i].decl.optional {
+                                print_str(b"[PRIMER] FATAL: required service failed\n");
+                                process::exit(1);
+                            }
+                        }
+                    }
+                    nodes[i].spawned = true;
+                }
+            }
+            i += 1;
+        }
+
+        // Wait for all spawned services in this tier to register
+        let mut i = 0;
+        while i < count {
+            if nodes[i].tier == tier && nodes[i].spawned && !nodes[i].ready {
+                if !name_is_empty(&nodes[i].decl.provides) {
+                    let prov = &nodes[i].decl.provides;
+                    let prov_len = prov.iter().position(|&b| b == 0).unwrap_or(16);
+                    if nodes[i].decl.optional {
+                        if wait_for_service_timeout(&prov[..prov_len], 5000) {
+                            nodes[i].ready = true;
+                            print_str(b"[PRIMER] ");
+                            print_name(&nodes[i].decl.provides);
+                            print_str(b" ready\n");
+                        } else {
+                            print_str(b"[PRIMER] ");
+                            print_name(&nodes[i].decl.provides);
+                            print_str(b" not available (optional)\n");
+                        }
+                    } else {
+                        wait_for_service(&prov[..prov_len]);
+                        nodes[i].ready = true;
+                        print_str(b"[PRIMER] ");
+                        print_name(&nodes[i].decl.provides);
+                        print_str(b" ready\n");
+                    }
+                } else {
+                    nodes[i].ready = true;
+                }
+            }
+            i += 1;
+        }
+
+        // Handle wants: wait briefly for optional deps of next tier
+        if tier < max_t {
+            let mut i = 0;
+            while i < count {
+                if nodes[i].tier == tier + 1 {
+                    let mut w = 0;
+                    while w < nodes[i].decl.wants_count as usize {
+                        let want = &nodes[i].decl.wants[w];
+                        if !name_is_empty(want) {
+                            let want_len = want.iter().position(|&b| b == 0).unwrap_or(16);
+                            wait_for_service_timeout(&want[..want_len], 1000);
+                        }
+                        w += 1;
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        tier += 1;
+    }
+}
+
+/// Legacy hardcoded spawn for backward compatibility (no [service] sections).
+fn legacy_spawn(nodes: &mut [GraphNode; MAX_NODES], count: usize, boot_count: u64) {
+    print_str(b"[PRIMER] Legacy spawn mode (no service graph)\n");
+
+    // Phase 0: PolicyServer
+    spawn_legacy_service(nodes, count, boot_count, b"policy", b"policy_server", b"policy", false);
+    // Phase 1: Block driver
+    spawn_legacy_service(nodes, count, boot_count, b"blk_drv", b"blk_driver", b"blk0", false);
+    // Phase 2: Network driver (optional)
+    spawn_legacy_service(nodes, count, boot_count, b"net_drv", b"net_driver", b"net0", true);
+    // Phase 3: StorageServer
+    spawn_legacy_service(nodes, count, boot_count, b"storage", b"storage_server", b"fs", false);
+    // Phase 4: Keyboard + Console (optional)
+    spawn_legacy_service(nodes, count, boot_count, b"kbd_drv", b"kbd_driver", b"kbd0", true);
+    spawn_legacy_service(nodes, count, boot_count, b"console", b"console_server", b"console", true);
+    // Phase 5: Credentials + Login (optional)
+    spawn_legacy_service(nodes, count, boot_count, b"creds", b"credential_store", b"creds", true);
+    spawn_legacy_service(nodes, count, boot_count, b"login", b"login_service", b"login", true);
+
+    // Spawn remaining programs not already spawned
+    let skip: &[&[u8]] = &[
+        b"primer", b"policy", b"blk_drv", b"net_drv", b"storage",
+        b"kbd_drv", b"console", b"shell", b"login", b"creds",
+    ];
+    let mut i = 0;
+    while i < count {
+        if !nodes[i].spawned {
+            let name_len = nodes[i].name.iter().position(|&b| b == 0).unwrap_or(16);
+            let name_str = &nodes[i].name[..name_len];
+            let mut skip_it = false;
+            for s in skip { if name_str == *s { skip_it = true; break; } }
+            if !skip_it {
+                if !spawn_from_disk(name_str) {
+                    process::spawn(nodes[i].program_index as u64).ok();
+                }
+                nodes[i].spawned = true;
+            }
+        }
+        i += 1;
+    }
+}
+
+fn spawn_legacy_service(
+    nodes: &mut [GraphNode; MAX_NODES], count: usize, boot_count: u64,
+    boot_name: &[u8], disk_name: &[u8], service_name: &[u8], optional: bool,
+) {
+    // Find the node for this program
+    let mut idx = None;
+    let mut i = 0;
+    while i < count {
+        if name_eq_buf(&nodes[i].name, boot_name) {
+            idx = Some(i);
             break;
         }
+        i += 1;
     }
 
-    // Phase 3: StorageServer (from boot image)
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"storage") {
-            print_str(b"[PRIMER] Spawning StorageServer\n");
-            try_spawn(i);
-            wait_for_service(b"fs");
-            print_str(b"[PRIMER] fs service ready\n");
-            break;
+    let node_idx = match idx {
+        Some(i) => i,
+        None => return,
+    };
+
+    print_str(b"[PRIMER] Spawning ");
+    print_str(boot_name);
+    print_str(b"\n");
+
+    if !spawn_from_disk(disk_name) {
+        if process::spawn(nodes[node_idx].program_index as u64).is_err() {
+            print_str(b"[PRIMER] spawn failed: ");
+            print_str(boot_name);
+            print_str(b"\n");
+            return;
         }
     }
+    nodes[node_idx].spawned = true;
 
-    // Phase 4: Keyboard + Console (from boot image, optional)
-    spawn_service(count, b"kbd_drv", b"kbd_driver", b"kbd0");
-    spawn_service(count, b"console", b"console_server", b"console");
-
-    // Phase 5: CredentialStore + LoginService (optional, for session support)
-    let mut has_login = false;
-    if spawn_service(count, b"creds", b"credential_store", b"creds") {
-        has_login = spawn_service(count, b"login", b"login_service", b"login");
-    }
-
-    // Phase 5: Load programs from /data/programs/ on persistent storage
-    // Try known program names from disk first
-    print_str(b"[PRIMER] Checking /data/programs/...\n");
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
-        let name_str = &name[..name_len];
-
-        // Skip boot services (already spawned), self, and login-managed programs
-        if name_eq(&name, b"primer") { continue; }
-        if name_eq(&name, b"policy") { continue; }
-        if name_eq(&name, b"blk_drv") { continue; }
-        if name_eq(&name, b"net_drv") { continue; }
-        if name_eq(&name, b"storage") { continue; }
-        if name_eq(&name, b"kbd_drv") { continue; }
-        if name_eq(&name, b"console") { continue; }
-        if name_eq(&name, b"shell") { continue; }
-        if name_eq(&name, b"login") { continue; }
-        if name_eq(&name, b"creds") { continue; }
-
-        // Try loading from disk; fall back to boot image
-        if !spawn_from_disk(name_str) {
-            try_spawn(i);
+    if optional {
+        if wait_for_service_timeout(service_name, 5000) {
+            print_str(b"[PRIMER] ");
+            print_str(service_name);
+            print_str(b" ready\n");
+            nodes[node_idx].ready = true;
+        } else {
+            print_str(b"[PRIMER] ");
+            print_str(service_name);
+            print_str(b" not available (continuing)\n");
         }
+    } else {
+        wait_for_service(service_name);
+        print_str(b"[PRIMER] ");
+        print_str(service_name);
+        print_str(b" ready\n");
+        nodes[node_idx].ready = true;
     }
+}
 
-    // Phase 6: Discover and spawn additional programs from /data/programs/
-    // Paginate readdir to find all programs on disk
+/// Discover and spawn additional programs from /data/programs/
+fn disk_discovery(nodes: &[GraphNode; MAX_NODES], count: usize) {
+    // Only skip programs already spawned via boot image (ESP).
+    // Disk-only programs (kbd, console, creds, login) must NOT be skipped.
     let skip_names: &[&[u8]] = &[
         b"primer", b"policy_server", b"blk_driver", b"net_driver",
         b"storage_server", b"shm_server",
-        b"kbd_driver", b"console_server", b"credential_store",
-        b"login_service", b"shell",
     ];
 
     let mut offset: u8 = 0;
@@ -325,18 +593,8 @@ pub extern "C" fn _start() -> ! {
         let mut disk_names = [[0u8; 64]; 8];
         let mut disk_lens = [0u8; 8];
         let found = match fs::readdir(b"/data/programs/", offset, &mut disk_names, &mut disk_lens) {
-            Ok(n) => {
-                print_str(b"[PRIMER] readdir found ");
-                print_u64(n as u64);
-                print_str(b" entries at offset ");
-                print_u64(offset as u64);
-                print_str(b"\n");
-                n as usize
-            }
-            Err(_) => {
-                print_str(b"[PRIMER] readdir failed\n");
-                break;
-            }
+            Ok(n) => n as usize,
+            Err(_) => break,
         };
         if found == 0 { break; }
 
@@ -361,33 +619,27 @@ pub extern "C" fn _start() -> ! {
             for s in skip_names {
                 if base_name == *s { skip = true; break; }
             }
+            // Also skip if already spawned as a boot program
+            if !skip {
+                let mut j = 0;
+                while j < count {
+                    let nlen = nodes[j].name.iter().position(|&b| b == 0).unwrap_or(16);
+                    if &nodes[j].name[..nlen] == base_name && nodes[j].spawned {
+                        skip = true;
+                        break;
+                    }
+                    j += 1;
+                }
+            }
             if skip { continue; }
 
             print_str(b"[PRIMER] Spawning from disk: ");
             process::debug_print(base_name).ok();
-            print_str(b" (");
-            print_u64(base_name.len() as u64);
-            print_str(b" bytes)\n");
+            print_str(b"\n");
             spawn_from_disk(base_name);
         }
 
         offset += found as u8;
-    }
-
-    print_str(b"[PRIMER] All spawned, waiting for shutdown\n");
-
-    // PID 1 stays alive. Yield until the kernel sends a shutdown
-    // message (when all client processes have exited).
-    loop {
-        match ipc::receive() {
-            Ok(msg) => {
-                if msg.data[0] == 0xFF {
-                    print_str(b"[PRIMER] Shutdown signal received\n");
-                    process::exit(0);
-                }
-            }
-            Err(_) => process::yield_now(),
-        }
     }
 }
 

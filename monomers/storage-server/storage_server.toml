@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "fs"
+
+[service]
+provides = "fs"
+requires = ["policy", "blk0"]
+optional = false

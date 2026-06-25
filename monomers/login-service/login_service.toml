@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "login"
+
+[service]
+provides = "login"
+requires = ["policy", "creds", "console"]
+optional = true

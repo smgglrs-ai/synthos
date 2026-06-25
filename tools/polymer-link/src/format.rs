@@ -304,6 +304,8 @@ pub struct ManifestToml {
     pub cap_types: Vec<ManifestCapTypeToml>,
     #[serde(default)]
     pub services: Vec<ManifestServiceToml>,
+    #[serde(default)]
+    pub service: Option<ManifestServiceGraphToml>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,6 +348,17 @@ pub struct ManifestServiceToml {
     pub name: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ManifestServiceGraphToml {
+    pub provides: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(default)]
+    pub wants: Vec<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
 impl ManifestToml {
     pub fn to_binary(&self) -> Result<Vec<u8>, String> {
         if self.ipc_targets.len() > 16 {
@@ -357,12 +370,23 @@ impl ManifestToml {
         if self.services.len() > 8 {
             return Err("Too many services (max 8)".into());
         }
+        if let Some(ref sg) = self.service {
+            if sg.requires.len() > 8 {
+                return Err("Too many service requires (max 8)".into());
+            }
+            if sg.wants.len() > 4 {
+                return Err("Too many service wants (max 4)".into());
+            }
+        }
 
         let mut buf = Vec::new();
 
         // Header (16 bytes)
         buf.extend_from_slice(&self.manifest.version.to_le_bytes());
-        let flags: u16 = if self.manifest.privileged { 0x0001 } else { 0 };
+        let mut flags: u16 = if self.manifest.privileged { 0x0001 } else { 0 };
+        if self.service.is_some() {
+            flags |= 0x0004; // MANIFEST_FLAG_HAS_SERVICE_GRAPH
+        }
         buf.extend_from_slice(&flags.to_le_bytes());
         buf.push(self.ipc_targets.len() as u8);
         buf.push(self.cap_types.len() as u8);
@@ -424,6 +448,35 @@ impl ManifestToml {
             let len = bytes.len().min(15);
             name[..len].copy_from_slice(&bytes[..len]);
             buf.extend_from_slice(&name);
+        }
+
+        // Service graph trailer (if [service] section present)
+        if let Some(ref sg) = self.service {
+            let mut provides = [0u8; 16];
+            let bytes = sg.provides.as_bytes();
+            let len = bytes.len().min(15);
+            provides[..len].copy_from_slice(&bytes[..len]);
+            buf.extend_from_slice(&provides);
+
+            buf.push(sg.requires.len() as u8);
+            buf.push(sg.wants.len() as u8);
+            buf.push(if sg.optional { 1 } else { 0 });
+            buf.push(0); // reserved
+
+            for req in &sg.requires {
+                let mut name = [0u8; 16];
+                let bytes = req.as_bytes();
+                let rlen = bytes.len().min(15);
+                name[..rlen].copy_from_slice(&bytes[..rlen]);
+                buf.extend_from_slice(&name);
+            }
+            for want in &sg.wants {
+                let mut name = [0u8; 16];
+                let bytes = want.as_bytes();
+                let wlen = bytes.len().min(15);
+                name[..wlen].copy_from_slice(&bytes[..wlen]);
+                buf.extend_from_slice(&name);
+            }
         }
 
         Ok(buf)

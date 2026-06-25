@@ -1,6 +1,6 @@
 id: "SYNTHOS-058"
 title: "Primer service graph (manifest-driven dependency resolution)"
-status: planned
+status: done
 priority: medium
 effort: L
 depends_on: ['SYNTHOS-047']

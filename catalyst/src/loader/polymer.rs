@@ -624,6 +624,35 @@ fn find_and_parse_resources(
     Ok(None)
 }
 
+/// Find raw manifest section bytes from a .poly binary (for INFO_PROGRAM_MANIFEST).
+pub fn find_manifest_section(data: &[u8]) -> Option<&[u8]> {
+    if data.len() < HEADER_SIZE {
+        return None;
+    }
+    let header = parse_header(data).ok()?;
+    if header.magic != POLYMER_MAGIC {
+        return None;
+    }
+    let st_off = header.section_table_offset as usize;
+    let st_size = header.section_count as usize * SECTION_ENTRY_SIZE;
+    if st_off.checked_add(st_size)? > data.len() {
+        return None;
+    }
+    let sections = &data[st_off..st_off + st_size];
+    for i in 0..header.section_count as usize {
+        let off = i * SECTION_ENTRY_SIZE;
+        let entry = parse_section_entry(&sections[off..off + SECTION_ENTRY_SIZE])?;
+        if SectionType::from_u32(entry.section_type) == Some(SectionType::Manifest) {
+            let start = entry.section_offset as usize;
+            let end = start.checked_add(entry.section_size as usize)?;
+            if end <= data.len() {
+                return Some(&data[start..end]);
+            }
+        }
+    }
+    None
+}
+
 /// Find and parse manifest section
 fn find_and_parse_manifest(
     header: &PolymerHeader,

@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "kbd0"
+
+[service]
+provides = "kbd0"
+requires = ["policy"]
+optional = true

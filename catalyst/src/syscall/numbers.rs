@@ -56,6 +56,7 @@ pub const INFO_LOOKUP_SERVICE: u64 = 0x02;
 pub const INFO_REQUEST_IO_PORTS: u64 = 0x03;
 pub const INFO_PROGRAM_COUNT: u64 = 0x10;
 pub const INFO_PROGRAM_NAME: u64 = 0x11;
+pub const INFO_PROGRAM_MANIFEST: u64 = 0x12;
 pub const INFO_SET_TRACE_MODE: u64 = 0x20;
 pub const INFO_GET_TRACE_MODE: u64 = 0x21;
 pub const INFO_SET_MANIFEST: u64 = 0x30;

@@ -645,6 +645,33 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
             len as u64
         }
+        INFO_PROGRAM_MANIFEST => {
+            // arg2 = program index, arg3 = user buffer ptr (700 bytes), arg4 = buf size
+            let boot_info = unsafe {
+                let ptr = crate::BOOT_INFO;
+                if ptr.is_null() { return ERR_INVALID_ARGUMENT; }
+                &*ptr
+            };
+            let idx = arg2 as usize;
+            if idx >= boot_info.program_count as usize || arg3 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let prog = &boot_info.programs[idx];
+            let binary = unsafe {
+                core::slice::from_raw_parts(prog.phys_addr as *const u8, prog.size as usize)
+            };
+            match crate::loader::polymer::find_manifest_section(binary) {
+                Some(manifest_bytes) => {
+                    let copy_len = manifest_bytes.len().min(700);
+                    let dst = arg3 as *mut u8;
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(manifest_bytes.as_ptr(), dst, copy_len);
+                    }
+                    copy_len as u64
+                }
+                None => 0,
+            }
+        }
         INFO_SET_TRACE_MODE => {
             if arg2 > 1 {
                 return ERR_INVALID_ARGUMENT;
@@ -672,7 +699,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
         }
         INFO_SET_MANIFEST => {
-            // arg2 = target PID, arg3 = user buffer ptr (488 bytes)
+            // arg2 = target PID, arg3 = user buffer ptr (700 bytes)
             if !is_policy_server(pid) {
                 return ERR_PERMISSION_DENIED;
             }
@@ -680,7 +707,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                 return ERR_INVALID_ARGUMENT;
             }
             let data = unsafe {
-                core::slice::from_raw_parts(arg3 as *const u8, 488)
+                core::slice::from_raw_parts(arg3 as *const u8, 700)
             };
             match polymer_format::ProcessManifest::from_bytes(data) {
                 Some(manifest) => {
@@ -693,7 +720,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
         }
         INFO_GET_MANIFEST => {
-            // arg2 = target PID, arg3 = user buffer ptr (488 bytes)
+            // arg2 = target PID, arg3 = user buffer ptr (700 bytes)
             if !is_policy_server(pid) {
                 return ERR_PERMISSION_DENIED;
             }
@@ -704,9 +731,10 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             match crate::scheduler::get_manifest(target) {
                 Some(manifest) => {
                     let bytes = manifest.to_bytes();
+                    let size = manifest.byte_size();
                     let dst = arg3 as *mut u8;
                     unsafe {
-                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, 488);
+                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, size);
                     }
                     0
                 }

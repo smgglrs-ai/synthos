@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "blk0"
+
+[service]
+provides = "blk0"
+requires = ["policy"]
+optional = false
