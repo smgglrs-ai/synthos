@@ -64,6 +64,7 @@ pub const INFO_RESUME_PROCESS: u64 = 0x32;
 pub const INFO_REGISTER_POLICY_SERVER: u64 = 0x33;
 pub const INFO_SET_SECURITY_LABEL: u64 = 0x34;
 pub const INFO_GET_SECURITY_LABEL: u64 = 0x35;
+pub const INFO_GET_PROCESS_STATE: u64 = 0x36;
 
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;

@@ -1,6 +1,55 @@
 use libsynthos::console::{ConsoleClient, Rgb, STYLE_BOLD, STYLE_DIM};
 use libsynthos::{fs, process, memory};
 
+const MAX_JOBS: usize = 16;
+
+struct Job {
+    pid: u64,
+    name: [u8; 16],
+    name_len: usize,
+    active: bool,
+}
+
+impl Job {
+    const fn empty() -> Self {
+        Job { pid: 0, name: [0; 16], name_len: 0, active: false }
+    }
+}
+
+static mut JOBS: [Job; MAX_JOBS] = [const { Job::empty() }; MAX_JOBS];
+
+fn register_job(pid: u64, name: &[u8]) {
+    unsafe {
+        for job in &mut JOBS {
+            if !job.active {
+                job.pid = pid;
+                let len = name.len().min(16);
+                job.name[..len].copy_from_slice(&name[..len]);
+                job.name_len = len;
+                job.active = true;
+                return;
+            }
+        }
+    }
+}
+
+fn reap_jobs(con: &ConsoleClient) {
+    unsafe {
+        for (i, job) in JOBS.iter_mut().enumerate() {
+            if job.active && !process::is_alive(job.pid) {
+                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                con.write(b"[").ok();
+                write_u64(con, i as u64 + 1);
+                con.write(b"] Done ").ok();
+                con.write(&job.name[..job.name_len]).ok();
+                con.write(b"\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                job.active = false;
+            }
+        }
+    }
+}
+
 fn write_u64(con: &ConsoleClient, val: u64) {
     let mut buf = [b'0'; 20];
     let mut v = val;
@@ -33,6 +82,9 @@ pub fn cmd_help(con: &ConsoleClient) {
         (b"cat <file>", b"Display file contents"),
         (b"stat <file>", b"Show file info"),
         (b"run <prog>", b"Run program from disk"),
+        (b"jobs", b"List background jobs"),
+        (b"wait <pid>", b"Wait for job to finish"),
+        (b"kill <pid>", b"Terminate a job"),
         (b"whoami", b"Session info"),
         (b"logout", b"End session"),
         (b"ps", b"List processes"),
@@ -303,6 +355,7 @@ pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
     };
     match process::spawn_data(data) {
         Ok(pid) => {
+            register_job(pid.as_u64(), name);
             con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
             con.write(b"Started PID ").ok();
             write_u64(con, pid.as_u64());
@@ -346,6 +399,93 @@ pub fn cmd_logout(con: &ConsoleClient) {
         libsynthos::ipc::send(login, &[0xFE]).ok(); // logout signal
     }
     process::exit(0);
+}
+
+pub fn cmd_jobs(con: &ConsoleClient) {
+    let mut any = false;
+    unsafe {
+        for (i, job) in JOBS.iter().enumerate() {
+            if job.active {
+                let alive = process::is_alive(job.pid);
+                con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+                con.write(b"  [").ok();
+                write_u64(con, i as u64 + 1);
+                con.write(b"] PID ").ok();
+                write_u64(con, job.pid);
+                con.write(b"  ").ok();
+                con.write(&job.name[..job.name_len]).ok();
+                if alive {
+                    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+                    con.write(b"  Running").ok();
+                } else {
+                    con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                    con.write(b"  Done").ok();
+                }
+                con.write(b"\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                any = true;
+            }
+        }
+    }
+    if !any {
+        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+        con.write(b"  No jobs\n").ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    }
+}
+
+pub fn cmd_wait(con: &ConsoleClient, pid_str: &[u8]) {
+    let pid = parse_u64(pid_str);
+    if pid == 0 {
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.write(b"wait: invalid PID\n").ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        return;
+    }
+    if !process::is_alive(pid) {
+        con.write(b"Process ").ok();
+        write_u64(con, pid);
+        con.write(b" already exited\n").ok();
+        return;
+    }
+    con.write(b"Waiting for PID ").ok();
+    write_u64(con, pid);
+    con.write(b"...\n").ok();
+    while process::is_alive(pid) {
+        process::yield_now();
+    }
+    con.write(b"PID ").ok();
+    write_u64(con, pid);
+    con.write(b" exited\n").ok();
+}
+
+pub fn cmd_kill(con: &ConsoleClient, pid_str: &[u8]) {
+    let pid = parse_u64(pid_str);
+    if pid == 0 {
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.write(b"kill: invalid PID\n").ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        return;
+    }
+    con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+    con.write(b"kill: not yet implemented (no SYS_KILL)\n").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+}
+
+pub fn check_completed_jobs(con: &ConsoleClient) {
+    reap_jobs(con);
+}
+
+fn parse_u64(s: &[u8]) -> u64 {
+    let mut val = 0u64;
+    for &ch in s {
+        if ch >= b'0' && ch <= b'9' {
+            val = val * 10 + (ch - b'0') as u64;
+        } else {
+            return 0;
+        }
+    }
+    val
 }
 
 fn resolve_path(path: &[u8]) -> ([u8; 64], usize) {

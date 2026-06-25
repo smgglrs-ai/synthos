@@ -1,6 +1,6 @@
 id: "SYNTHOS-054"
 title: "Shell background job tracking"
-status: planned
+status: in_progress
 priority: medium
 effort: M
 depends_on: ['SYNTHOS-046', 'SYNTHOS-047']

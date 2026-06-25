@@ -177,6 +177,14 @@ pub fn spawn_data(data: &[u8]) -> Result<ProcessId, SyscallError> {
     }
 }
 
+pub fn is_alive(pid: u64) -> bool {
+    const SYS_GET_INFO: u64 = 0xF2;
+    let ret = unsafe {
+        invoke(SYS_GET_INFO, 0x36, pid, 0, 0, 0, 0)
+    };
+    ret == 1
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

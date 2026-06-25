@@ -89,6 +89,7 @@ pub extern "C" fn _start() -> ! {
                 execute(&con, cmd);
             }
             line_buf.clear();
+            commands::check_completed_jobs(&con);
             draw_prompt(&con);
             continue;
         }
@@ -284,6 +285,25 @@ fn execute(con: &ConsoleClient, input: &[u8]) {
         b"logout" => commands::cmd_logout(con),
         b"ps" => commands::cmd_ps(con),
         b"info" => commands::cmd_info(con),
+        b"jobs" => commands::cmd_jobs(con),
+        b"wait" => {
+            if argc > 1 {
+                commands::cmd_wait(con, &args[1][..arg_lens[1]]);
+            } else {
+                con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+                con.write(b"wait: usage: wait <pid>\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            }
+        }
+        b"kill" => {
+            if argc > 1 {
+                commands::cmd_kill(con, &args[1][..arg_lens[1]]);
+            } else {
+                con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+                con.write(b"kill: usage: kill <pid>\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            }
+        }
         b"exit" => process::exit(0),
         _ => {
             con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();

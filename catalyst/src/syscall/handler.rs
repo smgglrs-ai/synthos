@@ -748,6 +748,11 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             let target = catalyst_verified::ProcessId::new(arg2);
             crate::scheduler::get_security_label(target)
         }
+        INFO_GET_PROCESS_STATE => {
+            // arg2 = target PID. Returns 1 if active, 0 if dead/unused.
+            let target = catalyst_verified::ProcessId::new(arg2);
+            if crate::scheduler::is_active(target) { 1 } else { 0 }
+        }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64
         }
