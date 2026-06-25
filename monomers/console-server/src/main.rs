@@ -153,7 +153,7 @@ pub extern "C" fn _start() -> ! {
         }
 
         unsafe { load_pid_style(sender_pid); }
-        let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd) };
+        let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &fb, &renderer) };
         unsafe { save_pid_style(sender_pid); }
         ipc::reply(caller, &reply_data).ok();
 
@@ -161,7 +161,7 @@ pub extern "C" fn _start() -> ! {
     }
 }
 
-unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>) -> [u8; 8] {
+unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, fb: &Framebuffer, renderer: &FontRenderer) -> [u8; 8] {
     match cmd {
         CMD_WRITE => {
             GRID.write_text(args);
@@ -206,7 +206,7 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>) -> [u8; 8] {
             [0, 0, 0, 0, 0, 0, 0, 0]
         }
         CMD_READ_KEY => {
-            read_key(kbd)
+            read_key(kbd, fb, renderer)
         }
         CMD_GET_SIZE => {
             let c = GRID.cols as u16;
@@ -256,7 +256,7 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>) -> [u8; 8] {
     }
 }
 
-unsafe fn read_key(kbd: &Option<KbdClient>) -> [u8; 8] {
+unsafe fn read_key(kbd: &Option<KbdClient>, fb: &Framebuffer, renderer: &FontRenderer) -> [u8; 8] {
     let kbd = match kbd {
         Some(k) => k,
         None => return [1, 0, 0, 0, 0, 0, 0, 0],
@@ -273,6 +273,19 @@ unsafe fn read_key(kbd: &Option<KbdClient>) -> [u8; 8] {
             if ev.keycode == keymap::KEY_LEFT_CTRL {
                 CTRL_HELD = ev.pressed;
                 return [1, 0, 0, 0, 0, 0, 0, 0];
+            }
+
+            if ev.pressed && SHIFT_HELD {
+                if ev.keycode == keymap::KEY_PAGEUP {
+                    GRID.scrollback_page_up();
+                    renderer.render_dirty_rows(fb, &mut GRID);
+                    return [1, 0, 0, 0, 0, 0, 0, 0];
+                }
+                if ev.keycode == keymap::KEY_PAGEDOWN {
+                    GRID.scrollback_page_down();
+                    renderer.render_dirty_rows(fb, &mut GRID);
+                    return [1, 0, 0, 0, 0, 0, 0, 0];
+                }
             }
 
             let ascii = if CTRL_HELD {

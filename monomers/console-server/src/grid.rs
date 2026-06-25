@@ -2,6 +2,7 @@ use crate::color::Rgb;
 
 pub const MAX_COLS: usize = 160;
 pub const MAX_ROWS: usize = 75;
+pub const SCROLLBACK_LINES: usize = 200;
 
 #[derive(Clone, Copy)]
 pub struct Cell {
@@ -61,6 +62,12 @@ impl Style {
     }
 }
 
+// Scrollback stored as raw bytes in BSS (zero-initialized).
+// Each line is MAX_COLS * size_of::<Cell>() bytes.
+const CELL_SIZE: usize = core::mem::size_of::<Cell>();
+const SCROLLBACK_BYTES: usize = SCROLLBACK_LINES * MAX_COLS * CELL_SIZE;
+static mut SCROLLBACK_BUF: [u8; SCROLLBACK_BYTES] = [0u8; SCROLLBACK_BYTES];
+
 pub struct Grid {
     pub cells: [[Cell; MAX_COLS]; MAX_ROWS],
     pub cols: usize,
@@ -71,6 +78,9 @@ pub struct Grid {
     pub dirty: [bool; MAX_ROWS],
     saved_col: usize,
     saved_row: usize,
+    scrollback_head: usize,
+    scrollback_count: usize,
+    pub scrollback_offset: usize,
 }
 
 impl Grid {
@@ -85,6 +95,9 @@ impl Grid {
             dirty: [true; MAX_ROWS],
             saved_col: 0,
             saved_row: 0,
+            scrollback_head: 0,
+            scrollback_count: 0,
+            scrollback_offset: 0,
         }
     }
 
@@ -95,6 +108,10 @@ impl Grid {
     }
 
     pub fn write_text(&mut self, text: &[u8]) {
+        if self.scrollback_offset > 0 {
+            self.scrollback_offset = 0;
+            self.mark_all_dirty();
+        }
         let fg = self.style.effective_fg();
         let bg = self.style.bg;
         let ul = self.style.underline;
@@ -252,6 +269,90 @@ impl Grid {
         }
     }
 
+    pub fn scrollback_page_up(&mut self) {
+        if self.scrollback_count == 0 {
+            return;
+        }
+        let page = self.rows.saturating_sub(1);
+        let new_offset = self.scrollback_offset + page;
+        self.scrollback_offset = new_offset.min(self.scrollback_count);
+        self.mark_all_dirty();
+    }
+
+    pub fn scrollback_page_down(&mut self) {
+        if self.scrollback_offset == 0 {
+            return;
+        }
+        let page = self.rows.saturating_sub(1);
+        if page >= self.scrollback_offset {
+            self.scrollback_offset = 0;
+        } else {
+            self.scrollback_offset -= page;
+        }
+        self.mark_all_dirty();
+    }
+
+    pub fn in_scrollback(&self) -> bool {
+        self.scrollback_offset > 0
+    }
+
+    pub fn get_display_row(&self, screen_row: usize) -> [Cell; MAX_COLS] {
+        if self.scrollback_offset == 0 || screen_row >= self.rows {
+            return self.cells[screen_row];
+        }
+
+        let total_history = self.scrollback_count + self.rows;
+        let view_start = total_history.saturating_sub(self.scrollback_offset + self.rows);
+        let line_idx = view_start + screen_row;
+
+        if line_idx < self.scrollback_count {
+            let ring_idx = if self.scrollback_count < SCROLLBACK_LINES {
+                line_idx
+            } else {
+                (self.scrollback_head + line_idx) % SCROLLBACK_LINES
+            };
+            self.read_scrollback_line(ring_idx)
+        } else {
+            let grid_row = line_idx - self.scrollback_count;
+            if grid_row < self.rows {
+                self.cells[grid_row]
+            } else {
+                self.cells[self.rows - 1]
+            }
+        }
+    }
+
+    fn read_scrollback_line(&self, line_idx: usize) -> [Cell; MAX_COLS] {
+        let mut row = [Cell::blank(); MAX_COLS];
+        let byte_offset = line_idx * MAX_COLS * CELL_SIZE;
+        unsafe {
+            let src = SCROLLBACK_BUF.as_ptr().add(byte_offset) as *const Cell;
+            for col in 0..MAX_COLS {
+                row[col] = *src.add(col);
+            }
+        }
+        row
+    }
+
+    fn push_scrollback(&mut self, row: usize) {
+        let dest_line = if self.scrollback_count < SCROLLBACK_LINES {
+            let idx = self.scrollback_count;
+            self.scrollback_count += 1;
+            idx
+        } else {
+            let idx = self.scrollback_head;
+            self.scrollback_head = (self.scrollback_head + 1) % SCROLLBACK_LINES;
+            idx
+        };
+        let byte_offset = dest_line * MAX_COLS * CELL_SIZE;
+        unsafe {
+            let dst = SCROLLBACK_BUF.as_mut_ptr().add(byte_offset) as *mut Cell;
+            for col in 0..MAX_COLS {
+                *dst.add(col) = self.cells[row][col];
+            }
+        }
+    }
+
     fn advance_row(&mut self) {
         if self.cursor_row + 1 < self.rows {
             self.cursor_row += 1;
@@ -262,6 +363,9 @@ impl Grid {
 
     fn scroll_up(&mut self, n: u16) {
         let n = (n as usize).min(self.rows);
+        for i in 0..n {
+            self.push_scrollback(i);
+        }
         for dst in 0..self.rows.saturating_sub(n) {
             let src = dst + n;
             for col in 0..self.cols {

@@ -74,18 +74,28 @@ impl FontRenderer {
     }
 
     pub fn render_dirty_rows(&self, fb: &Framebuffer, grid: &mut Grid) {
+        let in_scrollback = grid.in_scrollback();
         for row in 0..grid.rows {
             if !grid.dirty[row] {
                 continue;
             }
-            for col in 0..grid.cols {
-                self.render_cell(fb, col, row, &grid.cells[row][col]);
+            if in_scrollback {
+                let display_row = grid.get_display_row(row);
+                for col in 0..grid.cols {
+                    self.render_cell(fb, col, row, &display_row[col]);
+                }
+            } else {
+                for col in 0..grid.cols {
+                    self.render_cell(fb, col, row, &grid.cells[row][col]);
+                }
             }
             grid.dirty[row] = false;
         }
-        let cr = grid.cursor_row;
-        let cc = grid.cursor_col.min(grid.cols.saturating_sub(1));
-        self.render_cursor(fb, cc, cr, &grid.cells[cr][cc]);
+        if !in_scrollback {
+            let cr = grid.cursor_row;
+            let cc = grid.cursor_col.min(grid.cols.saturating_sub(1));
+            self.render_cursor(fb, cc, cr, &grid.cells[cr][cc]);
+        }
     }
 }
 
