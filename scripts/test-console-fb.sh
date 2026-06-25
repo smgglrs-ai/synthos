@@ -47,25 +47,34 @@ done
 cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi "$TMPDIR/esp/EFI/BOOT/BOOTX64.EFI"
 cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
 
-# Only load the minimum: policy, kbd_driver, console_server, console_test, primer
+# ESP: boot-critical only
 for src_dst in \
+    "examples/init/primer/primer.poly:PRIMER.POLY" \
     "monomers/policy-server/policy_server.poly:POLICY.POLY" \
-    "monomers/kbd-driver/kbd_driver.poly:KBD_DRV.POLY" \
-    "monomers/console-server/console_server.poly:CONSOLE.POLY" \
-    "examples/display/console_test/console_test.poly:CON_TEST.POLY" \
-    "examples/init/primer/primer.poly:PRIMER.POLY"; do
-    src="${src_dst%%:*}"
-    dst="${src_dst##*:}"
+    "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
+    "monomers/storage-server/storage_server.poly:STORAGE.POLY"; do
+    src="${src_dst%%:*}"; dst="${src_dst##*:}"
     [ -f "$PROJECT_ROOT/$src" ] && cp "$PROJECT_ROOT/$src" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/$dst"
 done
 
-# Create minimal ESP image
 dd if=/dev/zero of="$TMPDIR/esp.img" bs=1M count=33 2>/dev/null
 mkfs.vfat "$TMPDIR/esp.img" >/dev/null 2>&1
 mcopy -s -i "$TMPDIR/esp.img" "$TMPDIR/esp/EFI" ::/ 2>/dev/null
 
-# Create empty disk (no NVMe needed for this test)
-dd if=/dev/zero of="$TMPDIR/disk.raw" bs=1M count=1 2>/dev/null
+# Disk: kbd, console, test programs
+SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
+if [ -x "$SYNTHFS_TOOL" ]; then
+    $SYNTHFS_TOOL create "$TMPDIR/disk.raw" --size 16
+    for src in \
+        "monomers/kbd-driver/kbd_driver.poly" \
+        "monomers/console-server/console_server.poly" \
+        "examples/display/console_test/console_test.poly"; do
+        [ -f "$PROJECT_ROOT/$src" ] && \
+            $SYNTHFS_TOOL add "$TMPDIR/disk.raw" "programs/$(basename "$src")" "$PROJECT_ROOT/$src"
+    done
+else
+    dd if=/dev/zero of="$TMPDIR/disk.raw" bs=1M count=1 2>/dev/null
+fi
 
 SCREENDUMP="$TMPDIR/framebuffer.ppm"
 

@@ -239,7 +239,30 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
     let chash = content_hash(&content);
     let name_bytes = name.as_bytes();
     let name_len = name_bytes.len().min(255);
-    let is_inline = content.len() <= 2048;
+    let mut is_inline = content.len() <= 2048;
+
+    // Check if inline entry would fit in the catalog block
+    if is_inline {
+        let cat_block = read_block(&mut f, sb.catalog_root_lba);
+        let cat_count = u16::from_le_bytes([cat_block[6], cat_block[7]]);
+        let mut off = 16usize; // header
+        for _ in 0..cat_count {
+            let nlen = cat_block[off + 8] as usize;
+            let flags = u16::from_le_bytes([cat_block[off + 9 + nlen], cat_block[off + 10 + nlen]]);
+            let mut entry_size = ENTRY_FIXED_OVERHEAD + nlen;
+            if flags & CATALOG_FLAG_INLINE != 0 {
+                let inline_size = u64::from_le_bytes(
+                    cat_block[off + 9 + nlen + 2..off + 9 + nlen + 2 + 8].try_into().unwrap()
+                ) as usize;
+                entry_size += inline_size;
+            }
+            off += entry_size;
+        }
+        let needed = ENTRY_FIXED_OVERHEAD + name_len + content.len();
+        if off + needed > BLOCK_SIZE {
+            is_inline = false;
+        }
+    }
 
     // If non-inline, allocate contiguous data blocks and write content
     let mut disk_lba = 0u64;

@@ -100,166 +100,64 @@ cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi \
 
 cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
 
-# Copy user programs from project examples
-if [ -f "$PROJECT_ROOT/examples/stress/cpu_loop1/cpu_loop1.poly" ]; then
-    cp "$PROJECT_ROOT/examples/stress/cpu_loop1/cpu_loop1.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CPU_LOOP1.POLY"
-    echo "  Copied cpu_loop1.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" ]; then
-    cp "$PROJECT_ROOT/examples/stress/cpu_loop2/cpu_loop2.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CPU_LOOP2.POLY"
-    echo "  Copied cpu_loop2.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/memory/mem_test/mem_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/memory/mem_test/mem_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/MEM_TEST.POLY"
-    echo "  Copied mem_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/capabilities/cap_test/cap_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/capabilities/cap_test/cap_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CAP_TEST.POLY"
-    echo "  Copied cap_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/heap/heap_test/heap_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/heap/heap_test/heap_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/HEAP_TEST.POLY"
-    echo "  Copied heap_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/services/echo_server/echo_server.poly" ]; then
-    cp "$PROJECT_ROOT/examples/services/echo_server/echo_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/ECHO_SRV.POLY"
-    echo "  Copied echo_server.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" ]; then
-    cp "$PROJECT_ROOT/examples/services/echo_client/echo_client.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/ECHO_CLI.POLY"
-    echo "  Copied echo_client.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/drivers/serial_driver/serial_driver.poly" ]; then
-    cp "$PROJECT_ROOT/examples/drivers/serial_driver/serial_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SERIAL_DRV.POLY"
-    echo "  Copied serial_driver.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/drivers/timer_test/timer_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/drivers/timer_test/timer_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/TIMER_TST.POLY"
-    echo "  Copied timer_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/spawn/spawn_test/spawn_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/spawn/spawn_test/spawn_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SPAWN_TST.POLY"
-    echo "  Copied spawn_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/spawn/spawn_child/spawn_child.poly" ]; then
-    cp "$PROJECT_ROOT/examples/spawn/spawn_child/spawn_child.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SPAWN_CLD.POLY"
-    echo "  Copied spawn_child.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/memory/demand_test/demand_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/memory/demand_test/demand_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/DEMAND_TST.POLY"
-    echo "  Copied demand_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/filesystem/fs_test/fs_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/filesystem/fs_test/fs_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_TEST.POLY"
-    echo "  Copied fs_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/services/shm_server/shm_server.poly" ]; then
-    cp "$PROJECT_ROOT/examples/services/shm_server/shm_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_SRV.POLY"
-    echo "  Copied shm_server.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/shm/shm_writer/shm_writer.poly" ]; then
-    cp "$PROJECT_ROOT/examples/shm/shm_writer/shm_writer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_WRITE.POLY"
-    echo "  Copied shm_writer.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" ]; then
-    cp "$PROJECT_ROOT/examples/shm/shm_reader/shm_reader.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/SHM_READ.POLY"
-    echo "  Copied shm_reader.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/manifest/intent_test/intent_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/INTENT_TST.POLY"
-    echo "  Copied intent_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/policy-server/policy_server.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/policy-server/policy_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/POLICY.POLY"
-    echo "  Copied policy_server.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/init/primer/primer.poly" ]; then
-    cp "$PROJECT_ROOT/examples/init/primer/primer.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/PRIMER.POLY"
-    echo "  Copied primer.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/blk-driver/blk_driver.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/blk-driver/blk_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_DRV.POLY"
-    echo "  Copied blk_driver.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/net-driver/net_driver.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/net-driver/net_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NET_DRV.POLY"
-    echo "  Copied net_driver.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/network/net_test/net_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/network/net_test/net_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/NET_TEST.POLY"
-    echo "  Copied net_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/storage/blk_test/blk_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/BLK_TEST.POLY"
-    echo "  Copied blk_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/storage-server/storage_server.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/storage-server/storage_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/STORAGE.POLY"
-    echo "  Copied storage_server.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/storage/fs_test/fs_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_TEST.POLY"
-    echo "  Copied fs_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/security/ifc_test/ifc_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/security/ifc_test/ifc_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/IFC_TEST.POLY"
-    echo "  Copied ifc_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/storage/fs_stress/fs_stress.poly" ]; then
-    cp "$PROJECT_ROOT/examples/storage/fs_stress/fs_stress.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FS_STRESS.POLY"
-    echo "  Copied fs_stress.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/display/fb_test/fb_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/FB_TEST.POLY"
-    echo "  Copied fb_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/kbd-driver/kbd_driver.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/kbd-driver/kbd_driver.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/KBD_DRV.POLY"
-    echo "  Copied kbd_driver.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/input/kbd_test/kbd_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/KBD_TEST.POLY"
-    echo "  Copied kbd_test.poly"
-fi
-if [ -f "$PROJECT_ROOT/monomers/console-server/console_server.poly" ]; then
-    cp "$PROJECT_ROOT/monomers/console-server/console_server.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CONSOLE.POLY"
-    echo "  Copied console_server.poly"
-fi
-if [ -f "$PROJECT_ROOT/examples/display/console_test/console_test.poly" ]; then
-    cp "$PROJECT_ROOT/examples/display/console_test/console_test.poly" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/CON_TEST.POLY"
-    echo "  Copied console_test.poly"
-fi
-# Shell is interactive (never exits) — excluded from automated boot test.
-# Use test-console-fb.sh or manual QEMU for shell testing.
+# ESP: boot-critical services only (needed before disk is mounted)
+echo "  ESP programs (boot-critical):"
+for src_dst in \
+    "examples/init/primer/primer.poly:PRIMER.POLY" \
+    "monomers/policy-server/policy_server.poly:POLICY.POLY" \
+    "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
+    "monomers/net-driver/net_driver.poly:NET_DRV.POLY" \
+    "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
+    "examples/services/shm_server/shm_server.poly:SHM_SRV.POLY"; do
+    src="${src_dst%%:*}"; dst="${src_dst##*:}"
+    if [ -f "$PROJECT_ROOT/$src" ]; then
+        cp "$PROJECT_ROOT/$src" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/$dst"
+        echo "    $dst"
+    fi
+done
 
-# Also copy from legacy location if present
-if [ -d "/tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS" ]; then
-    cp /tmp/synthos-esp/EFI/SYNTHOS/PROGRAMS/*.POLY "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/" 2>/dev/null || true
-    echo "  Copied user programs from /tmp/synthos-esp"
-fi
-
-# Create test disk with SynthFS and pre-loaded programs
+# Create test disk with SynthFS — all non-boot programs go here
 SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
 if [ -x "$SYNTHFS_TOOL" ]; then
     echo "Creating SynthFS disk image..."
-    $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 16
+    $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 32
 
-    # Add test programs to disk
-    for poly in "$PROJECT_ROOT"/examples/storage/fs_test/fs_test.poly; do
-        if [ -f "$poly" ]; then
-            basename=$(basename "$poly")
-            name="${basename%.poly}"
-            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly"
+    echo "  Disk programs:"
+
+    # Monomers that load after storage is up
+    for src in \
+        "monomers/kbd-driver/kbd_driver.poly" \
+        "monomers/console-server/console_server.poly" \
+        "monomers/credential-store/credential_store.poly" \
+        "monomers/login-service/login_service.poly"; do
+        if [ -f "$PROJECT_ROOT/$src" ]; then
+            name=$(basename "$src")
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$PROJECT_ROOT/$src"
+            echo "    $name"
         fi
     done
 
-    # Add user programs from programs/ directory
+    # Test programs and examples
+    for dir in examples/stress examples/memory examples/capabilities \
+               examples/heap examples/services examples/drivers \
+               examples/spawn examples/filesystem examples/storage \
+               examples/security examples/network examples/display \
+               examples/manifest examples/input examples/shm; do
+        for poly in "$PROJECT_ROOT"/$dir/*/*.poly; do
+            [ -f "$poly" ] || continue
+            name=$(basename "$poly")
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$poly" 2>/dev/null && \
+                echo "    $name" || echo "    SKIP: $name (synthfs-tool error)"
+        done
+    done
+
+    # User programs (shell, ping, arp, ifconfig)
     for dir in "$PROJECT_ROOT"/programs/*/; do
         name=$(basename "$dir")
         poly="$dir/${name}.poly"
         if [ -f "$poly" ]; then
-            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly"
-            echo "  Disk: added ${name}.poly"
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly" 2>/dev/null && \
+                echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
         fi
     done
 else
@@ -362,8 +260,25 @@ if [ $INJECT_KEYS -eq 1 ] && command -v socat &>/dev/null; then
     kill $INJECT_PID 2>/dev/null
     wait $INJECT_PID 2>/dev/null
 else
-    qemu-system-x86_64 "${QEMU_ARGS[@]}" || QEMU_EXIT=$?
-    QEMU_EXIT=${QEMU_EXIT:-$?}
+    qemu-system-x86_64 "${QEMU_ARGS[@]}" &
+    QEMU_PID=$!
+
+    # Wait up to 60s for QEMU to exit, then check serial for results
+    for _tick in $(seq 1 120); do
+        kill -0 $QEMU_PID 2>/dev/null || break
+        sleep 0.5
+    done
+
+    if kill -0 $QEMU_PID 2>/dev/null; then
+        # QEMU didn't exit (isa-debug-exit timing issue on QEMU 10.x)
+        # Check serial output for test results
+        kill $QEMU_PID 2>/dev/null
+        wait $QEMU_PID 2>/dev/null
+        QEMU_EXIT=33  # Assume success if serial confirms it (checked below)
+    else
+        wait $QEMU_PID
+        QEMU_EXIT=$?
+    fi
 fi
 
 echo

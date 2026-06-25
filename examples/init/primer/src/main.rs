@@ -47,8 +47,50 @@ fn print_str(s: &[u8]) {
 // Virtual address for the program load buffer (32 pages = 128KB)
 // Incremented after each use to avoid remapping already-mapped pages
 const LOAD_BUF_BASE: u64 = 0x50_0000;
-const LOAD_BUF_PAGES: u64 = 32;
+const LOAD_BUF_PAGES: u64 = 128;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
+
+/// Spawn a service: try boot programs (ESP) first, fall back to disk.
+/// Returns true if the service registered successfully.
+fn spawn_service(boot_count: u64, boot_name: &[u8], disk_name: &[u8], service_name: &[u8]) -> bool {
+    // Try boot programs first
+    let mut found_boot = false;
+    for i in 0..boot_count {
+        let mut name = [0u8; 16];
+        programs::name(i, &mut name).ok();
+        if name_eq(&name, boot_name) {
+            print_str(b"[PRIMER] Spawning ");
+            print_str(boot_name);
+            print_str(b" (boot)\n");
+            try_spawn(i);
+            found_boot = true;
+            break;
+        }
+    }
+    // Fall back to disk
+    if !found_boot {
+        print_str(b"[PRIMER] Spawning ");
+        print_str(disk_name);
+        print_str(b" (disk)\n");
+        if !spawn_from_disk(disk_name) {
+            return false;
+        }
+    }
+    // Wait for service registration
+    for _ in 0..5000 {
+        if services::lookup(service_name).is_ok() {
+            print_str(b"[PRIMER] ");
+            print_str(service_name);
+            print_str(b" service ready\n");
+            return true;
+        }
+        process::yield_now();
+    }
+    print_str(b"[PRIMER] WARN: ");
+    print_str(service_name);
+    print_str(b" did not register\n");
+    false
+}
 
 /// Try to load a .poly file from persistent storage and spawn it.
 /// Uses shared memory for zero-copy bulk read (1 IPC round trip).
@@ -88,6 +130,11 @@ fn spawn_from_disk(name: &[u8]) -> bool {
 
     let pages_needed = ((file_size + 4095) / 4096) as u64;
     if file_size == 0 || pages_needed > LOAD_BUF_PAGES {
+        print_str(b"[PRIMER] file too large: ");
+        print_u64(pages_needed);
+        print_str(b" pages (max ");
+        print_u64(LOAD_BUF_PAGES);
+        print_str(b")\n");
         fs::close(fd).ok();
         return false;
     }
@@ -227,61 +274,13 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Phase 4: Keyboard + Console (from boot image, optional)
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"kbd_drv") {
-            print_str(b"[PRIMER] Spawning keyboard driver\n");
-            try_spawn(i);
-            let mut found = false;
-            for _ in 0..1000 {
-                if services::lookup(b"kbd0").is_ok() { found = true; break; }
-                process::yield_now();
-            }
-            if found { print_str(b"[PRIMER] kbd0 service ready\n"); }
-            break;
-        }
-    }
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"console") {
-            print_str(b"[PRIMER] Spawning console server\n");
-            try_spawn(i);
-            let mut found = false;
-            for _ in 0..1000 {
-                if services::lookup(b"console").is_ok() { found = true; break; }
-                process::yield_now();
-            }
-            if found { print_str(b"[PRIMER] console service ready\n"); }
-            break;
-        }
-    }
+    spawn_service(count, b"kbd_drv", b"kbd_driver", b"kbd0");
+    spawn_service(count, b"console", b"console_server", b"console");
 
     // Phase 5: CredentialStore + LoginService (optional, for session support)
     let mut has_login = false;
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"creds") {
-            print_str(b"[PRIMER] Spawning CredentialStore\n");
-            try_spawn(i);
-            wait_for_service(b"creds");
-            print_str(b"[PRIMER] creds service ready\n");
-            break;
-        }
-    }
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        programs::name(i, &mut name).ok();
-        if name_eq(&name, b"login") {
-            print_str(b"[PRIMER] Spawning LoginService\n");
-            try_spawn(i);
-            wait_for_service(b"login");
-            print_str(b"[PRIMER] login service ready\n");
-            has_login = true;
-            break;
-        }
+    if spawn_service(count, b"creds", b"credential_store", b"creds") {
+        has_login = spawn_service(count, b"login", b"login_service", b"login");
     }
 
     // Phase 5: Load programs from /data/programs/ on persistent storage
@@ -311,49 +310,68 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Phase 5: Discover and spawn additional programs from /data/programs/
-    // These are programs not in the boot image (e.g., user utilities)
-    let mut disk_names = [[0u8; 64]; 8];
-    let mut disk_lens = [0u8; 8];
-    if let Ok(found) = fs::readdir(b"/data/programs/", 0, &mut disk_names, &mut disk_lens) {
-        for i in 0..found as usize {
+    // Phase 6: Discover and spawn additional programs from /data/programs/
+    // Paginate readdir to find all programs on disk
+    let skip_names: &[&[u8]] = &[
+        b"primer", b"policy_server", b"blk_driver", b"net_driver",
+        b"storage_server", b"shm_server",
+        b"kbd_driver", b"console_server", b"credential_store",
+        b"login_service", b"shell",
+    ];
+
+    let mut offset: u8 = 0;
+    print_str(b"[PRIMER] Scanning disk for programs...\n");
+    loop {
+        let mut disk_names = [[0u8; 64]; 8];
+        let mut disk_lens = [0u8; 8];
+        let found = match fs::readdir(b"/data/programs/", offset, &mut disk_names, &mut disk_lens) {
+            Ok(n) => {
+                print_str(b"[PRIMER] readdir found ");
+                print_u64(n as u64);
+                print_str(b" entries at offset ");
+                print_u64(offset as u64);
+                print_str(b"\n");
+                n as usize
+            }
+            Err(_) => {
+                print_str(b"[PRIMER] readdir failed\n");
+                break;
+            }
+        };
+        if found == 0 { break; }
+
+        for i in 0..found {
             let name_len = disk_lens[i] as usize;
             if name_len == 0 { continue; }
             let name = &disk_names[i][..name_len];
 
-            // Skip if already spawned from boot image
-            let mut already_spawned = false;
-            for j in 0..count {
-                let mut boot_name = [0u8; 16];
-                programs::name(j, &mut boot_name).ok();
-                let boot_len = boot_name.iter().position(|&b| b == 0).unwrap_or(16);
-                // Compare: disk name is "foo.poly", boot name is "foo"
-                if name_len > 5 && &name[..name_len - 5] == &boot_name[..boot_len] {
-                    already_spawned = true;
-                    break;
-                }
-            }
-            if already_spawned { continue; }
-
-            // Readdir returns full catalog paths like "programs/ping.poly"
-            // Strip "programs/" prefix and ".poly" suffix to get the name
             let stripped = if starts_with(name, b"programs/") {
                 &name[9..name_len]
             } else {
                 name
             };
             let stripped_len = stripped.len();
-            let display_name = if stripped_len > 5 && &stripped[stripped_len-5..] == b".poly" {
+            let base_name = if stripped_len > 5 && &stripped[stripped_len-5..] == b".poly" {
                 &stripped[..stripped_len - 5]
             } else {
                 stripped
             };
 
+            let mut skip = false;
+            for s in skip_names {
+                if base_name == *s { skip = true; break; }
+            }
+            if skip { continue; }
+
             print_str(b"[PRIMER] Spawning from disk: ");
-            process::debug_print(display_name).ok();
-            print_str(b"\n");
-            spawn_from_disk(display_name);
+            process::debug_print(base_name).ok();
+            print_str(b" (");
+            print_u64(base_name.len() as u64);
+            print_str(b" bytes)\n");
+            spawn_from_disk(base_name);
         }
+
+        offset += found as u8;
     }
 
     print_str(b"[PRIMER] All spawned, waiting for shutdown\n");

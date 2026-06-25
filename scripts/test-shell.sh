@@ -28,7 +28,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Build minimal ESP: policy, kbd, console, shell, primer
+# ESP: boot-critical only; everything else on disk
 mkdir -p "$TMPDIR/esp/EFI/BOOT" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS"
 
 OVMF_CODE=""
@@ -42,18 +42,12 @@ cp bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi "$TMPDIR/
 cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
 
 for src_dst in \
+    "examples/init/primer/primer.poly:PRIMER.POLY" \
     "monomers/policy-server/policy_server.poly:POLICY.POLY" \
     "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
     "monomers/net-driver/net_driver.poly:NET_DRV.POLY" \
-    "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
-    "monomers/kbd-driver/kbd_driver.poly:KBD_DRV.POLY" \
-    "monomers/console-server/console_server.poly:CONSOLE.POLY" \
-    "monomers/credential-store/credential_store.poly:CREDS.POLY" \
-    "monomers/login-service/login_service.poly:LOGIN.POLY" \
-    "programs/shell/shell.poly:SHELL.POLY" \
-    "examples/init/primer/primer.poly:PRIMER.POLY"; do
-    src="${src_dst%%:*}"
-    dst="${src_dst##*:}"
+    "monomers/storage-server/storage_server.poly:STORAGE.POLY"; do
+    src="${src_dst%%:*}"; dst="${src_dst##*:}"
     [ -f "$PROJECT_ROOT/$src" ] && cp "$PROJECT_ROOT/$src" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/$dst"
 done
 
@@ -63,15 +57,23 @@ mcopy -s -i "$TMPDIR/esp.img" "$TMPDIR/esp/EFI" ::/ 2>/dev/null
 SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
 if [ -x "$SYNTHFS_TOOL" ]; then
     $SYNTHFS_TOOL create "$TMPDIR/disk.raw" --size 16
-    # Add ping and other network tools
-    for poly in "$PROJECT_ROOT"/programs/ping/ping.poly \
-                "$PROJECT_ROOT"/programs/arp/arp.poly \
-                "$PROJECT_ROOT"/programs/ifconfig/ifconfig.poly; do
-        if [ -f "$poly" ]; then
-            name=$(basename "$poly")
-            base="${name%.poly}"
-            $SYNTHFS_TOOL add "$TMPDIR/disk.raw" "programs/${name}" "$poly"
-        fi
+
+    # Monomers that load after storage is up
+    for src in \
+        "monomers/kbd-driver/kbd_driver.poly" \
+        "monomers/console-server/console_server.poly" \
+        "monomers/credential-store/credential_store.poly" \
+        "monomers/login-service/login_service.poly"; do
+        [ -f "$PROJECT_ROOT/$src" ] && \
+            $SYNTHFS_TOOL add "$TMPDIR/disk.raw" "programs/$(basename "$src")" "$PROJECT_ROOT/$src"
+    done
+
+    # User programs
+    for dir in "$PROJECT_ROOT"/programs/*/; do
+        name=$(basename "$dir")
+        poly="$dir/${name}.poly"
+        [ -f "$poly" ] && \
+            $SYNTHFS_TOOL add "$TMPDIR/disk.raw" "programs/${name}.poly" "$poly"
     done
 else
     dd if=/dev/zero of="$TMPDIR/disk.raw" bs=1M count=16 2>/dev/null
