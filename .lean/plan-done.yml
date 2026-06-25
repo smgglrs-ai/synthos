@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 50 completed items
+# 51 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -305,6 +305,13 @@ Known limitations:
     priority: medium
     effort: S
     depends_on: ['SYNTHOS-048']
+
+  - id: "SYNTHOS-050"
+    title: "Console scrollback buffer"
+    status: done
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-045']
 
   - id: "SYNTHOS-052"
     title: "Credential hardening (hashed passwords, public keys)"
