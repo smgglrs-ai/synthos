@@ -18,6 +18,15 @@ const MAX_ARG_LEN: usize = 64;
 
 static mut CWD: [u8; 64] = [0; 64];
 static mut CWD_LEN: usize = 0;
+static mut ELEVATED: bool = false;
+
+pub fn is_elevated() -> bool {
+    unsafe { ELEVATED }
+}
+
+pub fn set_elevated(val: bool) {
+    unsafe { ELEVATED = val; }
+}
 
 fn set_cwd(path: &[u8]) {
     unsafe {
@@ -204,8 +213,13 @@ fn draw_banner(con: &ConsoleClient, session_id: u64) {
 fn draw_prompt(con: &ConsoleClient) {
     con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
     con.write(get_cwd()).ok();
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
-    con.write(b" > ").ok();
+    if is_elevated() {
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+        con.write(b" # ").ok();
+    } else {
+        con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+        con.write(b" > ").ok();
+    }
     con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
 }
 
@@ -301,6 +315,17 @@ fn execute(con: &ConsoleClient, input: &[u8]) {
             } else {
                 con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
                 con.write(b"kill: usage: kill <pid>\n").ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            }
+        }
+        b"elevate" => commands::cmd_elevate(con),
+        b"drop" => commands::cmd_drop(con),
+        b"sandbox" => {
+            if argc > 1 {
+                commands::cmd_sandbox(con, &args[1][..arg_lens[1]]);
+            } else {
+                con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+                con.write(b"sandbox: usage: sandbox <program>\n").ok();
                 con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
             }
         }

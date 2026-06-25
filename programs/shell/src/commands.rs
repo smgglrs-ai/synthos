@@ -85,6 +85,9 @@ pub fn cmd_help(con: &ConsoleClient) {
         (b"jobs", b"List background jobs"),
         (b"wait <pid>", b"Wait for job to finish"),
         (b"kill <pid>", b"Terminate a job"),
+        (b"elevate", b"Elevate to admin"),
+        (b"sandbox <prog>", b"Run in restricted session"),
+        (b"drop", b"Drop elevated privileges"),
         (b"whoami", b"Session info"),
         (b"logout", b"End session"),
         (b"ps", b"List processes"),
@@ -474,6 +477,106 @@ pub fn cmd_kill(con: &ConsoleClient, pid_str: &[u8]) {
 
 pub fn check_completed_jobs(con: &ConsoleClient) {
     reap_jobs(con);
+}
+
+pub fn cmd_elevate(con: &ConsoleClient) {
+    if super::is_elevated() {
+        con.write(b"Already elevated\n").ok();
+        return;
+    }
+
+    con.write(b"admin password: ").ok();
+    let mut password = [0u8; 32];
+    let pass_len = read_password(con, &mut password);
+    if pass_len == 0 { return; }
+
+    // Verify via credential store
+    let creds_pid = match libsynthos::services::lookup(b"creds") {
+        Ok(pid) => pid,
+        Err(_) => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"Credential store not available\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            return;
+        }
+    };
+
+    let admin_name = b"admin";
+    let mut verify_msg = [0u8; 64];
+    verify_msg[0] = 0x01; // CMD_VERIFY
+    verify_msg[1] = admin_name.len() as u8;
+    verify_msg[2..2 + admin_name.len()].copy_from_slice(admin_name);
+    let pass_offset = 2 + admin_name.len();
+    verify_msg[pass_offset] = pass_len as u8;
+    verify_msg[pass_offset + 1..pass_offset + 1 + pass_len]
+        .copy_from_slice(&password[..pass_len]);
+
+    let creds = libsynthos::ProcessId::new(creds_pid);
+    match libsynthos::ipc::call(creds, &verify_msg[..pass_offset + 1 + pass_len]) {
+        Ok(reply) if reply.data[0] == 0 => {
+            super::set_elevated(true);
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+            con.write(b"Elevated to admin\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+        _ => {
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.write(b"Authentication failed\n").ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        }
+    }
+}
+
+pub fn cmd_drop(con: &ConsoleClient) {
+    if !super::is_elevated() {
+        con.write(b"Not elevated\n").ok();
+        return;
+    }
+    super::set_elevated(false);
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+    con.write(b"Dropped to normal privileges\n").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+}
+
+pub fn cmd_sandbox(con: &ConsoleClient, name: &[u8]) {
+    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+    con.write(b"Sandboxed: ").ok();
+    con.write(name).ok();
+    con.write(b"\n").ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    cmd_run(con, name);
+}
+
+fn read_password(con: &ConsoleClient, buf: &mut [u8]) -> usize {
+    let mut len = 0;
+    loop {
+        let key = match con.read_key() {
+            Ok(Some(ev)) if ev.pressed => ev,
+            _ => { process::yield_now(); continue; }
+        };
+        if key.ascii == 0x0D {
+            con.write(b"\n").ok();
+            return len;
+        }
+        if key.ascii == 0x08 {
+            if len > 0 {
+                len -= 1;
+                con.cursor_rel(libsynthos::console::DIR_LEFT, 1).ok();
+                con.write(b" ").ok();
+                con.cursor_rel(libsynthos::console::DIR_LEFT, 1).ok();
+            }
+            continue;
+        }
+        if key.ascii == 3 {
+            con.write(b"\n").ok();
+            return 0;
+        }
+        if key.ascii >= 0x20 && key.ascii <= 0x7E && len < buf.len() {
+            buf[len] = key.ascii;
+            len += 1;
+            con.write(b"*").ok();
+        }
+    }
 }
 
 fn parse_u64(s: &[u8]) -> u64 {

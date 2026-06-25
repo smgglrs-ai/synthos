@@ -9,7 +9,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print};
+use libsynthos::{process, ipc, services, print, fs, memory};
 use libsynthos::console::{ConsoleClient, Rgb, STYLE_BOLD, STYLE_DIM};
 
 const CMD_VERIFY: u8 = 0x01;
@@ -22,6 +22,8 @@ const MAX_INPUT: usize = 32;
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     print::str(b"[LOGIN] Starting login service\n");
+
+    fs::mount(b"/data/", b"fs").ok();
 
     // Connect to console
     let mut con_opt: Option<ConsoleClient> = None;
@@ -151,23 +153,8 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     let session_id = u64::from_le_bytes(
         session_reply.data[1..9].try_into().unwrap_or([0; 8]));
 
-    // Find and spawn shell
-    let count = libsynthos::programs::count();
-    let mut shell_pid: Option<libsynthos::ProcessId> = None;
-    for i in 0..count {
-        let mut name = [0u8; 16];
-        libsynthos::programs::name(i, &mut name).ok();
-        let nlen = name.iter().position(|&b| b == 0).unwrap_or(16);
-        if &name[..nlen] == b"shell" {
-            match process::spawn(i) {
-                Ok(pid) => { shell_pid = Some(pid); }
-                Err(_) => {}
-            }
-            break;
-        }
-    }
-
-    let shell = match shell_pid {
+    // Find and spawn shell — try boot programs first, fall back to disk
+    let shell = match spawn_shell() {
         Some(pid) => pid,
         None => {
             con.write(b"Shell not found\n").ok();
@@ -248,6 +235,49 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     print::str(b" ended\n");
 
     wait_seconds(1);
+}
+
+const SHELL_LOAD_VADDR: u64 = 0x50_0000;
+const SHELL_LOAD_PAGES: u64 = 128;
+static mut SHELL_LOAD_NEXT: u64 = SHELL_LOAD_VADDR;
+
+fn spawn_shell() -> Option<libsynthos::ProcessId> {
+    // Try boot programs first
+    let count = libsynthos::programs::count();
+    for i in 0..count {
+        let mut name = [0u8; 16];
+        libsynthos::programs::name(i, &mut name).ok();
+        let nlen = name.iter().position(|&b| b == 0).unwrap_or(16);
+        if &name[..nlen] == b"shell" {
+            return process::spawn(i).ok();
+        }
+    }
+
+    // Fall back to disk
+    let path = b"/data/programs/shell.poly";
+    let file_size = match fs::stat(path) {
+        Ok((size, _)) => size as usize,
+        Err(_) => return None,
+    };
+    let pages = ((file_size + 4095) / 4096) as u64;
+    if pages > SHELL_LOAD_PAGES { return None; }
+
+    let load_vaddr = unsafe { SHELL_LOAD_NEXT };
+    unsafe { SHELL_LOAD_NEXT += pages * 4096; }
+
+    let (cap_idx, phys) = memory::shm_create(load_vaddr, pages).ok()?;
+
+    let fd = fs::open(path, fs::O_RDONLY).ok()?;
+    let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
+        Ok(n) => n,
+        Err(_) => { fs::close(fd).ok(); return None; }
+    };
+    fs::close(fd).ok();
+
+    let data = unsafe {
+        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
+    };
+    process::spawn_data(data).ok()
 }
 
 fn read_line(con: &ConsoleClient, buf: &mut [u8], echo: bool) -> usize {
