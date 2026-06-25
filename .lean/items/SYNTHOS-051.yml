@@ -1,6 +1,6 @@
 id: "SYNTHOS-051"
 title: "Session derivation (elevate, sandbox, containers)"
-status: in_progress
+status: done
 priority: medium
 effort: M
 depends_on: ['SYNTHOS-047']

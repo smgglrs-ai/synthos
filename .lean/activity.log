@@ -479,3 +479,11 @@
   summary: "Shell background job tracking. 16-slot job table tracks PIDs from `run`. Commands: jobs (list with Running/Done), wait <pid> (busy-wait until exit), kill <pid> (stub, needs SYS_KILL). Kernel INFO_GET_PROCESS_STATE (0x36) exposes is_active() to userspace. Completed jobs reported at prompt. Verified with QEMU sendkey — jobs shows 'No jobs', help lists new commands."
   iteration: 8
   max_iterations: 20
+
+- timestamp: "2026-06-25T19:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-051"
+  summary: "Session derivation. Shell commands: elevate (SHA-256 admin auth via credential store, red # prompt), drop (revert to green >), sandbox (placeholder). Login service: added disk-based shell spawning (fs::read_into + spawn_data + VFS mount). Verified with QEMU sendkey + screendump."
+  iteration: 9
+  max_iterations: 20
