@@ -11,11 +11,20 @@ use libsynthos::virtio::{VirtioDevice, SplitQueue, VRING_DESC_F_WRITE,
     STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK};
 use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::dma::DmaBuffer;
+use libsynthos::types::ProcessId;
 
 const VIRTIO_VENDOR: u16 = 0x1AF4;
 const VIRTIO_INPUT_DEVICE: u16 = 0x1052;
 
 const KBD_CMD_READ_EVENT: u8 = 1;
+
+// Input-router protocol constants
+const CMD_INPUT_REGISTER_DEVICE: u8 = 0x20;
+const CMD_INPUT_SUBMIT_EVENT: u8 = 0x21;
+const INPUT_TYPE_KEY: u8 = 0x01;
+
+static mut INPUT_ROUTER_PID: u64 = 0;
+static mut INPUT_DEVICE_ID: u8 = 0;
 
 const EVENT_QUEUE_SIZE: u16 = 32;
 const EVENT_BUF_SIZE: usize = 8;
@@ -53,6 +62,47 @@ fn pop_event() -> Option<VirtioInputEvent> {
         let ev = EVENT_BUF[EVENT_TAIL];
         EVENT_TAIL = (EVENT_TAIL + 1) % MAX_BUFFERED;
         Some(ev)
+    }
+}
+
+fn forward_to_input_router(ev: &VirtioInputEvent) {
+    let router_pid = unsafe { INPUT_ROUTER_PID };
+    if router_pid == 0 { return; }
+    let device_id = unsafe { INPUT_DEVICE_ID };
+    let kc = (ev.code as u16).to_le_bytes();
+    let flags: u8 = if ev.value != 0 { 0x01 } else { 0x00 };
+    let msg = [
+        CMD_INPUT_SUBMIT_EVENT,
+        device_id,
+        INPUT_TYPE_KEY,
+        flags,
+        kc[0], kc[1],
+        0, // modifiers (kbd-driver doesn't track modifier state)
+        0, 0, 0, // timestamp placeholder
+    ];
+    ipc::send(ProcessId::new(router_pid), &msg).ok();
+}
+
+fn try_register_with_input_router() {
+    match services::lookup(b"input") {
+        Ok(pid) => {
+            let router = ProcessId::new(pid);
+            match ipc::call(router, &[CMD_INPUT_REGISTER_DEVICE, INPUT_TYPE_KEY]) {
+                Ok(reply) => {
+                    if reply.data[0] == 0x00 {
+                        unsafe {
+                            INPUT_ROUTER_PID = pid;
+                            INPUT_DEVICE_ID = reply.data[1];
+                        }
+                        print::str(b"[KBD] Registered with input-router (device ");
+                        print::u64(reply.data[1] as u64);
+                        print::str(b")\n");
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        Err(_) => {}
     }
 }
 
@@ -139,6 +189,8 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     });
 
+    try_register_with_input_router();
+
     print::str(b"[KBD] Registered as 'kbd0', entering service loop\n");
 
     let sources = if msix != 0 {
@@ -163,6 +215,7 @@ pub extern "C" fn _start() -> ! {
             let ev = unsafe { core::ptr::read_volatile(ev_ptr) };
             if ev.type_ == EV_KEY {
                 push_event(ev);
+                forward_to_input_router(&ev);
             }
             let buf_paddr = event_bufs.paddr() + (desc_idx as u64) * EVENT_BUF_SIZE as u64;
             eventq.add_buf(buf_paddr, EVENT_BUF_SIZE as u32, VRING_DESC_F_WRITE);

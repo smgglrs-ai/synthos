@@ -32,6 +32,7 @@ pub mod framebuffer;
 pub mod console;
 pub mod compositor;
 pub mod service_graph;
+pub mod input_routing;
 
 // Re-export all public items for convenience
 pub use types::*;

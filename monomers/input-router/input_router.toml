@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "input"
+
+[service]
+provides = "input"
+requires = ["policy"]
+optional = true

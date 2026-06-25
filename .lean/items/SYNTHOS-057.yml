@@ -1,6 +1,6 @@
 id: "SYNTHOS-057"
 title: "Unified input subsystem"
-status: planned
+status: done
 priority: high
 effort: L
 depends_on: ['SYNTHOS-055']
