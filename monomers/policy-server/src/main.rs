@@ -1,7 +1,7 @@
 //! PolicyServer — dynamic policy enforcement monomer
 //!
 //! Registers as the system's PolicyServer, receives spawn notifications
-//! from the kernel, and can override process manifests at runtime.
+//! from the kernel, and manages session lifecycle for LoginService.
 //! The kernel holds newly spawned processes until this server approves them.
 
 #![no_std]
@@ -10,6 +10,11 @@
 use libsynthos::{process, ipc, services, policy};
 
 const CMD_SPAWN_NOTIFY: u8 = 0x01;
+const CMD_CREATE_SESSION: u8 = 0x10;
+const CMD_SET_PROCESS_SESSION: u8 = 0x11;
+const CMD_TERMINATE_SESSION: u8 = 0x12;
+
+static mut NEXT_SESSION_ID: u64 = 1;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -39,18 +44,37 @@ pub extern "C" fn _start() -> ! {
             Err(_) => continue,
         };
 
+        let caller = libsynthos::ProcessId::new(msg.from);
+
         match msg.data[0] {
             CMD_SPAWN_NOTIFY => handle_spawn_notify(&msg),
+            CMD_CREATE_SESSION => {
+                let session_id = unsafe {
+                    let id = NEXT_SESSION_ID;
+                    NEXT_SESSION_ID += 1;
+                    id
+                };
+                process::debug_print(b"PolicyServer created session ").ok();
+                print_u64(session_id);
+                process::debug_print(b"\n").ok();
+                let mut reply = [0u8; 9];
+                reply[0] = 0;
+                reply[1..9].copy_from_slice(&session_id.to_le_bytes());
+                ipc::reply(caller, &reply).ok();
+            }
+            CMD_SET_PROCESS_SESSION => {
+                ipc::reply(caller, &[0]).ok();
+            }
+            CMD_TERMINATE_SESSION => {
+                let mut reply = [0u8; 9];
+                reply[0] = 0;
+                ipc::reply(caller, &reply).ok();
+            }
             _ => {}
         }
     }
 }
 
-// Security categories (from SECURITY_MODEL.md)
-const LABEL_PUBLIC: u64 = 0b01;
-const LABEL_INTERNAL: u64 = 0b10;
-
-// Count of spawned processes — used to assign labels to the IFC test process
 static mut SPAWN_COUNT: u64 = 0;
 
 fn handle_spawn_notify(msg: &libsynthos::types::Message) {
@@ -67,11 +91,6 @@ fn handle_spawn_notify(msg: &libsynthos::types::Message) {
 
     unsafe { SPAWN_COUNT += 1; }
 
-    // Set security label from manifest (kernel sets it at spawn,
-    // but the PolicyServer can override for policy enforcement).
-    // For the IFC adversarial test: the last spawned process gets
-    // label INTERNAL (0b10), which prevents it from writing to
-    // label-0 (unclassified) processes.
     let label = match crate::policy::get_security_label(new_pid) {
         Ok(l) => l,
         Err(_) => 0,

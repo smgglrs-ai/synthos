@@ -199,11 +199,10 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
     kprint::print_str("...\n\r");
 
     unsafe {
-        // Use inline asm to ensure the out instruction is actually executed
         core::arch::asm!(
-            "out dx, eax",
+            "out dx, al",
             in("dx") 0xf4u16,
-            in("eax") exit_code as u32,
+            in("al") exit_code as u8,
             options(nomem, nostack)
         );
     }

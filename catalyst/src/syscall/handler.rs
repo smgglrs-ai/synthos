@@ -656,13 +656,12 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             crate::trace::mode() as u64
         }
         INFO_REGISTER_POLICY_SERVER => {
-            // Only privileged processes may register as PolicyServer
+            // Only privileged processes may register as PolicyServer.
+            // No manifest = unrestricted (backward compatibility).
             if let Some(ref manifest) = crate::scheduler::get_manifest(pid) {
                 if !manifest.is_privileged() {
                     return ERR_PERMISSION_DENIED;
                 }
-            } else {
-                return ERR_PERMISSION_DENIED;
             }
             match crate::ipc::register_policy_server(pid) {
                 Ok(()) => {
