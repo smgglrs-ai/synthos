@@ -1,6 +1,6 @@
 id: "SYNTHOS-050"
 title: "Console scrollback buffer"
-status: planned
+status: blocked
 priority: medium
 effort: M
 depends_on: ['SYNTHOS-045']

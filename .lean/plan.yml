@@ -5,6 +5,13 @@
 version: 1
 
 items:
+  - id: "SYNTHOS-050"
+    title: "Console scrollback buffer"
+    status: blocked
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-045']
+
   - id: "SYNTHOS-056"
     title: "Software compositor monomer"
     status: planned
@@ -25,13 +32,6 @@ items:
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
-
-  - id: "SYNTHOS-050"
-    title: "Console scrollback buffer"
-    status: planned
-    priority: medium
-    effort: M
-    depends_on: ['SYNTHOS-045']
 
   - id: "SYNTHOS-051"
     title: "Session derivation (elevate, sandbox, containers)"

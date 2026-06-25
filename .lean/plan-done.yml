@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 45 completed items
+# 50 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -291,4 +291,39 @@ Known limitations:
     priority: high
     effort: L
     depends_on: ['SYNTHOS-046']
+
+  - id: "SYNTHOS-048"
+    title: "Documentation site (Zola)"
+    status: done
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-049"
+    title: "ADR consolidation (ADR-002 through ADR-004)"
+    status: done
+    priority: medium
+    effort: S
+    depends_on: ['SYNTHOS-048']
+
+  - id: "SYNTHOS-052"
+    title: "Credential hardening (hashed passwords, public keys)"
+    status: done
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-053"
+    title: "Shell output interleaving fix"
+    status: done
+    priority: high
+    effort: S
+    depends_on: ['SYNTHOS-046']
+
+  - id: "SYNTHOS-055"
+    title: "Display protocol specification (typed scene graph)"
+    status: done
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-045']
 
