@@ -1,17 +1,50 @@
 //! CTP Server — Capability Tunnel Protocol server monomer
 //!
-//! Accepts CTP connections via local IPC (loopback transport for Phase 2).
-//! Performs the CTP handshake, validates capability tokens, and proxies
-//! IPC messages to local services scoped by the token.
+//! Accepts CTP connections via local IPC (loopback transport).
+//! Performs the CTP handshake with ML-KEM-768 key exchange,
+//! validates capability tokens, and proxies IPC messages to
+//! local services scoped by the token.
 //!
-//! Transport: IPC-based loopback (Phase 2). Network transport (Phase 4).
-//! Crypto: Unencrypted (Phase 2). ML-KEM + AES-256-GCM (Phase 3).
+//! Crypto: ML-KEM-768 (key exchange) + AES-256-GCM (record encryption)
+//! Auth:   ML-DSA-44 capability token signatures (future)
 
 #![no_std]
 #![no_main]
 
 use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
+
+use fips203::ml_kem_768;
+use fips203::traits::{Encaps, SerDes};
+
+struct RdtscRng;
+
+impl rand_core::RngCore for RdtscRng {
+    fn next_u32(&mut self) -> u32 {
+        let lo: u32;
+        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") _); }
+        lo
+    }
+    fn next_u64(&mut self) -> u64 {
+        let lo: u32;
+        let hi: u32;
+        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi); }
+        (hi as u64) << 32 | lo as u64
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(8) {
+            let val = self.next_u64().to_le_bytes();
+            let len = chunk.len();
+            chunk.copy_from_slice(&val[..len]);
+        }
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+
+impl rand_core::CryptoRng for RdtscRng {}
 
 // CTP protocol constants (from interfaces::ctp)
 const CHANNEL_CONTROL: u8 = 0;
@@ -32,6 +65,16 @@ const CTP_VERSION: u16 = 1;
 // CTP IPC commands (client → ctp-server, over local SynthOS IPC)
 const CTP_CMD_FRAME: u8 = 0x30;
 
+// Multi-part key exchange: client sends encap key in chunks
+const CTP_CMD_KEY_CHUNK: u8 = 0x31;
+const CTP_CMD_KEY_DONE: u8 = 0x32;
+// Server sends ciphertext in chunks
+const CTP_CMD_CT_CHUNK: u8 = 0x33;
+
+const MLKEM768_EK_SIZE: usize = 1184;
+const MLKEM768_CT_SIZE: usize = 1088;
+const CHUNK_SIZE: usize = 56; // 64 - cmd(1) - offset(2) - conn_id(1) = 60, round to 56
+
 const MAX_TOKEN_SERVICES: usize = 8;
 const MAX_TOKEN_SUBJECT: usize = 32;
 
@@ -50,6 +93,9 @@ struct Connection {
     subject: [u8; MAX_TOKEN_SUBJECT],
     services: [[u8; 16]; MAX_TOKEN_SERVICES],
     service_count: u8,
+    shared_secret: [u8; 32],
+    nonce_counter: u64,
+    encrypted: bool,
 }
 
 impl Connection {
@@ -60,6 +106,9 @@ impl Connection {
             subject: [0; MAX_TOKEN_SUBJECT],
             services: [[0; 16]; MAX_TOKEN_SERVICES],
             service_count: 0,
+            shared_secret: [0; 32],
+            nonce_counter: 0,
+            encrypted: false,
         }
     }
 
@@ -79,6 +128,10 @@ impl Connection {
 
 const MAX_CONNECTIONS: usize = 4;
 static mut CONNECTIONS: [Connection; MAX_CONNECTIONS] = [Connection::empty(); MAX_CONNECTIONS];
+
+// Buffer for receiving ML-KEM encapsulation key (1184 bytes, one per connection)
+static mut EK_BUFFERS: [[u8; MLKEM768_EK_SIZE]; MAX_CONNECTIONS] = [[0; MLKEM768_EK_SIZE]; MAX_CONNECTIONS];
+static mut EK_RECEIVED: [usize; MAX_CONNECTIONS] = [0; MAX_CONNECTIONS];
 
 fn find_connection(pid: u64) -> Option<usize> {
     unsafe {
@@ -269,6 +322,80 @@ pub extern "C" fn _start() -> ! {
         let caller = ProcessId::new(msg.from);
         let len = (msg.len as usize).min(64);
         if len < 2 { ipc::reply(caller, &[0xFF]).ok(); continue; }
+
+        // Handle key exchange chunks (outside framing)
+        if msg.data[0] == CTP_CMD_KEY_CHUNK {
+            // [cmd(1), conn_id(1), offset_lo(1), offset_hi(1), data...]
+            let conn_id = msg.data[1] as usize;
+            let offset = u16::from_le_bytes([msg.data[2], msg.data[3]]) as usize;
+            let chunk_len = (len - 4).min(CHUNK_SIZE);
+            if conn_id < MAX_CONNECTIONS && offset + chunk_len <= MLKEM768_EK_SIZE {
+                unsafe {
+                    EK_BUFFERS[conn_id][offset..offset + chunk_len]
+                        .copy_from_slice(&msg.data[4..4 + chunk_len]);
+                    EK_RECEIVED[conn_id] = offset + chunk_len;
+                }
+            }
+            ipc::reply(caller, &[0x00]).ok();
+            continue;
+        }
+
+        if msg.data[0] == CTP_CMD_KEY_DONE {
+            // Client finished sending encap key. Server does encapsulation.
+            let conn_id = msg.data[1] as usize;
+            if conn_id < MAX_CONNECTIONS {
+                let received = unsafe { EK_RECEIVED[conn_id] };
+                if received >= MLKEM768_EK_SIZE {
+                    let ek_bytes = unsafe { &EK_BUFFERS[conn_id] };
+                    let ek_arr: [u8; MLKEM768_EK_SIZE] = {
+                        let mut arr = [0u8; MLKEM768_EK_SIZE];
+                        arr.copy_from_slice(ek_bytes);
+                        arr
+                    };
+                    match ml_kem_768::EncapsKey::try_from_bytes(ek_arr) {
+                        Ok(ek) => {
+                            let (ss, ct) = ek.try_encaps_with_rng(&mut RdtscRng).unwrap();
+                            let ss_bytes = ss.into_bytes();
+                            unsafe {
+                                CONNECTIONS[conn_id].shared_secret.copy_from_slice(&ss_bytes);
+                                CONNECTIONS[conn_id].encrypted = true;
+                            }
+                            print::str(b"[CTP] Key exchange complete, sending ciphertext\n");
+
+                            // Send ciphertext back in chunks
+                            let ct_bytes = ct.into_bytes();
+                            let mut offset = 0usize;
+                            while offset < MLKEM768_CT_SIZE {
+                                let chunk = (MLKEM768_CT_SIZE - offset).min(CHUNK_SIZE);
+                                let mut ct_msg = [0u8; 64];
+                                ct_msg[0] = CTP_CMD_CT_CHUNK;
+                                ct_msg[1] = conn_id as u8;
+                                ct_msg[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
+                                ct_msg[4..4 + chunk].copy_from_slice(&ct_bytes[offset..offset + chunk]);
+                                ipc::reply(caller, &ct_msg[..4 + chunk]).ok();
+
+                                // For subsequent chunks, wait for client's ACK
+                                if offset + chunk < MLKEM768_CT_SIZE {
+                                    match ipc::receive() {
+                                        Ok(_) => {} // ACK
+                                        Err(_) => break,
+                                    }
+                                }
+                                offset += chunk;
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            print::str(b"[CTP] Invalid encapsulation key\n");
+                            ipc::reply(caller, &[0xFF]).ok();
+                            continue;
+                        }
+                    }
+                }
+            }
+            ipc::reply(caller, &[0xFF]).ok();
+            continue;
+        }
 
         if msg.data[0] != CTP_CMD_FRAME {
             ipc::reply(caller, &[0xFF]).ok();

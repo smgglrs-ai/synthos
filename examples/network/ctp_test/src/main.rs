@@ -16,6 +16,9 @@
 use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
 
+use fips203::ml_kem_768;
+use fips203::traits::{Decaps, KeyGen, SerDes};
+
 const CTP_CMD_FRAME: u8 = 0x30;
 
 const CHANNEL_CONTROL: u8 = 0;
@@ -32,6 +35,41 @@ const IPC_RESPONSE: u8 = 0x11;
 
 const CTP_VERSION: u16 = 1;
 const MAX_TOKEN_SUBJECT: usize = 32;
+
+const CTP_CMD_KEY_CHUNK: u8 = 0x31;
+const CTP_CMD_KEY_DONE: u8 = 0x32;
+const CTP_CMD_CT_CHUNK: u8 = 0x33;
+const MLKEM768_EK_SIZE: usize = 1184;
+const MLKEM768_CT_SIZE: usize = 1088;
+const CHUNK_SIZE: usize = 56;
+
+struct RdtscRng;
+
+impl rand_core::RngCore for RdtscRng {
+    fn next_u32(&mut self) -> u32 {
+        let lo: u32;
+        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") _); }
+        lo
+    }
+    fn next_u64(&mut self) -> u64 {
+        let lo: u32;
+        let hi: u32;
+        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi); }
+        (hi as u64) << 32 | lo as u64
+    }
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(8) {
+            let val = self.next_u64().to_le_bytes();
+            let len = chunk.len();
+            chunk.copy_from_slice(&val[..len]);
+        }
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
+        self.fill_bytes(dest);
+        Ok(())
+    }
+}
+impl rand_core::CryptoRng for RdtscRng {}
 
 fn send_frame(ctp: ProcessId, channel: u8, payload: &[u8]) -> Result<[u8; 64], ()> {
     let mut msg = [0u8; 64];
@@ -173,7 +211,7 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Test 6: Disconnect
+    // Test 6: Disconnect (from first session)
     print::str(b"  Test 6: Disconnect...");
     match send_frame(ctp_pid, CHANNEL_CONTROL, &[CTRL_DISCONNECT]) {
         Ok(_) => {
@@ -184,6 +222,137 @@ pub extern "C" fn _start() -> ! {
             print::str(b" FAIL\n");
             failed += 1;
         }
+    }
+
+    // Test 7: ML-KEM-768 key exchange
+    print::str(b"  Test 7: ML-KEM-768 keygen...");
+    let (ek, dk) = match ml_kem_768::KG::try_keygen_with_rng(&mut RdtscRng) {
+        Ok(pair) => {
+            print::str(b" OK\n");
+            passed += 1;
+            pair
+        }
+        Err(_) => {
+            print::str(b" FAIL\n");
+            failed += 1;
+            print::str(b"  Results: ");
+            print::u64(passed as u64);
+            print::str(b" passed, ");
+            print::u64(failed as u64);
+            print::str(b" failed\n");
+            if failed > 0 {
+                print::str(b"[CTP_TEST] TESTS FAILED\n");
+                process::exit(1);
+            }
+            print::str(b"[CTP_TEST] ALL TESTS PASSED\n");
+            process::exit(0);
+        }
+    };
+
+    // Test 8: Send encap key in chunks to CTP server
+    print::str(b"  Test 8: Send encap key (");
+    print::u64(MLKEM768_EK_SIZE as u64);
+    print::str(b" bytes)...");
+    let ek_bytes = ek.into_bytes();
+    let conn_id: u8 = 0; // Will get a new connection slot
+
+    // First do a new HELLO to get a fresh connection
+    let mut hello2 = [0u8; 35];
+    hello2[0] = CTRL_HELLO;
+    hello2[1..3].copy_from_slice(&CTP_VERSION.to_le_bytes());
+    send_frame(ctp_pid, CHANNEL_CONTROL, &hello2).ok();
+
+    let mut offset = 0usize;
+    let mut send_ok = true;
+    while offset < MLKEM768_EK_SIZE {
+        let chunk = (MLKEM768_EK_SIZE - offset).min(CHUNK_SIZE);
+        let mut msg = [0u8; 64];
+        msg[0] = CTP_CMD_KEY_CHUNK;
+        msg[1] = conn_id;
+        msg[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
+        msg[4..4 + chunk].copy_from_slice(&ek_bytes[offset..offset + chunk]);
+        match ipc::call(ctp_pid, &msg[..4 + chunk]) {
+            Ok(reply) if reply.data[0] == 0x00 => {}
+            _ => { send_ok = false; break; }
+        }
+        offset += chunk;
+    }
+    if send_ok {
+        print::str(b" OK\n");
+        passed += 1;
+    } else {
+        print::str(b" FAIL\n");
+        failed += 1;
+    }
+
+    // Test 9: Trigger encapsulation and receive ciphertext
+    print::str(b"  Test 9: Key exchange (encaps)...");
+    let mut ct_bytes = [0u8; MLKEM768_CT_SIZE];
+    let mut key_done = false;
+    let done_msg = [CTP_CMD_KEY_DONE, conn_id];
+    match ipc::call(ctp_pid, &done_msg) {
+        Ok(reply) if reply.data[0] == CTP_CMD_CT_CHUNK => {
+            // First ciphertext chunk in the reply
+            let ct_off = u16::from_le_bytes([reply.data[2], reply.data[3]]) as usize;
+            let ct_chunk = ((reply.len as usize) - 4).min(CHUNK_SIZE);
+            if ct_off + ct_chunk <= MLKEM768_CT_SIZE {
+                ct_bytes[ct_off..ct_off + ct_chunk].copy_from_slice(&reply.data[4..4 + ct_chunk]);
+            }
+            let mut ct_received = ct_off + ct_chunk;
+
+            // Receive remaining chunks
+            while ct_received < MLKEM768_CT_SIZE {
+                // Send ACK
+                match ipc::call(ctp_pid, &[0x00]) {
+                    Ok(reply) if reply.data[0] == CTP_CMD_CT_CHUNK => {
+                        let off = u16::from_le_bytes([reply.data[2], reply.data[3]]) as usize;
+                        let chunk = ((reply.len as usize) - 4).min(CHUNK_SIZE);
+                        if off + chunk <= MLKEM768_CT_SIZE {
+                            ct_bytes[off..off + chunk].copy_from_slice(&reply.data[4..4 + chunk]);
+                        }
+                        ct_received = off + chunk;
+                    }
+                    _ => break,
+                }
+            }
+            key_done = ct_received >= MLKEM768_CT_SIZE;
+        }
+        _ => {}
+    }
+
+    if key_done {
+        // Decapsulate to get shared secret
+        let ct = ml_kem_768::CipherText::try_from_bytes(ct_bytes);
+        match ct {
+            Ok(ct) => {
+                match dk.try_decaps(&ct) {
+                    Ok(ss) => {
+                        let ss_bytes = ss.into_bytes();
+                        let nonzero = ss_bytes.iter().any(|&b| b != 0);
+                        if nonzero {
+                            print::str(b" OK (shared secret derived, ");
+                            print::u64(ss_bytes.len() as u64);
+                            print::str(b" bytes)\n");
+                            passed += 1;
+                        } else {
+                            print::str(b" FAIL (zero shared secret)\n");
+                            failed += 1;
+                        }
+                    }
+                    Err(_) => {
+                        print::str(b" FAIL (decaps failed)\n");
+                        failed += 1;
+                    }
+                }
+            }
+            Err(_) => {
+                print::str(b" FAIL (invalid ciphertext)\n");
+                failed += 1;
+            }
+        }
+    } else {
+        print::str(b" FAIL (incomplete ciphertext)\n");
+        failed += 1;
     }
 
     print::str(b"  Results: ");

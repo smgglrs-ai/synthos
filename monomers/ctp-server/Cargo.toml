@@ -5,6 +5,8 @@ edition = "2021"
 
 [dependencies]
 libsynthos = { path = "../../libsynthos" }
+fips203 = { version = "0.4", default-features = false, features = ["ml-kem-768"] }
+rand_core = { version = "0.6", default-features = false }
 
 [profile.release]
 panic = "abort"
