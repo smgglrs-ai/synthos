@@ -12,6 +12,8 @@ mod font;
 mod grid;
 mod keymap;
 mod protocol;
+mod render_target;
+mod surface;
 
 use libsynthos::{process, ipc, services, print};
 use libsynthos::kbd::KbdClient;
@@ -22,6 +24,8 @@ use protocol::*;
 
 use font::FontRenderer;
 use grid::Grid;
+use render_target::RenderTarget;
+use surface::ConsoleSurface;
 
 const FB_VADDR: u64 = 0x6F00_0000_0000;
 const MAX_PID_STYLES: usize = 16;
@@ -63,24 +67,47 @@ unsafe fn save_pid_style(pid: u64) {
 pub extern "C" fn _start() -> ! {
     print::str(b"[CONSOLE] Starting console server\n");
 
-    let fb = match Framebuffer::open(FB_VADDR) {
-        Ok(fb) => {
-            print::str(b"[CONSOLE] Framebuffer: ");
-            print::u64(fb.width() as u64);
-            print::str(b"x");
-            print::u64(fb.height() as u64);
-            print::str(b"\n");
-            fb
+    // Try compositor surface first, fall back to direct framebuffer
+    let target = match libsynthos::framebuffer::query_info() {
+        Ok(info) => {
+            let w = info.width;
+            let h = info.height;
+            match ConsoleSurface::create(w, h) {
+                Some(s) => {
+                    print::str(b"[CONSOLE] Using compositor surface: ");
+                    print::u64(w as u64);
+                    print::str(b"x");
+                    print::u64(h as u64);
+                    print::str(b"\n");
+                    RenderTarget::Compositor(s)
+                }
+                None => {
+                    match Framebuffer::open(FB_VADDR) {
+                        Ok(fb) => {
+                            print::str(b"[CONSOLE] Direct framebuffer: ");
+                            print::u64(fb.width() as u64);
+                            print::str(b"x");
+                            print::u64(fb.height() as u64);
+                            print::str(b"\n");
+                            RenderTarget::Direct(fb)
+                        }
+                        Err(_) => {
+                            print::str(b"[CONSOLE] FAIL: no display\n");
+                            process::exit(1);
+                        }
+                    }
+                }
+            }
         }
         Err(_) => {
-            print::str(b"[CONSOLE] FAIL: open framebuffer\n");
+            print::str(b"[CONSOLE] FAIL: no framebuffer info\n");
             process::exit(1);
         }
     };
 
     let renderer = FontRenderer::new();
-    let cols = fb.width() as usize / renderer.glyph_width();
-    let rows = fb.height() as usize / renderer.glyph_height();
+    let cols = target.width() as usize / renderer.glyph_width();
+    let rows = target.height() as usize / renderer.glyph_height();
 
     print::str(b"[CONSOLE] Grid: ");
     print::u64(cols as u64);
@@ -90,7 +117,7 @@ pub extern "C" fn _start() -> ! {
 
     unsafe { GRID.set_size(cols, rows); }
 
-    fb.fill_rect(0, 0, fb.width(), fb.height(), 0, 0, 0);
+    target.fill_rect(0, 0, target.width(), target.height(), 0, 0, 0);
 
     let kbd = match KbdClient::connect() {
         Ok(k) => {
@@ -133,6 +160,11 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
 
+        // Ignore FRAME_DONE from compositor (async, no reply needed)
+        if msg.data[0] == 0x19 {
+            continue;
+        }
+
         let sender_pid = msg.from;
 
         if msg.data[0] == CMD_KERNEL_WRITE {
@@ -147,21 +179,21 @@ pub extern "C" fn _start() -> ! {
                 }
                 GRID.write_text(text);
                 save_pid_style(sender_pid);
-                renderer.render_dirty_rows(&fb, &mut GRID);
+                renderer.render_dirty_rows(&target, &mut GRID);
             }
             continue;
         }
 
         unsafe { load_pid_style(sender_pid); }
-        let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &fb, &renderer) };
+        let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &target, &renderer) };
         unsafe { save_pid_style(sender_pid); }
         ipc::reply(caller, &reply_data).ok();
 
-        unsafe { renderer.render_dirty_rows(&fb, &mut GRID); }
+        unsafe { renderer.render_dirty_rows(&target, &mut GRID); }
     }
 }
 
-unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, fb: &Framebuffer, renderer: &FontRenderer) -> [u8; 8] {
+unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &FontRenderer) -> [u8; 8] {
     match cmd {
         CMD_WRITE => {
             GRID.write_text(args);
@@ -206,7 +238,7 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, fb: &Framebuff
             [0, 0, 0, 0, 0, 0, 0, 0]
         }
         CMD_READ_KEY => {
-            read_key(kbd, fb, renderer)
+            read_key(kbd, target, renderer)
         }
         CMD_GET_SIZE => {
             let c = GRID.cols as u16;
@@ -256,7 +288,7 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, fb: &Framebuff
     }
 }
 
-unsafe fn read_key(kbd: &Option<KbdClient>, fb: &Framebuffer, renderer: &FontRenderer) -> [u8; 8] {
+unsafe fn read_key(kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &FontRenderer) -> [u8; 8] {
     let kbd = match kbd {
         Some(k) => k,
         None => return [1, 0, 0, 0, 0, 0, 0, 0],
@@ -278,12 +310,12 @@ unsafe fn read_key(kbd: &Option<KbdClient>, fb: &Framebuffer, renderer: &FontRen
             if ev.pressed && SHIFT_HELD {
                 if ev.keycode == keymap::KEY_PAGEUP {
                     GRID.scrollback_page_up();
-                    renderer.render_dirty_rows(fb, &mut GRID);
+                    renderer.render_dirty_rows(target, &mut GRID);
                     return [1, 0, 0, 0, 0, 0, 0, 0];
                 }
                 if ev.keycode == keymap::KEY_PAGEDOWN {
                     GRID.scrollback_page_down();
-                    renderer.render_dirty_rows(fb, &mut GRID);
+                    renderer.render_dirty_rows(target, &mut GRID);
                     return [1, 0, 0, 0, 0, 0, 0, 0];
                 }
             }
