@@ -1,6 +1,6 @@
 id: "SYNTHOS-056"
 title: "Software compositor monomer"
-status: planned
+status: done
 priority: high
 effort: XL
 depends_on: ['SYNTHOS-055']

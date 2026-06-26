@@ -19,6 +19,29 @@ pub struct FramebufferInfo {
 pub const PIXEL_FORMAT_RGB: u8 = 0;
 pub const PIXEL_FORMAT_BGR: u8 = 1;
 
+pub fn query_info() -> Result<FramebufferInfo, SyscallError> {
+    let mut buf = [0u8; 24];
+    let ret = unsafe {
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_GET_FRAMEBUFFER,
+            buf.as_mut_ptr() as u64,
+            0, 0, 0, 0,
+        )
+    };
+    if ret != 0 {
+        return Err(SyscallError::from_code(ret));
+    }
+    Ok(FramebufferInfo {
+        base_addr: u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]),
+        stride: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
+        width: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
+        height: u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]),
+        bpp: buf[20],
+        pixel_format: buf[21],
+    })
+}
+
 pub struct Framebuffer {
     pub info: FramebufferInfo,
     virt_addr: u64,
