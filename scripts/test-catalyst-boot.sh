@@ -216,7 +216,7 @@ QEMU_ARGS=(
     -device nvme,serial=synthos0,drive=disk0
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
     -device igb,netdev=net0
-    -netdev user,id=net0
+    -netdev user,id=net0,hostfwd=tcp::17777-:7777
     -vga std
     -device virtio-keyboard-pci
 )

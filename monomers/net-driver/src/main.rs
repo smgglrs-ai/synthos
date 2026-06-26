@@ -12,6 +12,7 @@ mod ring;
 mod arp;
 mod ip;
 mod hook;
+mod tcp;
 
 use libsynthos::{process, ipc, memory, services, pci, print, irq};
 use libsynthos::wait_events::{EventSource, WaitMode};
@@ -30,6 +31,14 @@ const NET_CMD_RX_POLL: u8 = 6;
 const NET_CMD_IP_SEND: u8 = 7;
 const NET_CMD_ARP_TABLE: u8 = 8;
 const NET_CMD_UNREGISTER: u8 = 9;
+
+// TCP commands (routed to smoltcp)
+const NET_CMD_TCP_LISTEN: u8 = 0x10;
+const NET_CMD_TCP_ACCEPT: u8 = 0x11;
+const NET_CMD_TCP_READ: u8 = 0x12;
+const NET_CMD_TCP_WRITE: u8 = 0x13;
+const NET_CMD_TCP_CLOSE: u8 = 0x14;
+const NET_CMD_TCP_STATUS: u8 = 0x15;
 
 const CLIENT_RING_BASE: u64 = 0x54_0000;
 const MAX_CLIENTS: usize = 4;
@@ -89,6 +98,7 @@ fn process_rx_frame(
     clients: &[ClientRing; MAX_CLIENTS],
     pending_rx: &mut [u8],
     pending_rx_len: &mut usize,
+    tcp_stack: &mut tcp::TcpStack,
 ) {
     // Run RX hook
     let verdict = hook::run_rx_hook(&mut frame[..frame_len]);
@@ -104,19 +114,31 @@ fn process_rx_frame(
 
     match ethertype {
         0x0806 => {
+            // ARP — process locally AND feed to smoltcp (for TCP connections)
             let mut reply = [0u8; 64];
             if let Some(reply_len) = arp_table.process_frame(
                 &frame[..final_len], nic.mac(), &OUR_IP, &mut reply,
             ) {
                 nic.send(&reply[..reply_len]).ok();
             }
+            tcp_stack.rx_frame(&frame[..final_len]);
+            if let Some(tx_frame) = tcp_stack.poll(0) {
+                nic.send(tx_frame).ok();
+            }
             deliver_to_client(&frame[..final_len], clients, pending_rx, pending_rx_len);
         }
         0x0800 => {
             // IPv4
             if let Some((_, dst_ip, proto, payload_off, _)) = ip::parse_ipv4(&frame[..final_len]) {
+                if dst_ip == OUR_IP && proto == 6 {
+                    // TCP → route to smoltcp
+                    tcp_stack.rx_frame(&frame[..final_len]);
+                    if let Some(tx_frame) = tcp_stack.poll(0) {
+                        nic.send(tx_frame).ok();
+                    }
+                    return;
+                }
                 if dst_ip == OUR_IP && proto == 1 && ip::is_icmp_echo_request(frame, payload_off) {
-                    // ICMP echo request — reply
                     let mut reply = [0u8; 2048];
                     reply[..final_len].copy_from_slice(&frame[..final_len]);
                     let reply_len = ip::build_icmp_echo_reply(&mut reply, final_len);
@@ -193,6 +215,10 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     });
 
+    // Initialize TCP stack (smoltcp)
+    let mut tcp_stack = tcp::TcpStack::new(nic.mac(), OUR_IP);
+    print::str(b"[NET] TCP stack initialized (smoltcp)\n");
+
     print::str(b"[NET] Registered as 'net0', entering service loop\n");
 
     let msix = nic.msix_vector();
@@ -212,11 +238,17 @@ pub extern "C" fn _start() -> ! {
             Err(_) => { process::yield_now(); continue; }
         };
 
+        // Poll smoltcp on every wakeup for timers and retransmissions
+        if let Some(tx_frame) = tcp_stack.poll(0) {
+            nic.send(tx_frame).ok();
+        }
+
         if event.is_irq() {
             while let Some(pkt_len) = nic.recv(&mut rx_buf) {
                 process_rx_frame(
                     &mut rx_buf, pkt_len, &mut nic, &mut arp_table,
                     &clients, &mut pending_rx, &mut pending_rx_len,
+                    &mut tcp_stack,
                 );
             }
             irq::ack(msix).ok();
@@ -440,6 +472,75 @@ pub extern "C" fn _start() -> ! {
                     ipc::reply(caller, &[1]).ok();
                 }
             }
+            // TCP commands (smoltcp)
+            NET_CMD_TCP_LISTEN => {
+                let port = u16::from_le_bytes([msg.data[1], msg.data[2]]);
+                match tcp_stack.listen(port) {
+                    Some(idx) => {
+                        print::str(b"[NET] TCP listening on port ");
+                        print::u64(port as u64);
+                        print::str(b"\n");
+                        ipc::reply(caller, &[0, idx]).ok()
+                    }
+                    None => ipc::reply(caller, &[1]).ok(),
+                };
+            }
+            NET_CMD_TCP_STATUS => {
+                // Poll smoltcp + check for incoming frames before status check
+                while let Some(pkt_len) = nic.recv(&mut rx_buf) {
+                    process_rx_frame(
+                        &mut rx_buf, pkt_len, &mut nic, &mut arp_table,
+                        &clients, &mut pending_rx, &mut pending_rx_len,
+                        &mut tcp_stack,
+                    );
+                }
+                if let Some(tx_frame) = tcp_stack.poll(0) {
+                    nic.send(tx_frame).ok();
+                }
+                let idx = msg.data[1];
+                let active = tcp_stack.is_active(idx);
+                ipc::reply(caller, &[0, if active { 1 } else { 0 }]).ok();
+            }
+            NET_CMD_TCP_READ => {
+                // [cmd(1), socket_idx(1)]
+                // Poll smoltcp first to process any pending frames
+                if let Some(tx_frame) = tcp_stack.poll(0) {
+                    nic.send(tx_frame).ok();
+                }
+                let idx = msg.data[1];
+                let mut buf = [0u8; 48];
+                let n = tcp_stack.read(idx, &mut buf);
+                if n > 0 {
+                    let mut reply = [0u8; 50];
+                    reply[0] = 0; // success
+                    reply[1] = n as u8;
+                    reply[2..2 + n].copy_from_slice(&buf[..n]);
+                    ipc::reply(caller, &reply[..2 + n]).ok();
+                } else {
+                    ipc::reply(caller, &[1, 0]).ok(); // no data
+                }
+            }
+            NET_CMD_TCP_WRITE => {
+                // [cmd(1), socket_idx(1), len(1), data...]
+                let idx = msg.data[1];
+                let data_len = msg.data[2] as usize;
+                let data = &msg.data[3..3 + data_len.min(61)];
+                let written = tcp_stack.write(idx, data);
+                // Poll to send the data out
+                if let Some(tx_frame) = tcp_stack.poll(0) {
+                    nic.send(tx_frame).ok();
+                }
+                ipc::reply(caller, &[0, written as u8]).ok();
+            }
+            NET_CMD_TCP_CLOSE => {
+                let idx = msg.data[1];
+                tcp_stack.close(idx);
+                if let Some(tx_frame) = tcp_stack.poll(0) {
+                    nic.send(tx_frame).ok();
+                }
+                ipc::reply(caller, &[0]).ok();
+            }
+
             // Legacy inline commands
             NET_CMD_SEND => {
                 let pkt_len = u16::from_le_bytes([msg.data[1], msg.data[2]]) as usize;

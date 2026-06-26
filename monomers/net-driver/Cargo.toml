@@ -6,6 +6,9 @@ edition = "2021"
 [dependencies]
 libsynthos = { path = "../../libsynthos" }
 libdatapath = { path = "../../libdatapath" }
+smoltcp = { version = "0.13", default-features = false, features = [
+    "medium-ethernet", "proto-ipv4", "socket-tcp",
+] }
 
 [profile.release]
 panic = "abort"
