@@ -1,0 +1,17 @@
+[package]
+name = "ctp-cli"
+version = "0.1.0"
+edition = "2021"
+authors = ["SynthOS Project"]
+description = "CTP client CLI — connect to SynthOS via Capability Tunnel Protocol"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+anyhow = "1.0"
+
+[[bin]]
+name = "ctp"
+path = "src/main.rs"
