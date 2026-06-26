@@ -17,6 +17,9 @@ use libsynthos::types::ProcessId;
 use fips203::ml_kem_768;
 use fips203::traits::{Encaps, SerDes};
 
+use aes_gcm::{Aes256Gcm, KeyInit};
+use aes_gcm::aead::AeadInPlace;
+
 struct RdtscRng;
 
 impl rand_core::RngCore for RdtscRng {
@@ -64,6 +67,8 @@ const CTP_VERSION: u16 = 1;
 
 // CTP IPC commands (client → ctp-server, over local SynthOS IPC)
 const CTP_CMD_FRAME: u8 = 0x30;
+const CTP_CMD_ENCRYPTED_FRAME: u8 = 0x34;
+const AES_TAG_SIZE: usize = 16;
 
 // Multi-part key exchange: client sends encap key in chunks
 const CTP_CMD_KEY_CHUNK: u8 = 0x31;
@@ -394,6 +399,77 @@ pub extern "C" fn _start() -> ! {
                 }
             }
             ipc::reply(caller, &[0xFF]).ok();
+            continue;
+        }
+
+        // Handle encrypted frames
+        if msg.data[0] == CTP_CMD_ENCRYPTED_FRAME {
+            let conn_idx = match find_connection(msg.from) {
+                Some(i) => i,
+                None => { ipc::reply(caller, &[0xFF]).ok(); continue; }
+            };
+            let conn = unsafe { &mut CONNECTIONS[conn_idx] };
+            if !conn.encrypted || conn.shared_secret == [0u8; 32] {
+                ipc::reply(caller, &[0xFF]).ok();
+                continue;
+            }
+
+            // [cmd(1), channel(1), tag(16), ciphertext...]
+            if len < 2 + AES_TAG_SIZE + 1 {
+                ipc::reply(caller, &[0xFF]).ok();
+                continue;
+            }
+            let channel = msg.data[1];
+            let tag: [u8; 16] = msg.data[2..18].try_into().unwrap_or([0; 16]);
+            let ct_len = len - 18;
+            let mut plaintext = [0u8; 46]; // max payload after tag
+            plaintext[..ct_len].copy_from_slice(&msg.data[18..18 + ct_len]);
+
+            // Derive nonce from counter
+            let mut nonce_bytes = [0u8; 12];
+            nonce_bytes[..8].copy_from_slice(&conn.nonce_counter.to_le_bytes());
+            conn.nonce_counter += 1;
+
+            let cipher = Aes256Gcm::new((&conn.shared_secret).into());
+            let nonce = aes_gcm::Nonce::from_slice(&nonce_bytes);
+            let tag_obj = aes_gcm::Tag::from_slice(&tag);
+
+            match cipher.decrypt_in_place_detached(nonce, &[], &mut plaintext[..ct_len], tag_obj) {
+                Ok(()) => {
+                    // Process decrypted frame
+                    let payload = &plaintext[..ct_len];
+                    let mut reply = [0u8; 48];
+                    let reply_len = match channel {
+                        CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply),
+                        CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply),
+                        _ => { reply[0] = 0xFF; 1 }
+                    };
+
+                    // Encrypt reply
+                    if reply_len > 0 {
+                        let mut enc_reply = [0u8; 64];
+                        enc_reply[0] = CTP_CMD_ENCRYPTED_FRAME;
+                        let mut reply_nonce = [0u8; 12];
+                        reply_nonce[..8].copy_from_slice(&conn.nonce_counter.to_le_bytes());
+                        conn.nonce_counter += 1;
+                        let nonce = aes_gcm::Nonce::from_slice(&reply_nonce);
+                        match cipher.encrypt_in_place_detached(nonce, &[], &mut reply[..reply_len]) {
+                            Ok(reply_tag) => {
+                                enc_reply[1..17].copy_from_slice(&reply_tag);
+                                enc_reply[17..17 + reply_len].copy_from_slice(&reply[..reply_len]);
+                                ipc::reply(caller, &enc_reply[..17 + reply_len]).ok();
+                            }
+                            Err(_) => { ipc::reply(caller, &[0xFF]).ok(); }
+                        }
+                    } else {
+                        ipc::reply(caller, &[0x00]).ok();
+                    }
+                }
+                Err(_) => {
+                    print::str(b"[CTP] Decryption failed\n");
+                    ipc::reply(caller, &[0xFF]).ok();
+                }
+            }
             continue;
         }
 

@@ -11,7 +11,7 @@ use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapa
 use spin::Mutex;
 
 #[cfg(not(kani))]
-pub const MAX_QUEUE_SIZE: usize = 32;
+pub const MAX_QUEUE_SIZE: usize = 64;
 #[cfg(kani)]
 pub const MAX_QUEUE_SIZE: usize = 4;
 

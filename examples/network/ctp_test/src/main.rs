@@ -19,6 +19,9 @@ use libsynthos::types::ProcessId;
 use fips203::ml_kem_768;
 use fips203::traits::{Decaps, KeyGen, SerDes};
 
+use aes_gcm::{Aes256Gcm, KeyInit};
+use aes_gcm::aead::AeadInPlace;
+
 const CTP_CMD_FRAME: u8 = 0x30;
 
 const CHANNEL_CONTROL: u8 = 0;
@@ -42,6 +45,8 @@ const CTP_CMD_CT_CHUNK: u8 = 0x33;
 const MLKEM768_EK_SIZE: usize = 1184;
 const MLKEM768_CT_SIZE: usize = 1088;
 const CHUNK_SIZE: usize = 56;
+const CTP_CMD_ENCRYPTED_FRAME: u8 = 0x34;
+const AES_TAG_SIZE: usize = 16;
 
 struct RdtscRng;
 
@@ -353,6 +358,98 @@ pub extern "C" fn _start() -> ! {
     } else {
         print::str(b" FAIL (incomplete ciphertext)\n");
         failed += 1;
+    }
+
+    // Test 10: Encrypted TOKEN + IPC via AES-256-GCM
+    print::str(b"  Test 10: Encrypted IPC...");
+
+    if key_done {
+        let ct_obj = match ml_kem_768::CipherText::try_from_bytes(ct_bytes) {
+            Ok(ct) => ct,
+            Err(_) => {
+                print::str(b" FAIL (ct parse)\n");
+                failed += 1;
+                print::str(b"  Results: ");
+                print::u64(passed as u64);
+                print::str(b" passed, ");
+                print::u64(failed as u64);
+                print::str(b" failed\n");
+                print::str(b"[CTP_TEST] TESTS FAILED\n");
+                process::exit(1);
+            }
+        };
+        let ss2 = match dk.try_decaps(&ct_obj) {
+            Ok(ss) => ss,
+            Err(_) => {
+                print::str(b" FAIL (decaps)\n");
+                failed += 1;
+                print::str(b"  Results: ");
+                print::u64(passed as u64);
+                print::str(b" passed, ");
+                print::u64(failed as u64);
+                print::str(b" failed\n");
+                print::str(b"[CTP_TEST] TESTS FAILED\n");
+                process::exit(1);
+            }
+        };
+        let ss_bytes = ss2.into_bytes();
+        let cipher = Aes256Gcm::new((&ss_bytes).into());
+
+        // Send encrypted TOKEN on the control channel
+        let mut token_plain = [0u8; 46];
+        token_plain[0] = CTRL_TOKEN;
+        let subject = b"enc_user";
+        token_plain[1..1 + subject.len()].copy_from_slice(subject);
+        token_plain[1 + MAX_TOKEN_SUBJECT] = 1; // svc_count at index 33
+        let svc_off = 1 + MAX_TOKEN_SUBJECT + 1; // = 34
+        token_plain[svc_off..svc_off + 4].copy_from_slice(b"blk0");
+        let token_len = svc_off + 4; // only 4 bytes for service name, not 16
+
+        let mut nonce_bytes = [0u8; 12]; // counter 0
+        let nonce = aes_gcm::Nonce::from_slice(&nonce_bytes);
+
+        let mut ct_buf = [0u8; 46];
+        ct_buf[..token_len].copy_from_slice(&token_plain[..token_len]);
+        match cipher.encrypt_in_place_detached(nonce, &[], &mut ct_buf[..token_len]) {
+            Ok(tag) => {
+                let mut enc_msg = [0u8; 64];
+                enc_msg[0] = CTP_CMD_ENCRYPTED_FRAME;
+                enc_msg[1] = CHANNEL_CONTROL;
+                enc_msg[2..18].copy_from_slice(&tag);
+                enc_msg[18..18 + token_len].copy_from_slice(&ct_buf[..token_len]);
+                match ipc::call(ctp_pid, &enc_msg[..18 + token_len]) {
+                    Ok(reply) => {
+                        if reply.data[0] == CTP_CMD_ENCRYPTED_FRAME {
+                            // Decrypt server reply (server nonce counter = 1)
+                            let rtag: [u8; 16] = reply.data[1..17].try_into().unwrap_or([0; 16]);
+                            let rct_len = (reply.len as usize).saturating_sub(17);
+                            let mut rplain = [0u8; 46];
+                            rplain[..rct_len].copy_from_slice(&reply.data[17..17 + rct_len]);
+                            let mut rnonce = [0u8; 12];
+                            rnonce[..8].copy_from_slice(&1u64.to_le_bytes());
+                            match cipher.decrypt_in_place_detached(
+                                aes_gcm::Nonce::from_slice(&rnonce), &[], &mut rplain[..rct_len],
+                                aes_gcm::Tag::from_slice(&rtag)
+                            ) {
+                                Ok(()) if rplain[0] == CTRL_TOKEN_ACCEPT => {
+                                    print::str(b" OK (encrypted session established)\n");
+                                    passed += 1;
+                                }
+                                Ok(_) => { print::str(b" FAIL (token rejected)\n"); failed += 1; }
+                                Err(_) => { print::str(b" FAIL (decrypt)\n"); failed += 1; }
+                            }
+                        } else {
+                            print::str(b" FAIL (not encrypted reply)\n");
+                            failed += 1;
+                        }
+                    }
+                    Err(_) => { print::str(b" FAIL (IPC)\n"); failed += 1; }
+                }
+            }
+            Err(_) => { print::str(b" FAIL (encrypt)\n"); failed += 1; }
+        }
+    } else {
+        print::str(b" SKIP\n");
     }
 
     print::str(b"  Results: ");
