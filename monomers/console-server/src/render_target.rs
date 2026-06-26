@@ -44,6 +44,11 @@ impl RenderTarget {
     }
 
     pub fn flush(&self) {
+        // No-op during render — commit is done explicitly by the main loop
+        // after replying to the client, to avoid nested IPC calls.
+    }
+
+    pub fn commit_if_dirty(&self) {
         match self {
             RenderTarget::Direct(_) => {}
             RenderTarget::Compositor(s) => s.commit(),

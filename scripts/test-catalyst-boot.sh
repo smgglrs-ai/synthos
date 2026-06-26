@@ -128,6 +128,7 @@ if [ -x "$SYNTHFS_TOOL" ]; then
     for src in \
         "monomers/input-router/input_router.poly" \
         "monomers/compositor/compositor.poly" \
+        "monomers/ctp-server/ctp_server.poly" \
         "monomers/kbd-driver/kbd_driver.poly" \
         "monomers/console-server/console_server.poly" \
         "monomers/credential-store/credential_store.poly" \

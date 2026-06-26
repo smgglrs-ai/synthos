@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 #[allow(unsafe_code)]
 pub mod boot_info;
 
+pub mod ctp;
 pub mod display_protocol;
 pub mod input_event;
 pub mod service_manifest;

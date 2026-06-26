@@ -168,9 +168,6 @@ pub extern "C" fn _start() -> ! {
         let sender_pid = msg.from;
 
         if msg.data[0] == CMD_KERNEL_WRITE {
-            // Fire-and-forget from kernel debug_print — no reply.
-            // Insert newline if cursor is mid-line to prevent
-            // interleaving with shell output on the same row.
             let text = &msg.data[1..len];
             unsafe {
                 load_pid_style(sender_pid);
@@ -181,15 +178,16 @@ pub extern "C" fn _start() -> ! {
                 save_pid_style(sender_pid);
                 renderer.render_dirty_rows(&target, &mut GRID);
             }
+            target.commit_if_dirty();
             continue;
         }
 
         unsafe { load_pid_style(sender_pid); }
         let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &target, &renderer) };
         unsafe { save_pid_style(sender_pid); }
-        ipc::reply(caller, &reply_data).ok();
-
         unsafe { renderer.render_dirty_rows(&target, &mut GRID); }
+        ipc::reply(caller, &reply_data).ok();
+        target.commit_if_dirty();
     }
 }
 
