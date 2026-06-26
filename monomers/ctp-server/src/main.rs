@@ -1,12 +1,12 @@
 //! CTP Server — Capability Tunnel Protocol server monomer
 //!
-//! Accepts CTP connections via local IPC (loopback transport).
+//! Accepts CTP connections via local IPC and TCP (port 7778).
 //! Performs the CTP handshake with ML-KEM-768 key exchange,
 //! validates capability tokens, and proxies IPC messages to
 //! local services scoped by the token.
 //!
+//! Transports: IPC (local loopback) + TCP (via net-driver smoltcp)
 //! Crypto: ML-KEM-768 (key exchange) + AES-256-GCM (record encryption)
-//! Auth:   ML-DSA-44 capability token signatures (future)
 
 #![no_std]
 #![no_main]
@@ -82,6 +82,14 @@ const CHUNK_SIZE: usize = 56; // 64 - cmd(1) - offset(2) - conn_id(1) = 60, roun
 
 const MAX_TOKEN_SERVICES: usize = 8;
 const MAX_TOKEN_SUBJECT: usize = 32;
+
+// TCP commands to net-driver
+const NET_CMD_TCP_LISTEN: u8 = 0x10;
+const NET_CMD_TCP_STATUS: u8 = 0x15;
+const NET_CMD_TCP_READ: u8 = 0x12;
+const NET_CMD_TCP_WRITE: u8 = 0x13;
+const NET_CMD_TCP_CLOSE: u8 = 0x14;
+const CTP_TCP_PORT: u16 = 7778;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnState {
@@ -316,12 +324,84 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     });
 
+    // Set up TCP listener on port 7778
+    let net_pid = match services::lookup(b"net0") {
+        Ok(pid) => {
+            let np = ProcessId::new(pid);
+            let port_bytes = CTP_TCP_PORT.to_le_bytes();
+            match ipc::call(np, &[NET_CMD_TCP_LISTEN, port_bytes[0], port_bytes[1]]) {
+                Ok(r) if r.data[0] == 0 => {
+                    print::str(b"[CTP] TCP listening on port ");
+                    print::u64(CTP_TCP_PORT as u64);
+                    print::str(b" (socket ");
+                    print::u64(r.data[1] as u64);
+                    print::str(b")\n");
+                }
+                _ => {
+                    print::str(b"[CTP] TCP listen failed\n");
+                }
+            }
+            Some(np)
+        }
+        Err(_) => {
+            print::str(b"[CTP] net0 not available (TCP disabled)\n");
+            None
+        }
+    };
+    let tcp_socket_idx: u8 = 0;
+
     print::str(b"[CTP] Registered as 'ctp', entering service loop\n");
 
     loop {
-        let msg = match ipc::receive() {
-            Ok(m) => m,
-            Err(_) => { process::yield_now(); continue; }
+        // Poll TCP for incoming data
+        if let Some(np) = net_pid {
+            // Check TCP status
+            if let Ok(status) = ipc::call(np, &[NET_CMD_TCP_STATUS, tcp_socket_idx]) {
+                if status.data[1] == 1 {
+                    // Connection active — try to read
+                    if let Ok(reply) = ipc::call(np, &[NET_CMD_TCP_READ, tcp_socket_idx]) {
+                        if reply.data[0] == 0 && reply.data[1] > 0 {
+                            let n = reply.data[1] as usize;
+                            let tcp_data = &reply.data[2..2 + n];
+                            // Process as CTP frame: first byte = channel, rest = payload
+                            if n >= 2 {
+                                let channel = tcp_data[0];
+                                let payload = &tcp_data[1..n];
+                                // Allocate or find TCP connection (use conn slot 3)
+                                let conn_idx = match find_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                                    Some(i) => i,
+                                    None => match alloc_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                                        Some(i) => i,
+                                        None => { continue; }
+                                    }
+                                };
+
+                                let mut reply_buf = [0u8; 48];
+                                let reply_len = match channel {
+                                    CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply_buf),
+                                    CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply_buf),
+                                    _ => { reply_buf[0] = 0xFF; 1 }
+                                };
+
+                                if reply_len > 0 {
+                                    let mut tcp_reply = [0u8; 52];
+                                    tcp_reply[0] = NET_CMD_TCP_WRITE;
+                                    tcp_reply[1] = tcp_socket_idx;
+                                    tcp_reply[2] = reply_len as u8;
+                                    tcp_reply[3..3 + reply_len].copy_from_slice(&reply_buf[..reply_len]);
+                                    ipc::call(np, &tcp_reply[..3 + reply_len]).ok();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Poll IPC for local clients
+        let msg = match ipc::try_receive() {
+            Ok(Some(m)) => m,
+            _ => { process::yield_now(); continue; }
         };
 
         let caller = ProcessId::new(msg.from);
