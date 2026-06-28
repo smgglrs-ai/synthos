@@ -90,6 +90,14 @@ const NET_CMD_TCP_READ: u8 = 0x12;
 const NET_CMD_TCP_WRITE: u8 = 0x13;
 const NET_CMD_TCP_CLOSE: u8 = 0x14;
 const CTP_TCP_PORT: u16 = 7778;
+const NET_CMD_TCP_RELISTEN: u8 = 0x16;
+
+static mut TCP_WAS_ACTIVE: bool = false;
+
+// TCP stream reassembly buffer
+const TCP_BUF_SIZE: usize = 512;
+static mut TCP_STREAM_BUF: [u8; TCP_BUF_SIZE] = [0; TCP_BUF_SIZE];
+static mut TCP_STREAM_LEN: usize = 0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnState {
@@ -355,43 +363,96 @@ pub extern "C" fn _start() -> ! {
     loop {
         // Poll TCP for incoming data
         if let Some(np) = net_pid {
-            // Check TCP status
             if let Ok(status) = ipc::call(np, &[NET_CMD_TCP_STATUS, tcp_socket_idx]) {
-                if status.data[1] == 1 {
-                    // Connection active — try to read
-                    if let Ok(reply) = ipc::call(np, &[NET_CMD_TCP_READ, tcp_socket_idx]) {
-                        if reply.data[0] == 0 && reply.data[1] > 0 {
+                let active = status.data[1] == 1;
+                let was_active = unsafe { TCP_WAS_ACTIVE };
+
+                // Detect disconnect → re-listen
+                if was_active && !active {
+                    unsafe {
+                        TCP_WAS_ACTIVE = false;
+                        TCP_STREAM_LEN = 0;
+                    }
+                    if let Some(idx) = find_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                        unsafe { CONNECTIONS[idx] = Connection::empty(); }
+                    }
+                    let port_bytes = CTP_TCP_PORT.to_le_bytes();
+                    ipc::call(np, &[NET_CMD_TCP_RELISTEN, tcp_socket_idx, port_bytes[0], port_bytes[1]]).ok();
+                    print::str(b"[CTP] TCP re-listening on port ");
+                    print::u64(CTP_TCP_PORT as u64);
+                    print::str(b"\n");
+                }
+
+                if active {
+                    unsafe { TCP_WAS_ACTIVE = true; }
+
+                    // Drain TCP data into stream buffer
+                    loop {
+                        let slen = unsafe { TCP_STREAM_LEN };
+                        if slen >= TCP_BUF_SIZE - 48 { break; }
+                        if let Ok(reply) = ipc::call(np, &[NET_CMD_TCP_READ, tcp_socket_idx]) {
+                            if reply.data[0] != 0 || reply.data[1] == 0 { break; }
                             let n = reply.data[1] as usize;
-                            let tcp_data = &reply.data[2..2 + n];
-                            // Process as CTP frame: first byte = channel, rest = payload
-                            if n >= 2 {
-                                let channel = tcp_data[0];
-                                let payload = &tcp_data[1..n];
-                                // Allocate or find TCP connection (use conn slot 3)
-                                let conn_idx = match find_connection(0xFFFF_FFFF_FFFF_FFFE) {
-                                    Some(i) => i,
-                                    None => match alloc_connection(0xFFFF_FFFF_FFFF_FFFE) {
-                                        Some(i) => i,
-                                        None => { continue; }
-                                    }
-                                };
-
-                                let mut reply_buf = [0u8; 48];
-                                let reply_len = match channel {
-                                    CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply_buf),
-                                    CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply_buf),
-                                    _ => { reply_buf[0] = 0xFF; 1 }
-                                };
-
-                                if reply_len > 0 {
-                                    let mut tcp_reply = [0u8; 52];
-                                    tcp_reply[0] = NET_CMD_TCP_WRITE;
-                                    tcp_reply[1] = tcp_socket_idx;
-                                    tcp_reply[2] = reply_len as u8;
-                                    tcp_reply[3..3 + reply_len].copy_from_slice(&reply_buf[..reply_len]);
-                                    ipc::call(np, &tcp_reply[..3 + reply_len]).ok();
-                                }
+                            let copy = n.min(TCP_BUF_SIZE - slen);
+                            unsafe {
+                                TCP_STREAM_BUF[slen..slen + copy].copy_from_slice(&reply.data[2..2 + copy]);
+                                TCP_STREAM_LEN += copy;
                             }
+                        } else { break; }
+                    }
+
+                    // Parse complete length-prefixed frames
+                    loop {
+                        let slen = unsafe { TCP_STREAM_LEN };
+                        if slen < 3 { break; }
+                        let frame_len = unsafe {
+                            u16::from_le_bytes([TCP_STREAM_BUF[0], TCP_STREAM_BUF[1]]) as usize
+                        };
+                        let total = 2 + frame_len;
+                        if slen < total { break; }
+
+                        let channel = unsafe { TCP_STREAM_BUF[2] };
+                        let mut frame_data = [0u8; 128];
+                        let payload_len = frame_len - 1;
+                        unsafe {
+                            frame_data[..payload_len].copy_from_slice(&TCP_STREAM_BUF[3..3 + payload_len]);
+                        }
+                        let payload = &frame_data[..payload_len];
+
+                        // Consume frame from buffer
+                        unsafe {
+                            let remaining = TCP_STREAM_LEN - total;
+                            for i in 0..remaining {
+                                TCP_STREAM_BUF[i] = TCP_STREAM_BUF[total + i];
+                            }
+                            TCP_STREAM_LEN = remaining;
+                        }
+
+                        let conn_idx = match find_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                            Some(i) => i,
+                            None => match alloc_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                                Some(i) => i,
+                                None => { break; }
+                            }
+                        };
+
+                        let mut reply_buf = [0u8; 48];
+                        let reply_len = match channel {
+                            CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply_buf),
+                            CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply_buf),
+                            _ => { reply_buf[0] = 0xFF; 1 }
+                        };
+
+                        if reply_len > 0 {
+                            let mut tcp_reply = [0u8; 54];
+                            tcp_reply[0] = NET_CMD_TCP_WRITE;
+                            tcp_reply[1] = tcp_socket_idx;
+                            let resp_total = reply_len + 2;
+                            tcp_reply[2] = resp_total as u8;
+                            tcp_reply[3..5].copy_from_slice(&(reply_len as u16).to_le_bytes());
+                            tcp_reply[5..5 + reply_len].copy_from_slice(&reply_buf[..reply_len]);
+                            ipc::call(np, &tcp_reply[..5 + reply_len]).ok();
+                            ipc::call(np, &[NET_CMD_TCP_STATUS, tcp_socket_idx]).ok();
                         }
                     }
                 }

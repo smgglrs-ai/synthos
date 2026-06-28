@@ -65,16 +65,24 @@ enum Commands {
 }
 
 fn send_frame(stream: &mut TcpStream, channel: u8, payload: &[u8]) -> Result<Vec<u8>> {
-    let mut frame = Vec::with_capacity(1 + payload.len());
-    frame.push(channel);
-    frame.extend_from_slice(payload);
-    stream.write_all(&frame).context("send frame")?;
+    // Wire format: [len:u16 LE, channel:u8, payload...]
+    let frame_len = (1 + payload.len()) as u16;
+    stream.write_all(&frame_len.to_le_bytes()).context("send length")?;
+    stream.write_all(&[channel]).context("send channel")?;
+    stream.write_all(payload).context("send payload")?;
     stream.flush()?;
 
-    let mut buf = [0u8; 256];
-    stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-    let n = stream.read(&mut buf).context("read response")?;
-    Ok(buf[..n].to_vec())
+    // Read response: [len:u16 LE, data...]
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut len_buf = [0u8; 2];
+    stream.read_exact(&mut len_buf).context("read response length")?;
+    let resp_len = u16::from_le_bytes(len_buf) as usize;
+    if resp_len == 0 || resp_len > 256 {
+        bail!("invalid response length: {}", resp_len);
+    }
+    let mut buf = vec![0u8; resp_len];
+    stream.read_exact(&mut buf).context("read response data")?;
+    Ok(buf)
 }
 
 fn do_hello(stream: &mut TcpStream) -> Result<()> {
@@ -146,17 +154,27 @@ fn do_ipc(stream: &mut TcpStream, service: &str, cmd_byte: u8) -> Result<()> {
         let status = reply.get(1).copied().unwrap_or(0xFF);
         match status {
             0x00 => {
-                println!("  IPC OK: {} bytes payload", reply.len() - 2);
-                if reply.len() > 2 {
-                    println!("  Data: {:02x?}", &reply[2..reply.len().min(18)]);
+                let payload = &reply[2..];
+                println!("  IPC OK: {} bytes", payload.len());
+                if !payload.is_empty() {
+                    println!("  Hex:  {:02x?}", &payload[..payload.len().min(32)]);
+                    // Try to interpret as text if printable
+                    let text: Vec<u8> = payload.iter()
+                        .take(48)
+                        .copied()
+                        .filter(|&b| b >= 0x20 && b < 0x7f)
+                        .collect();
+                    if !text.is_empty() {
+                        println!("  Text: {}", String::from_utf8_lossy(&text));
+                    }
                 }
             }
-            0xFD => println!("  IPC DENIED: service not in token scope"),
-            0xFE => println!("  IPC ERROR: service not found"),
+            0xFD => println!("  IPC DENIED: service '{}' not in token scope", service),
+            0xFE => println!("  IPC ERROR: service '{}' not found", service),
             other => println!("  IPC ERROR: status=0x{:02x}", other),
         }
     } else {
-        println!("  Unexpected response: 0x{:02x}", reply[0]);
+        println!("  Response: {:02x?}", &reply[..reply.len().min(16)]);
     }
     Ok(())
 }

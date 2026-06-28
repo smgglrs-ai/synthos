@@ -183,9 +183,17 @@ impl TcpStack {
         pending.ready = true;
     }
 
-    /// Poll smoltcp — process pending frames, advance timers
-    /// Returns any frame smoltcp wants to send
+    /// Poll smoltcp — process pending frames, advance timers.
+    /// Returns one frame smoltcp wants to send, or None.
+    /// Call repeatedly until None to drain all pending output.
     pub fn poll(&mut self, timestamp_ms: i64) -> Option<&[u8]> {
+        // Check if there's already a pending TX from a previous poll
+        let pending = unsafe { &PENDING_TX };
+        if pending.ready {
+            unsafe { PENDING_TX.ready = false; }
+            return Some(&pending.data[..pending.len]);
+        }
+
         let timestamp = Instant::from_millis(timestamp_ms);
         self.iface.poll(timestamp, &mut self.device, &mut self.sockets);
 
@@ -204,6 +212,7 @@ impl TcpStack {
             if let Some(handle) = self.handles[i] {
                 let socket = self.sockets.get_mut::<tcp::Socket>(handle);
                 if !socket.is_open() {
+                    socket.abort();
                     socket.listen(port).ok()?;
                     return Some(i as u8);
                 }
@@ -212,10 +221,25 @@ impl TcpStack {
         None
     }
 
-    /// Check if a socket has an active connection
+    /// Re-listen on a socket. Force-aborts any existing state.
+    pub fn relisten(&mut self, idx: u8, port: u16) -> bool {
+        if let Some(handle) = self.handles.get(idx as usize).copied().flatten() {
+            let socket = self.sockets.get_mut::<tcp::Socket>(handle);
+            socket.abort();
+            // Poll to process the abort
+            self.iface.poll(Instant::from_millis(0), &mut self.device, &mut self.sockets);
+            let socket = self.sockets.get_mut::<tcp::Socket>(handle);
+            socket.listen(port).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Check if a socket has an active connection that can exchange data
     pub fn is_active(&self, idx: u8) -> bool {
         if let Some(handle) = self.handles.get(idx as usize).copied().flatten() {
-            self.sockets.get::<tcp::Socket>(handle).is_active()
+            let socket = self.sockets.get::<tcp::Socket>(handle);
+            socket.is_active() && socket.may_recv()
         } else {
             false
         }
