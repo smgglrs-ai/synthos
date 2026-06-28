@@ -37,6 +37,11 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 
 # Kani verification (NOT cargo kani — build-std conflicts)
 ./scripts/run-kani.sh -p catalyst-verified --harness <name>
+
+# Verus deductive verification (separate crate, own toolchain)
+# Proves properties for ALL inputs, not just bounded instances
+./scripts/run-verus.sh                    # verify all Verus proofs
+# Requires: Verus release in ~/.local/verus/ (see scripts/run-verus.sh)
 ```
 
 ## Architecture
@@ -44,6 +49,7 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 ### Components
 - **Catalyst** — microkernel: scheduler, IPC, paging, syscalls, interrupt handling
 - **Catalyst-verified** — pure safe Rust: verified algorithms (allocator, typed pool, compartment, types, capabilities)
+- **Verus-verified** — deductive proofs (unbounded) for critical invariants; separate crate with own toolchain
 - **Polymer-format** — custom binary format spec (no_std parser)
 - **Polymer-link** — host tool: ELF → .poly converter with ML-DSA-44 signing
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables

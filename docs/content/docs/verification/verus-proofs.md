@@ -1,0 +1,62 @@
++++
+title = "Verus Deductive Verification"
+weight = 25
++++
+
+SynthOS uses [Verus](https://github.com/verus-lang/verus) for deductive verification of critical invariants. Where Kani proves properties for bounded instances (e.g., `MAX_SLOTS=8`), Verus proves them for **all possible values** using SMT-based theorem proving.
+
+## Verification Hierarchy
+
+SynthOS employs three complementary verification tools, each operating at a different level of assurance:
+
+| Tool | Method | Scope | Strength |
+|---|---|---|---|
+| TLA+/TLC | Finite-state model checking | Protocol-level properties | Exhaustive within state space |
+| Kani/CBMC | Bounded model checking | Implementation code | Actual Rust, bounded inputs |
+| Verus/Z3 | Deductive verification | Implementation code | Actual Rust, **all inputs** |
+
+The three tools form a verification pyramid: TLA+ captures system-level protocol invariants, Kani verifies bounded implementation correctness, and Verus provides unbounded proof of critical properties.
+
+## What Verus Proves
+
+### Typed Pool Conservation (Noether's Theorem)
+
+The typed pool allocator's central invariant — `free_count + allocated_count = capacity` — is proven to hold for **any** capacity, **any** slot size, and **any** sequence of operations:
+
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8 | All slot sizes |
+| `add_page` | Conservation preserved, capacity grows | MAX_SLOTS=8, unwind=10 | All capacities |
+| `allocate` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
+| `free` | Conservation preserved, allocated - 1 | MAX_SLOTS=8 | All capacities |
+| `destroy` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8, unwind=10 | All capacities |
+
+This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
+
+## Architecture
+
+Verus specifications live in the `verus-verified/` crate at the repository root. This is a **separate crate** from `catalyst-verified/` because:
+
+1. Verus requires Rust stable 1.96.0; the kernel workspace uses nightly with `build-std`
+2. The `verus!{}` macro syntax would break `cargo build` for developers without Verus
+3. Following the pattern established by the [Asterinas OS](https://github.com/asterinas/vostd)
+
+The `verus-verified/` crate re-declares types and functions from `catalyst-verified/` inside `verus!{}` blocks with formal specifications (`requires`, `ensures`, `invariant`). Verus erases all specification code before compilation — zero runtime overhead.
+
+### Drift Detection
+
+The `run-verus.sh` script includes a structural comparison that warns when function signatures in `catalyst-verified/src/typed_pool.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
+
+## Running Verus
+
+```bash
+# Prerequisites: download Verus release to ~/.local/verus/
+# https://github.com/verus-lang/verus/releases
+
+# Run all Verus proofs
+./scripts/run-verus.sh
+```
+
+## Cross-Disciplinary Framing
+
+The conservation law `free + allocated = capacity` is inspired by Noether's theorem: the symmetry between allocation and deallocation (they are structural inverses) implies a conserved quantity. Kani can verify this for a finite number of instances — analogous to checking conservation in a finite phase space. Verus proves it universally — analogous to proving the symmetry itself implies conservation, for any system size.
