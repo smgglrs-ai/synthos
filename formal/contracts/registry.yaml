@@ -88,16 +88,22 @@ contracts:
     guarantees:
       - property: conservation
         proof: verify_conservation_after_alloc
+        verus_proof: verus-verified/src/typed_pool.rs::allocate
         tla_invariant: Conservation
         description: free_count + allocated_count = capacity (Noether)
+        verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
       - property: conservation_after_free
         proof: verify_conservation_after_free
+        verus_proof: verus-verified/src/typed_pool.rs::free
         tla_invariant: Conservation
         description: Conservation holds after free
+        verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
       - property: conservation_after_growth
         proof: verify_conservation_after_growth
+        verus_proof: verus-verified/src/typed_pool.rs::add_page
         tla_invariant: CapacityConsistency
         description: Conservation holds when pages are added
+        verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
       - property: no_double_alloc
         proof: verify_no_double_alloc
         tla_invariant: HandleValidity
@@ -348,7 +354,7 @@ contracts:
 #
 # Layer 0   (frame-allocator):       proven outright (19 Kani proofs)
 # Layer 0.5 (size-class-allocator):  proven assuming layer 0 (10 Kani proofs)
-# Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants)
+# Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants, 3 Verus unbounded proofs)
 # Layer 2   (compartment):           proven assuming layer 1 (6 Kani proofs)
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
 # Layer 3.5 (sync-ipc):             proven assuming layer 3 (7 TLA+ invariants, 155,421 states)
