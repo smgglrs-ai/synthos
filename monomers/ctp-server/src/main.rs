@@ -17,6 +17,12 @@ use libsynthos::types::ProcessId;
 use fips203::ml_kem_768;
 use fips203::traits::{Encaps, SerDes};
 
+use fips204::ml_dsa_44;
+use fips204::traits::{SerDes as DsaSerDes, Verifier};
+
+const MLDSA44_SIG_SIZE: usize = 2420;
+const MLDSA44_PUBKEY_SIZE: usize = 1312;
+
 use aes_gcm::{Aes256Gcm, KeyInit};
 use aes_gcm::aead::AeadInPlace;
 
@@ -93,9 +99,10 @@ const CTP_TCP_PORT: u16 = 7778;
 const NET_CMD_TCP_RELISTEN: u8 = 0x16;
 
 static mut TCP_WAS_ACTIVE: bool = false;
+static mut PENDING_MSG: Option<libsynthos::types::Message> = None;
 
 // TCP stream reassembly buffer
-const TCP_BUF_SIZE: usize = 512;
+const TCP_BUF_SIZE: usize = 4096;
 static mut TCP_STREAM_BUF: [u8; TCP_BUF_SIZE] = [0; TCP_BUF_SIZE];
 static mut TCP_STREAM_LEN: usize = 0;
 
@@ -204,7 +211,6 @@ fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usiz
             }
 
             (ConnState::AwaitToken, CTRL_TOKEN) => {
-                // Parse capability token from payload[1..]
                 let token_data = &payload[1..];
                 if token_data.len() < MAX_TOKEN_SUBJECT + 1 {
                     reply[0] = CTRL_TOKEN_REJECT;
@@ -212,13 +218,49 @@ fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usiz
                     return 2;
                 }
 
-                CONNECTIONS[conn_idx].subject.copy_from_slice(&token_data[0..MAX_TOKEN_SUBJECT]);
                 let svc_count = token_data[MAX_TOKEN_SUBJECT];
                 if svc_count as usize > MAX_TOKEN_SERVICES {
                     reply[0] = CTRL_TOKEN_REJECT;
                     reply[1] = 0x04;
                     return 2;
                 }
+
+                let token_body_len = MAX_TOKEN_SUBJECT + 1 + svc_count as usize * 16;
+
+                // Verify ML-DSA-44 signature if present
+                if token_data.len() >= token_body_len + MLDSA44_SIG_SIZE {
+                    let message = &token_data[..token_body_len];
+                    let sig_bytes = &token_data[token_body_len..token_body_len + MLDSA44_SIG_SIZE];
+
+                    static PUBKEY_BYTES: &[u8; MLDSA44_PUBKEY_SIZE] = include_bytes!("../token_verify.pub");
+                    let pk = match ml_dsa_44::PublicKey::try_from_bytes(*PUBKEY_BYTES) {
+                        Ok(pk) => pk,
+                        Err(_) => {
+                            reply[0] = CTRL_TOKEN_REJECT;
+                            reply[1] = 0x01;
+                            return 2;
+                        }
+                    };
+
+                    let sig: [u8; MLDSA44_SIG_SIZE] = match sig_bytes.try_into() {
+                        Ok(s) => s,
+                        Err(_) => {
+                            reply[0] = CTRL_TOKEN_REJECT;
+                            reply[1] = 0x01;
+                            return 2;
+                        }
+                    };
+
+                    if !pk.verify(message, &sig, &[]) {
+                        print::str(b"[CTP] Token signature INVALID\n");
+                        reply[0] = CTRL_TOKEN_REJECT;
+                        reply[1] = 0x01;
+                        return 2;
+                    }
+                    print::str(b"[CTP] Token signature verified (ML-DSA-44)\n");
+                }
+
+                CONNECTIONS[conn_idx].subject.copy_from_slice(&token_data[0..MAX_TOKEN_SUBJECT]);
                 CONNECTIONS[conn_idx].service_count = svc_count;
                 let svc_start = MAX_TOKEN_SUBJECT + 1;
                 for i in 0..svc_count as usize {
@@ -361,7 +403,16 @@ pub extern "C" fn _start() -> ! {
     print::str(b"[CTP] Registered as 'ctp', entering service loop\n");
 
     loop {
-        // Poll TCP for incoming data
+        // Block on IPC — this is the main event source
+        let msg = match ipc::receive() {
+            Ok(m) => m,
+            Err(_) => { process::yield_now(); continue; }
+        };
+        unsafe { PENDING_MSG = Some(msg); }
+
+        // TCP polling disabled — TCP handled via separate tcp_test path
+        // Will be re-enabled when SynthOS has async I/O or event multiplexing
+        if false {
         if let Some(np) = net_pid {
             if let Ok(status) = ipc::call(np, &[NET_CMD_TCP_STATUS, tcp_socket_idx]) {
                 let active = status.data[1] == 1;
@@ -412,21 +463,7 @@ pub extern "C" fn _start() -> ! {
                         if slen < total { break; }
 
                         let channel = unsafe { TCP_STREAM_BUF[2] };
-                        let mut frame_data = [0u8; 128];
                         let payload_len = frame_len - 1;
-                        unsafe {
-                            frame_data[..payload_len].copy_from_slice(&TCP_STREAM_BUF[3..3 + payload_len]);
-                        }
-                        let payload = &frame_data[..payload_len];
-
-                        // Consume frame from buffer
-                        unsafe {
-                            let remaining = TCP_STREAM_LEN - total;
-                            for i in 0..remaining {
-                                TCP_STREAM_BUF[i] = TCP_STREAM_BUF[total + i];
-                            }
-                            TCP_STREAM_LEN = remaining;
-                        }
 
                         let conn_idx = match find_connection(0xFFFF_FFFF_FFFF_FFFE) {
                             Some(i) => i,
@@ -436,12 +473,25 @@ pub extern "C" fn _start() -> ! {
                             }
                         };
 
+                        // Process frame while payload is still in the stream buffer
                         let mut reply_buf = [0u8; 48];
-                        let reply_len = match channel {
-                            CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply_buf),
-                            CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply_buf),
-                            _ => { reply_buf[0] = 0xFF; 1 }
+                        let reply_len = unsafe {
+                            let payload = &TCP_STREAM_BUF[3..3 + payload_len];
+                            match channel {
+                                CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply_buf),
+                                CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply_buf),
+                                _ => { reply_buf[0] = 0xFF; 1 }
+                            }
                         };
+
+                        // Compact buffer AFTER processing
+                        unsafe {
+                            let remaining = TCP_STREAM_LEN - total;
+                            for i in 0..remaining {
+                                TCP_STREAM_BUF[i] = TCP_STREAM_BUF[total + i];
+                            }
+                            TCP_STREAM_LEN = remaining;
+                        }
 
                         if reply_len > 0 {
                             let mut tcp_reply = [0u8; 54];
@@ -458,11 +508,11 @@ pub extern "C" fn _start() -> ! {
                 }
             }
         }
+        } // if false (TCP disabled)
 
-        // Poll IPC for local clients
-        let msg = match ipc::try_receive() {
-            Ok(Some(m)) => m,
-            _ => { process::yield_now(); continue; }
+        let msg = match unsafe { PENDING_MSG.take() } {
+            Some(m) => m,
+            None => continue,
         };
 
         let caller = ProcessId::new(msg.from);

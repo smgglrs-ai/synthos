@@ -4,6 +4,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
+use ml_dsa::{MlDsa44, KeyInit, Signer, SignatureEncoding};
+
 const CTP_VERSION: u16 = 1;
 const CTRL_HELLO: u8 = 0x01;
 const CTRL_HELLO_REPLY: u8 = 0x02;
@@ -49,6 +51,9 @@ enum Commands {
         /// IPC command byte (hex, e.g., "03" for BLK_CMD_CAPACITY)
         #[arg(short, long)]
         cmd: String,
+        /// ML-DSA-44 signing key (32-byte seed file)
+        #[arg(short, long)]
+        key: Option<String>,
     },
     /// Full session: handshake + token + IPC + disconnect
     Session {
@@ -61,6 +66,9 @@ enum Commands {
         /// Services to request access to (comma-separated)
         #[arg(short = 'S', long, default_value = "blk0")]
         services: String,
+        /// ML-DSA-44 signing key (32-byte seed file)
+        #[arg(short, long)]
+        key: Option<String>,
     },
 }
 
@@ -104,21 +112,40 @@ fn do_hello(stream: &mut TcpStream) -> Result<()> {
     Ok(())
 }
 
-fn do_token(stream: &mut TcpStream, subject: &str, services: &[&str]) -> Result<()> {
-    let mut token = vec![0u8; 1 + MAX_TOKEN_SUBJECT + 1 + services.len() * 16];
-    token[0] = CTRL_TOKEN;
+fn do_token(stream: &mut TcpStream, subject: &str, services: &[&str], key_path: &Option<String>) -> Result<()> {
+    // Build token body (after CTRL_TOKEN byte): subject + svc_count + services
+    let body_len = MAX_TOKEN_SUBJECT + 1 + services.len() * 16;
+    let mut body = vec![0u8; body_len];
 
     let subj_bytes = subject.as_bytes();
     let subj_len = subj_bytes.len().min(MAX_TOKEN_SUBJECT);
-    token[1..1 + subj_len].copy_from_slice(&subj_bytes[..subj_len]);
+    body[..subj_len].copy_from_slice(&subj_bytes[..subj_len]);
 
-    token[1 + MAX_TOKEN_SUBJECT] = services.len() as u8;
-    let svc_start = 1 + MAX_TOKEN_SUBJECT + 1;
+    body[MAX_TOKEN_SUBJECT] = services.len() as u8;
+    let svc_start = MAX_TOKEN_SUBJECT + 1;
     for (i, svc) in services.iter().enumerate() {
         let svc_bytes = svc.as_bytes();
         let svc_len = svc_bytes.len().min(16);
         let off = svc_start + i * 16;
-        token[off..off + svc_len].copy_from_slice(&svc_bytes[..svc_len]);
+        body[off..off + svc_len].copy_from_slice(&svc_bytes[..svc_len]);
+    }
+
+    // Sign with ML-DSA-44 if key provided
+    let mut token = vec![CTRL_TOKEN];
+    token.extend_from_slice(&body);
+
+    if let Some(kp) = key_path {
+        let seed_bytes = std::fs::read(kp).context("read signing key")?;
+        if seed_bytes.len() != 32 {
+            bail!("key must be 32-byte seed, got {} bytes", seed_bytes.len());
+        }
+        let seed: ml_dsa::Seed = seed_bytes.as_slice().try_into()
+            .map_err(|_| anyhow::anyhow!("invalid seed"))?;
+        let sk = ml_dsa::SigningKey::<MlDsa44>::new(&seed);
+        let sig = sk.sign(&body);
+        let sig_bytes = sig.to_bytes();
+        token.extend_from_slice(&sig_bytes);
+        println!("  Signed token ({} bytes, sig {} bytes)", token.len(), sig_bytes.len());
     }
 
     let reply = send_frame(stream, CHANNEL_CONTROL, &token)?;
@@ -195,7 +222,7 @@ fn main() -> Result<()> {
             println!("Connected.");
             do_hello(&mut stream)?;
         }
-        Commands::Ipc { target, subject, service, cmd } => {
+        Commands::Ipc { target, subject, service, cmd, key } => {
             let cmd_byte = u8::from_str_radix(&cmd, 16)
                 .context("cmd must be hex (e.g., '03')")?;
 
@@ -208,7 +235,7 @@ fn main() -> Result<()> {
             do_hello(&mut stream)?;
 
             println!("Authenticating as '{}' with service '{}'...", subject, service);
-            do_token(&mut stream, &subject, &[&service])?;
+            do_token(&mut stream, &subject, &[&service], &key)?;
 
             println!("IPC to '{}' cmd=0x{:02x}...", service, cmd_byte);
             do_ipc(&mut stream, &service, cmd_byte)?;
@@ -216,7 +243,7 @@ fn main() -> Result<()> {
             do_disconnect(&mut stream)?;
             println!("Disconnected.");
         }
-        Commands::Session { target, subject, services } => {
+        Commands::Session { target, subject, services, key } => {
             let svc_list: Vec<&str> = services.split(',').collect();
 
             println!("Connecting to {}...", target);
@@ -228,7 +255,7 @@ fn main() -> Result<()> {
             do_hello(&mut stream)?;
 
             println!("Authenticating as '{}' with services {:?}...", subject, svc_list);
-            do_token(&mut stream, &subject, &svc_list)?;
+            do_token(&mut stream, &subject, &svc_list, &key)?;
 
             println!("Session established. Services: {:?}", svc_list);
             do_disconnect(&mut stream)?;

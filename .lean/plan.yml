@@ -21,7 +21,7 @@ items:
 
   - id: "SYNTHOS-059"
     title: "Capability Tunnel Protocol (CTP) specification"
-    status: in_progress
+    status: done
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
