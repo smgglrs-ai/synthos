@@ -1,0 +1,38 @@
+id: "SYNTHOS-070"
+title: "Demand-paged stack frames leak — route through typed pool"
+status: planned
+priority: critical
+effort: M
+component: kernel
+scope: ['catalyst/src/interrupts.rs', 'catalyst/src/scheduler.rs', 'catalyst-verified/src/typed_pool.rs']
+description: |
+  Stack pages allocated by the page fault handler's demand_page() use
+  the global frame allocator (memory::allocate_frame), bypassing the
+  per-process typed pool. These frames are never reclaimed on process
+  exit — they leak permanently.
+
+  Every process that grows its stack beyond STACK_INITIAL_PAGES (4
+  pages = 16KB) leaks frames. With the CTP server needing 24.5KB of
+  stack, at least 3 pages leak per CTP server lifetime. Long-running
+  systems will exhaust physical memory.
+
+  Root cause discovered while debugging CTP server IPC failures:
+  STACK_MAX_PAGES was 16 (64KB VMA). Increasing to 256 (1MB) fixed
+  the VMA coverage, but exposed the leak.
+
+  Fix:
+  1. demand_page() must allocate from the process's typed pool, not
+     the global allocator
+  2. Process exit (apoptosis) must reclaim ALL mapped user pages,
+     including demand-paged stack frames
+  3. Lock ordering: page fault handler takes paging lock already;
+     adding typed pool lock needs deadlock analysis against the
+     IPC → Scheduler → Paging ordering
+
+  Verification:
+  - Kani: typed pool conservation holds across demand_page + exit
+  - Boot test: run CTP server (25KB stack), verify frame count
+    before and after process exit matches
+  - Stress test: spawn/exit 100 processes, check no frame leak
+
+  Related: SYNTHOS-065 (untyped memory abstraction)

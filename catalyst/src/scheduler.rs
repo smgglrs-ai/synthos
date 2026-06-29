@@ -1277,8 +1277,8 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
     const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
 
-    const STACK_MAX_PAGES: usize = 16; // 64KB max stack (demand-paged)
-    const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly
+    const STACK_MAX_PAGES: usize = 256; // 1MB max stack (demand-paged)
+    const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly, rest on demand
 
     let pid_val = pid.as_u64();
     if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {
