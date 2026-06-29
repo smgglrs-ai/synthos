@@ -27,6 +27,11 @@ pub const MAX_PROCESSES: usize = 4;
 /// Default time quantum (in ticks)
 pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 
+const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
+const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
+const STACK_MAX_PAGES: usize = 256; // 1MB max stack (demand-paged)
+const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly, rest on demand
+
 /// Process execution context
 ///
 /// Stores minimal CPU state for context switching.
@@ -651,12 +656,12 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     let old_stack_base = entry.stack_base;
     drop(sched);
 
-    // Free user stack frames via the dead process's page tables
+    // Free ALL user stack frames (initial + demand-paged) via the dead process's page tables
     if let (Some(sb), Some(process_cr3)) = (old_stack_base, old_cr3) {
-        let stack_region_top = sb.as_usize() as u64 + (16 * catalyst_verified::PAGE_SIZE as u64);
-        for i in 0..4u64 {
+        let stack_region_top = sb.as_usize() as u64 + (STACK_MAX_PAGES as u64 * PAGE_SIZE as u64);
+        for i in 0..STACK_MAX_PAGES as u64 {
             let page_addr = stack_region_top - ((i + 1) * 4096);
-            let vaddr = catalyst_verified::VirtAddr::new(page_addr as usize);
+            let vaddr = VirtAddr::new(page_addr as usize);
             if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) } {
                 unsafe { crate::memory::free_frame(phys); }
             }
@@ -1269,16 +1274,6 @@ pub unsafe fn preempt_current(int_frame: &x86_64::structures::idt::InterruptStac
 pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), &'static str> {
     use crate::{memory, paging};
     use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
-
-    // Stack region layout: Each process gets 4GB region
-    // PID 1: 0x0000_6FFF_0000_0000 to 0x0000_7000_0000_0000
-    // PID 2: 0x0000_6FFE_0000_0000 to 0x0000_6FFF_0000_0000
-    // etc. (only first 4KB used for stack)
-    const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
-    const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
-
-    const STACK_MAX_PAGES: usize = 256; // 1MB max stack (demand-paged)
-    const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly, rest on demand
 
     let pid_val = pid.as_u64();
     if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {

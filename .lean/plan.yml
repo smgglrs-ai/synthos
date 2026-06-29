@@ -7,7 +7,7 @@ version: 1
 items:
   - id: "SYNTHOS-070"
     title: "Demand-paged stack frames leak — route through typed pool"
-    status: planned
+    status: done
     priority: critical
     effort: M
 

@@ -530,3 +530,9 @@
   summary: "Session derivation. Shell commands: elevate (SHA-256 admin auth via credential store, red # prompt), drop (revert to green >), sandbox (placeholder). Login service: added disk-based shell spawning (fs::read_into + spawn_data + VFS mount). Verified with QEMU sendkey + screendump."
   iteration: 9
   max_iterations: 20
+
+- timestamp: "2026-06-29T18:00:00Z"
+  actor: claude
+  action: fix
+  item: "SYNTHOS-070"
+  summary: "Fixed demand-paged stack frame leak. Root cause: reclaim_dead_slot() only freed 4 hardcoded initial stack pages, not demand-paged ones. Fix: walk all STACK_MAX_PAGES (256) pages via translate_addr_with_cr3 and free any mapped frames. Extracted STACK_MAX_PAGES/STACK_INITIAL_PAGES/USER_STACK_BASE/STACK_REGION_SIZE to module-level constants (were local to create_user_stack). Also fixed stale stack_region_top calculation that still used 16 instead of 256. Build clean, boot test passes (exit 33)."
