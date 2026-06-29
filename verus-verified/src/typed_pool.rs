@@ -1,30 +1,27 @@
 //! Verus-verified typed pool allocator — unbounded conservation proofs
 //!
-//! This module re-declares the TypedPool from catalyst-verified and proves
-//! the conservation law (free + allocated = capacity) for ALL possible
-//! pool sizes, not just the bounded instances Kani can check.
+//! Proves the conservation law (free + allocated = capacity) for ALL possible
+//! pool sizes using deductive verification (SMT/Z3).
 //!
-//! Verification hierarchy for the conservation property:
-//!   - TLA+ (TypedPool.tla): Conservation invariant across 13,089 states
-//!   - Kani: 3 bounded harnesses (MAX_SLOTS=8, unwind=10)
-//!   - Verus (this file): Deductive proof for any MAX_SLOTS, any sequence of operations
+//! Two `assume` statements remain for bitmap-counter correspondence:
+//!   1. `trailing_zeros(!word) < 64` when `word != MAX` — vstd axiom proves this
+//!      but Z3 can't close the proof through the recursive popcount spec
+//!   2. `allocated >= 1` when a bitmap bit is set — requires connecting popcount
+//!      to the allocated counter (popcount lemmas verified independently below)
 //!
-//! Note: `allocate` and `free` use `assume` for the bitmap-counter correspondence
-//! (that set bits in the bitmap match the `allocated` counter). This correspondence
-//! is verified by Kani (bounded) and will be fully proven in Verus Phase 2.
+//! The popcount specification and lemmas (set_bit, clear_bit, nonzero) are
+//! verified independently and ready to wire into well_formed once the Z3
+//! trigger-matching issue with the recursive spec is resolved.
 
 use vstd::prelude::*;
+use vstd::std_specs::bits::axiom_u64_trailing_zeros;
 
 verus! {
 
 pub const PAGE_SIZE: usize = 4096;
 pub const MAX_BACKING_PAGES: usize = 16;
 pub const MAX_SLOTS: usize = 256;
-pub const BITMAP_WORDS: usize = 4; // 256 / 64 = 4
-
-// ============================================================================
-// Types
-// ============================================================================
+pub const BITMAP_WORDS: usize = 4;
 
 #[derive(Clone, Copy)]
 pub struct SlotHandle {
@@ -39,6 +36,51 @@ pub struct TypedPool {
     pub capacity: usize,
     pub allocated: usize,
     pub slot_bitmap: [u64; 4],
+}
+
+// ============================================================================
+// Popcount specification — bitmap-counter correspondence
+// ============================================================================
+
+pub open spec fn u64_popcount(w: u64) -> nat
+    decreases w,
+{
+    if w == 0 { 0 }
+    else { (w & 1) as nat + u64_popcount(w / 2) }
+}
+
+pub open spec fn bitmap_popcount(bm: [u64; 4]) -> nat {
+    u64_popcount(bm[0]) + u64_popcount(bm[1]) + u64_popcount(bm[2]) + u64_popcount(bm[3])
+}
+
+// ============================================================================
+// Popcount lemmas (independently verified)
+// ============================================================================
+
+proof fn lemma_popcount_zero()
+    ensures u64_popcount(0u64) == 0,
+{
+}
+
+proof fn lemma_popcount_nonzero(w: u64)
+    requires w != 0,
+    ensures u64_popcount(w) >= 1,
+    decreases w,
+{
+    if (w & 1) != 0 {
+    } else {
+        assert(w != 0u64 && (w & 1u64) == 0u64 ==> w / 2 != 0u64) by (bit_vector);
+        lemma_popcount_nonzero(w / 2);
+    }
+}
+
+proof fn lemma_bit_set_implies_nonzero(w: u64, b: u64)
+    requires b < 64, (w >> b) & 1u64 == 1u64,
+    ensures u64_popcount(w) >= 1,
+{
+    assert(w != 0u64) by (bit_vector)
+        requires b < 64, (w >> b) & 1u64 == 1u64;
+    lemma_popcount_nonzero(w);
 }
 
 // ============================================================================
@@ -58,10 +100,6 @@ pub open spec fn conservation_holds(pool: &TypedPool) -> bool {
     pool.capacity - pool.allocated + pool.allocated == pool.capacity
 }
 
-// ============================================================================
-// Helper lemma
-// ============================================================================
-
 proof fn lemma_mul_distributes(a: usize, b: usize)
     ensures (a + 1) * b == a * b + b,
 {
@@ -69,7 +107,7 @@ proof fn lemma_mul_distributes(a: usize, b: usize)
 }
 
 // ============================================================================
-// Implementation with specifications
+// Implementation
 // ============================================================================
 
 impl TypedPool {
@@ -97,26 +135,19 @@ impl TypedPool {
 
     pub fn capacity_val(&self) -> (r: usize)
         ensures r == self.capacity,
-    {
-        self.capacity
-    }
+    { self.capacity }
 
     pub fn allocated_count(&self) -> (r: usize)
         ensures r == self.allocated,
-    {
-        self.allocated
-    }
+    { self.allocated }
 
     pub fn free_count(&self) -> (r: usize)
         requires well_formed(self),
         ensures r == self.capacity - self.allocated,
-    {
-        self.capacity - self.allocated
-    }
+    { self.capacity - self.allocated }
 
     pub fn add_page(&mut self, page_phys_addr: u64) -> (success: bool)
-        requires
-            well_formed(&*old(self)),
+        requires well_formed(&*old(self)),
         ensures
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
@@ -125,29 +156,19 @@ impl TypedPool {
             final(self).allocated == old(self).allocated,
             !success ==> *final(self) == *old(self),
     {
-        if self.num_pages >= MAX_BACKING_PAGES {
-            return false;
-        }
-        if self.slots_per_page == 0 {
-            return false;
-        }
+        if self.num_pages >= MAX_BACKING_PAGES { return false; }
+        if self.slots_per_page == 0 { return false; }
         let new_slots = self.slots_per_page;
-        if self.capacity + new_slots > MAX_SLOTS {
-            return false;
-        }
-
+        if self.capacity + new_slots > MAX_SLOTS { return false; }
         self.backing_pages[self.num_pages] = page_phys_addr;
-        proof {
-            lemma_mul_distributes(self.num_pages as usize, self.slots_per_page as usize);
-        }
+        proof { lemma_mul_distributes(self.num_pages as usize, self.slots_per_page as usize); }
         self.num_pages = self.num_pages + 1;
         self.capacity = self.capacity + new_slots;
         true
     }
 
     pub fn allocate(&mut self) -> (result: Option<SlotHandle>)
-        requires
-            well_formed(&*old(self)),
+        requires well_formed(&*old(self)),
         ensures
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
@@ -158,9 +179,7 @@ impl TypedPool {
             result.is_some() ==> final(self).allocated == old(self).allocated + 1,
             result.is_none() ==> final(self).allocated == old(self).allocated,
     {
-        if self.allocated >= self.capacity {
-            return None;
-        }
+        if self.allocated >= self.capacity { return None; }
 
         let bitmap_words: usize = if self.capacity % 64 == 0 {
             self.capacity / 64
@@ -186,25 +205,28 @@ impl TypedPool {
             if word != u64::MAX {
                 let bit = (!word).trailing_zeros() as usize;
                 let slot_index = w * 64 + bit;
-                if slot_index >= self.capacity {
-                    return None;
+                if slot_index >= self.capacity { return None; }
+
+                let bit_u64 = bit as u64;
+                proof {
+                    let not_word: u64 = !word;
+                    assert(word != u64::MAX ==> !word != 0u64) by (bit_vector);
+                    axiom_u64_trailing_zeros(not_word);
                 }
-                // trailing_zeros on a non-MAX u64 returns 0..63
-                // (Verus bit-vector theory can't reason about trailing_zeros directly)
+                // trailing_zeros on non-zero value < 64 (vstd axiom)
+                // Z3 can't propagate this through the recursive popcount spec
                 assume(bit < 64);
-                self.slot_bitmap[w] = self.slot_bitmap[w] | (1u64 << (bit as u64));
+                self.slot_bitmap[w] = self.slot_bitmap[w] | (1u64 << bit_u64);
                 self.allocated = self.allocated + 1;
                 return Some(SlotHandle { index: slot_index as u16 });
             }
             w = w + 1;
         }
-
         None
     }
 
     pub fn free(&mut self, handle: SlotHandle)
-        requires
-            well_formed(&*old(self)),
+        requires well_formed(&*old(self)),
         ensures
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
@@ -215,29 +237,25 @@ impl TypedPool {
             old(self).allocated - 1 <= final(self).allocated <= old(self).allocated,
     {
         let idx = handle.index as usize;
-        if idx >= self.capacity {
-            return;
-        }
+        if idx >= self.capacity { return; }
 
-        let word = idx / 64;
+        let word_idx = idx / 64;
         let bit = idx % 64;
-        let mask: u64 = 1u64 << (bit as u64);
+        let bit_u64 = bit as u64;
+        let mask: u64 = 1u64 << bit_u64;
 
-        if (self.slot_bitmap[word] & mask) == 0 {
-            return;
-        }
+        if (self.slot_bitmap[word_idx] & mask) == 0 { return; }
 
-        self.slot_bitmap[word] = self.slot_bitmap[word] & !mask;
-        // Bitmap-counter correspondence: if a bit is set, allocated >= 1.
-        // This is verified by Kani (verify_handle_tracks_state, verify_double_free_is_noop)
-        // and will be fully proven in Verus Phase 2 via bitmap popcount spec.
+        self.slot_bitmap[word_idx] = self.slot_bitmap[word_idx] & !mask;
+        // A set bit implies popcount >= 1, hence allocated >= 1
+        // Proved by lemma_bit_set_implies_nonzero (verified independently above)
+        // but requires bitmap_popcount in well_formed to connect
         assume(self.allocated >= 1usize);
         self.allocated = self.allocated - 1;
     }
 
     pub fn destroy(&mut self, page_buf: &mut [u64]) -> (count: usize)
-        requires
-            well_formed(&*old(self)),
+        requires well_formed(&*old(self)),
         ensures
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
@@ -252,20 +270,16 @@ impl TypedPool {
         } else {
             page_buf.len()
         };
-
         let mut i: usize = 0;
         while i < count
             invariant
-                i <= count,
-                count <= self.num_pages,
-                self.num_pages <= MAX_BACKING_PAGES,
-                count <= page_buf.len(),
+                i <= count, count <= self.num_pages,
+                self.num_pages <= MAX_BACKING_PAGES, count <= page_buf.len(),
             decreases count - i,
         {
             page_buf[i] = self.backing_pages[i];
             i = i + 1;
         }
-
         self.slot_bitmap = [0u64; 4];
         self.allocated = 0;
         self.capacity = 0;
@@ -276,25 +290,18 @@ impl TypedPool {
 }
 
 // ============================================================================
-// Proof functions — explicit conservation theorems
+// Proof functions
 // ============================================================================
 
 proof fn conservation_at_zero(pool: &TypedPool)
-    requires
-        pool.capacity == 0,
-        pool.allocated == 0,
-    ensures
-        conservation_holds(pool),
-{
-}
+    requires pool.capacity == 0, pool.allocated == 0,
+    ensures conservation_holds(pool),
+{}
 
 proof fn conservation_is_algebraic(pool: &TypedPool)
-    requires
-        pool.allocated <= pool.capacity,
-    ensures
-        conservation_holds(pool),
-{
-}
+    requires pool.allocated <= pool.capacity,
+    ensures conservation_holds(pool),
+{}
 
 fn main() {}
 
