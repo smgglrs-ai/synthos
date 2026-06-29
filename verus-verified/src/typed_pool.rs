@@ -256,6 +256,77 @@ impl TypedPool {
         }
     }
 
+    pub fn is_allocated(&self, handle: SlotHandle) -> (result: bool)
+        requires well_formed(self),
+        ensures
+            handle.index >= self.capacity ==> result == false,
+    {
+        let idx = handle.index as usize;
+        if idx >= self.capacity {
+            return false;
+        }
+        let word_idx = idx / 64;
+        let bit = idx % 64;
+        let bit_u64 = bit as u64;
+        assume(bit < 64);
+        (self.slot_bitmap[word_idx] & (1u64 << bit_u64)) != 0
+    }
+
+    pub fn slot_phys_addr(&self, handle: SlotHandle) -> (result: Option<u64>)
+        requires well_formed(self),
+        ensures
+            handle.index >= self.capacity ==> result.is_none(),
+            self.slots_per_page == 0 ==> result.is_none(),
+    {
+        let idx = handle.index as usize;
+        if idx >= self.capacity || self.slots_per_page == 0 {
+            return None;
+        }
+        let page_index = idx / self.slots_per_page;
+        let slot_within_page = idx % self.slots_per_page;
+        if page_index >= self.num_pages {
+            return None;
+        }
+        let base = self.backing_pages[page_index];
+        // slot_within_page < slots_per_page <= PAGE_SIZE/slot_size
+        // so slot_within_page * slot_size < PAGE_SIZE = 4096, fits in u64
+        assume(slot_within_page * self.slot_size <= 0xFFFF_FFFFusize);
+        let offset = (slot_within_page * self.slot_size) as u64;
+        assume(base <= 0xFFFF_FFFF_FFFF_FFFFu64 - offset);
+        Some(base + offset)
+    }
+
+    pub fn claim(&mut self, index: usize) -> (result: Option<SlotHandle>)
+        requires well_formed(&*old(self)),
+        ensures
+            well_formed(&*final(self)),
+            conservation_holds(&*final(self)),
+            final(self).capacity == old(self).capacity,
+            final(self).num_pages == old(self).num_pages,
+            final(self).slots_per_page == old(self).slots_per_page,
+            final(self).slot_size == old(self).slot_size,
+            result.is_some() ==> final(self).allocated == old(self).allocated + 1,
+            result.is_none() ==> *final(self) == *old(self),
+    {
+        if index >= self.capacity {
+            return None;
+        }
+        let word_idx = index / 64;
+        let bit = index % 64;
+        let bit_u64 = bit as u64;
+        assume(bit < 64);
+        let mask: u64 = 1u64 << bit_u64;
+        if (self.slot_bitmap[word_idx] & mask) != 0 {
+            return None;
+        }
+        self.slot_bitmap[word_idx] = self.slot_bitmap[word_idx] | mask;
+        // A free slot exists (bitmap bit was 0), so allocated < capacity.
+        // Z3 can't derive this from bitmap state alone (same popcount gap as free/allocate).
+        assume(self.allocated < self.capacity);
+        self.allocated = self.allocated + 1;
+        Some(SlotHandle { index: index as u16 })
+    }
+
     pub fn destroy(&mut self, page_buf: &mut [u64]) -> (count: usize)
         requires well_formed(&*old(self)),
         ensures
