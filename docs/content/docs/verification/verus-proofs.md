@@ -29,6 +29,9 @@ The typed pool allocator's central invariant — `free_count + allocated_count =
 | `add_page` | Conservation preserved, capacity grows | MAX_SLOTS=8, unwind=10 | All capacities |
 | `allocate` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
 | `free` | Conservation preserved, allocated - 1 | MAX_SLOTS=8 | All capacities |
+| `is_allocated` | Returns false for out-of-bounds handles | MAX_SLOTS=8 | All capacities |
+| `slot_phys_addr` | Returns None for out-of-bounds or zero slot size | MAX_SLOTS=8 | All capacities |
+| `claim` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
 | `destroy` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8, unwind=10 | All capacities |
 
 This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
