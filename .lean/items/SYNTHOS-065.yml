@@ -1,0 +1,82 @@
+id: "SYNTHOS-065"
+title: "Untyped memory abstraction (MMIO/DMA soundness)"
+status: planned
+priority: high
+effort: L
+depends_on: []
+component: libsynthos + catalyst  # safe wrappers for hardware-facing memory
+scope: ['libsynthos/src/dma.rs', 'libsynthos/src/mmio.rs', 'libsynthos/src/untypes.rs', 'monomers/']
+description: |
+  Introduce a type-level distinction between memory the kernel owns
+  exclusively (typed) and memory that hardware or user-space can
+  mutate (untyped). Creating &T or &mut T references to device-facing
+  memory is unsound — hardware can violate Rust's aliasing invariants.
+  Today SynthOS has ~163 raw read_volatile/write_volatile sites and
+  ~289 pointer casts with no compile-time enforcement.
+
+  Inspired by Asterinas OSTD's UFrame/USegment abstraction (USENIX
+  ATC 2025), adapted to SynthOS's capability model.
+
+  Core types (libsynthos/src/untyped.rs):
+  - UntypedRegion: opaque wrapper over a (virt_addr, phys_addr, len)
+    triple. No methods that return &T or &mut T. Access ONLY via:
+      fn read_val<T: Pod>(&self, offset: usize) -> T
+      fn write_val<T: Pod>(&self, offset: usize, val: T)
+      fn read_bytes(&self, offset: usize, buf: &mut [u8])
+      fn write_bytes(&self, offset: usize, buf: &[u8])
+    All internally use read_volatile/write_volatile.
+  - Pod trait: re-export from zerocopy (FromBytes + IntoBytes +
+    KnownLayout + Immutable + Copy). Gates what can cross the
+    hardware boundary. Excludes bool, references, types with
+    padding or interior mutability.
+
+  DMA refactor (libsynthos/src/dma.rs):
+  - DmaBuffer becomes DmaBuffer<D: DmaDirection>
+  - Direction markers (zero-variant enums, sealed trait):
+      ToDevice    — writer() allowed, reader() compile error
+      FromDevice  — reader() allowed, writer() compile error
+      Bidirectional — both allowed (explicit opt-in)
+  - Remove as_ptr/as_mut_ptr from DmaBuffer (unsound: creates &T
+    to DMA-accessible memory). Replace all call sites with
+    read_val/write_val.
+  - sync_to_device()/sync_from_device() for cache coherence
+    (no-op on x86 coherent DMA, placeholder for future archs)
+
+  MMIO refactor (libsynthos/src/mmio.rs):
+  - MmioRegion internally becomes UntypedRegion
+  - Existing read8/write8/.../read64/write64 API preserved
+    (already safe — they use volatile ops)
+  - Remove the unsafe constructor; replace with a safe constructor
+    that takes UntypedRegion (unsafe pushed to region creation)
+
+  Driver migration (all monomers):
+  - blk-driver/src/nvme.rs: NVMe queue entries via UntypedRegion
+    instead of raw ptr.add() + write_volatile. DMA buffers become
+    DmaBuffer<ToDevice> for submission, DmaBuffer<FromDevice> for
+    completion.
+  - net-driver/src/igb.rs: RX descriptors as DmaBuffer<FromDevice>,
+    TX descriptors as DmaBuffer<ToDevice>
+  - kbd-driver: input events as DmaBuffer<FromDevice>
+  - gpu-driver (SYNTHOS-060): attach this from the start
+
+  Kernel-side (catalyst/src/paging.rs):
+  - Page table pointer casts (line 192: &mut *ptr) are typed kernel
+    memory — these are correct as-is since only the kernel touches
+    page tables. Document why with a safety comment.
+  - User-mapped pages: extend shm_create to return UntypedRegion
+    semantics (the mapping is already capability-gated)
+
+  Kani proofs:
+  - Pod trait: verify all supported types round-trip through
+    write_val → read_val
+  - DmaBuffer direction enforcement: verify ToDevice cannot read,
+    FromDevice cannot write (type-level, but add runtime asserts
+    as defense-in-depth for unsafe constructors)
+  - UntypedRegion bounds: verify offset + size_of::<T>() <= len
+
+  Deliverables:
+  - libsynthos/src/untyped.rs (UntypedRegion, Pod re-export)
+  - Refactored libsynthos/src/dma.rs (direction-typed)
+  - Refactored libsynthos/src/mmio.rs (backed by UntypedRegion)
+  - All driver monomers migrated
+  - Kani harnesses for bounds and direction safety

@@ -1,0 +1,109 @@
+id: "SYNTHOS-068"
+title: "Concurrency model checking (PlusCal specs for scheduler/IPC/paging)"
+status: planned
+priority: medium
+effort: XL
+depends_on: ['SYNTHOS-066']
+component: verified + formal  # PlusCal/TLA+ specs with trace validation
+scope: ['formal/pluscal/', 'catalyst/src/scheduler.rs', 'catalyst/src/ipc.rs', 'catalyst/src/paging.rs']
+description: |
+  Write PlusCal specifications for SynthOS's critical concurrency
+  modules and validate them via model checking (TLC) and runtime
+  trace conformance. Today, the 11 global spinlocks have no
+  deadlock-freedom analysis, the scheduler/timer interaction is
+  unverified, and IPC linearizability is assumed but not proven.
+
+  Inspired by Converos (USENIX ATC 2025), which found 20 bugs
+  across 12 Asterinas concurrency modules. Adapted to SynthOS's
+  cooperative+preemptive hybrid model.
+
+  Phase 1 — Scheduler + Timer (highest risk):
+
+  Properties to verify:
+  - Mutual exclusion: at most one CPU runs a given PID
+  - Deadlock freedom: SCHEDULER.try_lock() in timer ISR never
+    causes the system to hang (PENDING_TICKS fallback is correct)
+  - Progress: every Ready process eventually gets CPU time
+    (starvation freedom under quantum-based scheduling)
+  - Quantum conservation: ticks are never lost or double-counted
+    across the try_lock + PENDING_TICKS path
+
+  PlusCal model:
+  - Processes: CPU0..CPU_N (each runs timer ISR + user code)
+  - Shared state: SCHEDULER lock, PENDING_TICKS[cpu], ready queue,
+    running[cpu]
+  - Timer ISR: try_lock → if acquired, tick() + drain pending;
+    if not, increment PENDING_TICKS[cpu]
+  - Syscall yield/exit: lock → schedule → context switch
+
+  Phase 2 — IPC message delivery:
+
+  Properties to verify:
+  - Message integrity: send(pid, msg) → receive() returns msg
+    unmodified (no corruption from concurrent sends)
+  - No message loss: every sent message is eventually receivable
+    (unless queue is full — then send returns EAGAIN)
+  - Capability consistency: revoke(cap) → no subsequent send
+    using that cap succeeds
+  - Linearizability: concurrent send/receive appear to execute
+    in some sequential order
+
+  PlusCal model:
+  - Processes: Sender1..SenderN, Receiver, Revoker
+  - Shared state: IPC lock, per-PID message queues, capability
+    table
+  - send: lock → check cap → enqueue → unlock
+  - receive: lock → dequeue → unlock
+  - revoke: lock → invalidate cap → unlock
+
+  Phase 3 — Page table + TLB shootdown:
+
+  Properties to verify:
+  - Consistency: after map/unmap + TLB shootdown, all CPUs agree
+    on the mapping
+  - No stale TLB: unmap always followed by shootdown before the
+    frame is reused
+  - Deadlock freedom: PAGE_TABLE lock + IPI shootdown cannot
+    deadlock (IPI handler doesn't acquire PAGE_TABLE lock)
+
+  PlusCal model:
+  - Processes: CPU0..CPU_N
+  - Shared state: PAGE_TABLE lock, page tables, per-CPU TLB
+    (abstracted)
+  - map: lock → modify PT → unlock → shootdown IPI
+  - shootdown handler: flush TLB (no lock needed)
+  - Verify: no CPU uses stale mapping after shootdown completes
+
+  Trace validation infrastructure:
+  - Instrumentation: log lock acquire/release, state transitions
+    to a per-CPU ring buffer (lockless, overwrite-oldest)
+  - Validation script: collect traces, sort by timestamp, compare
+    against PlusCal-derived trace spec
+  - Integration with trace channel (Mode 1/2): extend trace events
+    to include lock operations when trace-log feature is enabled
+
+  Lock ordering analysis:
+  - Define total order on all 11+ global locks:
+    FRAME_ALLOCATOR < PT_FRAME_ALLOCATOR < PAGE_TABLE <
+    VMA_TABLE < MEM_CAP_TABLE < IO_CAP_TABLE <
+    CAPABILITY_AUTHORITY < IPC < SERVICE_REGISTRY <
+    SCHEDULER < IDT
+  - Debug-mode runtime assertion: acquiring lock L while holding
+    lock M where M > L triggers panic
+  - PlusCal model: verify no execution path acquires out of order
+
+  Effort estimate (from Converos benchmarks):
+  - ~1-2 weeks per module for spec + validation
+  - Phase 1 (scheduler): 2 weeks
+  - Phase 2 (IPC): 2 weeks
+  - Phase 3 (paging): 1 week
+  - Infrastructure: 1 week
+  - Total: ~6-8 weeks
+
+  Deliverables:
+  - formal/pluscal/Scheduler.tla (PlusCal spec)
+  - formal/pluscal/IPC.tla (PlusCal spec)
+  - formal/pluscal/PageTable.tla (PlusCal spec)
+  - Lock ordering documentation and runtime assertions
+  - Trace validation script (tools/trace-validate/)
+  - Bug fixes for any issues discovered

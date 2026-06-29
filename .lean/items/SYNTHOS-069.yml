@@ -1,0 +1,99 @@
+id: "SYNTHOS-069"
+title: "Kernel Miri shims for UB detection"
+status: planned
+priority: low
+effort: XL
+depends_on: ['SYNTHOS-065', 'SYNTHOS-067']
+component: tool + verified  # custom Miri extension for SynthOS
+scope: ['tools/kern-miri/', 'catalyst-verified/']
+description: |
+  Build custom Miri shims that simulate SynthOS's physical memory,
+  page tables, and per-CPU state, enabling Miri to interpret kernel
+  code and detect undefined behavior in unsafe blocks. Today, Kani
+  catches bounded property violations and Verus proves unbounded
+  invariants, but neither detects runtime UB — data races on shared
+  metadata, aliasing violations in page table walks, misaligned
+  access to device registers.
+
+  Inspired by Asterinas KernMiri (USENIX ATC 2025), which added
+  ~1,200 LoC to Miri and achieved 100% unsafe block coverage in
+  their mm module, finding 2 real bugs (a data race and a mutability
+  violation). Adapted to SynthOS's memory model.
+
+  Approach:
+  KernMiri shims are tightly coupled to Asterinas's OSTD. SynthOS
+  needs its own shims for its own memory model. Start narrow
+  (catalyst-verified, which is safe Rust) and expand outward to
+  catalyst's unsafe boundary.
+
+  Shim requirements (~1,000-1,500 LoC estimated):
+
+  1. Physical memory simulation:
+     - Simulated physical address space (e.g., 16 MB for testing)
+     - Frame state tracking: maps to FrameMeta from SYNTHOS-067
+     - alloc/free hooks that update simulated physical memory
+
+  2. Page table simulation:
+     - Software page table walk for address translation
+     - activate_page_table() shim: sets "current CR3" in sim state
+     - translate() shim: walks simulated tables to resolve virt→phys
+     - Detects: access to unmapped pages, permission violations
+
+  3. Per-CPU simulation:
+     - Simulated GS-base for per-CPU data
+     - PreemptGuard/InterruptGuard state tracking (from SYNTHOS-066)
+     - Detects: preemption-enabled access to per-CPU data, guard
+       misuse
+
+  4. Volatile I/O simulation:
+     - read_volatile/write_volatile on UntypedRegion (SYNTHOS-065)
+       routed through simulated device memory
+     - Detects: reads of uninitialized device memory, writes to
+       read-only regions, misaligned volatile access
+
+  UB categories to detect:
+  - Data races on shared mutable state (concurrent Frame operations)
+  - Dangling pointer dereference (use-after-free on freed frames)
+  - Misaligned pointer access (4-byte read from odd address)
+  - Out-of-bounds access (beyond allocated region)
+  - Aliasing violations (&T and &mut T to same address)
+  - Immutable byte mutation (writing through a &T-derived pointer)
+  - Uninitialized memory reads
+
+  Test suite target:
+  - catalyst-verified/src/allocator.rs: all unsafe boundaries
+  - catalyst-verified/src/typed_pool.rs: slot access patterns
+  - catalyst-verified/src/frame_metadata.rs (SYNTHOS-067)
+  - catalyst-verified/src/memory.rs: address conversions
+  - Goal: 100% coverage of unsafe blocks in catalyst-verified
+  - Stretch: catalyst/src/paging.rs, catalyst/src/memory.rs
+
+  Performance expectations:
+  - ~25× slowdown (based on Asterinas benchmarks)
+  - Acceptable for CI gate on catalyst-verified changes
+  - Not suitable for every commit during rapid development
+  - Run nightly or on PR merge
+
+  Phased rollout:
+  1. Phase 1: Miri on catalyst-verified (no shims needed — it's
+     safe Rust, but Miri can still catch UB at FFI/unsafe boundaries)
+  2. Phase 2: Physical memory + frame metadata shims → test
+     allocator unsafe boundaries
+  3. Phase 3: Page table shims → test paging unsafe code
+  4. Phase 4: Per-CPU + volatile shims → test driver interfaces
+
+  Open questions:
+  - Should this be a Miri fork or a wrapper that intercepts
+    specific extern calls? Miri fork is more powerful but harder
+    to maintain. Wrapper is simpler but misses some UB categories.
+  - Can we reuse any Asterinas KernMiri code? Their shims are
+    OSTD-specific, but the physical memory simulation pattern
+    may be adaptable.
+  - Integration with cargo test: should kern-miri tests be a
+    separate test target or a feature-gated mode?
+
+  Deliverables:
+  - tools/kern-miri/ (shim implementation)
+  - Test suite for catalyst-verified unsafe boundaries
+  - CI integration (nightly run)
+  - Documentation: how to add new shims for new kernel subsystems

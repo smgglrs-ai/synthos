@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 53 completed items
+# 57 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -347,4 +347,32 @@ Known limitations:
     priority: high
     effort: L
     depends_on: ['SYNTHOS-045']
+
+  - id: "SYNTHOS-056"
+    title: "Software compositor monomer"
+    status: done
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-055']
+
+  - id: "SYNTHOS-057"
+    title: "Unified input subsystem"
+    status: done
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-055']
+
+  - id: "SYNTHOS-058"
+    title: "Primer service graph (manifest-driven dependency resolution)"
+    status: done
+    priority: medium
+    effort: L
+    depends_on: ['SYNTHOS-047']
+
+  - id: "SYNTHOS-059"
+    title: "Capability Tunnel Protocol (CTP) specification"
+    status: done
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
 

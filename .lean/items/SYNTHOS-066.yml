@@ -1,0 +1,117 @@
+id: "SYNTHOS-066"
+title: "Lifetime-scoped preemption and interrupt guards"
+status: planned
+priority: high
+effort: M
+depends_on: []
+component: catalyst  # kernel concurrency primitives
+scope: ['catalyst/src/per_cpu.rs', 'catalyst/src/interrupts.rs', 'catalyst/src/paging.rs', 'catalyst/src/scheduler.rs']
+description: |
+  Replace bare preempt_disable()/preempt_enable() and cli/sti with
+  RAII guard types that the compiler enforces are correctly paired.
+  Add a cursor-based page table API that borrows the preemption
+  guard, ensuring preemption stays disabled during page table
+  mutation.
+
+  Inspired by Asterinas OSTD's PreemptGuard + cursor pattern, but
+  adapted to SynthOS's per-CPU GS-base model.
+
+  Problem today:
+  - preempt_disable()/preempt_enable() are bare functions writing
+    gs:[18]. Nothing prevents mismatched calls, double-enable, or
+    forgetting to re-enable on early return.
+  - Page table operations hold PAGE_TABLE spinlock but spin::Mutex
+    does NOT disable interrupts. A timer interrupt during page table
+    modification could attempt scheduler lock → deadlock, or see
+    partial mappings.
+  - without_interrupts() exists but isn't used consistently for
+    interrupt-sensitive sections.
+
+  New types (catalyst/src/per_cpu.rs):
+
+    pub struct PreemptGuard { _private: () }
+    impl PreemptGuard {
+      pub fn new() -> Self {
+        preempt_disable_raw();  // gs:[18] += 1
+        Self { _private: () }
+      }
+    }
+    impl Drop for PreemptGuard {
+      fn drop(&mut self) {
+        preempt_enable_raw();  // gs:[18] -= 1
+      }
+    }
+
+    pub struct InterruptGuard { flags_before: u64 }
+    impl InterruptGuard {
+      pub fn new() -> Self {
+        let flags = save_and_disable_interrupts();
+        Self { flags_before: flags }
+      }
+    }
+    impl Drop for InterruptGuard {
+      fn drop(&mut self) {
+        restore_interrupt_flags(self.flags_before);
+      }
+    }
+
+  Neither type is Send or Sync — guards are CPU-local.
+
+  Page table cursor (catalyst/src/paging.rs):
+
+    pub struct PageTableCursor<'a> {
+      table: &'a mut OffsetPageTable<'static>,
+      _preempt: &'a PreemptGuard,
+    }
+
+    impl PageTableCursor<'_> {
+      pub fn map(&mut self, page: Page, frame: PhysFrame, flags: PageTableFlags)
+        -> Result<(), MapError>;
+      pub fn unmap(&mut self, page: Page)
+        -> Result<PhysFrame, UnmapError>;
+    }
+
+  The cursor borrows the PreemptGuard, so the compiler prevents:
+  - Dropping the guard while the cursor is alive
+  - Using the cursor after re-enabling preemption
+  - Moving the cursor to another thread (not Send)
+
+  Kernel-aware spinlock:
+  - Evaluate replacing spin::Mutex with a custom SpinLock that
+    saves/disables interrupts on lock and restores on unlock.
+  - If adopted: scheduler lock, page table lock, IPC locks all
+    switch to the interrupt-disabling variant. Lock-free atomic
+    paths (PENDING_TICKS, IRQ forwarding) remain unchanged.
+  - If not adopted: document which locks must be held with
+    interrupts disabled and add debug_assert! checks.
+
+  Migration:
+  - catalyst/src/syscall/handler.rs sys_exit(): replace bare
+    preempt_disable() with PreemptGuard::new()
+  - catalyst/src/paging.rs: all map/unmap call sites switch to
+    PageTableCursor
+  - catalyst/src/interrupts.rs: replace without_interrupts(|| ...)
+    with InterruptGuard where guard lifetime matters
+  - catalyst/src/smp.rs: AP init sections use InterruptGuard
+
+  Audit of current lock sites (11 global Mutexes):
+  - SCHEDULER, PAGE_TABLE, FRAME_ALLOCATOR, PT_FRAME_ALLOCATOR,
+    IDT, PICS, KEYBOARD_STATE, APIC_VIRT_ADDR, MEM_CAP_TABLE,
+    IPC, IO_CAP_TABLE, SERVICE_REGISTRY, CAPABILITY_AUTHORITY,
+    VMA_TABLE
+  - Document lock ordering (which locks can be held simultaneously)
+  - Add debug-mode lock ordering assertions
+
+  Kani proofs:
+  - Guard nesting: PreemptGuard inside InterruptGuard is valid;
+    InterruptGuard inside PreemptGuard is also valid (both disable
+    interrupts or preemption independently)
+  - Drop ordering: verify counter returns to zero after nested
+    guard drops in LIFO order
+
+  Deliverables:
+  - PreemptGuard and InterruptGuard types in per_cpu.rs
+  - PageTableCursor in paging.rs
+  - All call sites migrated from bare disable/enable
+  - Lock ordering documentation and debug assertions
+  - Kani harnesses for guard nesting

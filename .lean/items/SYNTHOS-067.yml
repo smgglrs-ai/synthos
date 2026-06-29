@@ -1,0 +1,109 @@
+id: "SYNTHOS-067"
+title: "Frame metadata cross-validation layer"
+status: planned
+priority: medium
+effort: M
+depends_on: []
+component: catalyst-verified + verus-verified  # defense-in-depth for allocator
+scope: ['catalyst-verified/src/frame_metadata.rs', 'catalyst-verified/src/allocator.rs', 'verus-verified/src/frame_metadata.rs']
+description: |
+  Add an independent per-frame metadata array that cross-validates
+  every allocation and deallocation against the bitmap allocator.
+  Today, the typed pool and page frame allocator trust their own
+  bitmap state. A bitmap corruption bug (bit flip, off-by-one)
+  could silently hand out an in-use frame.
+
+  Inspired by Asterinas OSTD's MetaSlot array, adapted to SynthOS's
+  conservation-law allocator design.
+
+  Design:
+  - Boot-time allocated array: one FrameMeta entry per physical
+    frame managed by PageFrameAllocator (up to 65,536 entries for
+    256 MB).
+  - FrameMeta is a packed struct:
+
+      #[repr(C)]
+      pub struct FrameMeta {
+        state: FrameState,     // Free | Kernel | User(pid) | Device | PageTable
+        refcount: u8,          // number of live references (max 255)
+        typed: bool,           // true = typed (kernel-exclusive), false = untyped
+        _reserved: u8,
+      }
+
+      #[repr(u8)]
+      pub enum FrameState {
+        Free = 0,
+        Kernel = 1,
+        User = 2,
+        Device = 3,
+        PageTable = 4,
+      }
+
+  - Total metadata overhead: 4 bytes × 65,536 = 256 KB (0.1% of
+    managed memory). Allocated from a reserved region during boot.
+
+  Cross-validation hooks:
+  - alloc() in PageFrameAllocator:
+    1. Bitmap says frame N is free → allocate
+    2. Check: metadata[N].state == Free. If not, panic (bitmap
+       corruption detected) or return Err in release mode.
+    3. Set metadata[N] = { state: caller_type, refcount: 1, typed }
+  - free() in PageFrameAllocator:
+    1. Bitmap says frame N is allocated → free
+    2. Check: metadata[N].state != Free. If already free, panic
+       (double-free detected independent of bitmap).
+    3. Decrement refcount. Only clear bitmap when refcount hits 0.
+    4. Set metadata[N].state = Free
+
+  Integration with typed pool:
+  - TypedPool.alloc_backing_page() → marks frame as Kernel + typed
+  - TypedPool.free_backing_page() → validates frame was Kernel
+  - Compartment.destroy() → bulk-validates all pool pages before
+    returning them to allocator
+
+  Integration with paging:
+  - clone_page_tables_for_process() → marks frames as PageTable
+  - free_process_page_tables() → validates frames were PageTable
+  - map_page() for user mappings → marks frame as User(pid)
+
+  Integration with SYNTHOS-065 (untyped memory):
+  - DMA/MMIO regions → marks frames as Device + untyped
+  - User-mapped shared memory → marks frames as User + untyped
+  - Prevents mapping a typed kernel frame into user space (the
+    metadata cross-check catches what the type system misses at
+    the raw allocation boundary)
+
+  Conservation law extension:
+  - Current: free + allocated = capacity (bitmap-level)
+  - Extended: count(metadata[*].state == Free) == bitmap_free_count
+  - New invariant: metadata state and bitmap always agree
+
+  Verus proofs (verus-verified/src/frame_metadata.rs):
+  - Metadata-bitmap agreement: for all frames,
+    (bitmap[n] == 0) <==> (metadata[n].state == Free)
+  - Refcount safety: refcount > 0 implies state != Free
+  - State transition validity: only valid transitions are
+    Free→{Kernel,User,Device,PageTable} and {any}→Free
+  - Conservation: sum of non-Free metadata entries == allocated count
+
+  Kani proofs:
+  - Cross-check detects simulated bitmap corruption
+  - Double-free detected via metadata even if bitmap has a bug
+  - State transition FSM: invalid transitions rejected
+  - Refcount overflow: saturating_add, no wrap
+
+  Performance impact:
+  - 4 extra bytes read/written per alloc/free (L1-cacheable)
+  - Expected overhead: <1% (Asterinas measured 6.7% for their
+    heavier validation; ours is simpler)
+  - Debug builds: full validation. Release builds: configurable
+    (feature flag for zero-overhead mode)
+
+  Deliverables:
+  - catalyst-verified/src/frame_metadata.rs (types + logic)
+  - verus-verified/src/frame_metadata.rs (proofs)
+  - Integration with allocator.rs, typed_pool.rs, compartment.rs
+  - Integration hooks in catalyst/src/paging.rs and memory.rs
+  - Kani harnesses for corruption detection
+  - Feature flag: metadata-validation (on by default, disable for
+    benchmarks)

@@ -1,37 +1,27 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 11 active items
+# 13 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-056"
-    title: "Software compositor monomer"
-    status: done
-    priority: high
-    effort: XL
-    depends_on: ['SYNTHOS-055']
+  - id: "SYNTHOS-070"
+    title: "Demand-paged stack frames leak — route through typed pool"
+    status: planned
+    priority: critical
+    effort: M
 
-  - id: "SYNTHOS-057"
-    title: "Unified input subsystem"
-    status: done
+  - id: "SYNTHOS-065"
+    title: "Untyped memory abstraction (MMIO/DMA soundness)"
+    status: planned
     priority: high
     effort: L
-    depends_on: ['SYNTHOS-055']
 
-  - id: "SYNTHOS-059"
-    title: "Capability Tunnel Protocol (CTP) specification"
-    status: done
+  - id: "SYNTHOS-066"
+    title: "Lifetime-scoped preemption and interrupt guards"
+    status: planned
     priority: high
-    effort: XL
-    depends_on: ['SYNTHOS-055', 'SYNTHOS-052']
-
-  - id: "SYNTHOS-058"
-    title: "Primer service graph (manifest-driven dependency resolution)"
-    status: done
-    priority: medium
-    effort: L
-    depends_on: ['SYNTHOS-047']
+    effort: M
 
   - id: "SYNTHOS-060"
     title: "Virtio-GPU driver monomer (2D mode)"
@@ -54,6 +44,19 @@ items:
     effort: M
     depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
 
+  - id: "SYNTHOS-067"
+    title: "Frame metadata cross-validation layer"
+    status: planned
+    priority: medium
+    effort: M
+
+  - id: "SYNTHOS-068"
+    title: "Concurrency model checking (PlusCal specs for scheduler/IPC/paging)"
+    status: planned
+    priority: medium
+    effort: XL
+    depends_on: ['SYNTHOS-066']
+
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned
@@ -67,6 +70,13 @@ items:
     priority: low
     effort: XL
     depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
+
+  - id: "SYNTHOS-069"
+    title: "Kernel Miri shims for UB detection"
+    status: planned
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-065', 'SYNTHOS-067']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"
