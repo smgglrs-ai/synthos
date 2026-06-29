@@ -42,14 +42,14 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 # Proves properties for ALL inputs, not just bounded instances
 ./scripts/run-verus.sh                    # verify all Verus proofs
 # Requires: Verus release in ~/.local/verus/ (see scripts/run-verus.sh)
+# Requires: Verus source at ~/Code/github.com/verus-lang/verus/ (for builtin_macros)
 ```
 
 ## Architecture
 
 ### Components
 - **Catalyst** — microkernel: scheduler, IPC, paging, syscalls, interrupt handling
-- **Catalyst-verified** — pure safe Rust: verified algorithms (allocator, typed pool, compartment, types, capabilities)
-- **Verus-verified** — deductive proofs (unbounded) for critical invariants; separate crate with own toolchain
+- **Catalyst-verified** — pure safe Rust: verified algorithms with inline Verus specs and Kani harnesses
 - **Polymer-format** — custom binary format spec (no_std parser)
 - **Polymer-link** — host tool: ELF → .poly converter with ML-DSA-44 signing
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables

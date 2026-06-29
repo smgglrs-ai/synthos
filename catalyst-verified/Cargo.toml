@@ -9,11 +9,18 @@ license = "MIT OR Apache-2.0"
 name = "catalyst_verified"
 path = "src/lib.rs"
 
+[workspace]
+
 [dependencies]
-# Keep dependencies minimal - only what's needed for verification
+builtin = { package = "verus_builtin", path = "/home/fdupont/Code/github.com/verus-lang/verus/source/builtin" }
+builtin_macros = { package = "verus_builtin_macros", path = "/home/fdupont/Code/github.com/verus-lang/verus/source/builtin_macros" }
+vstd = { path = "/home/fdupont/Code/github.com/verus-lang/verus/source/vstd", default-features = false }
 
 [dev-dependencies]
 # Kani is installed separately, not as a dependency
 
-[lints]
-workspace = true
+[package.metadata.verus]
+verify = true
+
+[lints.rust]
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)', 'cfg(verus_keep_ghost)', 'cfg(verus_keep_ghost_body)'] }

@@ -1,79 +1,39 @@
 #!/bin/bash
-# Run Verus deductive verification on verus-verified/ crate
+# Run Verus deductive verification on catalyst-verified (inline specs)
 #
-# Unlike Kani (bounded model checking), Verus proves properties for ALL
-# possible inputs using SMT-based deductive verification.
+# Verus specs live directly in the source files alongside the implementation.
+# Ghost code (spec fn, proof fn, requires/ensures) is erased during normal
+# cargo build by the builtin_macros proc-macro.
 #
 # Prerequisites:
-#   Download Verus release from https://github.com/verus-lang/verus/releases
-#   Unzip to ~/.local/verus/ (or set VERUS_PATH)
-#   Rust stable toolchain (rustup install stable)
+#   Verus release in ~/.local/verus/ (or set VERUS_PATH)
+#   Verus source at ~/Code/github.com/verus-lang/verus/ (for builtin_macros)
 
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERUS_CRATE="$PROJECT_ROOT/verus-verified"
+CONFIG_FILE="$PROJECT_ROOT/.cargo/config.toml"
+BACKUP_FILE="$PROJECT_ROOT/.cargo/config.toml.verus-backup"
 
-# Find Verus binary
-VERUS_BIN="${VERUS_PATH:-$HOME/.local/verus/verus-x86-linux}/verus"
+VERUS_DIR="${VERUS_PATH:-$HOME/.local/verus/verus-x86-linux}"
 
-if [ ! -x "$VERUS_BIN" ]; then
-    echo "Error: Verus binary not found at $VERUS_BIN"
+if [ ! -x "$VERUS_DIR/cargo-verus" ]; then
+    echo "Error: cargo-verus not found at $VERUS_DIR/cargo-verus"
     echo "Download from: https://github.com/verus-lang/verus/releases"
     echo "Unzip to ~/.local/verus/ or set VERUS_PATH"
     exit 1
 fi
 
-# Print version for reproducibility
-echo "Verus: $($VERUS_BIN --version 2>&1 | head -3)"
+echo "Verus: $($VERUS_DIR/verus --version 2>&1 | head -3)"
 
-# ---- Drift detection ----
-# Compare function signatures between catalyst-verified and verus-verified
-# to catch when the source of truth changes without updating the Verus proofs.
-echo ""
-echo "=== Drift Detection ==="
-
-DRIFT_FAIL=0
-
-# --- typed_pool drift ---
-CATALYST_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/typed_pool.rs" \
-    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
-VERUS_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/typed_pool.rs" \
-    | grep -v 'proof fn\|spec fn\|open spec' | grep -oP 'fn \w+' | sort)
-
-MISSING=$(comm -23 <(echo "$CATALYST_FN_NAMES") <(echo "$VERUS_FN_NAMES"))
-if [ -n "$MISSING" ]; then
-    echo "Warning: typed_pool functions in catalyst-verified but missing from verus-verified:"
-    echo "$MISSING" | sed 's/^/  /'
-    echo "(These functions lack Verus specifications)"
-else
-    echo "All catalyst-verified typed_pool functions have Verus counterparts."
+# Backup workspace config (build-std conflicts with cargo verus)
+if [ -f "$CONFIG_FILE" ]; then
+    mv "$CONFIG_FILE" "$BACKUP_FILE"
+    trap "mv '$BACKUP_FILE' '$CONFIG_FILE'" EXIT
 fi
 
-# --- allocator drift ---
-CATALYST_ALLOC_FN=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/allocator.rs" \
-    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
-VERUS_ALLOC_FN=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/allocator.rs" \
-    | grep -v 'proof fn\|spec fn\|open spec' | grep -oP 'fn \w+' | sort)
-
-MISSING_ALLOC=$(comm -23 <(echo "$CATALYST_ALLOC_FN") <(echo "$VERUS_ALLOC_FN"))
-if [ -n "$MISSING_ALLOC" ]; then
-    echo "Warning: allocator functions in catalyst-verified but missing from verus-verified:"
-    echo "$MISSING_ALLOC" | sed 's/^/  /'
-    echo "(These functions lack Verus specifications)"
-else
-    echo "All catalyst-verified allocator functions have Verus counterparts."
-fi
-
-# ---- Run Verus verification ----
 echo ""
-echo "=== Running Verus Verification ==="
-cd "$VERUS_CRATE"
-
-echo "Verifying: src/typed_pool.rs"
-"$VERUS_BIN" src/typed_pool.rs "$@"
-
-echo ""
-echo "Verifying: src/allocator.rs"
-"$VERUS_BIN" src/allocator.rs "$@"
+echo "=== Running Verus Verification (inline specs) ==="
+cd "$PROJECT_ROOT/catalyst-verified"
+PATH="$VERUS_DIR:$PATH" cargo verus verify "$@"

@@ -1,12 +1,11 @@
 [workspace]
 members = [
     "catalyst",
-    "catalyst-verified",
     "interfaces",
     "polymer-verify",
     "libdatapath",
 ]
-exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "polymer-format", "polymer-format-verify", "libsynthos", "examples"]
+exclude = ["bootloader-runner", "bootloader-uefi", "bootloader-uefi-verify", "catalyst-verified", "polymer-format", "polymer-format-verify", "libsynthos", "examples"]
 resolver = "2"
 
 [workspace.package]
