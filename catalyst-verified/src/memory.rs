@@ -1,5 +1,10 @@
 //! Memory addressing and permissions types
 
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
+
 /// Page size constant (4 KiB)
 pub const PAGE_SIZE: usize = 4096;
 
@@ -77,26 +82,33 @@ impl VirtAddr {
     }
 }
 
+verus! {
+
 /// Page frame number
 /// Represents a physical page frame
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(transparent)]
-pub struct PageFrame(usize);
+#[derive(Clone, Copy)]
+pub struct PageFrame(pub usize);
 
 impl PageFrame {
-    /// Create a new page frame
-    pub const fn new(frame_number: usize) -> Self {
+    pub fn new(frame_number: usize) -> (r: Self)
+        ensures r.0 == frame_number,
+    {
         PageFrame(frame_number)
     }
 
-    /// Get the frame number
-    pub const fn as_usize(self) -> usize {
+    pub fn as_usize(self) -> (r: usize)
+        ensures r == self.0,
+    {
         self.0
     }
 
-    /// Convert to physical address
-    pub const fn to_phys_addr(self) -> PhysAddr {
-        PhysAddr(self.0 * PAGE_SIZE)
+}
+
+} // verus!
+
+impl PageFrame {
+    pub fn to_phys_addr(self) -> PhysAddr {
+        PhysAddr::new(self.0 * PAGE_SIZE)
     }
 }
 

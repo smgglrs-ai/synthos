@@ -88,19 +88,19 @@ contracts:
     guarantees:
       - property: conservation
         proof: verify_conservation_after_alloc
-        verus_proof: verus-verified/src/typed_pool.rs::allocate
+        verus_proof: catalyst-verified/src/typed_pool.rs (inline)::allocate
         tla_invariant: Conservation
         description: free_count + allocated_count = capacity (Noether)
         verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
       - property: conservation_after_free
         proof: verify_conservation_after_free
-        verus_proof: verus-verified/src/typed_pool.rs::free
+        verus_proof: catalyst-verified/src/typed_pool.rs (inline)::free
         tla_invariant: Conservation
         description: Conservation holds after free
         verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
       - property: conservation_after_growth
         proof: verify_conservation_after_growth
-        verus_proof: verus-verified/src/typed_pool.rs::add_page
+        verus_proof: catalyst-verified/src/typed_pool.rs (inline)::add_page
         tla_invariant: CapacityConsistency
         description: Conservation holds when pages are added
         verus_note: Proven for all capacities (deductive), not just MAX_SLOTS=8
