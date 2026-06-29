@@ -34,6 +34,9 @@ echo "Verus: $($VERUS_BIN --version 2>&1 | head -3)"
 echo ""
 echo "=== Drift Detection ==="
 
+DRIFT_FAIL=0
+
+# --- typed_pool drift ---
 CATALYST_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/typed_pool.rs" \
     | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
 VERUS_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/typed_pool.rs" \
@@ -41,11 +44,26 @@ VERUS_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/typed_pool.rs" \
 
 MISSING=$(comm -23 <(echo "$CATALYST_FN_NAMES") <(echo "$VERUS_FN_NAMES"))
 if [ -n "$MISSING" ]; then
-    echo "Warning: Functions in catalyst-verified but missing from verus-verified:"
+    echo "Warning: typed_pool functions in catalyst-verified but missing from verus-verified:"
     echo "$MISSING" | sed 's/^/  /'
     echo "(These functions lack Verus specifications)"
 else
     echo "All catalyst-verified typed_pool functions have Verus counterparts."
+fi
+
+# --- allocator drift ---
+CATALYST_ALLOC_FN=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/allocator.rs" \
+    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
+VERUS_ALLOC_FN=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/allocator.rs" \
+    | grep -v 'proof fn\|spec fn\|open spec' | grep -oP 'fn \w+' | sort)
+
+MISSING_ALLOC=$(comm -23 <(echo "$CATALYST_ALLOC_FN") <(echo "$VERUS_ALLOC_FN"))
+if [ -n "$MISSING_ALLOC" ]; then
+    echo "Warning: allocator functions in catalyst-verified but missing from verus-verified:"
+    echo "$MISSING_ALLOC" | sed 's/^/  /'
+    echo "(These functions lack Verus specifications)"
+else
+    echo "All catalyst-verified allocator functions have Verus counterparts."
 fi
 
 # ---- Run Verus verification ----
@@ -55,3 +73,7 @@ cd "$VERUS_CRATE"
 
 echo "Verifying: src/typed_pool.rs"
 "$VERUS_BIN" src/typed_pool.rs "$@"
+
+echo ""
+echo "Verifying: src/allocator.rs"
+"$VERUS_BIN" src/allocator.rs "$@"

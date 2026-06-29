@@ -19,7 +19,19 @@ The three tools form a verification pyramid: TLA+ captures system-level protocol
 
 ## What Verus Proves
 
-### Typed Pool Conservation (Noether's Theorem)
+### Layer 0: Frame Allocator Conservation
+
+The page frame allocator's conservation law — `free_count + allocated_count = num_frames` — is proven for **any** number of frames (up to 65536) and **any** sequence of operations:
+
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | Conservation: 0 + 0 = 0 | num_frames=4 | All frame counts |
+| `alloc` | Conservation preserved, allocated + 1 | num_frames=4 | All frame counts |
+| `free` | Conservation preserved, allocated - 1 | num_frames=4 | All frame counts |
+| `mark_used` | Conservation preserved, allocated + 1 | num_frames=4 | All frame counts |
+| `is_allocated` | Bitmap bit correspondence | num_frames=4 | All frame counts |
+
+### Layer 1: Typed Pool Conservation (Noether's Theorem)
 
 The typed pool allocator's central invariant — `free_count + allocated_count = capacity` — is proven to hold for **any** capacity, **any** slot size, and **any** sequence of operations:
 
@@ -33,6 +45,10 @@ The typed pool allocator's central invariant — `free_count + allocated_count =
 | `slot_phys_addr` | Returns None for out-of-bounds or zero slot size | MAX_SLOTS=8 | All capacities |
 | `claim` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
 | `destroy` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8, unwind=10 | All capacities |
+
+### Conservation Chain
+
+Together, Layer 0 (frame allocator) and Layer 1 (typed pool) form a closed conservation chain: frames are the physical substrate; typed pool slots are the logical substrate. Both conserve their respective totals under all operations — the Noether invariant holds at both levels.
 
 This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
 
@@ -48,7 +64,7 @@ The `verus-verified/` crate re-declares types and functions from `catalyst-verif
 
 ### Drift Detection
 
-The `run-verus.sh` script includes a structural comparison that warns when function signatures in `catalyst-verified/src/typed_pool.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
+The `run-verus.sh` script includes structural comparisons that warn when function signatures in `catalyst-verified/src/typed_pool.rs` or `catalyst-verified/src/allocator.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
 
 ## Running Verus
 
