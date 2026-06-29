@@ -40,6 +40,10 @@ const NET_CMD_TCP_WRITE: u8 = 0x13;
 const NET_CMD_TCP_CLOSE: u8 = 0x14;
 const NET_CMD_TCP_STATUS: u8 = 0x15;
 const NET_CMD_TCP_RELISTEN: u8 = 0x16;
+const NET_CMD_TCP_REGISTER_NOTIFY: u8 = 0x17;
+const TCP_NOTIFY_DATA: u8 = 0xA0;
+
+static mut TCP_NOTIFY_PIDS: [u64; 4] = [0; 4];
 
 const CLIENT_RING_BASE: u64 = 0x54_0000;
 const MAX_CLIENTS: usize = 4;
@@ -134,8 +138,11 @@ fn process_rx_frame(
                 if dst_ip == OUR_IP && proto == 6 {
                     // TCP → route to smoltcp
                     tcp_stack.rx_frame(&frame[..final_len]);
-                    if let Some(tx_frame) = tcp_stack.poll(0) {
-                        nic.send(tx_frame).ok();
+                    for _ in 0..8 {
+                        match tcp_stack.poll(0) {
+                            Some(tx_frame) => { nic.send(tx_frame).ok(); }
+                            None => break,
+                        }
                     }
                     return;
                 }
@@ -251,6 +258,16 @@ pub extern "C" fn _start() -> ! {
                     &clients, &mut pending_rx, &mut pending_rx_len,
                     &mut tcp_stack,
                 );
+            }
+            // Notify TCP listeners after processing all IRQ frames
+            for idx in 0..4u8 {
+                let notify_pid = unsafe { TCP_NOTIFY_PIDS[idx as usize] };
+                if notify_pid != 0 && tcp_stack.can_recv(idx) {
+                    ipc::send(
+                        libsynthos::ProcessId::new(notify_pid),
+                        &[TCP_NOTIFY_DATA, idx],
+                    ).ok();
+                }
             }
             irq::ack(msix).ok();
             nic.enable_rx_irq();
@@ -545,6 +562,16 @@ pub extern "C" fn _start() -> ! {
                     }
                 }
                 ipc::reply(caller, &[0, written as u8]).ok();
+            }
+            NET_CMD_TCP_REGISTER_NOTIFY => {
+                // [cmd(1), socket_idx(1)] — register caller for data notifications
+                let idx = msg.data[1] as usize;
+                if idx < 4 {
+                    unsafe { TCP_NOTIFY_PIDS[idx] = msg.from; }
+                    ipc::reply(caller, &[0]).ok();
+                } else {
+                    ipc::reply(caller, &[1]).ok();
+                }
             }
             NET_CMD_TCP_CLOSE => {
                 let idx = msg.data[1];

@@ -25,6 +25,7 @@ pub const TCP_CMD_READ: u8 = 0x12;
 pub const TCP_CMD_WRITE: u8 = 0x13;
 pub const TCP_CMD_CLOSE: u8 = 0x14;
 pub const TCP_CMD_STATUS: u8 = 0x15;
+pub const TCP_NOTIFY_DATA: u8 = 0xA0;
 
 const MAX_TCP_SOCKETS: usize = 4;
 
@@ -240,6 +241,15 @@ impl TcpStack {
         if let Some(handle) = self.handles.get(idx as usize).copied().flatten() {
             let socket = self.sockets.get::<tcp::Socket>(handle);
             socket.is_active() && socket.may_recv()
+        } else {
+            false
+        }
+    }
+
+    /// Check if a socket has data available to read
+    pub fn can_recv(&self, idx: u8) -> bool {
+        if let Some(handle) = self.handles.get(idx as usize).copied().flatten() {
+            self.sockets.get::<tcp::Socket>(handle).can_recv()
         } else {
             false
         }
