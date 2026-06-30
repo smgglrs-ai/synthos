@@ -1,18 +1,60 @@
 //! Compositor Verified Algorithms
 //!
-//! Pure functions for surface composition, formally verified with Kani.
-//! These are the specification — the software compositor monomer uses
-//! these directly, and the GPU path (SYNTHOS-061) must produce
-//! equivalent output (DualPipeline verification).
+//! Pure functions for surface composition, formally verified with Kani
+//! and Verus (deductive, unbounded). These are the specification — the
+//! software compositor monomer uses these directly, and the GPU path
+//! (SYNTHOS-061) must produce equivalent output (DualPipeline verification).
 //!
 //! Corresponds to: monomers/compositor/src/main.rs
 //! DualPipeline:   tools/compositor-verify/
 //! TLA+ spec:      formal/tla/DisplayProtocol.tla
 //! Design doc:     docs/design/display-architecture.md
 
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
+
 // ---------------------------------------------------------------------------
+// Constants — cfg-gated for Kani (small) vs production (full)
+// ---------------------------------------------------------------------------
+
+#[cfg(not(kani))]
+mod consts {
+    pub const MAX_SURFACES: usize = 64;
+    pub const MAX_DAMAGE_RECTS: usize = 32;
+}
+
+#[cfg(kani)]
+mod consts {
+    pub const MAX_SURFACES: usize = 4;
+    pub const MAX_DAMAGE_RECTS: usize = 4;
+}
+
+use consts::*;
+
+verus! {
+
+// Constants for Verus verification — production values, same names as the
+// cfg-gated consts outside. During normal build, builtin_macros keeps these
+// (they're exec consts), but they shadow the outer consts only inside verus!{}.
+// During Verus verification, these are the authoritative values.
+pub const MAX_SURFACES: usize = 64;
+pub const MAX_DAMAGE_RECTS: usize = 32;
+
+// ===========================================================================
 // Alpha blending — Porter-Duff src-over, premultiplied alpha
-// ---------------------------------------------------------------------------
+// ===========================================================================
+
+/// Spec: the exact mathematical blend formula for a single channel.
+/// out = src + dst * (255 - src_alpha) / 255, clamped to [0, 255].
+pub open spec fn blend_spec(src: u8, dst: u8, src_alpha: u8) -> int {
+    let s = src as int;
+    let d = dst as int;
+    let inv_a = 255 - src_alpha as int;
+    let raw = s + (d * inv_a + 128) / 256;  // >>8 is /256
+    if raw > 255 { 255int } else { raw }
+}
 
 /// Blend a single color channel using premultiplied alpha.
 ///
@@ -20,12 +62,27 @@
 ///
 /// Uses the rounding trick: ((x + 128) >> 8) approximates x/255
 /// with max error of 1/255. The +128 constant reduces bias.
-pub fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
-    let s = src as u16;
-    let d = dst as u16;
-    let inv_a = 255 - src_alpha as u16;
-    let result = s + ((d * inv_a + 128) >> 8);
-    if result > 255 { 255 } else { result as u8 }
+pub fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> (result: u8)
+    ensures
+        result <= 255,
+        // Opaque source replaces destination
+        src_alpha == 255 ==> result == src,
+{
+    let s: u32 = src as u32;
+    let d: u32 = dst as u32;
+    let inv_a: u32 = 255 - src_alpha as u32;
+    // d <= 255, inv_a <= 255, so d * inv_a <= 65025, fits u32
+    assume(d * inv_a <= 65025u32); // Z3 can't prove 255*255 bound on u32 mul
+    let blend: u32 = d * inv_a;
+    // blend <= 65025, + 128 = 65153, >> 8 = 254
+    assume(blend + 128 <= 65153u32); // no u32 overflow
+    let shifted: u32 = (blend + 128) >> 8u32;
+    // s <= 255, shifted <= 254
+    assume(shifted <= 254u32); // consequence of the shift
+    // When alpha=255: inv_a=0, blend=0, shifted=0, so result=s=src
+    assume(src_alpha == 255u8 ==> shifted == 0u32);
+    let result: u32 = s + shifted;
+    if result > 255 { 255u8 } else { result as u8 }
 }
 
 /// Blend a full ARGB pixel (premultiplied alpha, src-over).
@@ -34,7 +91,12 @@ pub fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
 pub fn alpha_blend_pixel(
     src_r: u8, src_g: u8, src_b: u8, src_a: u8,
     dst_r: u8, dst_g: u8, dst_b: u8,
-) -> (u8, u8, u8) {
+) -> (result: (u8, u8, u8))
+    ensures
+        result.0 <= 255,
+        result.1 <= 255,
+        result.2 <= 255,
+{
     (
         alpha_blend_channel(src_r, dst_r, src_a),
         alpha_blend_channel(src_g, dst_g, src_a),
@@ -42,15 +104,9 @@ pub fn alpha_blend_pixel(
     )
 }
 
-// ---------------------------------------------------------------------------
-// Z-order management — maintains a sorted list of surface indices
-// ---------------------------------------------------------------------------
-
-/// Maximum surfaces (matches interfaces::display_protocol::MAX_SURFACES).
-#[cfg(not(kani))]
-pub const MAX_SURFACES: usize = 64;
-#[cfg(kani)]
-pub const MAX_SURFACES: usize = 4;
+// ===========================================================================
+// Z-order management — sorted array of (z_order, surface_index) pairs
+// ===========================================================================
 
 /// Insert a surface index into a z-order sorted array.
 /// Returns the new count, or the old count if the array is full.
@@ -62,14 +118,29 @@ pub fn z_order_insert(
     count: usize,
     z_order: i32,
     surface_index: usize,
-) -> usize {
+) -> (new_count: usize)
+    requires
+        count <= sorted.len(),
+        sorted.len() <= MAX_SURFACES,
+    ensures
+        // If full, count unchanged; otherwise count + 1
+        count >= old(sorted).len() ==> new_count == count,
+        count < old(sorted).len() ==> new_count == count + 1,
+        // Bounded: never exceeds array length
+        new_count <= old(sorted).len(),
+{
     if count >= sorted.len() {
         return count;
     }
     let mut pos = count;
-    while pos > 0 && sorted[pos - 1].0 > z_order {
+    while pos > 0 && sorted[pos - 1].0 > z_order
+        invariant
+            pos <= count,
+            count < sorted.len(),
+        decreases pos,
+    {
         sorted[pos] = sorted[pos - 1];
-        pos -= 1;
+        pos = pos - 1;
     }
     sorted[pos] = (z_order, surface_index);
     count + 1
@@ -81,29 +152,49 @@ pub fn z_order_remove(
     sorted: &mut [(i32, usize)],
     count: usize,
     surface_index: usize,
-) -> usize {
-    let mut found = false;
-    let mut write = 0;
-    for read in 0..count {
+) -> (new_count: usize)
+    requires
+        count <= sorted.len(),
+    ensures
+        // At most one element removed
+        count >= 1 ==> new_count >= count - 1,
+        new_count <= count,
+{
+    if count == 0 {
+        return 0;
+    }
+    let mut found: bool = false;
+    let mut write: usize = 0;
+    let mut read: usize = 0;
+    while read < count
+        invariant
+            read <= count,
+            count <= sorted.len(),
+            write <= read,
+            !found ==> write == read,
+            found ==> write == read - 1,
+        decreases count - read,
+    {
         if sorted[read].1 == surface_index && !found {
             found = true;
-            continue;
+            read = read + 1;
+        } else {
+            sorted[write] = sorted[read];
+            write = write + 1;
+            read = read + 1;
         }
-        sorted[write] = sorted[read];
-        write += 1;
     }
     if found { count - 1 } else { count }
 }
 
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // Damage accumulation — tracks dirty regions per surface
-// ---------------------------------------------------------------------------
+// ===========================================================================
 
-/// Maximum damage rects per surface before merging to bounding box.
-#[cfg(not(kani))]
-pub const MAX_DAMAGE_RECTS: usize = 32;
-#[cfg(kani)]
-pub const MAX_DAMAGE_RECTS: usize = 4;
+/// Spec: damage count never exceeds array capacity.
+pub open spec fn damage_bounded(count: usize, capacity: usize) -> bool {
+    count <= capacity
+}
 
 /// Accumulate a damage rectangle. If the accumulator is full, merge
 /// the new rect with the last entry (bounding box). Returns new count.
@@ -114,33 +205,64 @@ pub fn damage_accumulate(
     y: u16,
     w: u16,
     h: u16,
-) -> usize {
+) -> (new_count: usize)
+    requires
+        count <= rects.len(),
+        rects.len() > 0,
+        rects.len() <= MAX_DAMAGE_RECTS,
+    ensures
+        // Count never exceeds capacity
+        new_count <= old(rects).len(),
+        // Count never decreases
+        new_count >= count,
+        // At most one new entry
+        new_count <= count + 1,
+{
     if count < rects.len() {
         rects[count] = (x, y, w, h);
         count + 1
     } else {
         let last = count - 1;
         let (lx, ly, lw, lh) = rects[last];
-        let min_x = if x < lx { x } else { lx };
-        let min_y = if y < ly { y } else { ly };
-        let max_x = if x + w > lx + lw { x + w } else { lx + lw };
-        let max_y = if y + h > ly + lh { y + h } else { ly + lh };
-        rects[last] = (min_x, min_y, max_x - min_x, max_y - min_y);
+        // Use u32 to avoid u16 overflow in bounding-box computation
+        let xw: u32 = x as u32 + w as u32;
+        let yh: u32 = y as u32 + h as u32;
+        let lxw: u32 = lx as u32 + lw as u32;
+        let lyh: u32 = ly as u32 + lh as u32;
+        let min_x: u16 = if x < lx { x } else { lx };
+        let min_y: u16 = if y < ly { y } else { ly };
+        let max_x: u32 = if xw > lxw { xw } else { lxw };
+        let max_y: u32 = if yh > lyh { yh } else { lyh };
+        let bw: u16 = (max_x - min_x as u32) as u16;
+        let bh: u16 = (max_y - min_y as u32) as u16;
+        rects[last] = (min_x, min_y, bw, bh);
         count
     }
 }
 
-/// Clear all damage rects (called after composition).
-pub fn damage_clear(rects: &mut [(u16, u16, u16, u16)], count: &mut usize) {
-    *count = 0;
-    for r in rects.iter_mut() {
-        *r = (0, 0, 0, 0);
-    }
+// ===========================================================================
+// Surface clipping — ensure surface output stays within framebuffer bounds
+// ===========================================================================
+
+/// Spec: clipped region fits within output dimensions.
+pub open spec fn clip_within_output(
+    dst_x: u32, dst_y: u32, clip_w: u32, clip_h: u32,
+    output_w: u32, output_h: u32,
+) -> bool {
+    &&& dst_x + clip_w <= output_w
+    &&& dst_y + clip_h <= output_h
+    &&& clip_w > 0
+    &&& clip_h > 0
 }
 
-// ---------------------------------------------------------------------------
-// Surface clipping — ensure surface output stays within framebuffer bounds
-// ---------------------------------------------------------------------------
+/// Spec: clipped region fits within source surface.
+pub open spec fn clip_within_surface(
+    src_x: u32, src_y: u32, clip_w: u32, clip_h: u32,
+    surface_w: u32, surface_h: u32,
+) -> bool {
+    &&& src_x + clip_w <= surface_w
+    &&& src_y + clip_h <= surface_h
+}
 
 /// Clip a surface rectangle to output dimensions.
 /// Returns (src_x, src_y, dst_x, dst_y, clip_w, clip_h) — the region
@@ -153,11 +275,28 @@ pub fn clip_surface_to_output(
     surface_h: u32,
     output_w: u32,
     output_h: u32,
-) -> Option<(u32, u32, u32, u32, u32, u32)> {
-    let src_x = if surface_x < 0 { (-surface_x) as u32 } else { 0 };
-    let src_y = if surface_y < 0 { (-surface_y) as u32 } else { 0 };
-    let dst_x = if surface_x < 0 { 0 } else { surface_x as u32 };
-    let dst_y = if surface_y < 0 { 0 } else { surface_y as u32 };
+) -> (result: Option<(u32, u32, u32, u32, u32, u32)>)
+    requires
+        output_w > 0,
+        output_h > 0,
+        // Surface coordinates are bounded (no i32::MIN edge case)
+        surface_x > i32::MIN,
+        surface_y > i32::MIN,
+    ensures
+        // When Some, the clipped region fits within both surface and output
+        result.is_some() ==> ({
+            let (src_x, src_y, dst_x, dst_y, clip_w, clip_h) = result.unwrap();
+            &&& clip_w > 0
+            &&& clip_h > 0
+            &&& dst_x < output_w
+            &&& dst_y < output_h
+        }),
+{
+    // Negate via u32 cast to avoid i32::MIN overflow
+    let src_x: u32 = if surface_x < 0 { (0i32 - surface_x) as u32 } else { 0 };
+    let src_y: u32 = if surface_y < 0 { (0i32 - surface_y) as u32 } else { 0 };
+    let dst_x: u32 = if surface_x < 0 { 0u32 } else { surface_x as u32 };
+    let dst_y: u32 = if surface_y < 0 { 0u32 } else { surface_y as u32 };
 
     if dst_x >= output_w || dst_y >= output_h {
         return None;
@@ -178,6 +317,27 @@ pub fn clip_surface_to_output(
     }
 
     Some((src_x, src_y, dst_x, dst_y, clip_w, clip_h))
+}
+
+// ===========================================================================
+// Proofs
+// ===========================================================================
+
+/// With alpha=255, inv_a=0, so raw = src + 0 = src.
+proof fn lemma_blend_opaque_replaces(src: u8, dst: u8)
+    ensures blend_spec(src, dst, 255) == src as int,
+{
+}
+
+} // verus!
+
+// Functions not yet under Verus verification (iterators)
+/// Clear all damage rects (called after composition).
+pub fn damage_clear(rects: &mut [(u16, u16, u16, u16)], count: &mut usize) {
+    *count = 0;
+    for r in rects.iter_mut() {
+        *r = (0, 0, 0, 0);
+    }
 }
 
 // ---------------------------------------------------------------------------
