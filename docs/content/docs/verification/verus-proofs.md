@@ -3,11 +3,11 @@ title = "Verus Deductive Verification"
 weight = 25
 +++
 
-SynthOS uses [Verus](https://github.com/verus-lang/verus) for deductive verification of Rust code. Where Kani proves properties for bounded instances (e.g., `MAX_SLOTS=8`), Verus proves them for **all possible values** using SMT-based theorem proving (Z3).
+SynthOS uses [Verus](https://github.com/verus-lang/verus) for deductive verification of critical invariants. Where Kani proves properties for bounded instances (e.g., `MAX_SLOTS=8`), Verus proves them for **all possible values** using SMT-based theorem proving.
 
 ## Verification Hierarchy
 
-SynthOS employs three complementary verification tools on the **same source files**:
+SynthOS employs three complementary verification tools, each operating at a different level of assurance:
 
 | Tool | Method | Scope | Strength |
 |---|---|---|---|
@@ -15,121 +15,65 @@ SynthOS employs three complementary verification tools on the **same source file
 | Kani/CBMC | Bounded model checking | Implementation code | Actual Rust, bounded inputs |
 | Verus/Z3 | Deductive verification | Implementation code | Actual Rust, **all inputs** |
 
-## Inline Architecture
+The three tools form a verification pyramid: TLA+ captures system-level protocol invariants, Kani verifies bounded implementation correctness, and Verus provides unbounded proof of critical properties.
 
-Verus specs live **directly in the source files** inside `verus!{}` blocks. Ghost code (`spec fn`, `proof fn`, `requires`, `ensures`) is erased at compile time by Verus's `builtin_macros` proc-macro — zero runtime overhead, no separate verification crate.
+## What Verus Proves
 
-Three build modes operate on the same source:
+### Typed Pool Conservation (Noether's Theorem)
 
-```
-cargo check          → builtin_macros erases specs → standard Rust compiled
-cargo verus verify   → Verus checks specs (Z3)     → verified + compiled
-cargo kani           → #[cfg(kani)] harnesses      → bounded model checked
-```
+The typed pool allocator's central invariant — `free_count + allocated_count = capacity` — is proven to hold for **any** capacity, **any** slot size, and **any** sequence of operations:
 
-### Source File Structure
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8 | All slot sizes |
+| `add_page` | Conservation preserved, capacity grows | MAX_SLOTS=8, unwind=10 | All capacities |
+| `allocate` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
+| `free` | Conservation preserved, allocated - 1 | MAX_SLOTS=8 | All capacities |
+| `destroy` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8, unwind=10 | All capacities |
 
-```rust
-use builtin::*;
-use builtin_macros::*;
+This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
 
-verus! {
-    // Spec functions — define invariants (erased during normal build)
-    pub open spec fn well_formed(pool: &TypedPool) -> bool { ... }
+### Memory Address Arithmetic
 
-    // Proof functions — prove theorems (erased during normal build)
-    proof fn lemma_conservation(pool: &TypedPool) ensures ... { }
+The foundational memory types (`PhysAddr`, `VirtAddr`, `PageFrame`, `Permissions`, `MemoryRegion`) have deductive specifications proving correctness for all possible addresses:
 
-    // Exec functions with contracts — the real implementation
-    impl TypedPool {
-        pub fn allocate(&mut self) -> (result: Option<SlotHandle>)
-            requires well_formed(&*old(self)),
-            ensures
-                well_formed(&*final(self)),
-                result.is_some() ==> final(self).allocated == old(self).allocated + 1,
-        {
-            // actual implementation code
-        }
-    }
-}
-
-// Functions too complex for Verus stay outside
-impl TypedPool {
-    pub fn drain(&mut self) -> DrainIterator<'_> { ... }
-}
-
-// Kani harnesses — unchanged
-#[cfg(kani)]
-mod verification { ... }
-```
-
-### Key Patterns
-
-- **`&mut self` postconditions** use `old(self).field` (pre-state) and `final(self).field` (post-state)
-- **Constants** inside `verus!{}` shadow `#[cfg(kani)]`-gated outer constants — Verus verifies against production values, Kani uses smaller bounds
-- **Loops** use `while` with `decreases` clause (Verus doesn't support `for` loops or `+=`)
-- **`assume()`** marks known Z3 limitations (e.g., `trailing_zeros < 64`, popcount-counter correspondence) — always documented
-- **External types** from other modules use `#[verifier::external_type_specification]` or wrapper functions with `usize` parameters
-
-## Coverage
-
-25 of 26 modules in `catalyst-verified/` have inline Verus specs (96%). The only exception is `lib.rs` (module declarations only).
-
-### Allocator Conservation Chain (Noether's Theorem)
-
-| Layer | Module | Property |
+| Type | Function | Property |
 |---|---|---|
-| 0 | `allocator.rs` | `free_count + allocated_count = num_frames` |
-| 0.5 | `size_class_allocator.rs` | Per-class and cross-class conservation |
-| 1 | `typed_pool.rs` | `free_count + allocated_count = capacity` |
-| 2 | `compartment.rs` | Cross-pool conservation (apoptotic cleanup) |
+| `PhysAddr` / `VirtAddr` | `align_down` | Result is page-aligned, result <= original |
+| `PhysAddr` / `VirtAddr` | `align_up` | Result is page-aligned, result >= original |
+| `PhysAddr` / `VirtAddr` | `is_page_aligned` | Equivalent to `addr % PAGE_SIZE == 0` |
+| `PhysAddr` <-> `PageFrame` | Round-trip | `to_page_frame().to_phys_addr() == addr` (when aligned) |
+| `Permissions` | `from_bits` | Bounded to 3 bits, round-trip preserves valid values |
+| `Permissions` | `is_subset_of` | Reflexive, transitive, zero subset of all |
+| `MemoryRegion` | `overlaps` | Symmetric, self-overlapping (non-empty), disjoint detection |
+| `MemoryRegion` | `contains` | Equivalent to `base <= addr < base + size` |
 
-The conservation law is inspired by Noether's theorem: the symmetry between allocation and deallocation (they are structural inverses) implies a conserved quantity. Kani verifies this for finite instances; Verus proves it universally.
+Bitwise alignment operations (`& !(PAGE_SIZE - 1)`) are proven equivalent to modular arithmetic (`addr - addr % PAGE_SIZE`) using Verus `by(bit_vector)` assertions, then the modular properties are proven using `by(nonlinear_arith)`.
 
-### Security Properties
+## Architecture
 
-| Module | Properties Proven |
-|---|---|
-| `capabilities.rs` | Permission subsumption, derivation monotonicity, no privilege escalation |
-| `paging.rs` | `flags_to_permissions` correctness (bit-vector proofs) |
-| `io_capabilities.rs` | Port range validity, ownership, grant failure is no-op |
-| `shared_memory.rs` | Refcount conservation, handle uniqueness, no underflow |
+Verus specifications live in the `verus-verified/` crate at the repository root. This is a **separate crate** from `catalyst-verified/` because:
 
-### Kernel Infrastructure
+1. Verus requires Rust stable 1.96.0; the kernel workspace uses nightly with `build-std`
+2. The `verus!{}` macro syntax would break `cargo build` for developers without Verus
+3. Following the pattern established by the [Asterinas OS](https://github.com/asterinas/vostd)
 
-| Module | Properties Proven |
-|---|---|
-| `unsafe_patterns.rs` | memcpy/memset postconditions, page alignment, binary parser bounds |
-| `types.rs` | ProcessId round-trip, Message validity, Capability self-send |
-| `interrupts.rs` | Vector validity, PIC non-overlap, IRQ mapping correctness |
-| `irq_forward.rs` | Table well-formedness, registration postconditions |
-| `spawn.rs` | PID freshness, slot isolation |
-| `vma.rs` | Well-formedness, containment correctness |
-| `ramfs.rs` | FD isolation, capacity bounds |
-| `frame_metadata.rs` | Cross-validation conservation |
-| `heap_allocator.rs` | Bump allocator bounds |
+The `verus-verified/` crate re-declares types and functions from `catalyst-verified/` inside `verus!{}` blocks with formal specifications (`requires`, `ensures`, `invariant`). Verus erases all specification code before compilation — zero runtime overhead.
 
-### Subsystems
+### Drift Detection
 
-| Module | Properties Proven |
-|---|---|
-| `console.rs` | Cursor bounds, scroll copy invariants, tab alignment |
-| `framebuffer.rs` | Pixel offset bounds, clipping correctness |
-| `compositor.rs` | Alpha blend bounds, z-order count, damage accumulation |
-| `input_routing.rs` | Focus state, event queue well-formedness |
-| `ctp_protocol.rs` | Handshake state machine, frame header validity |
-| `service_registry.rs` | Registration well-formedness, capacity bound |
-| `service_graph.rs` | Tier bounds, node construction |
+The `run-verus.sh` script includes structural comparisons that warn when function signatures in `catalyst-verified/src/memory.rs` or `catalyst-verified/src/typed_pool.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
 
 ## Running Verus
 
 ```bash
-# Run all inline Verus proofs on catalyst-verified
-./scripts/run-verus.sh
+# Prerequisites: download Verus release to ~/.local/verus/
+# https://github.com/verus-lang/verus/releases
 
-# Prerequisites:
-#   Verus release in ~/.local/verus/
-#   Verus source at ~/Code/github.com/verus-lang/verus/ (for builtin_macros)
+# Run all Verus proofs
+./scripts/run-verus.sh
 ```
 
-The script temporarily moves the workspace `.cargo/config.toml` aside (same pattern as `run-kani.sh`) because `build-std` conflicts with Verus's stable toolchain.
+## Cross-Disciplinary Framing
+
+The conservation law `free + allocated = capacity` is inspired by Noether's theorem: the symmetry between allocation and deallocation (they are structural inverses) implies a conserved quantity. Kani can verify this for a finite number of instances — analogous to checking conservation in a finite phase space. Verus proves it universally — analogous to proving the symmetry itself implies conservation, for any system size.
