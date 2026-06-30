@@ -11,10 +11,12 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
+#[allow(dead_code)]
 mod consts {
     pub const MAX_VMAS_PER_PROCESS: usize = 8;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -215,6 +217,8 @@ impl VmaList {
     }
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

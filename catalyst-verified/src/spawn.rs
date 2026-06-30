@@ -16,16 +16,21 @@ use vstd::array::ArrayAdditionalSpecFns;
 
 pub const MAX_PROGRAMS: usize = 64;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_PROCESSES: usize = 64;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_PROCESSES: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +212,8 @@ pub fn validate_spawn(
     Ok(info)
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

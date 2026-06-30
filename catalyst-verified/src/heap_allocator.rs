@@ -12,6 +12,8 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const PAGE_SIZE: usize = 4096;
@@ -20,6 +22,8 @@ mod consts {
     pub const MAX_HEAP_SIZE: usize = 64 * 4096;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const PAGE_SIZE: usize = 4096;
@@ -28,6 +32,7 @@ mod consts {
     pub const MAX_HEAP_SIZE: usize = 4 * 4096;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -183,6 +188,8 @@ impl BumpAllocator {
     }
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

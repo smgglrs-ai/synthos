@@ -14,16 +14,21 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_IRQ_FORWARDS: usize = 16;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_IRQ_FORWARDS: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -217,6 +222,8 @@ impl IrqForwardTable {
     }
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

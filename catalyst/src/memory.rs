@@ -6,7 +6,7 @@
 //! with the kernel's runtime environment.
 
 use catalyst_verified::{PageFrameAllocator, PhysAddr};
-use catalyst_verified::frame_metadata::{FrameMetadataTable, FrameState};
+use catalyst_verified::frame_metadata::{FrameMetadataTable, FrameUsage};
 use spin::Mutex;
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
@@ -25,7 +25,7 @@ static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
 static mut FRAME_BASE_ADDR: usize = 0;
 
 /// Per-frame metadata for cross-validation against bitmap allocator
-static FRAME_METADATA: Mutex<FrameMetadataTable> = Mutex::new(FrameMetadataTable::new());
+static FRAME_METADATA: Mutex<FrameMetadataTable> = Mutex::new(FrameMetadataTable::const_new());
 
 
 /// Number of frames reserved for page table structures
@@ -119,10 +119,10 @@ fn find_largest_usable_region(regions: &MemoryRegions) -> (usize, usize) {
 /// Returns the physical address of the allocated frame, or MemoryError::OutOfMemory
 /// if no frames are available. The frame is zeroed before return.
 pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
-    allocate_frame_typed(FrameState::Kernel)
+    allocate_frame_typed(FrameUsage::KernelHeap)
 }
 
-pub fn allocate_frame_typed(state: FrameState) -> Result<PhysAddr, MemoryError> {
+pub fn allocate_frame_typed(usage: FrameUsage) -> Result<PhysAddr, MemoryError> {
     let allocator = FRAME_ALLOCATOR.lock();
 
     match allocator.as_ref() {
@@ -137,7 +137,7 @@ pub fn allocate_frame_typed(state: FrameState) -> Result<PhysAddr, MemoryError> 
                         core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
                     }
                     drop(allocator);
-                    let valid = FRAME_METADATA.lock().on_alloc(frame_idx, state);
+                    let valid = FRAME_METADATA.lock().mark_allocated(frame_idx, 0, usage);
                     if !valid {
                         log_error!("METADATA: bitmap/metadata mismatch on alloc frame ");
                         crate::kprint::print_u64(frame_idx as u64);
@@ -177,7 +177,7 @@ pub unsafe fn free_frame(addr: PhysAddr) {
         let frame_idx = frame.as_usize();
         alloc.free(frame);
         drop(allocator);
-        let valid = FRAME_METADATA.lock().on_free(frame_idx);
+        let valid = FRAME_METADATA.lock().release(frame_idx);
         if !valid {
             log_error!("METADATA: double-free detected on frame ");
             crate::kprint::print_u64(frame_idx as u64);

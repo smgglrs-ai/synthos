@@ -14,6 +14,8 @@ use crate::types::ProcessId;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_FILES: usize = 128;
@@ -23,6 +25,8 @@ mod consts {
     pub const MAX_DATA_SIZE: usize = 64;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_FILES: usize = 4;
@@ -32,6 +36,7 @@ mod consts {
     pub const MAX_DATA_SIZE: usize = 64;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -448,6 +453,8 @@ impl RamFsModel {
     }
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

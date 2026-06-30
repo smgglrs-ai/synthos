@@ -14,18 +14,23 @@ use vstd::array::ArrayAdditionalSpecFns;
 
 use crate::types::ProcessId;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
     pub const MAX_PROCESSES: usize = 64;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
     pub const MAX_PROCESSES: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,6 +293,8 @@ impl Default for IoCapabilityTable {
     }
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;

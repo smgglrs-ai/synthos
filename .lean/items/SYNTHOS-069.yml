@@ -1,6 +1,6 @@
 id: "SYNTHOS-069"
 title: "Kernel Miri shims for UB detection"
-status: planned
+status: done
 priority: low
 effort: XL
 depends_on: ['SYNTHOS-065', 'SYNTHOS-067']

@@ -12,18 +12,21 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_FRAMES: usize = 65536;
     pub const BITMAP_WORDS: usize = 1024; // MAX_FRAMES / 64
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_FRAMES: usize = 8;
     pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -226,6 +229,25 @@ impl FrameMetadataTable {
 }
 
 } // verus!
+
+impl FrameMetadataTable {
+    /// Const-evaluable constructor for static initialization.
+    /// Produces an empty table; call `init()` at runtime to set num_frames.
+    pub const fn const_new() -> Self {
+        FrameMetadataTable {
+            entries: [FrameEntry { owner: UNOWNED, usage: FrameUsage::Free, ref_count: 0 }; MAX_FRAMES],
+            num_frames: 0,
+            bitmap: [0u64; BITMAP_WORDS],
+            allocated: 0,
+        }
+    }
+
+    pub fn init(&mut self, num_frames: usize) {
+        if num_frames <= MAX_FRAMES {
+            self.num_frames = num_frames;
+        }
+    }
+}
 
 // ============================================================================
 // KANI VERIFICATION HARNESSES

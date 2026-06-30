@@ -11,6 +11,8 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::prelude::*;
 
+
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     /// Primary PIC offset (x86-64 standard remapping, above CPU exceptions)
@@ -19,12 +21,15 @@ mod consts {
     pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
 }
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const PIC_1_OFFSET: u8 = 32;
     pub const PIC_2_OFFSET: u8 = 40;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -321,6 +326,8 @@ impl InterruptIndex {
 // KANI VERIFICATION HARNESSES
 // ============================================================================
 
+
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;
