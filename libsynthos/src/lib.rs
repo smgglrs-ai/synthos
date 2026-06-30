@@ -47,6 +47,7 @@ pub mod kbd;      // Keyboard input (via kbd0 service)
 pub mod console;  // Console terminal (via console service)
 pub mod display;  // Display compositor (via display service)
 pub mod input;    // Unified input (via input-router service)
+pub mod gpu;      // GPU client API (via gpu0 service)
 
 // Re-export commonly used types
 pub use types::{ProcessId, Message, SyscallError};

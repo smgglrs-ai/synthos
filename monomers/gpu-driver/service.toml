@@ -1,0 +1,4 @@
+[service]
+provides = "gpu0"
+requires = ["policy"]
+optional = true

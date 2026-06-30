@@ -9,18 +9,21 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_COLS: usize = 160;
     pub const MAX_ROWS: usize = 75;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_COLS: usize = 160;
     pub const MAX_ROWS: usize = 75;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {

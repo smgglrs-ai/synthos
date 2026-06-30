@@ -25,7 +25,7 @@ items:
 
   - id: "SYNTHOS-060"
     title: "Virtio-GPU driver monomer (2D mode)"
-    status: planned
+    status: done
     priority: medium
     effort: L
     depends_on: ['SYNTHOS-056']
