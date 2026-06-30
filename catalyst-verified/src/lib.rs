@@ -14,6 +14,7 @@ pub mod types;
 pub mod memory;
 pub mod capabilities;
 pub mod allocator;
+pub mod frame_metadata;
 pub mod paging;
 pub mod interrupts;
 pub mod unsafe_patterns;

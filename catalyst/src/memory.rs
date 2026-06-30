@@ -6,6 +6,7 @@
 //! with the kernel's runtime environment.
 
 use catalyst_verified::{PageFrameAllocator, PhysAddr};
+use catalyst_verified::frame_metadata::{FrameMetadataTable, FrameState};
 use spin::Mutex;
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
@@ -22,6 +23,9 @@ static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
 /// Base address of the managed memory region
 /// Frame numbers are offsets from this base
 static mut FRAME_BASE_ADDR: usize = 0;
+
+/// Per-frame metadata for cross-validation against bitmap allocator
+static FRAME_METADATA: Mutex<FrameMetadataTable> = Mutex::new(FrameMetadataTable::new());
 
 
 /// Number of frames reserved for page table structures
@@ -57,6 +61,9 @@ pub fn init(boot_info: &'static BootInfo) {
     let allocator_mut_ptr = allocator_ptr as *mut PageFrameAllocator;
     unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
     *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
+
+    let num_frames = unsafe { (*allocator_ptr).num_frames() };
+    FRAME_METADATA.lock().init(num_frames);
 
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
 
@@ -112,6 +119,10 @@ fn find_largest_usable_region(regions: &MemoryRegions) -> (usize, usize) {
 /// Returns the physical address of the allocated frame, or MemoryError::OutOfMemory
 /// if no frames are available. The frame is zeroed before return.
 pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
+    allocate_frame_typed(FrameState::Kernel)
+}
+
+pub fn allocate_frame_typed(state: FrameState) -> Result<PhysAddr, MemoryError> {
     let allocator = FRAME_ALLOCATOR.lock();
 
     match allocator.as_ref() {
@@ -119,10 +130,18 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
+                    let frame_idx = frame.as_usize();
                     let offset_addr = frame.to_phys_addr().as_usize();
                     let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
                     unsafe {
                         core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
+                    }
+                    drop(allocator);
+                    let valid = FRAME_METADATA.lock().on_alloc(frame_idx, state);
+                    if !valid {
+                        log_error!("METADATA: bitmap/metadata mismatch on alloc frame ");
+                        crate::kprint::print_u64(frame_idx as u64);
+                        log_error!("\n\r");
                     }
                     Ok(PhysAddr::new(absolute_addr))
                 }
@@ -155,7 +174,15 @@ pub unsafe fn free_frame(addr: PhysAddr) {
         let absolute_addr = addr.as_usize();
         let offset_addr = absolute_addr - FRAME_BASE_ADDR;
         let frame = PhysAddr::new(offset_addr).to_page_frame();
+        let frame_idx = frame.as_usize();
         alloc.free(frame);
+        drop(allocator);
+        let valid = FRAME_METADATA.lock().on_free(frame_idx);
+        if !valid {
+            log_error!("METADATA: double-free detected on frame ");
+            crate::kprint::print_u64(frame_idx as u64);
+            log_error!("\n\r");
+        }
     }
 }
 

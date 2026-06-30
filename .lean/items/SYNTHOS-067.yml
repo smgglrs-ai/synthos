@@ -1,6 +1,6 @@
 id: "SYNTHOS-067"
 title: "Frame metadata cross-validation layer"
-status: planned
+status: done
 priority: medium
 effort: M
 depends_on: []

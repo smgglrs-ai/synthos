@@ -552,3 +552,11 @@
   summary: "Lifetime-scoped preemption and interrupt guards. Added PreemptGuard (RAII inc/dec of per-CPU preempt counter on GS:[18]) and InterruptGuard (saves RFLAGS, cli, restores IF on drop). Both are !Send+!Sync (CPU-local). Migrated sys_exit preempt_disable to PreemptGuard. Kept bare preempt_disable/enable as public API (delegates to internal _raw). Boot test passes."
   iteration: 2
   max_iterations: 20
+
+- timestamp: "2026-06-30T12:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-067"
+  summary: "Frame metadata cross-validation layer. Added FrameMetadataTable in catalyst-verified (65536-entry BSS array, 256KB). FrameState enum (Free/Kernel/User/Device/PageTable). on_alloc cross-validates frame is Free before marking allocated, on_free detects double-free. Integrated into allocate_frame/free_frame in catalyst/src/memory.rs. Added 4 Kani harnesses (roundtrip, double-alloc detection, double-free detection, conservation). Boot test passes with no metadata errors."
+  iteration: 3
+  max_iterations: 20
