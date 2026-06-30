@@ -118,7 +118,7 @@ pub fn set_syscall_stack_top(top: u64) {
     }
 }
 
-pub fn preempt_disable() {
+fn preempt_disable_raw() {
     unsafe {
         core::arch::asm!(
             "inc byte ptr gs:[18]",
@@ -127,13 +127,21 @@ pub fn preempt_disable() {
     }
 }
 
-pub fn preempt_enable() {
+fn preempt_enable_raw() {
     unsafe {
         core::arch::asm!(
             "dec byte ptr gs:[18]",
             options(nostack, preserves_flags)
         );
     }
+}
+
+pub fn preempt_disable() {
+    preempt_disable_raw();
+}
+
+pub fn preempt_enable() {
+    preempt_enable_raw();
 }
 
 pub fn is_preempt_disabled() -> bool {
@@ -146,6 +154,69 @@ pub fn is_preempt_disabled() -> bool {
         );
     }
     val > 0
+}
+
+/// RAII guard that disables preemption for its lifetime.
+///
+/// Preemption is re-enabled when the guard is dropped. Guards nest
+/// correctly — each increment/decrement is paired.
+///
+/// Not Send or Sync — guards are CPU-local.
+pub struct PreemptGuard {
+    _not_send: core::marker::PhantomData<*const ()>,
+}
+
+impl PreemptGuard {
+    pub fn new() -> Self {
+        preempt_disable_raw();
+        PreemptGuard {
+            _not_send: core::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for PreemptGuard {
+    fn drop(&mut self) {
+        preempt_enable_raw();
+    }
+}
+
+/// RAII guard that saves and disables interrupts for its lifetime.
+///
+/// Interrupt state is restored when the guard is dropped, preserving
+/// the previous interrupt enable/disable state.
+///
+/// Not Send or Sync — guards are CPU-local.
+pub struct InterruptGuard {
+    rflags_before: u64,
+    _not_send: core::marker::PhantomData<*const ()>,
+}
+
+impl InterruptGuard {
+    pub fn new() -> Self {
+        let rflags: u64;
+        unsafe {
+            core::arch::asm!(
+                "pushfq",
+                "pop {out}",
+                "cli",
+                out = out(reg) rflags,
+                options(preserves_flags)
+            );
+        }
+        InterruptGuard {
+            rflags_before: rflags,
+            _not_send: core::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.rflags_before & (1 << 9) != 0 {
+            unsafe { core::arch::asm!("sti", options(nostack, preserves_flags)); }
+        }
+    }
 }
 
 #[allow(dead_code)]

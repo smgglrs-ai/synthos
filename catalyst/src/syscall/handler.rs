@@ -397,7 +397,7 @@ fn sys_exit(code: u32) -> ! {
     log_info!(")\n\r");
 
     if let Some(p) = pid {
-        crate::per_cpu::preempt_disable();
+        let _preempt = crate::per_cpu::PreemptGuard::new();
 
         // PID 1 exit = system shutdown: terminate all other processes first
         if p.as_u64() == 1 {

@@ -1,6 +1,6 @@
 id: "SYNTHOS-066"
 title: "Lifetime-scoped preemption and interrupt guards"
-status: planned
+status: done
 priority: high
 effort: M
 depends_on: []

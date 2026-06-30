@@ -544,3 +544,11 @@
   summary: "Untyped memory abstraction. Created libsynthos/src/untyped.rs (UntypedRegion with bounds-checked volatile access, Pod trait, direction-typed DmaBuffer markers). Refactored mmio.rs to use UntypedRegion internally (adds bounds checking). Refactored dma.rs to use UntypedRegion (volatile zero, read_val/write_val). Migrated NVMe driver (11 volatile sites → read_val/write_val), igb network driver (9 volatile + 6 mutable ref sites → read_val/write_val), keyboard driver (1 site). Boot test passes."
   iteration: 1
   max_iterations: 20
+
+- timestamp: "2026-06-30T11:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-066"
+  summary: "Lifetime-scoped preemption and interrupt guards. Added PreemptGuard (RAII inc/dec of per-CPU preempt counter on GS:[18]) and InterruptGuard (saves RFLAGS, cli, restores IF on drop). Both are !Send+!Sync (CPU-local). Migrated sys_exit preempt_disable to PreemptGuard. Kept bare preempt_disable/enable as public API (delegates to internal _raw). Boot test passes."
+  iteration: 2
+  max_iterations: 20
