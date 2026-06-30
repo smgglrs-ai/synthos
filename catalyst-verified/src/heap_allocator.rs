@@ -4,34 +4,114 @@
 //! in libsynthos/src/alloc.rs has been replaced by a size-class pool allocator.
 //! This model is retained for reference and its Kani proofs remain valid as
 //! independent verification of bump allocation properties.
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded).
 
-const PAGE_SIZE: usize = 4096;
-const HEAP_START: usize = 0x50_0000;
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
 
 #[cfg(not(kani))]
-const MAX_HEAP_PAGES: usize = 64;
-#[cfg(kani)]
-const MAX_HEAP_PAGES: usize = 4;
-
-#[allow(dead_code)]
-const MAX_HEAP_SIZE: usize = MAX_HEAP_PAGES * PAGE_SIZE;
-
-#[derive(Debug, Clone)]
-pub struct BumpAllocator {
-    initialized: bool,
-    heap_end: usize,
-    next: usize,
-    pages_allocated: usize,
+mod consts {
+    pub const PAGE_SIZE: usize = 4096;
+    pub const HEAP_START: usize = 0x50_0000;
+    pub const MAX_HEAP_PAGES: usize = 64;
+    pub const MAX_HEAP_SIZE: usize = 64 * 4096;
 }
 
+#[cfg(kani)]
+mod consts {
+    pub const PAGE_SIZE: usize = 4096;
+    pub const HEAP_START: usize = 0x50_0000;
+    pub const MAX_HEAP_PAGES: usize = 4;
+    pub const MAX_HEAP_SIZE: usize = 4 * 4096;
+}
+
+use consts::*;
+
+verus! {
+
+// Constants for Verus verification — production values.
+pub const PAGE_SIZE: usize = 4096;
+pub const HEAP_START: usize = 0x50_0000;
+pub const MAX_HEAP_PAGES: usize = 64;
+pub const MAX_HEAP_SIZE: usize = 64 * 4096; // MAX_HEAP_PAGES * PAGE_SIZE
+
+// ============================================================================
+// Types
+// ============================================================================
+
+#[derive(Clone)]
+pub struct BumpAllocator {
+    pub initialized: bool,
+    pub heap_end: usize,
+    pub next: usize,
+    pub pages_allocated: usize,
+}
+
+// ============================================================================
+// Specifications
+// ============================================================================
+
+pub open spec fn well_formed(a: &BumpAllocator) -> bool {
+    &&& a.heap_end >= HEAP_START
+    &&& a.next >= HEAP_START
+    &&& a.next <= a.heap_end
+    &&& a.pages_allocated <= MAX_HEAP_PAGES
+    &&& a.heap_end == HEAP_START + a.pages_allocated * PAGE_SIZE
+}
+
+pub open spec fn heap_bounded(a: &BumpAllocator) -> bool {
+    a.heap_end <= HEAP_START + MAX_HEAP_SIZE
+}
+
+proof fn lemma_well_formed_implies_bounded(a: &BumpAllocator)
+    requires well_formed(a),
+    ensures heap_bounded(a),
+{
+    assert(a.pages_allocated <= MAX_HEAP_PAGES);
+    assert(a.pages_allocated * PAGE_SIZE <= MAX_HEAP_PAGES * PAGE_SIZE) by (nonlinear_arith)
+        requires a.pages_allocated <= MAX_HEAP_PAGES;
+}
+
+proof fn lemma_page_growth(pages: usize)
+    requires pages < MAX_HEAP_PAGES,
+    ensures (pages + 1) * PAGE_SIZE == pages * PAGE_SIZE + PAGE_SIZE,
+{
+    assert((pages + 1) * PAGE_SIZE == pages * PAGE_SIZE + 1 * PAGE_SIZE) by (nonlinear_arith);
+}
+
+// ============================================================================
+// Implementation
+// ============================================================================
+
 impl Default for BumpAllocator {
-    fn default() -> Self {
-        Self::new()
+    fn default() -> (r: Self)
+        ensures
+            !r.initialized,
+            r.heap_end == HEAP_START,
+            r.next == HEAP_START,
+            r.pages_allocated == 0,
+    {
+        BumpAllocator {
+            initialized: false,
+            heap_end: HEAP_START,
+            next: HEAP_START,
+            pages_allocated: 0,
+        }
     }
 }
 
 impl BumpAllocator {
-    pub const fn new() -> Self {
+    pub fn new() -> (r: Self)
+        ensures
+            well_formed(&r),
+            !r.initialized,
+            r.heap_end == HEAP_START,
+            r.next == HEAP_START,
+            r.pages_allocated == 0,
+    {
         BumpAllocator {
             initialized: false,
             heap_end: HEAP_START,
@@ -40,13 +120,44 @@ impl BumpAllocator {
         }
     }
 
-    pub fn init(&mut self) {
+    pub fn init(&mut self)
+        ensures
+            well_formed(&*final(self)),
+            final(self).initialized,
+            final(self).heap_end == HEAP_START,
+            final(self).next == HEAP_START,
+            final(self).pages_allocated == 0,
+    {
         self.heap_end = HEAP_START;
         self.next = HEAP_START;
         self.pages_allocated = 0;
         self.initialized = true;
     }
 
+    pub fn heap_end(&self) -> (r: usize)
+        ensures r == self.heap_end,
+    {
+        self.heap_end
+    }
+
+    pub fn next_ptr(&self) -> (r: usize)
+        ensures r == self.next,
+    {
+        self.next
+    }
+
+    pub fn is_initialized(&self) -> (r: bool)
+        ensures r == self.initialized,
+    {
+        self.initialized
+    }
+}
+
+} // verus!
+
+// Complex allocation logic with while loops stays outside verus!{}
+// (checked_add, is_power_of_two, and while loops with dynamic bounds)
+impl BumpAllocator {
     pub fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
         if !self.initialized || size == 0 || align == 0 {
             return None;
@@ -69,18 +180,6 @@ impl BumpAllocator {
 
         self.next = end;
         Some(aligned)
-    }
-
-    pub fn heap_end(&self) -> usize {
-        self.heap_end
-    }
-
-    pub fn next_ptr(&self) -> usize {
-        self.next
-    }
-
-    pub fn is_initialized(&self) -> bool {
-        self.initialized
     }
 }
 
@@ -135,7 +234,7 @@ mod verification {
 
         let _ = alloc.alloc(size, 1);
         assert!(
-            alloc.heap_end() <= HEAP_START + MAX_HEAP_SIZE,
+            alloc.heap_end() <= HEAP_START + MAX_HEAP_PAGES * PAGE_SIZE,
             "heap must not exceed maximum size"
         );
     }
