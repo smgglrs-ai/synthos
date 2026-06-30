@@ -2,15 +2,31 @@
 //!
 //! Models the spawn resource allocation sequence as a state machine.
 //! Verifies preconditions and postconditions without kernel dependencies.
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded model checking).
 
 use crate::types::ProcessId;
+
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
+#[allow(unused_imports)]
+use vstd::array::ArrayAdditionalSpecFns;
 
 pub const MAX_PROGRAMS: usize = 64;
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 64;
+mod consts {
+    pub const MAX_PROCESSES: usize = 64;
+}
+
 #[cfg(kani)]
-pub const MAX_PROCESSES: usize = 4;
+mod consts {
+    pub const MAX_PROCESSES: usize = 4;
+}
+
+use consts::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnError {
@@ -38,41 +54,137 @@ impl ProgramInfo {
     }
 }
 
+verus! {
+
+// Constants for Verus verification — shadow the cfg-gated consts outside.
+pub const MAX_PROCESSES: usize = 64;
+
+// ============================================================================
+// Types
+// ============================================================================
+
 pub struct PidAllocator {
-    used: [bool; MAX_PROCESSES],
+    pub used: [bool; MAX_PROCESSES],
 }
 
-impl Default for PidAllocator {
-    fn default() -> Self {
-        Self::new()
-    }
+// ============================================================================
+// Specifications
+// ============================================================================
+
+/// A PID index is free
+pub open spec fn pid_is_free(alloc: &PidAllocator, idx: int) -> bool {
+    0 <= idx < MAX_PROCESSES as int && !alloc.used[idx]
 }
+
+/// A PID index is used
+pub open spec fn pid_is_used(alloc: &PidAllocator, idx: int) -> bool {
+    0 <= idx < MAX_PROCESSES as int && alloc.used[idx]
+}
+
+// ============================================================================
+// Implementation with inline specifications
+// ============================================================================
 
 impl PidAllocator {
-    pub const fn new() -> Self {
+    pub fn new() -> (alloc: Self)
+        ensures
+            forall |i: int| 0 <= i < MAX_PROCESSES as int ==> !alloc.used[i],
+    {
         PidAllocator { used: [false; MAX_PROCESSES] }
     }
 
-    pub fn mark_used(&mut self, pid: ProcessId) {
-        let idx = pid.as_u64() as usize;
+    pub fn mark_used(&mut self, idx: usize)
+        ensures
+            idx < MAX_PROCESSES ==> final(self).used[idx as int],
+            forall |j: int| 0 <= j < MAX_PROCESSES as int && j != idx as int
+                ==> final(self).used[j] == old(self).used[j],
+    {
         if idx < MAX_PROCESSES {
             self.used[idx] = true;
         }
     }
 
-    pub fn allocate(&mut self) -> Option<ProcessId> {
-        for i in 0..MAX_PROCESSES {
+    pub fn allocate(&mut self) -> (result: Option<usize>)
+        ensures
+            result.is_some() ==> {
+                let idx = result.unwrap() as int;
+                &&& 0 <= idx < MAX_PROCESSES as int
+                &&& !old(self).used[idx]
+                &&& final(self).used[idx]
+            },
+            result.is_none() ==> *final(self) == *old(self),
+            // Non-allocated slots are unchanged
+            result.is_some() ==> forall |j: int|
+                0 <= j < MAX_PROCESSES as int && j != result.unwrap() as int
+                    ==> final(self).used[j] == old(self).used[j],
+    {
+        let mut i: usize = 0;
+        while i < MAX_PROCESSES
+            invariant
+                i <= MAX_PROCESSES,
+                *self == *old(self),
+            decreases MAX_PROCESSES - i,
+        {
             if !self.used[i] {
                 self.used[i] = true;
-                return Some(ProcessId::new(i as u64));
+                return Some(i);
             }
+            i = i + 1;
         }
         None
     }
 
-    pub fn is_used(&self, pid: ProcessId) -> bool {
-        let idx = pid.as_u64() as usize;
+    pub fn is_used(&self, idx: usize) -> (result: bool)
+        ensures
+            idx < MAX_PROCESSES ==> result == self.used[idx as int],
+            idx >= MAX_PROCESSES ==> !result,
+    {
         idx < MAX_PROCESSES && self.used[idx]
+    }
+
+    pub fn free(&mut self, idx: usize)
+        ensures
+            idx < MAX_PROCESSES ==> !final(self).used[idx as int],
+            forall |j: int| 0 <= j < MAX_PROCESSES as int && j != idx as int
+                ==> final(self).used[j] == old(self).used[j],
+    {
+        if idx < MAX_PROCESSES {
+            self.used[idx] = false;
+        }
+    }
+}
+
+// ============================================================================
+// Proofs
+// ============================================================================
+
+proof fn lemma_allocate_yields_fresh(alloc_old: &PidAllocator, alloc_new: &PidAllocator, idx: int)
+    requires
+        0 <= idx < MAX_PROCESSES as int,
+        !alloc_old.used[idx],
+        alloc_new.used[idx],
+        forall |j: int| 0 <= j < MAX_PROCESSES as int && j != idx
+            ==> alloc_new.used[j] == alloc_old.used[j],
+    ensures
+        pid_is_used(alloc_new, idx),
+        !pid_is_used(alloc_old, idx),
+{
+}
+
+} // verus!
+
+// Functions using ProcessId stay outside verus! (ProcessId not Verus-verified)
+impl PidAllocator {
+    pub fn mark_used_pid(&mut self, pid: ProcessId) {
+        self.mark_used(pid.as_u64() as usize);
+    }
+
+    pub fn allocate_pid(&mut self) -> Option<ProcessId> {
+        self.allocate().map(|idx| ProcessId::new(idx as u64))
+    }
+
+    pub fn is_used_pid(&self, pid: ProcessId) -> bool {
+        self.is_used(pid.as_u64() as usize)
     }
 }
 
@@ -131,8 +243,8 @@ mod verification {
     fn verify_pid_allocation_bounded() {
         let mut alloc = PidAllocator::new();
         for _ in 0..MAX_PROCESSES {
-            if let Some(pid) = alloc.allocate() {
-                assert!((pid.as_u64() as usize) < MAX_PROCESSES);
+            if let Some(idx) = alloc.allocate() {
+                assert!(idx < MAX_PROCESSES);
             }
         }
         assert!(alloc.allocate().is_none(), "must fail when full");
