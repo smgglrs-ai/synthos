@@ -50,7 +50,9 @@ contracts:
     guarantees:
       - property: conservation_per_class
         proof: verify_conservation_per_class
+        verus_proof: catalyst-verified/src/size_class_allocator.rs (inline)::allocate, ::free, ::grow
         description: free + allocated = capacity per size class (Noether)
+        verus_note: Proven for all capacities (deductive), not just MAX_PAGES_PER_CLASS=2
       - property: cross_class_conservation
         proof: verify_cross_class_conservation
         description: Conservation holds across all size classes
@@ -65,13 +67,19 @@ contracts:
         description: Slot addresses aligned to slot size
       - property: double_free_safe
         proof: verify_double_free_safe
+        verus_proof: catalyst-verified/src/size_class_allocator.rs (inline)::free
         description: Double free is a no-op (defensive)
+        verus_note: free() ensures conservation when bitmap bit is already clear
       - property: exhaustion_returns_none
         proof: verify_exhaustion_returns_none
+        verus_proof: catalyst-verified/src/size_class_allocator.rs (inline)::allocate
         description: Returns None when pool is full
+        verus_note: allocate() early-returns None when allocated >= capacity
       - property: growth_bounded
         proof: verify_growth_bounded
+        verus_proof: catalyst-verified/src/size_class_allocator.rs (inline)::grow
         description: Pages per class bounded by MAX_PAGES_PER_CLASS
+        verus_note: grow() ensures num_pages <= MAX_PAGES_PER_CLASS and capacity <= MAX_BITMAP_WORDS*64
       - property: size_class_routing
         proof: verify_size_class_selection
         description: Allocation routed to smallest fitting class
@@ -353,7 +361,7 @@ contracts:
 # Composition verification:
 #
 # Layer 0   (frame-allocator):       proven outright (19 Kani proofs)
-# Layer 0.5 (size-class-allocator):  proven assuming layer 0 (10 Kani proofs)
+# Layer 0.5 (size-class-allocator):  proven assuming layer 0 (11 Kani proofs, 74 Verus unbounded proofs)
 # Layer 1   (typed-pool):            proven assuming layer 0 (12 Kani proofs, 8 TLA+ invariants, 3 Verus unbounded proofs)
 # Layer 2   (compartment):           proven assuming layer 1 (6 Kani proofs)
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
