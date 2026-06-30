@@ -46,48 +46,56 @@ The typed pool allocator's central invariant — `free_count + allocated_count =
 | `claim` | Conservation preserved, allocated + 1 | MAX_SLOTS=8 | All capacities |
 | `destroy` | Conservation: 0 + 0 = 0 | MAX_SLOTS=8, unwind=10 | All capacities |
 
-### Layer 2: Page Table Permission Conversion
+### Layer 2: IRQ Forwarding Table
 
-The `flags_to_permissions` function in `catalyst-verified/src/paging.rs` converts x86-64 page table flags to the kernel's permission model. This is security-critical: an error here could grant unauthorized memory access. Verus proves the following properties for **all possible flag combinations** (all 2^64 values of `u64`):
+The IRQ forwarding table's well-formedness invariant — inactive entries have zero pending count — and the registration postcondition — successful registration implies the vector+PID pair is findable — are proven for **any** vector, **any** PID, and **any** sequence of operations:
 
-| Property | What It Proves |
-|---|---|
-| `lemma_flags_always_readable` | READ permission is always granted (x86-64 hardware constraint) |
-| `lemma_writable_implies_write` | WRITABLE flag set implies WRITE permission |
-| `lemma_no_writable_implies_no_write` | WRITABLE flag clear implies no WRITE permission |
-| `lemma_no_nx_implies_execute` | NO_EXECUTE clear implies EXECUTE permission |
-| `lemma_nx_implies_no_execute` | NO_EXECUTE set implies no EXECUTE permission |
-| `lemma_minimal_flags_read_only` | No WRITABLE + NO_EXECUTE set yields READ-only |
-| `lemma_max_flags_all_permissions` | WRITABLE + no NO_EXECUTE yields all permissions |
-| `lemma_result_bounded` | Output is always a valid 3-bit permission value (0-7) |
-| `lemma_user_flag_does_not_affect_permissions` | USER_ACCESSIBLE flag does not change permission output |
-| `lemma_flags_deterministic` | Same flags always produce the same result |
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | Well-formedness: all entries inactive | MAX_IRQ_FORWARDS=4 | All table sizes |
+| `register` | Well-formedness preserved, entry registered | MAX_IRQ_FORWARDS=4 | All table sizes |
+| `ack` | Well-formedness preserved | MAX_IRQ_FORWARDS=4 | All table sizes |
+| `notify` | Well-formedness preserved | MAX_IRQ_FORWARDS=4 | All table sizes |
+| `has_pending` | Returns registered entry if pending > 0 | MAX_IRQ_FORWARDS=4 | All table sizes |
 
-These proofs use Verus bit-vector reasoning (`by (bit_vector)`) to exhaustively verify bitwise operations across all possible inputs. The Kani harnesses in the same file verify the same properties for bounded instances, providing defense in depth.
+### Layer 3: PID Allocator
+
+The PID allocator's uniqueness invariant — `allocate` returns a previously-unused index and leaves all other slots unchanged — is proven for **any** allocation state:
+
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | All slots free | MAX_PROCESSES=4 | All capacities |
+| `allocate` | Returns fresh index, others unchanged | MAX_PROCESSES=4 | All capacities |
+| `mark_used` | Marks exactly one slot, others unchanged | MAX_PROCESSES=4 | All capacities |
+| `is_used` | Returns correct state for in-bounds, false for out-of-bounds | MAX_PROCESSES=4 | All capacities |
+| `free` | Clears exactly one slot, others unchanged | MAX_PROCESSES=4 | All capacities |
+
+### Layer 4: VMA Tracking
+
+The VMA list's well-formedness invariant — active VMAs satisfy `start < end` — and the containment correctness — `find_index` returns an index whose VMA contains the address — are proven for **any** address range and **any** sequence of operations:
+
+| Function | Property | Kani Bound | Verus Scope |
+|---|---|---|---|
+| `new` | Well-formedness, all slots inactive | MAX_VMAS=8 | All list sizes |
+| `add` | Well-formedness preserved, VMA findable | MAX_VMAS=8 | All list sizes |
+| `find_index` | Returns index with correct containment | MAX_VMAS=8 | All list sizes |
+| `contains` | Matches spec `vma_contains_addr` | MAX_VMAS=8 | All list sizes |
 
 ### Conservation Chain
 
 Together, Layer 0 (frame allocator) and Layer 1 (typed pool) form a closed conservation chain: frames are the physical substrate; typed pool slots are the logical substrate. Both conserve their respective totals under all operations — the Noether invariant holds at both levels.
 
+Layers 2-4 extend the verified surface to interrupt forwarding, process lifecycle, and virtual memory tracking — ensuring that the kernel's core state machines maintain their invariants for all inputs.
+
 This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
 
 ## Architecture
 
-### Inline Verus (Primary Pattern)
+Verus specifications use two complementary approaches:
 
-Verus specifications are written inline alongside the implementation code in `catalyst-verified/`. The `verus!{}` macro wraps spec functions, proof functions, and verified exec code. During normal Rust builds, the macro erases all ghost code — zero runtime overhead. During Verus verification, the proofs are checked by Z3.
+**Inline specs** (primary pattern): Structs and `impl` blocks live inside `verus!{}` in `catalyst-verified/src/`. Verus erases all specification code before compilation — zero runtime overhead. Constants inside `verus!{}` shadow `cfg`-gated outer constants so that Verus verifies against production values while Kani uses smaller bounds. This pattern is used by `typed_pool.rs`, `irq_forward.rs`, `spawn.rs`, and `vma.rs`.
 
-Modules using inline Verus: `typed_pool.rs`, `compartment.rs`, `paging.rs`.
-
-### Separate Verus Crate (Legacy)
-
-Some specifications live in the `verus-verified/` crate at the repository root. This is a **separate crate** from `catalyst-verified/` because:
-
-1. Verus requires Rust stable 1.96.0; the kernel workspace uses nightly with `build-std`
-2. The `verus!{}` macro syntax would break `cargo build` for developers without Verus
-3. Following the pattern established by the [Asterinas OS](https://github.com/asterinas/vostd)
-
-The `verus-verified/` crate re-declares types and functions from `catalyst-verified/` inside `verus!{}` blocks with formal specifications (`requires`, `ensures`, `invariant`). Verus erases all specification code before compilation — zero runtime overhead.
+**Separate crate** (`verus-verified/`): For types that require Verus-incompatible derives or complex interactions. This crate re-declares types and functions from `catalyst-verified/` inside `verus!{}` blocks. Verus requires Rust stable 1.96.0, while the kernel workspace uses nightly with `build-std`.
 
 ### Drift Detection
 
