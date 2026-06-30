@@ -11,6 +11,7 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const CTP_FRAME_HEADER_SIZE: usize = 5;
@@ -19,6 +20,7 @@ mod consts {
     pub const MAX_TOKEN_SERVICES: usize = 8;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const CTP_FRAME_HEADER_SIZE: usize = 5;
@@ -27,6 +29,7 @@ mod consts {
     pub const MAX_TOKEN_SERVICES: usize = 8;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -179,6 +182,7 @@ pub fn token_service_check(
     false
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod proofs {
     use super::*;

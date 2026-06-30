@@ -341,6 +341,106 @@ pub fn damage_clear(rects: &mut [(u16, u16, u16, u16)], count: &mut usize) {
 }
 
 // ---------------------------------------------------------------------------
+// Compositor trait contracts — implementations must satisfy these
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pixel {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Pixel {
+    pub const fn transparent() -> Self {
+        Pixel { r: 0, g: 0, b: 0, a: 0 }
+    }
+
+    pub const fn opaque(r: u8, g: u8, b: u8) -> Self {
+        Pixel { r, g, b, a: 255 }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LayerRef {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub z_order: i32,
+}
+
+pub enum CompError {
+    DimensionMismatch,
+    OutOfBounds,
+}
+
+/// Blend trait — per-pixel compositing operation.
+pub trait Blend {
+    fn composite_scanline(
+        src: &[Pixel],
+        dst: &mut [Pixel],
+    ) -> Result<(), CompError>;
+}
+
+/// Compose trait — full scene composition.
+pub trait Compose {
+    fn compose_layers(
+        layers: &[LayerRef],
+        layer_data: &[&[Pixel]],
+        output: &mut [Pixel],
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<(), CompError>;
+}
+
+/// CPU reference compositor — the specification implementation.
+pub struct CpuCompositor;
+
+impl Blend for CpuCompositor {
+    fn composite_scanline(src: &[Pixel], dst: &mut [Pixel]) -> Result<(), CompError> {
+        if src.len() != dst.len() {
+            return Err(CompError::DimensionMismatch);
+        }
+        for i in 0..src.len() {
+            let (r, g, b) = alpha_blend_pixel(
+                src[i].r, src[i].g, src[i].b, src[i].a,
+                dst[i].r, dst[i].g, dst[i].b,
+            );
+            dst[i] = Pixel { r, g, b, a: 255 };
+        }
+        Ok(())
+    }
+}
+
+/// Compare two pixel buffers within a per-channel tolerance.
+/// Returns (pass, max_deviation).
+pub fn compare_outputs(a: &[Pixel], b: &[Pixel], tolerance: u8) -> (bool, u8) {
+    if a.len() != b.len() {
+        return (false, 255);
+    }
+    let mut max_dev: u8 = 0;
+    for i in 0..a.len() {
+        let dr = (a[i].r as i16 - b[i].r as i16).unsigned_abs() as u8;
+        let dg = (a[i].g as i16 - b[i].g as i16).unsigned_abs() as u8;
+        let db = (a[i].b as i16 - b[i].b as i16).unsigned_abs() as u8;
+        let d = dr.max(dg).max(db);
+        if d > max_dev {
+            max_dev = d;
+        }
+    }
+    (max_dev <= tolerance, max_dev)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationTier {
+    Compiled,
+    Tested,
+    Proven,
+}
+
+// ---------------------------------------------------------------------------
 // Kani verification harnesses
 // ---------------------------------------------------------------------------
 

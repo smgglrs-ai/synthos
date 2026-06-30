@@ -19,16 +19,19 @@ pub const MAX_SERVICE_NAME_LEN: usize = 16;
 pub const MAX_REQUIRES: usize = 8;
 pub const MAX_WANTS: usize = 4;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_MONOMERS: usize = 32;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_MONOMERS: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -324,6 +327,7 @@ pub fn deps_ready(node: &GraphNode, nodes: &[GraphNode], count: usize) -> bool {
     true
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod proofs {
     use super::*;

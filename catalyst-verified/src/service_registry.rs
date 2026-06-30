@@ -12,18 +12,21 @@ use builtin_macros::*;
 
 use crate::types::ProcessId;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_SERVICE_NAME_LEN: usize = 16;
     pub const MAX_SERVICES: usize = 16;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_SERVICE_NAME_LEN: usize = 4;
     pub const MAX_SERVICES: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +197,7 @@ impl ServiceRegistry {
     }
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
     use super::*;
