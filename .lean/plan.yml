@@ -19,7 +19,7 @@ items:
 
   - id: "SYNTHOS-066"
     title: "Lifetime-scoped preemption and interrupt guards"
-    status: planned
+    status: done
     priority: high
     effort: M
 
@@ -46,7 +46,7 @@ items:
 
   - id: "SYNTHOS-067"
     title: "Frame metadata cross-validation layer"
-    status: planned
+    status: done
     priority: medium
     effort: M
 
