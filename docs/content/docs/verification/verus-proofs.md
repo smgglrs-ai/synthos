@@ -33,6 +33,23 @@ The typed pool allocator's central invariant — `free_count + allocated_count =
 
 This upgrades the Noether analogy from a bounded model (finite phase space checked exhaustively) to a true universal statement (for all N, the symmetry between alloc and free implies conservation).
 
+### Memory Address Arithmetic
+
+The foundational memory types (`PhysAddr`, `VirtAddr`, `PageFrame`, `Permissions`, `MemoryRegion`) have deductive specifications proving correctness for all possible addresses:
+
+| Type | Function | Property |
+|---|---|---|
+| `PhysAddr` / `VirtAddr` | `align_down` | Result is page-aligned, result <= original |
+| `PhysAddr` / `VirtAddr` | `align_up` | Result is page-aligned, result >= original |
+| `PhysAddr` / `VirtAddr` | `is_page_aligned` | Equivalent to `addr % PAGE_SIZE == 0` |
+| `PhysAddr` <-> `PageFrame` | Round-trip | `to_page_frame().to_phys_addr() == addr` (when aligned) |
+| `Permissions` | `from_bits` | Bounded to 3 bits, round-trip preserves valid values |
+| `Permissions` | `is_subset_of` | Reflexive, transitive, zero subset of all |
+| `MemoryRegion` | `overlaps` | Symmetric, self-overlapping (non-empty), disjoint detection |
+| `MemoryRegion` | `contains` | Equivalent to `base <= addr < base + size` |
+
+Bitwise alignment operations (`& !(PAGE_SIZE - 1)`) are proven equivalent to modular arithmetic (`addr - addr % PAGE_SIZE`) using Verus `by(bit_vector)` assertions, then the modular properties are proven using `by(nonlinear_arith)`.
+
 ## Architecture
 
 Verus specifications live in the `verus-verified/` crate at the repository root. This is a **separate crate** from `catalyst-verified/` because:
@@ -45,7 +62,7 @@ The `verus-verified/` crate re-declares types and functions from `catalyst-verif
 
 ### Drift Detection
 
-The `run-verus.sh` script includes a structural comparison that warns when function signatures in `catalyst-verified/src/typed_pool.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
+The `run-verus.sh` script includes structural comparisons that warn when function signatures in `catalyst-verified/src/memory.rs` or `catalyst-verified/src/typed_pool.rs` differ from their Verus counterparts. The [contract registry](/docs/verification/correspondence/) tracks which properties have Verus proofs alongside their Kani and TLA+ counterparts.
 
 ## Running Verus
 

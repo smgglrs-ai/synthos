@@ -34,6 +34,22 @@ echo "Verus: $($VERUS_BIN --version 2>&1 | head -3)"
 echo ""
 echo "=== Drift Detection ==="
 
+# Memory types drift detection
+CATALYST_MEM_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/memory.rs" \
+    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
+VERUS_MEM_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/memory.rs" \
+    | grep -v 'proof fn\|spec fn\|open spec' | grep -oP 'fn \w+' | sort)
+
+MEM_MISSING=$(comm -23 <(echo "$CATALYST_MEM_FN_NAMES") <(echo "$VERUS_MEM_FN_NAMES"))
+if [ -n "$MEM_MISSING" ]; then
+    echo "Warning: Functions in catalyst-verified/memory.rs but missing from verus-verified:"
+    echo "$MEM_MISSING" | sed 's/^/  /'
+    echo "(These functions lack Verus specifications)"
+else
+    echo "All catalyst-verified memory functions have Verus counterparts."
+fi
+
+# Typed pool drift detection
 CATALYST_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/typed_pool.rs" \
     | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
 VERUS_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/typed_pool.rs" \
@@ -53,5 +69,9 @@ echo ""
 echo "=== Running Verus Verification ==="
 cd "$VERUS_CRATE"
 
+echo "Verifying: src/memory.rs"
+"$VERUS_BIN" src/memory.rs "$@"
+
+echo ""
 echo "Verifying: src/typed_pool.rs"
 "$VERUS_BIN" src/typed_pool.rs "$@"

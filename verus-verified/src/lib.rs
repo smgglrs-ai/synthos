@@ -14,4 +14,5 @@
 
 use vstd::prelude::*;
 
+pub mod memory;
 pub mod typed_pool;
