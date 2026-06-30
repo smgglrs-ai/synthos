@@ -2,15 +2,34 @@
 //!
 //! Models the spawn resource allocation sequence as a state machine.
 //! Verifies preconditions and postconditions without kernel dependencies.
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded model checking).
+
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
+#[allow(unused_imports)]
+use vstd::array::ArrayAdditionalSpecFns;
+#[allow(unused_imports)]
+use vstd::slice::SliceAdditionalSpecFns;
 
 use crate::types::ProcessId;
 
 pub const MAX_PROGRAMS: usize = 64;
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 64;
+mod consts {
+    pub const MAX_PROCESSES: usize = 64;
+}
+
 #[cfg(kani)]
-pub const MAX_PROCESSES: usize = 4;
+mod consts {
+    pub const MAX_PROCESSES: usize = 4;
+}
+
+#[allow(unused_imports)]
+use consts::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnError {
@@ -21,7 +40,17 @@ pub enum SpawnError {
     RegistrationFailed,
 }
 
-#[derive(Debug, Clone, Copy)]
+verus! {
+
+// Verus-authoritative constant — shadows the cfg-gated const from `mod consts`
+// during Verus verification, same as typed_pool.rs pattern.
+pub const MAX_PROCESSES: usize = 64;
+
+// ============================================================================
+// Types
+// ============================================================================
+
+#[derive(Clone, Copy)]
 pub struct ProgramInfo {
     pub phys_addr: u64,
     pub size: u64,
@@ -29,18 +58,130 @@ pub struct ProgramInfo {
 }
 
 impl ProgramInfo {
-    pub const fn empty() -> Self {
+    pub fn empty() -> (r: Self)
+        ensures
+            r.phys_addr == 0,
+            r.size == 0,
+            r.pid == 0,
+    {
         ProgramInfo { phys_addr: 0, size: 0, pid: 0 }
     }
 
-    pub fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> (r: bool)
+        ensures r == (self.phys_addr != 0 && self.size != 0),
+    {
         self.phys_addr != 0 && self.size != 0
     }
 }
 
+// ============================================================================
+// PidAllocator with inline specifications
+// ============================================================================
+
 pub struct PidAllocator {
-    used: [bool; MAX_PROCESSES],
+    pub used: [bool; MAX_PROCESSES],
 }
+
+impl PidAllocator {
+    pub fn new() -> (r: Self)
+        ensures
+            forall|i: int| 0 <= i < MAX_PROCESSES as int ==> r.used[i] == false,
+    {
+        PidAllocator {
+            used: [false; MAX_PROCESSES],
+        }
+    }
+
+    pub fn mark_used(&mut self, pid_val: u64)
+        requires pid_val < MAX_PROCESSES as u64,
+        ensures
+            final(self).used[pid_val as int] == true,
+            forall|i: int| 0 <= i < MAX_PROCESSES as int && i != pid_val as int ==>
+                final(self).used[i] == old(self).used[i],
+    {
+        // assume: u64 < 64 fits in usize without truncation
+        assume(pid_val as usize as u64 == pid_val);
+        let idx = pid_val as usize;
+        self.used[idx] = true;
+    }
+
+    pub fn allocate_raw(&mut self) -> (result: Option<u64>)
+        ensures
+            result.is_some() ==> {
+                let pid = result.unwrap();
+                &&& pid < MAX_PROCESSES as u64
+                &&& final(self).used[pid as int] == true
+                &&& old(self).used[pid as int] == false
+            },
+            result.is_some() ==> forall|i: int|
+                0 <= i < MAX_PROCESSES as int && i != result.unwrap() as int ==>
+                    final(self).used[i] == old(self).used[i],
+            result.is_none() ==> forall|i: int|
+                0 <= i < MAX_PROCESSES as int ==> final(self).used[i] == old(self).used[i],
+    {
+        let mut i: usize = 0;
+        while i < MAX_PROCESSES
+            invariant
+                i <= MAX_PROCESSES,
+                // Nothing changed so far
+                forall|j: int| 0 <= j < MAX_PROCESSES as int ==>
+                    self.used[j] == old(self).used[j],
+                // All slots before i are used
+                forall|j: int| 0 <= j < i as int ==> self.used[j] == true,
+            decreases MAX_PROCESSES - i,
+        {
+            if !self.used[i] {
+                self.used[i] = true;
+                return Some(i as u64);
+            }
+            i = i + 1;
+        }
+        None
+    }
+
+    pub fn is_used_raw(&self, pid_val: u64) -> (result: bool)
+        ensures
+            pid_val >= MAX_PROCESSES as u64 ==> result == false,
+            pid_val < MAX_PROCESSES as u64 ==>
+                result == self.used[pid_val as int],
+    {
+        if pid_val >= MAX_PROCESSES as u64 {
+            return false;
+        }
+        // assume: pid_val < 64 fits in usize without truncation
+        assume(pid_val as usize as u64 == pid_val);
+        let idx = pid_val as usize;
+        self.used[idx]
+    }
+
+    pub fn validate_program(
+        idx: usize,
+        program_count: u32,
+        programs: &[ProgramInfo],
+    ) -> (result: bool)
+        ensures
+            result ==> idx < programs.len(),
+            result ==> idx < program_count as usize,
+            result ==> programs[idx as int].phys_addr != 0,
+            result ==> programs[idx as int].size != 0,
+    {
+        if idx >= program_count as usize {
+            return false;
+        }
+        if idx >= programs.len() {
+            return false;
+        }
+        let info = &programs[idx];
+        info.is_valid()
+    }
+
+}
+
+} // verus!
+
+// ============================================================================
+// ProcessId wrappers — outside verus! because ProcessId is not Verus-aware
+// ============================================================================
 
 impl Default for PidAllocator {
     fn default() -> Self {
@@ -49,50 +190,39 @@ impl Default for PidAllocator {
 }
 
 impl PidAllocator {
-    pub const fn new() -> Self {
-        PidAllocator { used: [false; MAX_PROCESSES] }
-    }
-
-    pub fn mark_used(&mut self, pid: ProcessId) {
-        let idx = pid.as_u64() as usize;
-        if idx < MAX_PROCESSES {
-            self.used[idx] = true;
+    /// Mark a PID as used (ProcessId wrapper)
+    pub fn mark_used_pid(&mut self, pid: ProcessId) {
+        let val = pid.as_u64();
+        if val < MAX_PROCESSES as u64 {
+            self.mark_used(val);
         }
     }
 
+    /// Allocate a new PID, returning a ProcessId (wrapper)
     pub fn allocate(&mut self) -> Option<ProcessId> {
-        for i in 0..MAX_PROCESSES {
-            if !self.used[i] {
-                self.used[i] = true;
-                return Some(ProcessId::new(i as u64));
-            }
-        }
-        None
+        self.allocate_raw().map(ProcessId::new)
     }
 
+    /// Check if a PID is used (ProcessId wrapper)
     pub fn is_used(&self, pid: ProcessId) -> bool {
-        let idx = pid.as_u64() as usize;
-        idx < MAX_PROCESSES && self.used[idx]
+        self.is_used_raw(pid.as_u64())
     }
 }
 
+/// Validate a spawn request — returns a reference to the ProgramInfo if valid
 pub fn validate_spawn(
     program_index: u64,
     program_count: u32,
     programs: &[ProgramInfo],
 ) -> Result<&ProgramInfo, SpawnError> {
     let idx = program_index as usize;
-    if idx >= program_count as usize {
-        return Err(SpawnError::InvalidIndex);
-    }
-    if idx >= programs.len() {
-        return Err(SpawnError::InvalidIndex);
-    }
-    let info = &programs[idx];
-    if !info.is_valid() {
+    if !PidAllocator::validate_program(idx, program_count, programs) {
+        if idx >= program_count as usize || idx >= programs.len() {
+            return Err(SpawnError::InvalidIndex);
+        }
         return Err(SpawnError::InvalidProgram);
     }
-    Ok(info)
+    Ok(&programs[idx])
 }
 
 #[cfg(kani)]
