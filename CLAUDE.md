@@ -38,12 +38,37 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 # Kani verification (NOT cargo kani — build-std conflicts)
 ./scripts/run-kani.sh -p catalyst-verified --harness <name>
 
-# Verus deductive verification (separate crate, own toolchain)
+# Verus deductive verification (inline specs in catalyst-verified)
 # Proves properties for ALL inputs, not just bounded instances
 ./scripts/run-verus.sh                    # verify all Verus proofs
 # Requires: Verus release in ~/.local/verus/ (see scripts/run-verus.sh)
 # Requires: Verus source at ~/Code/github.com/verus-lang/verus/ (for builtin_macros)
 ```
+
+## Verus Inline Verification
+
+Verus specs live **inline** in `catalyst-verified/src/` — directly on the real implementation code, not in a separate crate. Ghost code (`spec fn`, `proof fn`, `requires`, `ensures`) is erased at compile time by Verus's `builtin_macros` proc-macro.
+
+### Writing Verus specs
+
+When adding or modifying code in `catalyst-verified/`:
+
+1. **Imports**: `use builtin::*; use builtin_macros::*;` at top (with `#[allow(unused_imports)]`)
+2. **Structs and impl blocks** go inside `verus! { }` blocks
+3. **Spec functions** define invariants: `pub open spec fn well_formed(...) -> bool`
+4. **Proof functions** prove theorems: `proof fn lemma_conservation(...)`
+5. **Ensures/requires** on exec functions: `pub fn alloc(&mut self) -> ... requires ... ensures ...`
+6. **`&mut self` postconditions** use `old(self)`/`final(self)` — never bare `self` in ensures
+7. **Loops** need `decreases` clause and use `while` (not `for`); use `x = x + 1` (not `+=`)
+8. **Constants** inside `verus!{}` shadow the `#[cfg(kani)]`-gated outer consts (production values)
+9. **Functions too complex for Verus** (iterators, closures, if-let chains) stay outside `verus!{}`
+10. **`assume()`** is acceptable for known Z3 limitations — always document why
+
+### Three build modes on the same source
+
+- `cargo check` — `builtin_macros` erases all specs, compiles normal Rust
+- `cargo verus verify` — Verus checks all specs (run via `./scripts/run-verus.sh`)
+- `cargo kani` — `#[cfg(kani)]` harnesses checked (run via `./scripts/run-kani.sh`)
 
 ## Architecture
 

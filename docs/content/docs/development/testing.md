@@ -3,7 +3,7 @@ title = "Testing"
 weight = 20
 +++
 
-SynthOS testing spans unit tests on the host, full-system boot tests in QEMU, and formal verification with Kani.
+SynthOS testing spans unit tests on the host, full-system boot tests in QEMU, and formal verification with Kani and Verus.
 
 ## Boot testing
 
@@ -76,15 +76,41 @@ The kernel supports a runtime trace channel controlled by boot flags, independen
 | 1 | Metadata: timestamp, PID, syscall number, arg1, result, duration |
 | 2 | Full: all 6 syscall register arguments plus metadata |
 
-## Formal verification with Kani
+## Formal verification
 
-Kani verification uses `./scripts/run-kani.sh` instead of `cargo kani` directly, because `build-std` in `.cargo/config.toml` conflicts with Kani's own build-std handling.
+SynthOS uses two complementary verification tools on the same source files in `catalyst-verified/`:
+
+### Verus (deductive, unbounded)
+
+Verus proves properties for **all possible inputs** using SMT-based theorem proving. Specs live inline in the source files inside `verus!{}` blocks — ghost code is erased at compile time.
+
+```bash
+./scripts/run-verus.sh
+```
+
+25 of 26 modules have Verus specs covering conservation laws, security properties (capability subsumption, permission mapping), memory safety (page alignment, bounds checking), and structural invariants. See [Verus Deductive Verification](/docs/verification/verus-proofs/) for the full coverage map.
+
+When adding or modifying code in `catalyst-verified/`, follow the inline Verus patterns documented in `CLAUDE.md` — structs and impl blocks inside `verus!{}`, `spec fn` for invariants, `requires`/`ensures` on exec functions, `old(self)`/`final(self)` for mutable reference postconditions.
+
+### Kani (bounded model checking)
+
+Kani exhaustively checks all inputs within specified bounds using CBMC. Uses `./scripts/run-kani.sh` instead of `cargo kani` directly, because `build-std` in `.cargo/config.toml` conflicts with Kani's own build-std handling.
 
 ```bash
 ./scripts/run-kani.sh -p catalyst-verified --harness <harness_name>
 ```
 
-The `catalyst-verified` crate contains pure safe Rust verified algorithms (allocator, typed pool, compartment, capabilities) with Kani harnesses.
+Kani harnesses use `#[cfg(kani)]` sections with reduced constant bounds (e.g., `MAX_SLOTS=8` instead of 256). The harnesses coexist with Verus specs in the same source files.
+
+### How they complement each other
+
+| Aspect | Kani | Verus |
+|---|---|---|
+| Scope | Bounded (e.g., 8 slots) | Unbounded (all N) |
+| Method | Exhaustive enumeration | SMT proof |
+| Syntax | `#[kani::proof]` harnesses | `verus!{}` blocks with `requires`/`ensures` |
+| Loops | `#[kani::unwind(N)]` | `decreases` clause |
+| Strength | Catches bugs in implementation details | Proves algebraic properties universally |
 
 ## Unit tests
 
