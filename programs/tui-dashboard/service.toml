@@ -1,0 +1,3 @@
+[service]
+requires = ["display", "input"]
+optional = true

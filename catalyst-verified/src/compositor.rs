@@ -19,18 +19,21 @@ use builtin_macros::*;
 // Constants — cfg-gated for Kani (small) vs production (full)
 // ---------------------------------------------------------------------------
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_SURFACES: usize = 64;
     pub const MAX_DAMAGE_RECTS: usize = 32;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_SURFACES: usize = 4;
     pub const MAX_DAMAGE_RECTS: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {

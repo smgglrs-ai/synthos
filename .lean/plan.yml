@@ -25,7 +25,7 @@ items:
 
   - id: "SYNTHOS-060"
     title: "Virtio-GPU driver monomer (2D mode)"
-    status: done
+    status: in_progress
     priority: medium
     effort: L
     depends_on: ['SYNTHOS-056']
@@ -39,7 +39,7 @@ items:
 
   - id: "SYNTHOS-062"
     title: "TUI server dashboard (first display protocol client)"
-    status: planned
+    status: in_progress
     priority: medium
     effort: M
     depends_on: ['SYNTHOS-056', 'SYNTHOS-057']

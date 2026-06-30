@@ -592,3 +592,19 @@
   summary: "DualPipeline compositor verification. Added Pixel/LayerRef/CompError types, Blend/Compose trait contracts, CpuCompositor reference impl, compare_outputs with tolerance, VerificationTier enum to catalyst-verified/src/compositor.rs. Created tools/compositor-verify/ standalone harness (10 property tests: identity, opaque replacement, blend range, monotonicity, clip identity/negative/offscreen, z-order sort, self-consistency, associativity). All pass at Tested tier. Fixed verus const warnings in ctp_protocol.rs, service_graph.rs, service_registry.rs."
   iteration: 7
   max_iterations: 20
+
+- timestamp: "2026-06-30T17:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-060"
+  summary: "Virtio-GPU driver: PCI probe, virtio modern transport, controlq, GET_DISPLAY_INFO all working. Registers as gpu0. Fixed API mismatches (ipc::reply signature, pci::find_by_id, SplitQueue::new, EventSource args). Built .poly binary with manifest. Added -device virtio-gpu-pci + gpu_driver.poly to boot script. Boot test passes. Display output blocked: QEMU reports 0 scanouts when virtio-gpu is secondary to -vga std; -vga none panics bootloader GOP. Needs virtio-vga support or bootloader fix. Marked in_progress."
+  iteration: 6
+  max_iterations: 20
+
+- timestamp: "2026-06-30T17:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-062"
+  summary: "TUI dashboard: program scaffolding, surface rendering, input handling via display protocol. Code compiles. Blocked on display verification — same dependency as SYNTHOS-060 GPU display. Marked in_progress."
+  iteration: 7
+  max_iterations: 20

@@ -132,7 +132,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         "monomers/kbd-driver/kbd_driver.poly" \
         "monomers/console-server/console_server.poly" \
         "monomers/credential-store/credential_store.poly" \
-        "monomers/login-service/login_service.poly"; do
+        "monomers/login-service/login_service.poly" \
+        "monomers/gpu-driver/gpu_driver.poly"; do
         if [ -f "$PROJECT_ROOT/$src" ]; then
             name=$(basename "$src")
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$PROJECT_ROOT/$src"
@@ -219,6 +220,7 @@ QEMU_ARGS=(
     -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
     -vga std
     -device virtio-keyboard-pci
+    -device virtio-gpu-pci
 )
 
 if [ $HEADLESS -eq 1 ]; then

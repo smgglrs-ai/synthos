@@ -13,16 +13,19 @@ use builtin_macros::*;
 pub const MAX_DEVICES: usize = 8;
 pub const MAX_HOTKEYS: usize = 8;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_QUEUED: usize = 32;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_QUEUED: usize = 32;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -188,6 +191,7 @@ proof fn lemma_queue_push_pop_inverse()
 
 } // verus!
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod proofs {
     use super::*;
