@@ -13,7 +13,7 @@ items:
 
   - id: "SYNTHOS-065"
     title: "Untyped memory abstraction (MMIO/DMA soundness)"
-    status: planned
+    status: done
     priority: high
     effort: L
 

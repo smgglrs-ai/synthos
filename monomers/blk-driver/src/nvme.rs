@@ -5,6 +5,7 @@ use libsynthos::mmio::MmioRegion;
 use libsynthos::pci;
 use libsynthos::print;
 use libsynthos::process;
+use libsynthos::untyped::Pod;
 
 // NVMe controller registers (BAR0 MMIO offsets)
 const REG_CAP: usize = 0x00;
@@ -39,6 +40,9 @@ const IO_DATASET_MGMT: u8 = 0x09;
 const ADMIN_QUEUE_SIZE: u16 = 16;
 const IO_QUEUE_SIZE: u16 = 16;
 
+const SQ_ENTRY_SIZE: usize = core::mem::size_of::<SqEntry>();
+const CQ_ENTRY_SIZE: usize = core::mem::size_of::<CqEntry>();
+
 // DMA buffer virtual addresses — allocated dynamically at init time
 static mut ASQ_VADDR: u64 = 0;
 static mut ACQ_VADDR: u64 = 0;
@@ -64,6 +68,9 @@ struct SqEntry {
     cdw14: u32,
     cdw15: u32,
 }
+
+// Safety: SqEntry is #[repr(C)], all fields are primitive, no padding
+unsafe impl Pod for SqEntry {}
 
 impl SqEntry {
     const fn zeroed() -> Self {
@@ -93,6 +100,9 @@ struct CqEntry {
     cid: u16,
     status_phase: u16,
 }
+
+// Safety: CqEntry is #[repr(C)], all fields are primitive, no padding
+unsafe impl Pod for CqEntry {}
 
 pub struct NvmeController {
     regs: MmioRegion,
@@ -212,9 +222,8 @@ impl NvmeController {
         });
 
         print::str(b"[BLK] Controller identified: SN=");
-        let id_data = identify.as_ptr::<u8>();
         for i in 4..24 {
-            let b = unsafe { core::ptr::read_volatile(id_data.add(i)) };
+            let b: u8 = identify.read_val(i);
             if b == 0 || b == b' ' { break; }
             process::debug_print(&[b]).ok();
         }
@@ -233,11 +242,11 @@ impl NvmeController {
             process::exit(1);
         });
 
-        let nsze = unsafe { core::ptr::read_volatile(identify.as_ptr::<u64>()) };
-        let flbas = unsafe { core::ptr::read_volatile(identify.as_ptr::<u8>().add(26)) };
+        let nsze: u64 = identify.read_val(0);
+        let flbas: u8 = identify.read_val(26);
         let lbaf_idx = (flbas & 0xF) as usize;
         let lbaf_offset = 128 + lbaf_idx * 4;
-        let lbaf = unsafe { core::ptr::read_volatile((identify.vaddr() + lbaf_offset) as *const u32) };
+        let lbaf: u32 = identify.read_val(lbaf_offset);
         let lba_shift = ((lbaf >> 16) & 0xFF) as u32;
         let block_size = 1u32 << lba_shift;
 
@@ -314,10 +323,7 @@ impl NvmeController {
         cmd.cdw0 = (cmd.cdw0 & 0xFFFF) | ((cid as u32) << 16);
 
         let idx = self.admin_sq_tail as usize;
-        unsafe {
-            let sq = self.asq.as_mut_ptr::<SqEntry>();
-            core::ptr::write_volatile(sq.add(idx), cmd);
-        }
+        self.asq.write_val(idx * SQ_ENTRY_SIZE, cmd);
         self.admin_sq_tail = (self.admin_sq_tail + 1) % ADMIN_QUEUE_SIZE;
         self.regs.write32(self.sq_doorbell_offset(0), self.admin_sq_tail as u32);
         cid
@@ -325,10 +331,7 @@ impl NvmeController {
 
     fn wait_admin_completion(&mut self, _cid: u16) -> Result<CqEntry, u16> {
         for _ in 0..1_000_000 {
-            let entry = unsafe {
-                let acq = self.acq.as_ptr::<CqEntry>();
-                core::ptr::read_volatile(acq.add(self.admin_cq_head as usize))
-            };
+            let entry: CqEntry = self.acq.read_val(self.admin_cq_head as usize * CQ_ENTRY_SIZE);
 
             let phase = (entry.status_phase & 1) != 0;
             if phase == self.admin_cq_phase {
@@ -355,10 +358,7 @@ impl NvmeController {
         cmd.cdw0 = (cmd.cdw0 & 0xFFFF) | ((cid as u32) << 16);
 
         let idx = self.io_sq_tail as usize;
-        unsafe {
-            let sq = self.iosq.as_mut_ptr::<SqEntry>();
-            core::ptr::write_volatile(sq.add(idx), cmd);
-        }
+        self.iosq.write_val(idx * SQ_ENTRY_SIZE, cmd);
         self.io_sq_tail = (self.io_sq_tail + 1) % IO_QUEUE_SIZE;
         self.regs.write32(self.sq_doorbell_offset(1), self.io_sq_tail as u32);
         cid
@@ -366,10 +366,7 @@ impl NvmeController {
 
     fn wait_io_completion(&mut self, _cid: u16) -> Result<CqEntry, u16> {
         for _ in 0..1_000_000 {
-            let entry = unsafe {
-                let cq = self.iocq.as_ptr::<CqEntry>();
-                core::ptr::read_volatile(cq.add(self.io_cq_head as usize))
-            };
+            let entry: CqEntry = self.iocq.read_val(self.io_cq_head as usize * CQ_ENTRY_SIZE);
 
             let phase = (entry.status_phase & 1) != 0;
             if phase == self.io_cq_phase {
@@ -426,13 +423,10 @@ impl NvmeController {
     }
 
     pub fn trim_blocks(&mut self, lba: u64, count: u32) -> Result<(), u16> {
-        unsafe {
-            let range = self.data.as_mut_ptr::<u32>();
-            core::ptr::write_volatile(range, 0);
-            core::ptr::write_volatile(range.add(1), count);
-            core::ptr::write_volatile(range.add(2), lba as u32);
-            core::ptr::write_volatile(range.add(3), (lba >> 32) as u32);
-        }
+        self.data.write_val::<u32>(0, 0);
+        self.data.write_val::<u32>(4, count);
+        self.data.write_val::<u32>(8, lba as u32);
+        self.data.write_val::<u32>(12, (lba >> 32) as u32);
         let mut cmd = SqEntry::new(IO_DATASET_MGMT, 0, self.nsid);
         cmd.prp1 = self.data.paddr();
         cmd.cdw10 = 0;

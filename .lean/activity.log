@@ -536,3 +536,11 @@
   action: fix
   item: "SYNTHOS-070"
   summary: "Fixed demand-paged stack frame leak. Root cause: reclaim_dead_slot() only freed 4 hardcoded initial stack pages, not demand-paged ones. Fix: walk all STACK_MAX_PAGES (256) pages via translate_addr_with_cr3 and free any mapped frames. Extracted STACK_MAX_PAGES/STACK_INITIAL_PAGES/USER_STACK_BASE/STACK_REGION_SIZE to module-level constants (were local to create_user_stack). Also fixed stale stack_region_top calculation that still used 16 instead of 256. Build clean, boot test passes (exit 33)."
+
+- timestamp: "2026-06-30T10:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-065"
+  summary: "Untyped memory abstraction. Created libsynthos/src/untyped.rs (UntypedRegion with bounds-checked volatile access, Pod trait, direction-typed DmaBuffer markers). Refactored mmio.rs to use UntypedRegion internally (adds bounds checking). Refactored dma.rs to use UntypedRegion (volatile zero, read_val/write_val). Migrated NVMe driver (11 volatile sites → read_val/write_val), igb network driver (9 volatile + 6 mutable ref sites → read_val/write_val), keyboard driver (1 site). Boot test passes."
+  iteration: 1
+  max_iterations: 20

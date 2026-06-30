@@ -30,12 +30,16 @@ const EVENT_QUEUE_SIZE: u16 = 32;
 const EVENT_BUF_SIZE: usize = 8;
 
 #[repr(C)]
+#[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioInputEvent {
     type_: u16,
     code: u16,
     value: u32,
 }
+
+// Safety: VirtioInputEvent is #[repr(C)], all primitive fields, no padding
+unsafe impl libsynthos::untyped::Pod for VirtioInputEvent {}
 
 const EV_KEY: u16 = 1;
 
@@ -211,8 +215,7 @@ pub extern "C" fn _start() -> ! {
         // Poll used ring on every wakeup (IRQ or IPC)
         while let Some((desc_idx, _len)) = eventq.poll_used() {
             let buf_offset = (desc_idx as usize) * EVENT_BUF_SIZE;
-            let ev_ptr = (event_bufs.vaddr() + buf_offset) as *const VirtioInputEvent;
-            let ev = unsafe { core::ptr::read_volatile(ev_ptr) };
+            let ev: VirtioInputEvent = event_bufs.read_val(buf_offset);
             if ev.type_ == EV_KEY {
                 push_event(ev);
                 forward_to_input_router(&ev);

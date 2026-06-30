@@ -5,6 +5,7 @@ use libsynthos::mmio::MmioRegion;
 use libsynthos::pci;
 use libsynthos::print;
 use libsynthos::process;
+use libsynthos::untyped::Pod;
 
 // Register offsets
 const REG_CTRL: usize = 0x00000;
@@ -101,6 +102,9 @@ pub struct RxDesc {
     pub wb_info: u64,  // Read: header addr;      Writeback: status(4) + length(4)
 }
 
+// Safety: RxDesc is #[repr(C)], two u64 fields, no padding
+unsafe impl Pod for RxDesc {}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TxDesc {
@@ -112,6 +116,9 @@ struct TxDesc {
     css: u8,
     special: u16,
 }
+
+// Safety: TxDesc is #[repr(C)], all primitive fields, packed to 16 bytes
+unsafe impl Pod for TxDesc {}
 
 const RX_STATUS_DD: u8 = 1 << 0;
 const RX_STATUS_EOP: u8 = 1 << 1;
@@ -206,9 +213,11 @@ impl IgbNic {
 
         // 6. Initialize RX descriptor ring
         for i in 0..NUM_RX_DESC {
-            let desc = unsafe { &mut *(rx_ring.as_mut_ptr::<RxDesc>().add(i)) };
-            desc.addr = rx_bufs.paddr() + (i as u64 * 2048);
-            desc.wb_info = 0;
+            let desc = RxDesc {
+                addr: rx_bufs.paddr() + (i as u64 * 2048),
+                wb_info: 0,
+            };
+            rx_ring.write_val(i * DESC_SIZE, desc);
         }
 
         regs.write32(REG_RDBAL, rx_ring.paddr() as u32);
@@ -229,10 +238,16 @@ impl IgbNic {
 
         // 7. Initialize TX descriptor ring
         for i in 0..NUM_TX_DESC {
-            let desc = unsafe { &mut *(tx_ring.as_mut_ptr::<TxDesc>().add(i)) };
-            desc.addr = tx_bufs.paddr() + (i as u64 * 2048);
-            desc.status = TX_STATUS_DD;
-            desc.cmd = 0;
+            let desc = TxDesc {
+                addr: tx_bufs.paddr() + (i as u64 * 2048),
+                length: 0,
+                cso: 0,
+                cmd: 0,
+                status: TX_STATUS_DD,
+                css: 0,
+                special: 0,
+            };
+            tx_ring.write_val(i * DESC_SIZE, desc);
         }
 
         regs.write32(REG_TDBAL, tx_ring.paddr() as u32);
@@ -353,19 +368,23 @@ impl IgbNic {
         if data.len() > 1500 || data.is_empty() { return Err(()); }
 
         let idx = self.tx_tail as usize;
-        let desc = unsafe { &mut *(self.tx_ring.as_mut_ptr::<TxDesc>().add(idx)) };
+        let desc: TxDesc = self.tx_ring.read_val(idx * DESC_SIZE);
         if desc.status & TX_STATUS_DD == 0 {
             return Err(());
         }
 
-        let buf_ptr = (self.tx_bufs.vaddr() + idx * 2048) as *mut u8;
-        unsafe {
-            core::ptr::copy_nonoverlapping(data.as_ptr(), buf_ptr, data.len());
-        }
+        self.tx_bufs.write_bytes(idx * 2048, data);
 
-        desc.length = data.len() as u16;
-        desc.cmd = TX_CMD_EOP | TX_CMD_IFCS | TX_CMD_RS;
-        desc.status = 0;
+        let new_desc = TxDesc {
+            addr: desc.addr,
+            length: data.len() as u16,
+            cso: 0,
+            cmd: TX_CMD_EOP | TX_CMD_IFCS | TX_CMD_RS,
+            status: 0,
+            css: 0,
+            special: 0,
+        };
+        self.tx_ring.write_val(idx * DESC_SIZE, new_desc);
 
         self.tx_tail = ((self.tx_tail + 1) % NUM_TX_DESC as u16) as u16;
         self.regs.write32(REG_TDT, self.tx_tail as u32);
@@ -376,7 +395,7 @@ impl IgbNic {
     /// Wait for the last submitted TX descriptor to complete.
     pub fn wait_tx_done(&self, idx: usize) -> bool {
         for _ in 0..10_000 {
-            let desc = unsafe { &*(self.tx_ring.as_ptr::<TxDesc>().add(idx)) };
+            let desc: TxDesc = self.tx_ring.read_val(idx * DESC_SIZE);
             if desc.status & TX_STATUS_DD != 0 {
                 return true;
             }
@@ -388,37 +407,35 @@ impl IgbNic {
     pub fn recv(&mut self, buf: &mut [u8]) -> Option<usize> {
         let idx = ((self.rx_tail + 1) % NUM_RX_DESC as u16) as usize;
 
-        let desc_ptr = unsafe { self.rx_ring.as_ptr::<RxDesc>().add(idx) };
-
-        // Volatile read — NIC writes this field via DMA
-        let wb_info = unsafe { core::ptr::read_volatile(&(*desc_ptr).wb_info) };
-        let status = (wb_info & 0xFF) as u8;
+        let desc: RxDesc = self.rx_ring.read_val(idx * DESC_SIZE);
+        let status = (desc.wb_info & 0xFF) as u8;
 
         if status & RX_STATUS_DD == 0 {
             return None;
         }
 
         if status & RX_STATUS_EOP == 0 {
-            let desc_mut = unsafe { &mut *(self.rx_ring.as_mut_ptr::<RxDesc>().add(idx)) };
-            desc_mut.addr = self.rx_bufs.paddr() + (idx as u64 * 2048);
-            unsafe { core::ptr::write_volatile(&mut desc_mut.wb_info, 0) };
+            let reset_desc = RxDesc {
+                addr: self.rx_bufs.paddr() + (idx as u64 * 2048),
+                wb_info: 0,
+            };
+            self.rx_ring.write_val(idx * DESC_SIZE, reset_desc);
             self.rx_tail = idx as u16;
             self.regs.write32(REG_RDT, self.rx_tail as u32);
             return None;
         }
 
-        let len = ((wb_info >> 32) & 0xFFFF) as usize;
+        let len = ((desc.wb_info >> 32) & 0xFFFF) as usize;
         let copy_len = len.min(buf.len());
 
-        let src = (self.rx_bufs.vaddr() + idx * 2048) as *const u8;
-        unsafe {
-            core::ptr::copy_nonoverlapping(src, buf.as_mut_ptr(), copy_len);
-        }
+        self.rx_bufs.read_bytes(idx * 2048, &mut buf[..copy_len]);
 
         // Reset descriptor for reuse — restore buffer address
-        let desc_mut = unsafe { &mut *(self.rx_ring.as_mut_ptr::<RxDesc>().add(idx)) };
-        desc_mut.addr = self.rx_bufs.paddr() + (idx as u64 * 2048);
-        unsafe { core::ptr::write_volatile(&mut desc_mut.wb_info, 0) };
+        let reset_desc = RxDesc {
+            addr: self.rx_bufs.paddr() + (idx as u64 * 2048),
+            wb_info: 0,
+        };
+        self.rx_ring.write_val(idx * DESC_SIZE, reset_desc);
         self.rx_tail = idx as u16;
         self.regs.write32(REG_RDT, self.rx_tail as u32);
 
