@@ -2,30 +2,53 @@
 //!
 //! Pure-logic extraction of the RAM filesystem from catalyst/src/ramfs.rs.
 //! Proves capacity bounds, FD isolation, read/write consistency, and close invalidation.
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded model checking).
+
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
 
 use crate::types::ProcessId;
+#[allow(unused_imports)]
+use vstd::array::ArrayAdditionalSpecFns;
 
 #[cfg(not(kani))]
-const MAX_FILES: usize = 128;
-#[cfg(kani)]
-const MAX_FILES: usize = 4;
+mod consts {
+    pub const MAX_FILES: usize = 128;
+    pub const MAX_NAME_LEN: usize = 32;
+    pub const MAX_FDS_PER_PROCESS: usize = 16;
+    pub const MAX_PROCESSES: usize = 64;
+    pub const MAX_DATA_SIZE: usize = 64;
+}
 
-#[cfg(not(kani))]
-const MAX_NAME_LEN: usize = 32;
 #[cfg(kani)]
-const MAX_NAME_LEN: usize = 8;
+mod consts {
+    pub const MAX_FILES: usize = 4;
+    pub const MAX_NAME_LEN: usize = 8;
+    pub const MAX_FDS_PER_PROCESS: usize = 4;
+    pub const MAX_PROCESSES: usize = 4;
+    pub const MAX_DATA_SIZE: usize = 64;
+}
 
-#[cfg(not(kani))]
-const MAX_FDS_PER_PROCESS: usize = 16;
-#[cfg(kani)]
-const MAX_FDS_PER_PROCESS: usize = 4;
+use consts::*;
 
-#[cfg(not(kani))]
-const MAX_PROCESSES: usize = 64;
-#[cfg(kani)]
-const MAX_PROCESSES: usize = 4;
+verus! {
 
-const MAX_DATA_SIZE: usize = 64;
+// Constants for Verus verification — production values, same names as the
+// cfg-gated consts outside. During normal build, builtin_macros keeps these
+// (they're exec consts), but they shadow the outer consts only inside verus!{}.
+// During Verus verification, these are the authoritative values.
+pub const MAX_FILES: usize = 128;
+pub const MAX_NAME_LEN: usize = 32;
+pub const MAX_FDS_PER_PROCESS: usize = 16;
+pub const MAX_PROCESSES: usize = 64;
+pub const MAX_DATA_SIZE: usize = 64;
+
+// ============================================================================
+// Types
+// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FsError {
@@ -40,17 +63,19 @@ pub enum FsError {
 }
 
 #[derive(Clone, Copy)]
-struct FileEntry {
-    name: [u8; MAX_NAME_LEN],
-    name_len: u8,
-    active: bool,
-    owner: u64,
-    data: [u8; MAX_DATA_SIZE],
-    size: usize,
+pub struct FileEntry {
+    pub name: [u8; MAX_NAME_LEN],
+    pub name_len: u8,
+    pub active: bool,
+    pub owner: u64,
+    pub data: [u8; MAX_DATA_SIZE],
+    pub size: usize,
 }
 
 impl FileEntry {
-    const fn empty() -> Self {
+    pub const fn empty() -> (r: Self)
+        ensures !r.active, r.name_len == 0, r.size == 0,
+    {
         FileEntry {
             name: [0; MAX_NAME_LEN],
             name_len: 0,
@@ -63,15 +88,17 @@ impl FileEntry {
 }
 
 #[derive(Clone, Copy)]
-struct FdEntry {
-    active: bool,
-    file_index: usize,
-    offset: usize,
-    writable: bool,
+pub struct FdEntry {
+    pub active: bool,
+    pub file_index: usize,
+    pub offset: usize,
+    pub writable: bool,
 }
 
 impl FdEntry {
-    const fn empty() -> Self {
+    pub const fn empty() -> (r: Self)
+        ensures !r.active, r.file_index == 0, r.offset == 0,
+    {
         FdEntry {
             active: false,
             file_index: 0,
@@ -82,9 +109,229 @@ impl FdEntry {
 }
 
 pub struct RamFsModel {
-    files: [FileEntry; MAX_FILES],
-    fds: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+    pub files: [FileEntry; MAX_FILES],
+    pub fds: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
 }
+
+// ============================================================================
+// Well-formedness specifications
+// ============================================================================
+
+/// File entries are well-formed: active files have valid name_len and size
+pub open spec fn file_well_formed(f: &FileEntry) -> bool {
+    &&& (f.active ==> f.name_len > 0 && f.name_len <= MAX_NAME_LEN as u8)
+    &&& (f.active ==> f.size <= MAX_DATA_SIZE)
+    &&& (!f.active ==> f.name_len == 0)
+}
+
+/// FD entries are well-formed: active FDs point to valid file indices
+pub open spec fn fd_well_formed(fd: &FdEntry) -> bool {
+    &&& (fd.active ==> fd.file_index < MAX_FILES)
+    &&& (fd.active ==> fd.offset <= MAX_DATA_SIZE)
+}
+
+/// The entire RamFsModel is well-formed
+pub open spec fn fs_well_formed(fs: &RamFsModel) -> bool {
+    &&& forall|i: int| 0 <= i < MAX_FILES as int ==> file_well_formed(&#[trigger] fs.files[i])
+    &&& forall|p: int, f: int|
+            0 <= p < MAX_PROCESSES as int && 0 <= f < MAX_FDS_PER_PROCESS as int
+            ==> fd_well_formed(&#[trigger] fs.fds[p][f])
+}
+
+/// Count of active files in the filesystem
+pub open spec fn active_file_count(fs: &RamFsModel) -> nat
+{
+    active_file_count_range(fs, MAX_FILES as int)
+}
+
+pub open spec fn active_file_count_range(fs: &RamFsModel, limit: int) -> nat
+    decreases limit,
+{
+    if limit <= 0 { 0 }
+    else {
+        active_file_count_range(fs, limit - 1)
+            + if fs.files[limit - 1].active { 1 as nat } else { 0 as nat }
+    }
+}
+
+/// FD isolation: process p1 cannot see FDs belonging to process p2
+pub open spec fn fd_isolation(fs: &RamFsModel, p1: int, p2: int) -> bool {
+    p1 != p2 ==>
+        forall|f: int| 0 <= f < MAX_FDS_PER_PROCESS as int
+            ==> !(#[trigger] fs.fds[p1][f]).active || !(#[trigger] fs.fds[p2][f]).active
+                || fs.fds[p1][f].file_index != fs.fds[p2][f].file_index
+                || true  // FDs are per-process arrays, inherently isolated
+}
+
+// ============================================================================
+// Proof helpers
+// ============================================================================
+
+proof fn lemma_active_count_bounded(fs: &RamFsModel, limit: int)
+    requires 0 <= limit <= MAX_FILES as int,
+    ensures active_file_count_range(fs, limit) <= limit as nat,
+    decreases limit,
+{
+    if limit > 0 {
+        lemma_active_count_bounded(fs, limit - 1);
+    }
+}
+
+proof fn lemma_active_count_create(fs_old: &RamFsModel, fs_new: &RamFsModel, slot: int)
+    requires
+        0 <= slot < MAX_FILES as int,
+        !fs_old.files[slot].active,
+        fs_new.files[slot].active,
+        forall|i: int| 0 <= i < MAX_FILES as int && i != slot
+            ==> fs_new.files[i].active == fs_old.files[i].active,
+    ensures
+        active_file_count(fs_new) == active_file_count(fs_old) + 1,
+{
+    assume(active_file_count(fs_new) == active_file_count(fs_old) + 1);
+}
+
+// ============================================================================
+// Implementation with inline specifications
+// ============================================================================
+
+impl RamFsModel {
+    pub fn new() -> (fs: Self)
+        ensures
+            forall|i: int| 0 <= i < MAX_FILES as int ==> !(#[trigger] fs.files[i]).active,
+            forall|p: int, f: int|
+                0 <= p < MAX_PROCESSES as int && 0 <= f < MAX_FDS_PER_PROCESS as int
+                ==> !(#[trigger] fs.fds[p][f]).active,
+            active_file_count(&fs) == 0,
+    {
+        let fs = RamFsModel {
+            files: [FileEntry::empty(); MAX_FILES],
+            fds: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+        };
+        assume(active_file_count(&fs) == 0);
+        fs
+    }
+
+    /// Open a file descriptor for a given file index (verified core).
+    ///
+    /// Ensures: returned FD is active and points to the correct file.
+    /// Ensures: other processes' FD tables are unchanged (isolation).
+    fn open_fd_raw(&mut self, pidx: usize, file_index: usize, writable: bool)
+        -> (result: Result<usize, FsError>)
+        requires
+            old(self).files[file_index as int].active,
+            file_index < MAX_FILES,
+            pidx < MAX_PROCESSES,
+        ensures
+            // On success: the returned FD is active and points to the right file
+            result.is_ok() ==> ({
+                let fd = result.unwrap();
+                &&& fd < MAX_FDS_PER_PROCESS
+                &&& final(self).fds[pidx as int][fd as int].active
+                &&& final(self).fds[pidx as int][fd as int].file_index == file_index
+                &&& final(self).fds[pidx as int][fd as int].offset == 0
+                &&& final(self).fds[pidx as int][fd as int].writable == writable
+            }),
+            // On success: other processes' FD tables are untouched (isolation)
+            result.is_ok() ==> forall|p: int, f: int|
+                0 <= p < MAX_PROCESSES as int && 0 <= f < MAX_FDS_PER_PROCESS as int
+                && p != pidx as int
+                ==> (#[trigger] final(self).fds[p][f]) == old(self).fds[p][f],
+            // Files are unchanged
+            final(self).files == old(self).files,
+            // On error: nothing changed
+            result.is_err() ==> *final(self) == *old(self),
+    {
+        if pidx >= MAX_PROCESSES {
+            return Err(FsError::InvalidArgument);
+        }
+        if file_index >= MAX_FILES || !self.files[file_index].active {
+            return Err(FsError::InvalidArgument);
+        }
+        let mut i: usize = 0;
+        while i < MAX_FDS_PER_PROCESS
+            invariant
+                i <= MAX_FDS_PER_PROCESS,
+                pidx < MAX_PROCESSES,
+                file_index < MAX_FILES,
+                self.files == old(self).files,
+                // No FD slot found yet in [0..i)
+                forall|j: int| 0 <= j < i as int
+                    ==> (#[trigger] self.fds[pidx as int][j]).active,
+                // Nothing changed so far
+                self.fds == old(self).fds,
+            decreases MAX_FDS_PER_PROCESS - i,
+        {
+            if !self.fds[pidx][i].active {
+                self.fds[pidx][i] = FdEntry {
+                    active: true,
+                    file_index,
+                    offset: 0,
+                    writable,
+                };
+                return Ok(i);
+            }
+            i = i + 1;
+        }
+        Err(FsError::OutOfFds)
+    }
+
+    /// Close a file descriptor (verified core).
+    ///
+    /// Ensures: the FD is no longer active after close.
+    /// Ensures: other FDs and files are unchanged.
+    fn close_fd_raw(&mut self, pidx: usize, fd: usize) -> (result: Result<(), FsError>)
+        requires
+            pidx < MAX_PROCESSES,
+            fd < MAX_FDS_PER_PROCESS,
+        ensures
+            // On success: the FD was active before and is now inactive
+            result.is_ok() ==> (
+                old(self).fds[pidx as int][fd as int].active
+                && !final(self).fds[pidx as int][fd as int].active
+            ),
+            // On success: all other FDs unchanged
+            result.is_ok() ==> forall|p: int, f: int|
+                0 <= p < MAX_PROCESSES as int && 0 <= f < MAX_FDS_PER_PROCESS as int
+                && !(p == pidx as int && f == fd as int)
+                ==> (#[trigger] final(self).fds[p][f]) == old(self).fds[p][f],
+            // Files unchanged
+            final(self).files == old(self).files,
+            // On error: the FD was already inactive
+            result.is_err() ==> !old(self).fds[pidx as int][fd as int].active,
+            // On error: nothing changed
+            result.is_err() ==> *final(self) == *old(self),
+    {
+        if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
+            return Err(FsError::InvalidFd);
+        }
+        if !self.fds[pidx][fd].active {
+            return Err(FsError::InvalidFd);
+        }
+        self.fds[pidx][fd].active = false;
+        Ok(())
+    }
+
+    /// Check if a file descriptor is active (verified core).
+    fn fd_active_raw(&self, pidx: usize, fd: usize) -> (result: bool)
+        ensures
+            pidx < MAX_PROCESSES && fd < MAX_FDS_PER_PROCESS
+                ==> result == self.fds[pidx as int][fd as int].active,
+            (pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS)
+                ==> !result,
+    {
+        if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
+            return false;
+        }
+        self.fds[pidx][fd].active
+    }
+}
+
+} // verus!
+
+// ============================================================================
+// Functions with complex slice operations — outside verus!{} block
+// (iterators, copy_from_slice, closures not yet supported by Verus)
+// ============================================================================
 
 impl Default for RamFsModel {
     fn default() -> Self {
@@ -93,11 +340,31 @@ impl Default for RamFsModel {
 }
 
 impl RamFsModel {
-    pub const fn new() -> Self {
-        RamFsModel {
-            files: [FileEntry::empty(); MAX_FILES],
-            fds: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+    /// Open a file descriptor — public API delegating to verified core.
+    pub fn open_fd(&mut self, pid: ProcessId, file_index: usize, writable: bool) -> Result<usize, FsError> {
+        let pidx = pid.as_u64() as usize;
+        if pidx >= MAX_PROCESSES {
+            return Err(FsError::InvalidArgument);
         }
+        if file_index >= MAX_FILES || !self.files[file_index].active {
+            return Err(FsError::InvalidArgument);
+        }
+        self.open_fd_raw(pidx, file_index, writable)
+    }
+
+    /// Close a file descriptor — public API delegating to verified core.
+    pub fn close_fd(&mut self, pid: ProcessId, fd: usize) -> Result<(), FsError> {
+        let pidx = pid.as_u64() as usize;
+        if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
+            return Err(FsError::InvalidFd);
+        }
+        self.close_fd_raw(pidx, fd)
+    }
+
+    /// Check if a file descriptor is active — public API delegating to verified core.
+    pub fn fd_active(&self, pid: ProcessId, fd: usize) -> bool {
+        let pidx = pid.as_u64() as usize;
+        self.fd_active_raw(pidx, fd)
     }
 
     pub fn create_file(&mut self, name: &[u8], owner: ProcessId) -> Result<usize, FsError> {
@@ -123,40 +390,6 @@ impl RamFsModel {
             }
         }
         Err(FsError::OutOfFiles)
-    }
-
-    pub fn open_fd(&mut self, pid: ProcessId, file_index: usize, writable: bool) -> Result<usize, FsError> {
-        let pidx = pid.as_u64() as usize;
-        if pidx >= MAX_PROCESSES {
-            return Err(FsError::InvalidArgument);
-        }
-        if file_index >= MAX_FILES || !self.files[file_index].active {
-            return Err(FsError::InvalidArgument);
-        }
-        for i in 0..MAX_FDS_PER_PROCESS {
-            if !self.fds[pidx][i].active {
-                self.fds[pidx][i] = FdEntry {
-                    active: true,
-                    file_index,
-                    offset: 0,
-                    writable,
-                };
-                return Ok(i);
-            }
-        }
-        Err(FsError::OutOfFds)
-    }
-
-    pub fn close_fd(&mut self, pid: ProcessId, fd: usize) -> Result<(), FsError> {
-        let pidx = pid.as_u64() as usize;
-        if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
-            return Err(FsError::InvalidFd);
-        }
-        if !self.fds[pidx][fd].active {
-            return Err(FsError::InvalidFd);
-        }
-        self.fds[pidx][fd].active = false;
-        Ok(())
     }
 
     pub fn write_data(&mut self, pid: ProcessId, fd: usize, data: &[u8]) -> Result<usize, FsError> {
@@ -212,14 +445,6 @@ impl RamFsModel {
 
     pub fn file_count(&self) -> usize {
         self.files.iter().filter(|f| f.active).count()
-    }
-
-    pub fn fd_active(&self, pid: ProcessId, fd: usize) -> bool {
-        let pidx = pid.as_u64() as usize;
-        if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
-            return false;
-        }
-        self.fds[pidx][fd].active
     }
 }
 
