@@ -3,11 +3,44 @@
 //! Frame parsing bounds, token validation, handshake state transitions.
 //! Corresponds to: interfaces/src/ctp.rs
 //! TLA+ spec:      formal/tla/CTPHandshake.tla
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded model checking).
 
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
+
+#[cfg(not(kani))]
+mod consts {
+    pub const CTP_FRAME_HEADER_SIZE: usize = 5;
+    pub const CTP_MAX_PAYLOAD: usize = 4096;
+    pub const MAX_TOKEN_SUBJECT: usize = 32;
+    pub const MAX_TOKEN_SERVICES: usize = 8;
+}
+
+#[cfg(kani)]
+mod consts {
+    pub const CTP_FRAME_HEADER_SIZE: usize = 5;
+    pub const CTP_MAX_PAYLOAD: usize = 4096;
+    pub const MAX_TOKEN_SUBJECT: usize = 32;
+    pub const MAX_TOKEN_SERVICES: usize = 8;
+}
+
+use consts::*;
+
+verus! {
+
+// Constants for Verus verification — same names as the cfg-gated consts outside.
+// During Verus verification, these are the authoritative values.
 pub const CTP_FRAME_HEADER_SIZE: usize = 5;
 pub const CTP_MAX_PAYLOAD: usize = 4096;
 pub const MAX_TOKEN_SUBJECT: usize = 32;
 pub const MAX_TOKEN_SERVICES: usize = 8;
+
+// ============================================================================
+// Types
+// ============================================================================
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeState {
@@ -18,20 +51,108 @@ pub enum HandshakeState {
     Disconnected,
 }
 
-pub fn handshake_transition(state: HandshakeState, msg_type: u8) -> HandshakeState {
+// ============================================================================
+// Specifications — handshake state machine properties
+// ============================================================================
+
+/// Specification: the handshake state machine is deterministic —
+/// given (state, msg_type), the next state is uniquely determined.
+pub open spec fn valid_handshake_state(s: HandshakeState) -> bool {
+    ||| s == HandshakeState::AwaitHello
+    ||| s == HandshakeState::AwaitToken
+    ||| s == HandshakeState::Established
+    ||| s == HandshakeState::Rejected
+    ||| s == HandshakeState::Disconnected
+}
+
+/// Specification: Rejected and Disconnected are terminal — no transition
+/// (except DISCONNECT) escapes them.
+pub open spec fn is_terminal(s: HandshakeState) -> bool {
+    ||| s == HandshakeState::Rejected
+    ||| s == HandshakeState::Disconnected
+}
+
+/// Specification: the happy-path handshake is exactly 3 states.
+pub open spec fn happy_path_complete(s: HandshakeState) -> bool {
+    s == HandshakeState::Established
+}
+
+/// Specification: frame header validity predicate.
+pub open spec fn frame_header_valid_spec(length: u32, channel: u8) -> bool {
+    &&& (length as usize) <= CTP_MAX_PAYLOAD
+    &&& channel <= 4
+}
+
+// ============================================================================
+// Specification-level transition function (mirrors exec handshake_transition)
+// ============================================================================
+
+/// Spec-level mirror of handshake_transition for use in proofs.
+pub open spec fn handshake_transition_spec(state: HandshakeState, msg_type: u8) -> HandshakeState {
+    if msg_type == 0x08u8 {
+        HandshakeState::Disconnected
+    } else if state == HandshakeState::AwaitHello && msg_type == 0x01u8 {
+        HandshakeState::AwaitToken
+    } else if state == HandshakeState::AwaitToken && msg_type == 0x03u8 {
+        HandshakeState::Established
+    } else {
+        HandshakeState::Rejected
+    }
+}
+
+// ============================================================================
+// Proofs
+// ============================================================================
+
+/// DISCONNECT from any state always reaches Disconnected.
+proof fn lemma_disconnect_is_universal(s: HandshakeState)
+    ensures handshake_transition_spec(s, 0x08u8) == HandshakeState::Disconnected,
+{
+}
+
+/// Once Rejected, non-DISCONNECT input stays terminal.
+proof fn lemma_rejected_is_absorbing(msg: u8)
+    requires msg != 0x08u8,
+    ensures is_terminal(handshake_transition_spec(HandshakeState::Rejected, msg)),
+{
+}
+
+/// Happy path: AwaitHello →(HELLO)→ AwaitToken →(TOKEN)→ Established.
+proof fn lemma_happy_path()
+    ensures
+        handshake_transition_spec(HandshakeState::AwaitHello, 0x01u8) == HandshakeState::AwaitToken,
+        handshake_transition_spec(HandshakeState::AwaitToken, 0x03u8) == HandshakeState::Established,
+{
+}
+
+// ============================================================================
+// Implementation with inline specifications
+// ============================================================================
+
+pub fn handshake_transition(state: HandshakeState, msg_type: u8) -> (next: HandshakeState)
+    ensures
+        valid_handshake_state(next),
+        next == handshake_transition_spec(state, msg_type),
+{
     match (state, msg_type) {
-        (HandshakeState::AwaitHello, 0x01) => HandshakeState::AwaitToken,  // HELLO
-        (HandshakeState::AwaitToken, 0x03) => HandshakeState::Established, // TOKEN (accepted)
-        (HandshakeState::Established, 0x08) => HandshakeState::Disconnected, // DISCONNECT
-        (_, 0x08) => HandshakeState::Disconnected,
+        (HandshakeState::AwaitHello, 0x01u8) => HandshakeState::AwaitToken,  // HELLO
+        (HandshakeState::AwaitToken, 0x03u8) => HandshakeState::Established, // TOKEN (accepted)
+        (HandshakeState::Established, 0x08u8) => HandshakeState::Disconnected, // DISCONNECT
+        (_, 0x08u8) => HandshakeState::Disconnected,
         _ => HandshakeState::Rejected,
     }
 }
 
-pub fn frame_header_valid(length: u32, channel: u8) -> bool {
+pub fn frame_header_valid(length: u32, channel: u8) -> (result: bool)
+    ensures result == frame_header_valid_spec(length, channel),
+{
     (length as usize) <= CTP_MAX_PAYLOAD && channel <= 4
 }
 
+} // verus!
+
+// Functions with iterators stay outside verus!{} — complex closures
+// are not yet supported by the Verus front-end.
 pub fn token_service_check(
     token_services: &[[u8; 16]; MAX_TOKEN_SERVICES],
     service_count: u8,
