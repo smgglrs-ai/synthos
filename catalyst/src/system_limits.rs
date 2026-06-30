@@ -6,7 +6,7 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 const DEFAULT_MAX_SHM_PAGES: usize = 2048;
-const DEFAULT_MAX_FRAMES_PER_PROCESS: usize = 1024;
+const DEFAULT_MAX_FRAMES_PER_PROCESS: usize = 4096;
 
 static MAX_SHM_PAGES: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_SHM_PAGES);
 static MAX_FRAMES_PER_PROCESS: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_FRAMES_PER_PROCESS);

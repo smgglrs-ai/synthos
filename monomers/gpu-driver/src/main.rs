@@ -91,6 +91,29 @@ unsafe impl Pod for VirtioGpuTransferToHost2d {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct VirtioGpuSetScanout {
+    hdr: VirtioGpuCtrlHdr, r: VirtioGpuRect,
+    scanout_id: u32, resource_id: u32,
+}
+unsafe impl Pod for VirtioGpuSetScanout {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VirtioGpuMemEntry {
+    addr: u64, length: u32, _padding: u32,
+}
+unsafe impl Pod for VirtioGpuMemEntry {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct VirtioGpuResourceAttachBacking {
+    hdr: VirtioGpuCtrlHdr,
+    resource_id: u32, nr_entries: u32,
+}
+unsafe impl Pod for VirtioGpuResourceAttachBacking {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct VirtioGpuResourceFlush {
     hdr: VirtioGpuCtrlHdr, r: VirtioGpuRect, resource_id: u32, _padding: u32,
 }
@@ -166,7 +189,118 @@ pub extern "C" fn _start() -> ! {
         print::u64(h as u64);
         print::str(b"\n");
     } else {
-        print::str(b"[GPU] No display attached\n");
+        // virtio-vga reports no enabled scanout until SET_SCANOUT.
+        // Use GOP resolution as fallback (1280x800 default).
+        unsafe { DISPLAY_WIDTH = 1280; DISPLAY_HEIGHT = 800; }
+        print::str(b"[GPU] Display: 1280x800 (default, pending SET_SCANOUT)\n");
+    }
+
+    // Set up scanout: create resource, attach backing, set scanout
+    let (dw, dh) = unsafe { (DISPLAY_WIDTH, DISPLAY_HEIGHT) };
+    if dw > 0 && dh > 0 {
+        let rid = unsafe { let id = NEXT_RESOURCE_ID; NEXT_RESOURCE_ID += 1; id };
+
+        // 1. CREATE_RESOURCE_2D
+        let create = VirtioGpuResourceCreate2d {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
+            resource_id: rid, format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, width: dw, height: dh,
+        };
+        cmd_buf.write_val(0, create);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceCreate2d>(), 24);
+        let r: VirtioGpuCtrlHdr = resp_buf.read_val(0);
+        if r.type_ == VIRTIO_GPU_RESP_OK_NODATA {
+            print::str(b"[GPU] Resource created (id=");
+            print::u64(rid as u64);
+            print::str(b")\n");
+        }
+
+        // 2. ATTACH_BACKING — allocate framebuffer DMA pages
+        let fb_size = dw as u64 * dh as u64 * 4;
+        let fb_pages = ((fb_size + 4095) / 4096) as u64;
+        let fb_vaddr: u64 = 0x80_0000; // SHM region (above PCI BAR mappings)
+        let fb_buf = DmaBuffer::allocate(fb_vaddr, fb_pages)
+            .unwrap_or_else(|_| {
+                print::str(b"[GPU] FAIL: fb alloc\n");
+                process::exit(1);
+            });
+        fb_buf.zero();
+
+        // Write attach_backing header + mem entry into cmd buffer
+        let attach = VirtioGpuResourceAttachBacking {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
+            resource_id: rid, nr_entries: 1,
+        };
+        cmd_buf.write_val(0, attach);
+        let entry = VirtioGpuMemEntry {
+            addr: fb_buf.paddr(), length: fb_size as u32, _padding: 0,
+        };
+        cmd_buf.write_val(core::mem::size_of::<VirtioGpuResourceAttachBacking>(), entry);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceAttachBacking>() + core::mem::size_of::<VirtioGpuMemEntry>(), 24);
+        let r2: VirtioGpuCtrlHdr = resp_buf.read_val(0);
+        if r2.type_ == VIRTIO_GPU_RESP_OK_NODATA {
+            print::str(b"[GPU] Backing attached\n");
+        }
+
+        // 3. SET_SCANOUT
+        let scanout = VirtioGpuSetScanout {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
+            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
+            scanout_id: 0, resource_id: rid,
+        };
+        cmd_buf.write_val(0, scanout);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuSetScanout>(), 24);
+        let r3: VirtioGpuCtrlHdr = resp_buf.read_val(0);
+        if r3.type_ == VIRTIO_GPU_RESP_OK_NODATA {
+            print::str(b"[GPU] Scanout set\n");
+        }
+
+        // 4. Initial TRANSFER + FLUSH (black screen)
+        let transfer = VirtioGpuTransferToHost2d {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
+            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
+            offset: 0, resource_id: rid, _padding: 0,
+        };
+        cmd_buf.write_val(0, transfer);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuTransferToHost2d>(), 24);
+
+        let flush = VirtioGpuResourceFlush {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
+            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
+            resource_id: rid, _padding: 0,
+        };
+        cmd_buf.write_val(0, flush);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
+
+        // Draw a blue bar at the top to prove GPU rendering works
+        let fb_ptr = fb_buf.vaddr() as *mut u32;
+        for y in 0..50u32 {
+            for x in 0..dw {
+                unsafe { core::ptr::write_volatile(fb_ptr.add((y * dw + x) as usize), 0x003366FF); }
+            }
+        }
+        // Transfer + flush the blue bar
+        let transfer2 = VirtioGpuTransferToHost2d {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
+            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: 50 },
+            offset: 0, resource_id: rid, _padding: 0,
+        };
+        cmd_buf.write_val(0, transfer2);
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuTransferToHost2d>(), 24);
+        cmd_buf.write_val(0, VirtioGpuResourceFlush {
+            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
+            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: 50 },
+            resource_id: rid, _padding: 0,
+        });
+        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
+
+        print::str(b"[GPU] Scanout active, blue bar drawn\n");
     }
 
     services::register(b"gpu0").unwrap_or_else(|_| {

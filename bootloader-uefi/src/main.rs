@@ -306,30 +306,40 @@ fn efi_main() -> Status {
                     .expect("Failed to open GOP");
                 let mode_info = gop.current_mode_info();
                 let (w, h) = mode_info.resolution();
-                let mut fb = gop.frame_buffer();
-                let fb_addr = fb.as_mut_ptr() as u64;
-                let pf = match mode_info.pixel_format() {
-                    uefi::proto::console::gop::PixelFormat::Rgb => 0u8,
-                    uefi::proto::console::gop::PixelFormat::Bgr => 1u8,
-                    _ => 0u8,
-                };
-                bi.fb_present = 1;
-                bi.framebuffer = interfaces::boot_info::FramebufferInfo {
-                    base_addr: fb_addr,
-                    stride: (mode_info.stride() * 4) as u32,
-                    width: w as u32,
-                    height: h as u32,
-                    bpp: 32,
-                    pixel_format: pf,
-                    _pad: [0; 2],
-                };
-                serial::write_str("  GOP: ");
-                serial::write_u64(w as u64);
-                serial::write_str("x");
-                serial::write_u64(h as u64);
-                serial::write_str(" fb=");
-                serial::write_hex(fb_addr);
-                serial::write_str("\n");
+                let pf_raw = mode_info.pixel_format();
+                if pf_raw == uefi::proto::console::gop::PixelFormat::BltOnly {
+                    serial::write_str("  GOP: BltOnly mode (no direct framebuffer)\n");
+                    serial::write_str("  GOP: ");
+                    serial::write_u64(w as u64);
+                    serial::write_str("x");
+                    serial::write_u64(h as u64);
+                    serial::write_str(" (virtio-gpu)\n");
+                } else {
+                    let mut fb = gop.frame_buffer();
+                    let fb_addr = fb.as_mut_ptr() as u64;
+                    let pf = match pf_raw {
+                        uefi::proto::console::gop::PixelFormat::Rgb => 0u8,
+                        uefi::proto::console::gop::PixelFormat::Bgr => 1u8,
+                        _ => 0u8,
+                    };
+                    bi.fb_present = 1;
+                    bi.framebuffer = interfaces::boot_info::FramebufferInfo {
+                        base_addr: fb_addr,
+                        stride: (mode_info.stride() * 4) as u32,
+                        width: w as u32,
+                        height: h as u32,
+                        bpp: 32,
+                        pixel_format: pf,
+                        _pad: [0; 2],
+                    };
+                    serial::write_str("  GOP: ");
+                    serial::write_u64(w as u64);
+                    serial::write_str("x");
+                    serial::write_u64(h as u64);
+                    serial::write_str(" fb=");
+                    serial::write_hex(fb_addr);
+                    serial::write_str("\n");
+                }
             }
             Err(_) => {
                 serial::write_str("  GOP: not available\n");
