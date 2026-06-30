@@ -59,6 +59,8 @@ mod pci;
 mod msix;
 mod system_limits;
 mod per_cpu;
+#[allow(dead_code)]
+mod lock_order;
 mod smp;
 mod ap_trampoline;
 pub mod framebuffer;

@@ -1,6 +1,6 @@
 id: "SYNTHOS-068"
 title: "Concurrency model checking (PlusCal specs for scheduler/IPC/paging)"
-status: planned
+status: done
 priority: medium
 effort: XL
 depends_on: ['SYNTHOS-066']

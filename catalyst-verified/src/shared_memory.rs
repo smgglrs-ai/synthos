@@ -16,18 +16,21 @@ use vstd::array::ArrayAdditionalSpecFns;
 #[allow(dead_code)]
 const PAGE_SIZE: usize = 4096;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_REGIONS: usize = 8;
     pub const MAX_SHM_PAGES: usize = 16;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_REGIONS: usize = 3;
     pub const MAX_SHM_PAGES: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -241,6 +244,7 @@ impl ShmManager {
             return false;
         }
 
+        #[allow(unused_variables)]
         let old_refcount = self.regions[idx_val].refcount;
         let mut r = self.regions[idx_val];
         r.refcount = (r.refcount - 1) as u8;

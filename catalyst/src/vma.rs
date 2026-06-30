@@ -59,7 +59,7 @@ impl VmaTableInner {
     const fn new() -> Self {
         const SLOT_SIZE: usize = core::mem::size_of::<Vma>();
         const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         const INIT_VMA: Vma = Vma::empty();
         const INIT_ROW: [Vma; MAX_VMAS_PER_PROCESS] = [INIT_VMA; MAX_VMAS_PER_PROCESS];
         VmaTableInner {

@@ -158,7 +158,7 @@ impl MemCapTable {
     const fn new() -> Self {
         const SLOT_SIZE: usize = core::mem::size_of::<Option<MemoryCapability>>();
         const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         MemCapTable {
             pools: [EMPTY_POOL; MAX_PROCESSES],
             entries: [[None; MAX_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
@@ -246,7 +246,7 @@ impl IpcSystem {
         const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
         const INIT: ProcessEntry = ProcessEntry::new();
         IpcSystem {
-            pool: catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE),
+            pool: catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE),
             processes: [INIT; MAX_PROCESSES],
             revoked_capabilities: [None; MAX_REVOKED_CAPABILITIES],
         }
@@ -688,7 +688,7 @@ impl IoCapTable {
     const fn new() -> Self {
         const SLOT_SIZE: usize = core::mem::size_of::<IoCapability>();
         const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         const INIT_CAP: IoCapability = IoCapability::empty();
         const INIT_ROW: [IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS] =
             [INIT_CAP; MAX_IO_CAPABILITIES_PER_PROCESS];

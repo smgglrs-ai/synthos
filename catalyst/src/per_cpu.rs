@@ -136,14 +136,17 @@ fn preempt_enable_raw() {
     }
 }
 
+#[allow(dead_code)]
 pub fn preempt_disable() {
     preempt_disable_raw();
 }
 
+#[allow(dead_code)]
 pub fn preempt_enable() {
     preempt_enable_raw();
 }
 
+#[allow(dead_code)]
 pub fn is_preempt_disabled() -> bool {
     let val: u64;
     unsafe {
@@ -187,12 +190,14 @@ impl Drop for PreemptGuard {
 /// the previous interrupt enable/disable state.
 ///
 /// Not Send or Sync — guards are CPU-local.
+#[allow(dead_code)]
 pub struct InterruptGuard {
     rflags_before: u64,
     _not_send: core::marker::PhantomData<*const ()>,
 }
 
 impl InterruptGuard {
+    #[allow(dead_code)]
     pub fn new() -> Self {
         let rflags: u64;
         unsafe {

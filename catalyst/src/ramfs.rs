@@ -246,7 +246,7 @@ impl FdTable {
     const fn new() -> Self {
         const SLOT_SIZE: usize = core::mem::size_of::<FdEntry>();
         const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE);
+            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         FdTable {
             pools: [EMPTY_POOL; MAX_PROCESSES],
             entries: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],

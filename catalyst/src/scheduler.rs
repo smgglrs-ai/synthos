@@ -315,7 +315,7 @@ impl Scheduler {
         const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
         const INIT: ProcessEntry = ProcessEntry::new();
         Scheduler {
-            pool: catalyst_verified::typed_pool::TypedPool::new(SLOT_SIZE),
+            pool: catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE),
             processes: [INIT; MAX_PROCESSES],
             ready_queue: ReadyQueue::new(),
             per_cpu_current: [None; crate::acpi::MAX_CPUS],
@@ -1066,7 +1066,7 @@ fn check_stack_guard_canary() {
 ///
 /// Called by timer interrupt handler to advance scheduling.
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
-pub fn timer_interrupt(int_frame: &x86_64::structures::idt::InterruptStackFrame) {
+pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame) {
     check_stack_guard_canary();
 
     let cpu = crate::per_cpu::current_cpu_id() as usize;

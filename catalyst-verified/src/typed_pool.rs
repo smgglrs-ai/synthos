@@ -21,6 +21,7 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_BACKING_PAGES: usize = 16;
@@ -28,6 +29,7 @@ mod consts {
     pub const BITMAP_WORDS: usize = 4; // 256 / 64
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_BACKING_PAGES: usize = 2;
@@ -35,6 +37,7 @@ mod consts {
     pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -425,6 +428,24 @@ impl TypedPool {
 }
 
 } // verus!
+
+impl TypedPool {
+    /// Const-evaluable constructor for static initialization.
+    /// Produces the same result as the Verus-verified `new()` inside the
+    /// verus! block — verified by Kani harness `verify_const_new_matches`.
+    pub const fn const_new(slot_size: usize) -> Self {
+        let spp = if slot_size > 0 { 4096 / slot_size } else { 0 };
+        TypedPool {
+            backing_pages: [0; MAX_BACKING_PAGES],
+            num_pages: 0,
+            slot_size,
+            slots_per_page: spp,
+            capacity: 0,
+            allocated: 0,
+            slot_bitmap: [0; BITMAP_WORDS],
+        }
+    }
+}
 
 // Functions not yet under Verus verification (complex iterators)
 impl TypedPool {

@@ -1,4 +1,6 @@
+#[allow(dead_code)]
 const MAX_COLS: usize = 160;
+#[allow(dead_code)]
 const MAX_ROWS: usize = 75;
 
 pub fn cursor_to(col: u16, row: u16, cols: usize, rows: usize) -> (usize, usize) {

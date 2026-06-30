@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(unexpected_cfgs, static_mut_refs, dead_code)]
 
 pub mod filter;
 pub mod rewrite;

@@ -459,7 +459,7 @@ fn sys_exit(code: u32) -> ! {
             // Active processes exist but none are Runnable right now.
             // Enable interrupts and poll schedule() — a process may
             // have been unblocked by the shutdown signal above.
-            unsafe { x86_64::instructions::interrupts::enable(); }
+            x86_64::instructions::interrupts::enable();
             loop {
                 x86_64::instructions::hlt();
                 match crate::scheduler::schedule() {
@@ -906,9 +906,8 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             let bar_idx = arg3 as usize;
             match crate::pci::get_device(dev_idx) {
                 Some(d) => {
-                    let size = unsafe {
-                        crate::pci::bar_size(d.bus, d.device, d.function, bar_idx as u8)
-                    };
+                    let size =
+                        crate::pci::bar_size(d.bus, d.device, d.function, bar_idx as u8);
                     size as u64
                 }
                 None => ERR_INVALID_ARGUMENT,

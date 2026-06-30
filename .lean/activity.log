@@ -560,3 +560,11 @@
   summary: "Frame metadata cross-validation layer. Added FrameMetadataTable in catalyst-verified (65536-entry BSS array, 256KB). FrameState enum (Free/Kernel/User/Device/PageTable). on_alloc cross-validates frame is Free before marking allocated, on_free detects double-free. Integrated into allocate_frame/free_frame in catalyst/src/memory.rs. Added 4 Kani harnesses (roundtrip, double-alloc detection, double-free detection, conservation). Boot test passes with no metadata errors."
   iteration: 3
   max_iterations: 20
+
+- timestamp: "2026-06-30T13:00:00Z"
+  actor: claude
+  action: loop-iteration
+  item: "SYNTHOS-068"
+  summary: "Concurrency model checking. Created formal/pluscal/SchedulerTimer.tla — PlusCal spec modeling timer ISR try_lock + PENDING_TICKS interaction with preempt_disable guards. Properties: MutualExclusion, TickConservation, QuantumBounded, NoDoubleRun. Added catalyst/src/lock_order.rs — debug-mode per-CPU lock level tracking with ordering violation detection (LockId enum: Leaf/PageTable/Ipc). Existing TLA+ specs (SchedulerIPC_LockOrder, PageFaultLocking, TLBShootdown, PreemptionRace) already cover Phases 1-3. Boot test passes."
+  iteration: 4
+  max_iterations: 20

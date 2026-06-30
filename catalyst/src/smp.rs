@@ -27,6 +27,7 @@ static SCHEDULING_ENABLED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 /// Called by BSP after loading user programs to let APs start scheduling.
+#[allow(dead_code)]
 pub fn enable_scheduling() {
     SCHEDULING_ENABLED.store(true, Ordering::Release);
 }

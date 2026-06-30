@@ -18,6 +18,7 @@ static VECTOR_BITMAP: [AtomicU32; BITMAP_WORDS] = {
 };
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct MsixCapability {
     pub config_offset: u8,
     pub table_size: u16,
@@ -27,6 +28,7 @@ pub struct MsixCapability {
     pub pba_offset: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct MsixTableEntry {
@@ -142,6 +144,7 @@ pub unsafe fn write_table_entry(table_base: *mut u8, index: u16, vector: u8, des
     core::ptr::write_volatile(entry_ptr.add(3), vector_ctrl);
 }
 
+#[allow(dead_code)]
 pub unsafe fn mask_table_entry(table_base: *mut u8, index: u16) {
     let ctrl_ptr = table_base.add(index as usize * 16 + 12) as *mut u32;
     let val = core::ptr::read_volatile(ctrl_ptr);

@@ -15,6 +15,7 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const PAGE_SIZE: usize = 4096;
@@ -32,6 +33,7 @@ mod consts {
     pub const MAX_BITMAP_WORDS: usize = max_slots(32).div_ceil(64);
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const PAGE_SIZE: usize = 4096;

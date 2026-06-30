@@ -20,19 +20,21 @@ use builtin_macros::*;
 
 use crate::typed_pool::TypedPool;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_POOLS: usize = 4;
-    #[allow(dead_code)]
     pub const MAX_TOTAL_PAGES: usize = 16;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_POOLS: usize = 2;
     pub const MAX_TOTAL_PAGES: usize = 4;
 }
 
+#[allow(unused_imports)]
 use consts::*;
 
 verus! {
@@ -42,6 +44,7 @@ pub const MAX_POOLS: usize = 4;
 pub const MAX_TOTAL_PAGES: usize = 16;
 
 // Required for spec-level array indexing (c.pools[i] in spec fns).
+#[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
 // ============================================================================

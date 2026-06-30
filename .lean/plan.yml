@@ -52,7 +52,7 @@ items:
 
   - id: "SYNTHOS-068"
     title: "Concurrency model checking (PlusCal specs for scheduler/IPC/paging)"
-    status: planned
+    status: in_progress
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-066']
