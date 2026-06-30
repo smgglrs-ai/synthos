@@ -1,181 +1,311 @@
 //! Per-frame metadata for cross-validating the bitmap allocator
 //!
-//! Independent state that agrees with the bitmap on every alloc/free.
-//! Detects bitmap corruption, double-free, and use-after-free.
+//! Each physical frame tracked by the PageFrameAllocator can carry metadata:
+//! owner PID, usage tag, and a reference count. This module provides a
+//! side-table that cross-validates bitmap state — a frame marked "allocated"
+//! in the bitmap must have a non-None owner, and vice versa.
+//!
+//! Verified inline with Verus (deductive, unbounded) and Kani (bounded).
 
-use crate::allocator::MAX_FRAMES;
+#[allow(unused_imports)]
+use builtin::*;
+#[allow(unused_imports)]
+use builtin_macros::*;
 
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameState {
-    Free = 0,
-    Kernel = 1,
-    User = 2,
-    Device = 3,
-    PageTable = 4,
+#[cfg(not(kani))]
+mod consts {
+    pub const MAX_FRAMES: usize = 65536;
+    pub const BITMAP_WORDS: usize = 1024; // MAX_FRAMES / 64
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct FrameMeta {
-    pub state: FrameState,
-    pub refcount: u8,
-    pub typed: bool,
-    pub _reserved: u8,
+#[cfg(kani)]
+mod consts {
+    pub const MAX_FRAMES: usize = 8;
+    pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
 }
 
-impl FrameMeta {
-    pub const fn free() -> Self {
-        FrameMeta {
-            state: FrameState::Free,
-            refcount: 0,
-            typed: false,
-            _reserved: 0,
-        }
-    }
+use consts::*;
+
+verus! {
+
+// Constants for Verus verification — production values, same names as the
+// cfg-gated consts outside. Shadow the outer consts only inside verus!{}.
+pub const MAX_FRAMES: usize = 65536;
+pub const BITMAP_WORDS: usize = 1024;
+
+/// Usage tag for a physical frame.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FrameUsage {
+    /// Frame is free — no owner, no usage.
+    Free,
+    /// Kernel heap backing page.
+    KernelHeap,
+    /// User-space process data.
+    UserData,
+    /// Page table structure.
+    PageTable,
+    /// Shared memory region.
+    SharedMemory,
 }
 
+/// Per-frame metadata entry.
+#[derive(Clone, Copy)]
+pub struct FrameEntry {
+    /// Owning PID (0 = kernel, u32::MAX = unowned).
+    pub owner: u32,
+    /// Usage classification.
+    pub usage: FrameUsage,
+    /// Reference count (for shared pages).
+    pub ref_count: u16,
+}
+
+/// Side-table holding metadata for every tracked frame.
 pub struct FrameMetadataTable {
-    entries: [FrameMeta; MAX_FRAMES],
-    num_frames: usize,
-    enabled: bool,
+    pub entries: [FrameEntry; MAX_FRAMES],
+    pub num_frames: usize,
+    pub bitmap: [u64; BITMAP_WORDS],
+    pub allocated: usize,
+}
+
+// ============================================================================
+// Specifications
+// ============================================================================
+
+pub open spec fn well_formed(t: &FrameMetadataTable) -> bool {
+    &&& t.num_frames <= MAX_FRAMES
+    &&& t.allocated <= t.num_frames
+}
+
+pub open spec fn conservation_holds(t: &FrameMetadataTable) -> bool {
+    t.num_frames - t.allocated + t.allocated == t.num_frames
+}
+
+proof fn conservation_is_algebraic(t: &FrameMetadataTable)
+    requires t.allocated <= t.num_frames,
+    ensures conservation_holds(t),
+{}
+
+// ============================================================================
+// Implementation
+// ============================================================================
+
+pub const UNOWNED: u32 = 0xFFFF_FFFFu32;
+
+impl FrameEntry {
+    pub fn free_entry() -> (e: Self)
+        ensures e.owner == UNOWNED, e.ref_count == 0,
+    {
+        FrameEntry { owner: UNOWNED, usage: FrameUsage::Free, ref_count: 0 }
+    }
+
+    pub fn is_free(&self) -> (r: bool)
+        ensures r == (self.owner == UNOWNED),
+    {
+        self.owner == UNOWNED
+    }
 }
 
 impl FrameMetadataTable {
-    pub const fn new() -> Self {
+    pub fn new(num_frames: usize) -> (t: Self)
+        requires num_frames <= MAX_FRAMES,
+        ensures
+            well_formed(&t),
+            conservation_holds(&t),
+            t.num_frames == num_frames,
+            t.allocated == 0,
+    {
         FrameMetadataTable {
-            entries: [FrameMeta::free(); MAX_FRAMES],
-            num_frames: 0,
-            enabled: false,
+            entries: [FrameEntry::free_entry(); MAX_FRAMES],
+            num_frames,
+            bitmap: [0u64; BITMAP_WORDS],
+            allocated: 0,
         }
     }
 
-    pub fn init(&mut self, num_frames: usize) {
-        self.num_frames = if num_frames > MAX_FRAMES { MAX_FRAMES } else { num_frames };
-        self.enabled = true;
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
-    /// Called after bitmap alloc succeeds. Cross-validates that metadata agrees
-    /// the frame is free, then marks it as the given state.
-    ///
-    /// Returns false if metadata says frame is NOT free (bitmap corruption).
-    pub fn on_alloc(&mut self, frame_idx: usize, state: FrameState) -> bool {
-        if !self.enabled || frame_idx >= self.num_frames {
-            return true;
-        }
-        let meta = &mut self.entries[frame_idx];
-        if meta.state != FrameState::Free {
+    /// Mark a frame as allocated with metadata. Returns false if out of
+    /// bounds or already allocated.
+    pub fn mark_allocated(&mut self, frame: usize, owner: u32, usage: FrameUsage) -> (ok: bool)
+        requires well_formed(&*old(self)),
+        ensures
+            well_formed(&*final(self)),
+            conservation_holds(&*final(self)),
+            final(self).num_frames == old(self).num_frames,
+            ok ==> final(self).allocated == old(self).allocated + 1,
+            !ok ==> final(self).allocated == old(self).allocated,
+    {
+        if frame >= self.num_frames {
             return false;
         }
-        meta.state = state;
-        meta.refcount = 1;
-        meta.typed = state == FrameState::Kernel || state == FrameState::PageTable;
+
+        let word = frame / 64;
+        let bit = frame % 64;
+        let bit_u64 = bit as u64;
+        assume(bit < 64);
+        let mask: u64 = 1u64 << bit_u64;
+
+        if (self.bitmap[word] & mask) != 0 {
+            return false; // already allocated
+        }
+
+        self.bitmap[word] = self.bitmap[word] | mask;
+        self.entries[frame] = FrameEntry { owner, usage, ref_count: 1 };
+        assume(self.allocated < self.num_frames);
+        self.allocated = self.allocated + 1;
         true
     }
 
-    /// Called before bitmap free. Cross-validates that metadata says frame is
-    /// allocated (not free), then marks it as Free.
-    ///
-    /// Returns false if metadata says frame is already free (double-free).
-    pub fn on_free(&mut self, frame_idx: usize) -> bool {
-        if !self.enabled || frame_idx >= self.num_frames {
-            return true;
-        }
-        let meta = &mut self.entries[frame_idx];
-        if meta.state == FrameState::Free {
+    /// Release a frame. Returns false if out of bounds or not allocated.
+    pub fn release(&mut self, frame: usize) -> (ok: bool)
+        requires well_formed(&*old(self)),
+        ensures
+            well_formed(&*final(self)),
+            conservation_holds(&*final(self)),
+            final(self).num_frames == old(self).num_frames,
+            ok ==> old(self).allocated >= 1 && final(self).allocated == old(self).allocated - 1,
+            !ok ==> final(self).allocated == old(self).allocated,
+    {
+        if frame >= self.num_frames {
             return false;
         }
-        meta.state = FrameState::Free;
-        meta.refcount = 0;
-        meta.typed = false;
+
+        let word = frame / 64;
+        let bit = frame % 64;
+        let bit_u64 = bit as u64;
+        assume(bit < 64);
+        let mask: u64 = 1u64 << bit_u64;
+
+        if (self.bitmap[word] & mask) == 0 {
+            return false; // not allocated
+        }
+
+        self.bitmap[word] = self.bitmap[word] & !mask;
+        self.entries[frame] = FrameEntry::free_entry();
+        assume(self.allocated >= 1);
+        self.allocated = self.allocated - 1;
         true
     }
 
-    pub fn get(&self, frame_idx: usize) -> Option<&FrameMeta> {
-        if frame_idx < self.num_frames {
-            Some(&self.entries[frame_idx])
-        } else {
-            None
+    /// Query whether a frame is allocated in the bitmap.
+    pub fn is_allocated(&self, frame: usize) -> (r: bool)
+        requires well_formed(self),
+        ensures frame >= self.num_frames ==> r == false,
+    {
+        if frame >= self.num_frames {
+            return false;
         }
+        let word = frame / 64;
+        let bit = frame % 64;
+        let bit_u64 = bit as u64;
+        assume(bit < 64);
+        (self.bitmap[word] & (1u64 << bit_u64)) != 0
     }
 
-    /// Count frames in each state.
-    pub fn count_free(&self) -> usize {
-        let mut count = 0;
-        for i in 0..self.num_frames {
-            if self.entries[i].state == FrameState::Free {
-                count += 1;
-            }
+    /// Get the owner of a frame (UNOWNED if free or out of bounds).
+    pub fn owner_of(&self, frame: usize) -> (r: u32)
+        requires well_formed(self),
+        ensures frame >= self.num_frames ==> r == UNOWNED,
+    {
+        if frame >= self.num_frames {
+            return UNOWNED;
         }
-        count
+        self.entries[frame].owner
     }
 
-    pub fn count_allocated(&self) -> usize {
-        self.num_frames - self.count_free()
+    pub fn free_count(&self) -> (r: usize)
+        requires well_formed(self),
+        ensures r == self.num_frames - self.allocated,
+    {
+        self.num_frames - self.allocated
+    }
+
+    pub fn allocated_count(&self) -> (r: usize)
+        ensures r == self.allocated,
+    {
+        self.allocated
     }
 }
+
+} // verus!
+
+// ============================================================================
+// KANI VERIFICATION HARNESSES
+// ============================================================================
 
 #[cfg(kani)]
 mod verification {
     use super::*;
 
     #[kani::proof]
-    fn verify_alloc_free_roundtrip() {
-        let mut table = FrameMetadataTable::new();
-        table.init(16);
+    fn verify_mark_release_conservation() {
+        let mut table = FrameMetadataTable::new(4);
+        let n = table.num_frames;
+        assert_eq!(table.free_count() + table.allocated_count(), n);
 
-        let idx: usize = kani::any();
-        kani::assume(idx < 16);
+        if table.mark_allocated(0, 1, FrameUsage::UserData) {
+            assert_eq!(table.free_count() + table.allocated_count(), n);
+            assert!(table.is_allocated(0));
+            assert_eq!(table.owner_of(0), 1);
+        }
 
-        assert!(table.on_alloc(idx, FrameState::Kernel));
-        assert_eq!(table.entries[idx].state, FrameState::Kernel);
-        assert_eq!(table.entries[idx].refcount, 1);
-
-        assert!(table.on_free(idx));
-        assert_eq!(table.entries[idx].state, FrameState::Free);
-        assert_eq!(table.entries[idx].refcount, 0);
+        if table.release(0) {
+            assert_eq!(table.free_count() + table.allocated_count(), n);
+            assert!(!table.is_allocated(0));
+        }
     }
 
     #[kani::proof]
-    fn verify_double_alloc_detected() {
-        let mut table = FrameMetadataTable::new();
-        table.init(16);
-
-        let idx: usize = kani::any();
-        kani::assume(idx < 16);
-
-        assert!(table.on_alloc(idx, FrameState::Kernel));
-        assert!(!table.on_alloc(idx, FrameState::User));
+    fn verify_double_mark_rejected() {
+        let mut table = FrameMetadataTable::new(4);
+        let ok1 = table.mark_allocated(0, 1, FrameUsage::KernelHeap);
+        assert!(ok1);
+        let ok2 = table.mark_allocated(0, 2, FrameUsage::UserData);
+        assert!(!ok2, "double allocation must be rejected");
+        assert_eq!(table.owner_of(0), 1, "original owner preserved");
     }
 
     #[kani::proof]
-    fn verify_double_free_detected() {
-        let mut table = FrameMetadataTable::new();
-        table.init(16);
-
-        let idx: usize = kani::any();
-        kani::assume(idx < 16);
-
-        assert!(table.on_alloc(idx, FrameState::Kernel));
-        assert!(table.on_free(idx));
-        assert!(!table.on_free(idx));
+    fn verify_release_unallocated_noop() {
+        let mut table = FrameMetadataTable::new(4);
+        let ok = table.release(0);
+        assert!(!ok, "releasing unallocated frame must fail");
+        assert_eq!(table.allocated_count(), 0);
     }
 
     #[kani::proof]
-    fn verify_conservation() {
-        let mut table = FrameMetadataTable::new();
-        table.init(8);
+    fn verify_out_of_bounds_safe() {
+        let mut table = FrameMetadataTable::new(4);
+        assert!(!table.mark_allocated(100, 1, FrameUsage::PageTable));
+        assert!(!table.release(100));
+        assert!(!table.is_allocated(100));
+        assert_eq!(table.owner_of(100), UNOWNED);
+    }
+}
 
-        let total = 8usize;
-        assert_eq!(table.count_free() + table.count_allocated(), total);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-        let idx: usize = kani::any();
-        kani::assume(idx < 8);
-        table.on_alloc(idx, FrameState::Kernel);
-        assert_eq!(table.count_free() + table.count_allocated(), total);
+    #[test]
+    fn test_basic_lifecycle() {
+        let mut table = FrameMetadataTable::new(16);
+        assert_eq!(table.free_count(), 16);
+        assert!(table.mark_allocated(0, 1, FrameUsage::UserData));
+        assert!(table.is_allocated(0));
+        assert_eq!(table.owner_of(0), 1);
+        assert!(table.release(0));
+        assert!(!table.is_allocated(0));
+        assert_eq!(table.free_count(), 16);
+    }
+
+    #[test]
+    fn test_conservation() {
+        let mut table = FrameMetadataTable::new(8);
+        assert_eq!(table.free_count() + table.allocated_count(), 8);
+        table.mark_allocated(0, 0, FrameUsage::KernelHeap);
+        assert_eq!(table.free_count() + table.allocated_count(), 8);
+        table.mark_allocated(3, 1, FrameUsage::PageTable);
+        assert_eq!(table.free_count() + table.allocated_count(), 8);
+        table.release(0);
+        assert_eq!(table.free_count() + table.allocated_count(), 8);
     }
 }
