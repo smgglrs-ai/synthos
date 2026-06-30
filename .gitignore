@@ -39,6 +39,7 @@ docs/public/
 # Agent artifacts
 .agentready/
 .playwright-mcp/
+.claude/
 
 # Cargo.lock for non-published crates
 monomers/*/Cargo.lock
