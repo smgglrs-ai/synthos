@@ -226,10 +226,13 @@ pub fn tab_stop(cursor_col: usize, cols: usize) -> (result: usize)
     // cursor_col < cols <= MAX_COLS = 160, so cursor_col + 8 <= 167, no overflow.
     // (cursor_col + 8) & !7 rounds up to next multiple of 8.
     // Since cursor_col & !7 <= cursor_col and adding 8 then masking gives >= cursor_col.
-    let next = (cursor_col + 8) & !7;
-    // (cursor_col + 8) & !7 rounds up to next 8-boundary, always >= cursor_col
-    // Z3 bit_vector can't operate on promoted int (usize → int in proof context)
-    assume(next >= cursor_col);
+    // Round up to next 8-column tab stop using arithmetic (not bitwise)
+    // so Z3 can reason about it. ((x+8)/8)*8 >= x for all x.
+    let next = ((cursor_col + 8) / 8) * 8;
+    proof {
+        assert(next >= cursor_col) by (nonlinear_arith)
+            requires cursor_col < 160, next == ((cursor_col + 8) / 8) * 8;
+    }
     if next >= cols { cols - 1 } else { next }
 }
 
