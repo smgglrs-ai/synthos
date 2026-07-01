@@ -483,7 +483,7 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
             if let Err(e) = crate::paging::map_page_current_cr3(
                 page, frame, page_flags, &mut allocator,
             ) {
-                crate::serial_println!("SYS_SHM_CREATE: map_page error at vaddr {:#x}: {:?}", page_vaddr, e);
+                crate::serial_println!("SYS_SHM_CREATE: map_page error at vaddr {:#x}: {:?} (page {} of {})", page_vaddr, e, i, num_pages);
                 // Rollback: unmap already-mapped pages and free frames
                 for j in 0..i {
                     let rollback_vaddr = virt_addr + (j * PAGE_SIZE) as u64;

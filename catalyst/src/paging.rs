@@ -520,7 +520,21 @@ where
                         Err(_) => Err(PagingError::MapFailed),
                     }
                 }
-                MapToError::PageAlreadyMapped(_) => Err(PagingError::MapFailed),
+                MapToError::PageAlreadyMapped(_old_frame) => {
+                    // Page already mapped (e.g., identity-mapped after huge page split).
+                    // Unmap the old mapping and remap to the requested frame.
+                    let level_4_table = active_level_4_table(phys_offset);
+                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    if let Ok((_f, flush)) = mapper.unmap(page) {
+                        flush.flush();
+                    }
+                    let level_4_table = active_level_4_table(phys_offset);
+                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    match mapper.map_to(page, frame, flags, frame_allocator) {
+                        Ok(flush) => { flush.flush(); Ok(()) }
+                        Err(_) => Err(PagingError::MapFailed),
+                    }
+                },
             }
         }
     }

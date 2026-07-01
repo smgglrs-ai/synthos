@@ -232,6 +232,8 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 }
 
 /// Allocate a physical page frame from the page-table pool
+static PT_ALLOC_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     let allocator = PT_FRAME_ALLOCATOR.lock();
 
@@ -240,11 +242,16 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
+                    let count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
                     let offset_addr = frame.to_phys_addr().as_usize();
                     let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
                     Ok(PhysAddr::new(absolute_addr))
                 }
-                None => Err(MemoryError::OutOfMemory),
+                None => {
+                    let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
+                    crate::serial_println!("PT POOL EXHAUSTED after {} allocations (pool={} frames)", count, PT_POOL_FRAMES);
+                    Err(MemoryError::OutOfMemory)
+                }
             }
         }
         None => Err(MemoryError::AllocatorNotInitialized),
