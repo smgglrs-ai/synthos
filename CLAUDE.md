@@ -103,6 +103,11 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Console routing** — kernel console_pid inherited at spawn, dual output (serial always + console if set)
 - **Capability-based sessions** — session_id on ProcessEntry, scoped services, no UNIX uid/gid
 - **Service graph boot** — Primer reads `[service]` from Polymer manifests, builds dependency DAG, spawns in topological order; falls back to legacy hardcoded sequence for programs without manifests
+- **Formal verification is mandatory** — every change to `catalyst-verified/` must maintain or extend verification coverage:
+  - **Verus**: add or update `requires`/`ensures`/`spec fn`/`proof fn` inline in the same commit. New functions get specs. Changed functions get updated specs. No `assume()` without documenting why Z3 can't prove it.
+  - **Kani**: add or update `#[kani::proof]` harnesses for bounded checking. New algorithms get harnesses.
+  - **TLA+**: protocol-level changes (IPC, scheduling, paging, lifecycle) get a TLA+ spec in `formal/tla/`. Update existing specs when protocols change.
+  - **Contract registry**: when adding Verus proofs or Kani harnesses for a layer in the allocator chain, update `formal/contracts/registry.yaml`.
 - **CLAUDE.md in feature commits** — never commit CLAUDE.md separately; include in the feature commit
 - **Documentation site** — when a commit changes architecture, syscalls, subsystems, security, verification, or development workflows, update the corresponding page(s) under `docs/content/docs/` in the same commit. Run `cd docs && zola build` to verify no broken links.
 
