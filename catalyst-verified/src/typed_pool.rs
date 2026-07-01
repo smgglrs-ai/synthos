@@ -353,9 +353,18 @@ impl TypedPool {
             return None;
         }
         let base = self.backing_pages[page_index];
-        assume(slot_within_page * self.slot_size <= 0xFFFF_FFFFusize);
+        proof {
+            assert(slot_within_page < self.slots_per_page);
+            assert(self.slots_per_page * self.slot_size <= PAGE_SIZE) by (nonlinear_arith)
+                requires self.slot_size > 0, self.slots_per_page == PAGE_SIZE / self.slot_size;
+            assert(slot_within_page * self.slot_size < PAGE_SIZE) by (nonlinear_arith)
+                requires slot_within_page < self.slots_per_page,
+                         self.slots_per_page * self.slot_size <= PAGE_SIZE;
+        }
         let offset = (slot_within_page * self.slot_size) as u64;
-        assume(base <= 0xFFFF_FFFF_FFFF_FFFFu64 - offset);
+        if base > 0xFFFF_FFFF_FFFF_FFFFu64 - offset {
+            return None;
+        }
         Some(base + offset)
     }
 

@@ -149,8 +149,9 @@ impl PidAllocator {
         if pid_val >= MAX_PROCESSES as u64 {
             return false;
         }
-        // assume: pid_val < 64 fits in usize without truncation
-        assume(pid_val as usize as u64 == pid_val);
+        assert(pid_val < MAX_PROCESSES as u64);
+        assert(pid_val as usize as u64 == pid_val) by (nonlinear_arith)
+            requires pid_val < 64;
         let idx = pid_val as usize;
         self.used[idx]
     }

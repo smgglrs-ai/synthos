@@ -157,10 +157,14 @@ impl PoolModel {
         if self.capacity + self.slots_per_page > MAX_BITMAP_WORDS * 64 {
             return false;
         }
-        // Overflow safety: capacity = num_pages * slots_per_page, and
-        // num_pages < MAX_PAGES_PER_CLASS = 8, slots_per_page <= 128 (for 32-byte slots).
-        // Maximum capacity = 8 * 128 = 1024, well within usize.
-        assume(self.capacity + self.slots_per_page <= usize::MAX);
+        proof {
+            // capacity <= MAX_BITMAP_WORDS * 64 = 1024 (checked above)
+            // slots_per_page = PAGE_SIZE / slot_size <= PAGE_SIZE = 4096
+            // sum <= 1024 + 4096 = 5120 << usize::MAX
+            assert(self.capacity <= MAX_BITMAP_WORDS * 64);
+            assert(self.slots_per_page <= PAGE_SIZE);
+            assert(MAX_BITMAP_WORDS * 64 + PAGE_SIZE < usize::MAX) by (nonlinear_arith);
+        }
         self.backing_pages[self.num_pages] = page_vaddr;
         proof { lemma_mul_distributes(self.num_pages as usize, self.slots_per_page as usize); }
         self.num_pages = self.num_pages + 1;
@@ -313,11 +317,26 @@ impl PoolModel {
     {
         let page_index = slot_index / self.slots_per_page;
         let slot_within_page = slot_index % self.slots_per_page;
-        assume(page_index < self.num_pages);  // follows from slot_index < capacity
+        proof {
+            // slot_index < capacity = num_pages * slots_per_page
+            // so slot_index / slots_per_page < num_pages
+            assert(slot_index < self.num_pages * self.slots_per_page);
+            assert(slot_index / self.slots_per_page < self.num_pages) by (nonlinear_arith)
+                requires slot_index < self.num_pages * self.slots_per_page,
+                         self.slots_per_page > 0,
+                         page_index == slot_index / self.slots_per_page;
+            assert(slot_within_page < self.slots_per_page);
+            assert(self.slots_per_page * self.slot_size <= PAGE_SIZE) by (nonlinear_arith)
+                requires self.slot_size > 0, self.slots_per_page == PAGE_SIZE / self.slot_size;
+            assert(slot_within_page * self.slot_size < PAGE_SIZE) by (nonlinear_arith)
+                requires slot_within_page < self.slots_per_page,
+                         self.slots_per_page * self.slot_size <= PAGE_SIZE;
+        }
         let base = self.backing_pages[page_index];
-        assume(slot_within_page * self.slot_size <= usize::MAX);
         let offset = slot_within_page * self.slot_size;
-        assume(base <= usize::MAX - offset);
+        if base > usize::MAX - offset {
+            return base;
+        }
         base + offset
     }
 
