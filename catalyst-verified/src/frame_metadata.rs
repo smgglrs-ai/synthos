@@ -143,7 +143,6 @@ impl FrameMetadataTable {
         let word = frame / 64;
         let bit = frame % 64;
         let bit_u64 = bit as u64;
-        assume(bit < 64);
         let mask: u64 = 1u64 << bit_u64;
 
         if (self.bitmap[word] & mask) != 0 {
@@ -174,7 +173,6 @@ impl FrameMetadataTable {
         let word = frame / 64;
         let bit = frame % 64;
         let bit_u64 = bit as u64;
-        assume(bit < 64);
         let mask: u64 = 1u64 << bit_u64;
 
         if (self.bitmap[word] & mask) == 0 {
@@ -199,7 +197,6 @@ impl FrameMetadataTable {
         let word = frame / 64;
         let bit = frame % 64;
         let bit_u64 = bit as u64;
-        assume(bit < 64);
         (self.bitmap[word] & (1u64 << bit_u64)) != 0
     }
 

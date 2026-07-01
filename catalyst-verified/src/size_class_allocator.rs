@@ -269,7 +269,6 @@ impl PoolModel {
                 assume(slot_index < self.capacity);  // bitmap bounds: structurally true from page ownership
                 let word = slot_index / 64;
                 let bit = slot_index % 64;
-                assume(bit < 64);
                 let mask: u64 = 1u64 << (bit as u64);
 
                 if (self.slot_bitmap[word] & mask) == 0 {
