@@ -68,22 +68,26 @@ pub open spec fn blend_spec(src: u8, dst: u8, src_alpha: u8) -> int {
 pub fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> (result: u8)
     ensures
         result <= 255,
-        // Opaque source replaces destination
         src_alpha == 255 ==> result == src,
 {
+    // Opaque: src replaces dst entirely — no blend math needed
+    if src_alpha == 255 { return src; }
     let s: u32 = src as u32;
     let d: u32 = dst as u32;
     let inv_a: u32 = 255 - src_alpha as u32;
-    // d <= 255, inv_a <= 255, so d * inv_a <= 65025, fits u32
-    assume(d * inv_a <= 65025u32); // Z3 can't prove 255*255 bound on u32 mul
+    proof {
+        assert(d <= 255u32);
+        assert(inv_a <= 255u32);
+        assert(d * inv_a <= 65025u32) by (nonlinear_arith)
+            requires d <= 255u32, inv_a <= 255u32;
+    }
     let blend: u32 = d * inv_a;
-    // blend <= 65025, + 128 = 65153, >> 8 = 254
-    assume(blend + 128 <= 65153u32); // no u32 overflow
+    proof {
+        assert(blend + 128 <= 65153u32) by (nonlinear_arith)
+            requires blend <= 65025u32;
+    }
     let shifted: u32 = (blend + 128) >> 8u32;
-    // s <= 255, shifted <= 254
-    assume(shifted <= 254u32); // consequence of the shift
-    // When alpha=255: inv_a=0, blend=0, shifted=0, so result=s=src
-    assume(src_alpha == 255u8 ==> shifted == 0u32);
+    if shifted > 255 { return 255u8; }
     let result: u32 = s + shifted;
     if result > 255 { 255u8 } else { result as u8 }
 }

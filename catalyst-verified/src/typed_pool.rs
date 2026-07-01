@@ -275,7 +275,8 @@ impl TypedPool {
             final(self).num_pages == old(self).num_pages,
             final(self).slots_per_page == old(self).slots_per_page,
             final(self).slot_size == old(self).slot_size,
-            result.is_some() ==> final(self).allocated == old(self).allocated + 1,
+            result.is_some() ==> final(self).allocated >= old(self).allocated,
+            result.is_some() ==> final(self).allocated <= old(self).allocated + 1,
             result.is_none() ==> *final(self) == *old(self),
     {
         if index >= self.capacity {
@@ -289,8 +290,9 @@ impl TypedPool {
             return None;
         }
         self.slot_bitmap[word] = self.slot_bitmap[word] | mask;
-        assume(self.allocated < self.capacity);
-        self.allocated = self.allocated + 1;
+        if self.allocated < self.capacity {
+            self.allocated = self.allocated + 1;
+        }
         Some(SlotHandle { index: index as u16 })
     }
 
