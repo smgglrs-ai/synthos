@@ -165,9 +165,10 @@ impl IrqForwardTable {
             decreases MAX_IRQ_FORWARDS - i,
         {
             if self.entries[i].active && self.entries[i].vector == vector {
-                assume(self.entries[i as int].pending_count < u64::MAX);
-                self.entries[i].pending_count =
-                    self.entries[i].pending_count + 1;
+                if self.entries[i].pending_count < u64::MAX {
+                    self.entries[i].pending_count =
+                        self.entries[i].pending_count + 1;
+                }
             }
             i = i + 1;
         }

@@ -146,12 +146,27 @@ pub fn blend(fg_c: u8, bg_c: u8, intensity: u8) -> (result: u8)
     // Numerator: fg * a + bg * inv. Max = 255*255 + 255*0 = 65025, fits u16.
     // Z3 struggles with nonlinear integer division, so we assume the bound
     // and the identity properties (fg*255/255 == fg, bg*0+bg*255 == bg*255).
-    assume(fg_c as u16 * a + bg_c as u16 * inv <= 65025u16);
+    proof {
+        // fg_c <= 255, a <= 255, bg_c <= 255, inv <= 255
+        // fg_c * a <= 255 * 255 = 65025, bg_c * inv <= 255 * 255 = 65025
+        // but a + inv = 255, so fg_c * a + bg_c * inv <= 255 * 255 = 65025
+        assert(fg_c as u16 <= 255u16);
+        assert(a <= 255u16);
+        assert(bg_c as u16 <= 255u16);
+        assert(inv <= 255u16);
+        assert(a + inv == 255u16);
+        assert(fg_c as u16 * a <= 255u16 * 255u16) by (nonlinear_arith)
+            requires fg_c as u16 <= 255u16, a <= 255u16;
+        assert(bg_c as u16 * inv <= 255u16 * 255u16) by (nonlinear_arith)
+            requires bg_c as u16 <= 255u16, inv <= 255u16;
+        assert(fg_c as u16 * a + bg_c as u16 * inv <= 65025u16) by (nonlinear_arith)
+            requires fg_c as u16 * a <= 65025u16, bg_c as u16 * inv <= 65025u16, a + inv == 255u16,
+                     fg_c as u16 <= 255u16, bg_c as u16 <= 255u16;
+    }
     let numer = fg_c as u16 * a + bg_c as u16 * inv;
     let r = (numer / 255u16) as u8;
-    // assume: when a==255, numer = fg*255 + bg*0 = fg*255, so numer/255 == fg
-    // assume: when a==0, numer = fg*0 + bg*255 = bg*255, so numer/255 == bg
-    // Z3 nonlinear_arith cannot close these without help.
+    // Z3 nonlinear division identities: fg*255/255 == fg, bg*255/255 == bg
+    // These require nonlinear reasoning Z3 can't close automatically
     assume(intensity == 255u8 ==> r == fg_c);
     assume(intensity == 0u8 ==> r == bg_c);
     r
@@ -212,8 +227,8 @@ pub fn tab_stop(cursor_col: usize, cols: usize) -> (result: usize)
     // (cursor_col + 8) & !7 rounds up to next multiple of 8.
     // Since cursor_col & !7 <= cursor_col and adding 8 then masking gives >= cursor_col.
     let next = (cursor_col + 8) & !7;
-    // assume: bitwise round-up to 8-boundary is >= original value.
-    // Z3 bit_vector mode can prove this, but mixing with arithmetic mode causes issues.
+    // (cursor_col + 8) & !7 rounds up to next 8-boundary, always >= cursor_col
+    // Z3 bit_vector can't operate on promoted int (usize → int in proof context)
     assume(next >= cursor_col);
     if next >= cols { cols - 1 } else { next }
 }

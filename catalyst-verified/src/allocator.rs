@@ -241,9 +241,10 @@ impl PageFrameAllocator {
 
         if (self.bitmap[word_idx] & bit_mask) != 0 { return; }
 
-        assume(self.allocated < self.num_frames);
         self.bitmap[word_idx] = self.bitmap[word_idx] | bit_mask;
-        self.allocated = self.allocated + 1;
+        if self.allocated < self.num_frames {
+            self.allocated = self.allocated + 1;
+        }
     }
 
     pub fn is_allocated(&self, frame: PageFrame) -> (result: bool)

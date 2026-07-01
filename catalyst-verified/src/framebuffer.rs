@@ -29,7 +29,13 @@ pub fn pixel_offset(x: u32, y: u32, stride: u32) -> (result: usize)
     // y * stride < 4096 * 16384 = 67_108_864
     // x * 4 < 4096 * 4 = 16_384
     // sum < 67_108_864 + 16_384 = 67_125_248 < 4096 * 16384
-    assume((y as usize) * (stride as usize) + (x as usize) * 4 < 4096usize * 16384usize);
+    proof {
+        assert((y as usize) * (stride as usize) <= 4095usize * 16384usize) by (nonlinear_arith)
+            requires y < 4096u32, stride <= 16384u32;
+        assert((x as usize) * 4 <= 4095usize * 4) by (nonlinear_arith)
+            requires x < 4096u32;
+        assert(4095usize * 16384usize + 4095usize * 4 < 4096usize * 16384usize) by (nonlinear_arith);
+    }
     (y as usize) * (stride as usize) + (x as usize) * 4
 }
 
