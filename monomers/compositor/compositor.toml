@@ -8,5 +8,5 @@ name = "display"
 [service]
 provides = "display"
 requires = ["policy"]
-wants = ["input"]
+wants = ["input", "gpu0"]
 optional = true

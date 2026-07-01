@@ -67,41 +67,60 @@ unsafe fn save_pid_style(pid: u64) {
 pub extern "C" fn _start() -> ! {
     print::str(b"[CONSOLE] Starting console server\n");
 
-    // Try compositor surface first, fall back to direct framebuffer
-    let target = match libsynthos::framebuffer::query_info() {
-        Ok(info) => {
-            let w = info.width;
-            let h = info.height;
-            match ConsoleSurface::create(w, h) {
-                Some(s) => {
-                    print::str(b"[CONSOLE] Using compositor surface: ");
-                    print::u64(w as u64);
-                    print::str(b"x");
-                    print::u64(h as u64);
-                    print::str(b"\n");
-                    RenderTarget::Compositor(s)
+    // Get display dimensions: GOP if available, compositor otherwise
+    let (disp_w, disp_h) = match libsynthos::framebuffer::query_info() {
+        Ok(info) => (info.width, info.height),
+        Err(_) => {
+            // No GOP — wait for compositor, then ask for display dimensions
+            let mut client_opt = None;
+            for _ in 0..5000u32 {
+                if let Ok(c) = libsynthos::display::DisplayClient::connect() {
+                    client_opt = Some(c);
+                    break;
                 }
-                None => {
-                    match Framebuffer::open(FB_VADDR) {
-                        Ok(fb) => {
-                            print::str(b"[CONSOLE] Direct framebuffer: ");
-                            print::u64(fb.width() as u64);
-                            print::str(b"x");
-                            print::u64(fb.height() as u64);
-                            print::str(b"\n");
-                            RenderTarget::Direct(fb)
-                        }
-                        Err(_) => {
-                            print::str(b"[CONSOLE] FAIL: no display\n");
-                            process::exit(1);
-                        }
+                process::yield_now();
+            }
+            match client_opt {
+                Some(client) => match client.get_display_info(0) {
+                    Ok(info) => (info.width, info.height),
+                    Err(_) => {
+                        print::str(b"[CONSOLE] FAIL: no display info\n");
+                        process::exit(1);
                     }
+                },
+                None => {
+                    print::str(b"[CONSOLE] FAIL: no GOP and no compositor\n");
+                    process::exit(1);
                 }
             }
         }
-        Err(_) => {
-            print::str(b"[CONSOLE] FAIL: no framebuffer info\n");
-            process::exit(1);
+    };
+
+    // Try compositor surface first, fall back to direct framebuffer
+    let target = match ConsoleSurface::create(disp_w, disp_h) {
+        Some(s) => {
+            print::str(b"[CONSOLE] Using compositor surface: ");
+            print::u64(disp_w as u64);
+            print::str(b"x");
+            print::u64(disp_h as u64);
+            print::str(b"\n");
+            RenderTarget::Compositor(s)
+        }
+        None => {
+            match Framebuffer::open(FB_VADDR) {
+                Ok(fb) => {
+                    print::str(b"[CONSOLE] Direct framebuffer: ");
+                    print::u64(fb.width() as u64);
+                    print::str(b"x");
+                    print::u64(fb.height() as u64);
+                    print::str(b"\n");
+                    RenderTarget::Direct(fb)
+                }
+                Err(_) => {
+                    print::str(b"[CONSOLE] FAIL: no display\n");
+                    process::exit(1);
+                }
+            }
         }
     };
 

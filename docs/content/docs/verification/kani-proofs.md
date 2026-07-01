@@ -48,6 +48,8 @@ fn verify_no_double_allocation_bounded() {
 
 This harness proves that the bitmap frame allocator never returns the same frame number from two successive allocations, regardless of the allocator's initial state.
 
+Both the bounded `PageFrameAllocator` (Verus-proved, compile-time sized) and the `DynamicPageFrameAllocator` (runtime-sized bitmap) have Kani harnesses verifying the same properties: alloc bounded, exhaustion, free clears bit, conservation, free-enables-realloc, no double-alloc, and out-of-bounds safety. The dynamic variant uses a stack-allocated `[u64; 1]` as its bitmap backing in harnesses.
+
 ### Harness Patterns
 
 Harnesses in SynthOS follow several patterns depending on what they verify:

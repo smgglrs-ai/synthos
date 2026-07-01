@@ -1,9 +1,9 @@
-//! Per-frame metadata for cross-validating the bitmap allocator
+//! Reference implementation: conservation-law metadata tracking
 //!
-//! Each physical frame tracked by the PageFrameAllocator can carry metadata:
-//! owner PID, usage tag, and a reference count. This module provides a
-//! side-table that cross-validates bitmap state — a frame marked "allocated"
-//! in the bitmap must have a non-None owner, and vice versa.
+//! Demonstrates per-frame provenance (owner, usage, refcount) with Verus-proved
+//! conservation invariants. Not instantiated in the kernel — provenance is
+//! tracked by the capability system. Kept as a verified reference for the
+//! conservation-law pattern.
 //!
 //! Verified inline with Verus (deductive, unbounded) and Kani (bounded).
 

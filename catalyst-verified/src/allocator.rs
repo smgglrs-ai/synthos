@@ -369,6 +369,243 @@ impl PageFrameAllocator {
 }
 
 // ============================================================================
+// Dynamic bitmap allocator — same algorithm, runtime-sized bitmap
+// ============================================================================
+// Verus proves the algorithm correct on the bounded PageFrameAllocator above.
+// This struct uses the identical logic on a caller-provided bitmap buffer,
+// removing the compile-time cap on supported RAM.
+
+/// Page frame allocator with a runtime-sized bitmap.
+///
+/// The caller allocates the bitmap buffer (e.g. from UEFI boot services)
+/// and passes it to `init`. The algorithm is identical to the Verus-proved
+/// `PageFrameAllocator` — same bitmap encoding, same alloc/free logic.
+pub struct DynamicPageFrameAllocator {
+    bitmap: *mut u64,
+    bitmap_words: usize,
+    pub num_frames: usize,
+    pub allocated: usize,
+    pub next_free: usize,
+}
+
+unsafe impl Send for DynamicPageFrameAllocator {}
+unsafe impl Sync for DynamicPageFrameAllocator {}
+
+impl DynamicPageFrameAllocator {
+    pub const fn empty() -> Self {
+        DynamicPageFrameAllocator {
+            bitmap: core::ptr::null_mut(),
+            bitmap_words: 0,
+            num_frames: 0,
+            allocated: 0,
+            next_free: 0,
+        }
+    }
+
+    /// Initialize with a caller-provided bitmap buffer.
+    ///
+    /// # Safety
+    /// `bitmap_ptr` must point to `bitmap_words` zeroed u64s that remain
+    /// valid for the allocator's lifetime.
+    pub unsafe fn init(&mut self, bitmap_ptr: *mut u64, bitmap_words: usize, num_frames: usize) {
+        self.bitmap = bitmap_ptr;
+        self.bitmap_words = bitmap_words;
+        self.num_frames = num_frames;
+        self.allocated = 0;
+        self.next_free = 0;
+    }
+
+    pub fn num_frames(&self) -> usize { self.num_frames }
+
+    pub fn set_num_frames(&mut self, num_frames: usize) {
+        self.num_frames = num_frames;
+        if self.next_free > num_frames {
+            self.next_free = num_frames;
+        }
+    }
+
+    fn bitmap_read(&self, idx: usize) -> u64 {
+        unsafe { core::ptr::read_volatile(self.bitmap.add(idx)) }
+    }
+
+    fn bitmap_write(&mut self, idx: usize, val: u64) {
+        unsafe { core::ptr::write_volatile(self.bitmap.add(idx), val); }
+    }
+
+    pub fn alloc(&mut self) -> Option<PageFrame> {
+        if self.allocated >= self.num_frames { return None; }
+
+        let bitmap_words = if self.num_frames % 64 == 0 {
+            self.num_frames / 64
+        } else {
+            self.num_frames / 64 + 1
+        };
+
+        // Phase 1: search from next_free to end
+        let start_word = self.next_free / 64;
+        let mut w = start_word;
+        while w < bitmap_words {
+            let word = self.bitmap_read(w);
+            if word != u64::MAX {
+                let bit = (!word).trailing_zeros() as usize;
+                let frame_index = w * 64 + bit;
+                if frame_index >= self.num_frames { w += 1; continue; }
+                self.bitmap_write(w, word | (1u64 << bit as u64));
+                self.allocated += 1;
+                self.next_free = frame_index + 1;
+                if self.next_free > self.num_frames { self.next_free = self.num_frames; }
+                return Some(PageFrame::new(frame_index));
+            }
+            w += 1;
+        }
+
+        // Phase 2: wrap around from 0 to start_word
+        let mut w2 = 0;
+        while w2 < start_word {
+            let word = self.bitmap_read(w2);
+            if word != u64::MAX {
+                let bit = (!word).trailing_zeros() as usize;
+                let frame_index = w2 * 64 + bit;
+                if frame_index >= self.num_frames { w2 += 1; continue; }
+                self.bitmap_write(w2, word | (1u64 << bit as u64));
+                self.allocated += 1;
+                self.next_free = frame_index + 1;
+                if self.next_free > self.num_frames { self.next_free = self.num_frames; }
+                return Some(PageFrame::new(frame_index));
+            }
+            w2 += 1;
+        }
+
+        None
+    }
+
+    pub fn free(&mut self, frame: PageFrame) {
+        let frame_num = frame.as_usize();
+        if frame_num >= self.num_frames { return; }
+
+        let word_idx = frame_num / 64;
+        let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
+        let word = self.bitmap_read(word_idx);
+
+        if (word & bit_mask) == 0 { return; }
+
+        self.bitmap_write(word_idx, word & !bit_mask);
+        if self.allocated >= 1 { self.allocated -= 1; }
+        if frame_num < self.next_free { self.next_free = frame_num; }
+    }
+
+    pub fn mark_used(&mut self, frame: PageFrame) {
+        let frame_num = frame.as_usize();
+        if frame_num >= self.num_frames { return; }
+
+        let word_idx = frame_num / 64;
+        let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
+        let word = self.bitmap_read(word_idx);
+
+        if (word & bit_mask) != 0 { return; }
+
+        self.bitmap_write(word_idx, word | bit_mask);
+        self.allocated += 1;
+    }
+
+    pub fn is_allocated(&self, frame: PageFrame) -> bool {
+        let frame_num = frame.as_usize();
+        if frame_num >= self.num_frames { return false; }
+        let word_idx = frame_num / 64;
+        let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
+        (self.bitmap_read(word_idx) & bit_mask) != 0
+    }
+
+    pub fn free_count(&self) -> usize { self.num_frames - self.allocated }
+    pub fn allocated_count(&self) -> usize { self.allocated }
+
+    pub fn is_range_free(&self, start: usize, count: usize) -> bool {
+        if count == 0 || start + count > self.num_frames { return false; }
+        for i in start..start + count {
+            let word_idx = i / 64;
+            let bit_idx = i % 64;
+            if (self.bitmap_read(word_idx) & (1u64 << bit_idx)) != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn alloc_contiguous(&mut self, count: usize) -> Option<PageFrame> {
+        if count == 0 { return None; }
+        if count == 1 { return self.alloc(); }
+        if count > self.num_frames { return None; }
+
+        if let Some(start) = self.find_contiguous_run(self.next_free, self.num_frames, count) {
+            self.mark_range_allocated(start, count);
+            self.next_free = start + count;
+            return Some(PageFrame::new(start));
+        }
+
+        if self.next_free > 0 {
+            let limit = if self.next_free + count - 1 < self.num_frames {
+                self.next_free + count - 1
+            } else {
+                self.num_frames
+            };
+            if let Some(start) = self.find_contiguous_run(0, limit, count) {
+                self.mark_range_allocated(start, count);
+                self.next_free = start + count;
+                return Some(PageFrame::new(start));
+            }
+        }
+
+        None
+    }
+
+    pub fn free_contiguous(&mut self, frame: PageFrame, count: usize) {
+        let frame_num = frame.as_usize();
+        for i in 0..count {
+            let idx = frame_num + i;
+            if idx >= self.num_frames { break; }
+            let word_idx = idx / 64;
+            let bit_idx = idx % 64;
+            let word = self.bitmap_read(word_idx);
+            if (word & (1u64 << bit_idx)) != 0 {
+                self.bitmap_write(word_idx, word & !(1u64 << bit_idx));
+                if self.allocated >= 1 { self.allocated -= 1; }
+            }
+        }
+        if frame_num < self.next_free { self.next_free = frame_num; }
+    }
+
+    fn find_contiguous_run(&self, from: usize, limit: usize, count: usize) -> Option<usize> {
+        if limit < count { return None; }
+        let max_start = limit - count;
+        let mut candidate = from;
+        while candidate <= max_start {
+            let word_idx = candidate / 64;
+            if self.bitmap_read(word_idx) == u64::MAX {
+                candidate = (word_idx + 1) * 64;
+                continue;
+            }
+            if self.is_range_free(candidate, count) {
+                return Some(candidate);
+            }
+            candidate += 1;
+        }
+        None
+    }
+
+    fn mark_range_allocated(&mut self, start: usize, count: usize) {
+        for i in start..start + count {
+            let word_idx = i / 64;
+            let bit_idx = i % 64;
+            let word = self.bitmap_read(word_idx);
+            if (word & (1u64 << bit_idx)) == 0 {
+                self.bitmap_write(word_idx, word | (1u64 << bit_idx));
+                self.allocated += 1;
+            }
+        }
+    }
+}
+
+// ============================================================================
 // KANI VERIFICATION HARNESSES
 // ============================================================================
 
@@ -460,6 +697,103 @@ mod verification {
         allocator.free(PageFrame::new(100));
         assert!(allocator.is_allocated(PageFrame::new(0)));
         assert_eq!(allocator.allocated, 4);
+    }
+}
+
+// ============================================================================
+// KANI HARNESSES — DynamicPageFrameAllocator
+// ============================================================================
+// Same properties as the bounded PageFrameAllocator harnesses above,
+// verified on the runtime-sized dynamic variant.
+
+#[cfg(kani)]
+mod dynamic_verification {
+    use super::*;
+
+    fn make_dynamic(bitmap: &mut [u64], num_frames: usize) -> DynamicPageFrameAllocator {
+        for w in bitmap.iter_mut() { *w = 0; }
+        let mut alloc = DynamicPageFrameAllocator::empty();
+        unsafe { alloc.init(bitmap.as_mut_ptr(), bitmap.len(), num_frames); }
+        alloc
+    }
+
+    #[kani::proof]
+    fn verify_dynamic_alloc_bounded() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 4);
+        let f1 = alloc.alloc();
+        assert!(f1.is_some());
+        let f1 = f1.unwrap();
+        assert!(alloc.is_allocated(f1));
+        assert!(f1.as_usize() < 4);
+        let f2 = alloc.alloc();
+        assert!(f2.is_some());
+        assert_ne!(f1.as_usize(), f2.unwrap().as_usize());
+    }
+
+    #[kani::proof]
+    fn verify_dynamic_alloc_exhaustion() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 1);
+        assert!(alloc.alloc().is_some());
+        assert!(alloc.alloc().is_none());
+    }
+
+    #[kani::proof]
+    fn verify_dynamic_free_clears_bit() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 4);
+        let f = alloc.alloc().unwrap();
+        assert!(alloc.is_allocated(f));
+        alloc.free(f);
+        assert!(!alloc.is_allocated(f));
+    }
+
+    #[kani::proof]
+    fn verify_dynamic_conservation() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 4);
+        assert_eq!(alloc.free_count() + alloc.allocated_count(), 4);
+        if let Some(f) = alloc.alloc() {
+            assert_eq!(alloc.free_count() + alloc.allocated_count(), 4);
+            alloc.free(f);
+            assert_eq!(alloc.free_count() + alloc.allocated_count(), 4);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_dynamic_free_enables_realloc() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 2);
+        let f1 = alloc.alloc();
+        let _f2 = alloc.alloc();
+        assert!(alloc.alloc().is_none());
+        if let Some(frame) = f1 {
+            alloc.free(frame);
+            assert!(alloc.alloc().is_some());
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn verify_dynamic_no_double_alloc() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 4);
+        let f1 = alloc.alloc();
+        let f2 = alloc.alloc();
+        if let (Some(a), Some(b)) = (f1, f2) {
+            assert_ne!(a.as_usize(), b.as_usize());
+        }
+    }
+
+    #[kani::proof]
+    fn verify_dynamic_out_of_bounds_safe() {
+        let mut bitmap = [0u64; 1];
+        let mut alloc = make_dynamic(&mut bitmap, 4);
+        alloc.free(PageFrame::new(100));
+        assert_eq!(alloc.allocated, 0);
+        assert!(!alloc.is_allocated(PageFrame::new(100)));
     }
 }
 

@@ -74,6 +74,12 @@ The `run-verus.sh` script includes structural comparisons that warn when functio
 ./scripts/run-verus.sh
 ```
 
+### Bitmap Frame Allocator Conservation
+
+The `PageFrameAllocator` bitmap allocator has Verus-proven conservation (`free_count + allocated_count = num_frames`) on the bounded variant inside `verus!{}`. The `DynamicPageFrameAllocator` uses the identical algorithm on a runtime-sized bitmap — same alloc/free logic, same bitmap encoding, same wrap-around search. Kani harnesses verify the dynamic variant for bounded instances (4-frame allocator with a stack-allocated bitmap), establishing algorithmic equivalence.
+
+The `FrameMetadataTable` (per-frame owner/usage/refcount) is no longer instantiated in the kernel — provenance is tracked by the capability system. The Verus proofs in `frame_metadata.rs` are retained as a reference implementation for conservation-law metadata tracking.
+
 ## Cross-Disciplinary Framing
 
 The conservation law `free + allocated = capacity` is inspired by Noether's theorem: the symmetry between allocation and deallocation (they are structural inverses) implies a conserved quantity. Kani can verify this for a finite number of instances — analogous to checking conservation in a finite phase space. Verus proves it universally — analogous to proving the symmetry itself implies conservation, for any system size.

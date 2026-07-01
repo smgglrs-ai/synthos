@@ -219,13 +219,20 @@ fn efi_main() -> Status {
         }
         let num_frames = ((region_end - region_start) as usize) / memory::PAGE_SIZE;
 
-        // Allocate and init frame allocator
+        // Allocate and init dynamic frame allocator
+        let bitmap_words = (num_frames + 63) / 64;
+        let bitmap_bytes = bitmap_words * 8;
+        let struct_pages = 1usize; // DynamicPageFrameAllocator struct
+        let bitmap_pages = (bitmap_bytes + 4095) / 4096;
+        let total_pages = struct_pages + bitmap_pages;
         let alloc_page = uefi::boot::allocate_pages(
-            AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 2,
+            AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, total_pages,
         ).expect("alloc frame allocator");
-        let allocator_ptr = alloc_page.as_ptr() as *mut catalyst_verified::PageFrameAllocator;
+        let allocator_ptr = alloc_page.as_ptr() as *mut catalyst_verified::DynamicPageFrameAllocator;
+        let bitmap_ptr = (alloc_page.as_ptr() as usize + struct_pages * 4096) as *mut u64;
         core::ptr::write_bytes(allocator_ptr, 0, 1);
-        (*allocator_ptr).set_num_frames(num_frames);
+        core::ptr::write_bytes(bitmap_ptr, 0, bitmap_words);
+        (*allocator_ptr).init(bitmap_ptr, bitmap_words, num_frames);
 
         serial::write_str("  Frames: ");
         serial::write_u64(num_frames as u64);

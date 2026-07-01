@@ -211,7 +211,7 @@ QEMU_ARGS=(
     -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE"
     -drive format=raw,file="$TMPDIR/esp.img"
     -serial stdio
-    -m 256M
+    -m 1G
     -smp 2
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
     -device nvme,serial=synthos0,drive=disk0
@@ -219,7 +219,7 @@ QEMU_ARGS=(
     -device igb,netdev=net0
     -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
     -vga none
-    -device virtio-vga
+    -device virtio-gpu-pci,xres=1920,yres=1080
     -device virtio-keyboard-pci
 )
 

@@ -73,5 +73,9 @@ echo "Verifying: src/memory.rs"
 "$VERUS_BIN" src/memory.rs "$@"
 
 echo ""
-echo "Verifying: src/typed_pool.rs"
-"$VERUS_BIN" src/typed_pool.rs "$@"
+echo "Verifying: src/allocator.rs"
+"$VERUS_BIN" src/allocator.rs "$@"
+
+echo ""
+echo "Verifying: src/compositor.rs (GPU framebuffer arithmetic)"
+"$VERUS_BIN" src/compositor.rs "$@"

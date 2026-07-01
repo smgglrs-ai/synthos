@@ -126,7 +126,7 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
         None => return ERR_INVALID_ARGUMENT,
     };
 
-    if data_ptr == 0 || data_len == 0 || data_len > 1024 * 1024 {
+    if data_ptr == 0 || data_len == 0 || data_len > 4 * 1024 * 1024 {
         return ERR_INVALID_ARGUMENT;
     }
 

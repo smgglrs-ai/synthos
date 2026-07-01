@@ -7,8 +7,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, pci, print, irq};
-use libsynthos::virtio::{VirtioDevice, SplitQueue, VRING_DESC_F_WRITE,
+use libsynthos::{process, ipc, services, pci, print, irq, capabilities};
+use libsynthos::virtio::{VirtioDevice, SplitQueue,
     STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK};
 use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::dma::DmaBuffer;
@@ -42,6 +42,7 @@ const GPU_CMD_GET_DISPLAY_INFO: u8 = 1;
 const GPU_CMD_CREATE_RESOURCE: u8 = 2;
 const GPU_CMD_FLUSH: u8 = 3;
 const GPU_CMD_TRANSFER: u8 = 4;
+const GPU_CMD_MAP_FRAMEBUFFER: u8 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -122,6 +123,10 @@ unsafe impl Pod for VirtioGpuResourceFlush {}
 static mut DISPLAY_WIDTH: u32 = 0;
 static mut DISPLAY_HEIGHT: u32 = 0;
 static mut NEXT_RESOURCE_ID: u32 = 1;
+static mut FB_CAP_IDX: usize = 0;
+static mut FB_PADDR: u64 = 0;
+static mut FB_PAGES: u64 = 0;
+static mut FB_RESOURCE_ID: u32 = 0;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start() -> ! {
@@ -189,10 +194,10 @@ pub extern "C" fn _start() -> ! {
         print::u64(h as u64);
         print::str(b"\n");
     } else {
-        // virtio-vga reports no enabled scanout until SET_SCANOUT.
-        // Use GOP resolution as fallback (1280x800 default).
-        unsafe { DISPLAY_WIDTH = 1280; DISPLAY_HEIGHT = 800; }
-        print::str(b"[GPU] Display: 1280x800 (default, pending SET_SCANOUT)\n");
+        // No enabled scanout reported — use 1920x1080 default.
+        // The actual scanout is established by SET_SCANOUT below.
+        unsafe { DISPLAY_WIDTH = 1920; DISPLAY_HEIGHT = 1080; }
+        print::str(b"[GPU] Display: 1920x1080 (default)\n");
     }
 
     // Set up scanout: create resource, attach backing, set scanout
@@ -225,6 +230,13 @@ pub extern "C" fn _start() -> ! {
                 process::exit(1);
             });
         fb_buf.zero();
+
+        unsafe {
+            FB_CAP_IDX = fb_buf.cap_idx();
+            FB_PADDR = fb_buf.paddr();
+            FB_PAGES = fb_pages;
+            FB_RESOURCE_ID = rid;
+        }
 
         // Write attach_backing header + mem entry into cmd buffer
         let attach = VirtioGpuResourceAttachBacking {
@@ -276,31 +288,7 @@ pub extern "C" fn _start() -> ! {
         send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
             core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
 
-        // Draw a blue bar at the top to prove GPU rendering works
-        let fb_ptr = fb_buf.vaddr() as *mut u32;
-        for y in 0..50u32 {
-            for x in 0..dw {
-                unsafe { core::ptr::write_volatile(fb_ptr.add((y * dw + x) as usize), 0x003366FF); }
-            }
-        }
-        // Transfer + flush the blue bar
-        let transfer2 = VirtioGpuTransferToHost2d {
-            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
-            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: 50 },
-            offset: 0, resource_id: rid, _padding: 0,
-        };
-        cmd_buf.write_val(0, transfer2);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuTransferToHost2d>(), 24);
-        cmd_buf.write_val(0, VirtioGpuResourceFlush {
-            hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
-            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: 50 },
-            resource_id: rid, _padding: 0,
-        });
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
-
-        print::str(b"[GPU] Scanout active, blue bar drawn\n");
+        print::str(b"[GPU] Scanout active\n");
     }
 
     services::register(b"gpu0").unwrap_or_else(|_| {
@@ -344,8 +332,10 @@ fn send_cmd(
     resp_size: usize,
 ) {
     resp_buf.zero();
-    controlq.add_buf(cmd_buf.paddr(), cmd_size as u32, 0);
-    controlq.add_buf(resp_buf.paddr(), resp_size as u32, VRING_DESC_F_WRITE);
+    controlq.add_buf_chain(
+        cmd_buf.paddr(), cmd_size as u32,
+        resp_buf.paddr(), resp_size as u32,
+    );
     dev.notify_queue(0);
     for _ in 0..1_000_000u32 {
         if controlq.poll_used().is_some() { break; }
@@ -427,6 +417,37 @@ fn handle_ipc(
             send_cmd(dev, controlq, cmd_buf, resp_buf,
                 core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
             ipc::reply(caller, &[0]).ok();
+        }
+        GPU_CMD_MAP_FRAMEBUFFER => {
+            let (cap_idx, paddr, pages, rid, w, h) = unsafe {
+                (FB_CAP_IDX, FB_PADDR, FB_PAGES, FB_RESOURCE_ID, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+            };
+            if rid == 0 {
+                ipc::reply(caller, &[1]).ok();
+            } else {
+                match capabilities::grant(cap_idx as u64, msg.from) {
+                    Ok(target_cap) => {
+                        let stride = w * 4;
+                        let mut reply = [0u8; 30];
+                        reply[0] = 0; // success
+                        reply[1] = target_cap as u8;
+                        reply[2..10].copy_from_slice(&paddr.to_le_bytes());
+                        reply[10..14].copy_from_slice(&w.to_le_bytes());
+                        reply[14..18].copy_from_slice(&h.to_le_bytes());
+                        reply[18..22].copy_from_slice(&stride.to_le_bytes());
+                        reply[22..26].copy_from_slice(&rid.to_le_bytes());
+                        reply[26..30].copy_from_slice(&(pages as u32).to_le_bytes());
+                        ipc::reply(caller, &reply[..30]).ok();
+                        print::str(b"[GPU] Framebuffer granted to pid ");
+                        print::u64(msg.from);
+                        print::str(b"\n");
+                    }
+                    Err(_) => {
+                        print::str(b"[GPU] FAIL: cap grant\n");
+                        ipc::reply(caller, &[2]).ok();
+                    }
+                }
+            }
         }
         GPU_CMD_TRANSFER => {
             let rid = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);

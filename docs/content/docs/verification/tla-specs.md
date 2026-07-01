@@ -5,7 +5,7 @@ weight = 10
 
 SynthOS uses [TLA+](https://lamport.azurewebsites.net/tla/tla.html) for protocol-level model checking. Each specification models a kernel subsystem as a state machine and defines invariants (safety properties) and liveness properties that TLC exhaustively checks across all reachable states.
 
-There are 37 TLA+ specification files defining 105 properties across 14 verified specifications.
+There are 40 TLA+ specification files defining 115+ properties across 17 verified specifications.
 
 ## Specifications by Subsystem
 
@@ -80,6 +80,14 @@ There are 37 TLA+ specification files defining 105 properties across 14 verified
 | `RAMFilesystem.tla` | FileConsistency, HandleUniqueness | In-memory filesystem with file descriptor lifecycle |
 | `MetadataLog.tla` | LogOrdering, Durability | Append-only metadata log for storage operations |
 | `TraceChannel.tla` | NoDataLoss, BoundedBuffer | Runtime trace channel with zero-overhead-when-off design |
+
+### Display and GPU
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `DisplayProtocol.tla` | SurfaceLifecycleValid, BufferOwnershipExclusive, CompositorBufferRelease | Surface lifecycle, buffer ownership (client XOR compositor), z-order, damage accumulation, FRAME_DONE release |
+| `InputRouting.tla` | SingleFocus, EventDelivery, NoFocusDeadlock | Input event delivery to focused surface, focus change protocol |
+| `VirtioGPU.tla` | DescriptorChainWellFormed, ResourceLifecycleValid, GrantBeforeMap, TransferBeforeFlush | Virtqueue descriptor chaining (VRING_DESC_F_NEXT), GPU resource lifecycle, compositor-GPU capability grant protocol, TRANSFER/FLUSH ordering |
 
 ## Running TLC
 

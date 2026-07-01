@@ -189,15 +189,22 @@ pub fn create_boot_info(
 
     let num_frames = ((region_end - region_start) as usize) / PAGE_SIZE;
 
-    // Allocate frame allocator
+    // Allocate dynamic frame allocator
+    let bitmap_words = (num_frames + 63) / 64;
+    let bitmap_bytes = bitmap_words * 8;
+    let struct_pages = 1usize;
+    let bitmap_pages = (bitmap_bytes + 4095) / 4096;
+    let total_pages = struct_pages + bitmap_pages;
     let allocator_addr = uefi::boot::allocate_pages(
-        AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 2,
+        AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, total_pages,
     ).expect("alloc frame allocator");
 
-    let allocator_ptr = allocator_addr.as_ptr() as *mut catalyst_verified::PageFrameAllocator;
+    let allocator_ptr = allocator_addr.as_ptr() as *mut catalyst_verified::DynamicPageFrameAllocator;
+    let bitmap_ptr = (allocator_addr.as_ptr() as usize + struct_pages * 4096) as *mut u64;
     unsafe {
         core::ptr::write_bytes(allocator_ptr, 0, 1);
-        (*allocator_ptr).set_num_frames(num_frames);
+        core::ptr::write_bytes(bitmap_ptr, 0, bitmap_words);
+        (*allocator_ptr).init(bitmap_ptr, bitmap_words, num_frames);
     }
 
     serial::write_str("  Frames: ");

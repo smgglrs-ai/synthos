@@ -141,7 +141,8 @@ SurfaceDestroy(c, s) ==
 
 \* --- Compositor Actions ---
 
-\* Compositor composes all committed surfaces and sends FRAME_DONE
+\* Compositor composes all committed surfaces to GPU buffer
+\* (or GOP framebuffer as fallback), then requests GPU TRANSFER+FLUSH
 Compose ==
     /\ compositorState = "idle"
     /\ \E s \in Surfaces : pendingCommit[s] = TRUE
@@ -150,7 +151,8 @@ Compose ==
     /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, zOrder, damageCount,
                    pendingCommit, frameDonePending>>
 
-\* Compositor finishes compositing — releases buffers, sends FRAME_DONE
+\* Compositor finishes compositing (GPU TRANSFER+FLUSH complete) —
+\* releases buffers, sends FRAME_DONE
 ComposeComplete ==
     /\ compositorState = "compositing"
     /\ compositorState' = "idle"

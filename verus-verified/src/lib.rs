@@ -15,4 +15,5 @@
 use vstd::prelude::*;
 
 pub mod memory;
-pub mod typed_pool;
+pub mod allocator;
+pub mod compositor;

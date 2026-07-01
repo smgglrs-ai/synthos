@@ -43,6 +43,7 @@ pub const STATUS_FEATURES_OK: u8 = 8;
 pub const STATUS_DRIVER_OK: u8 = 4;
 
 // Descriptor flags
+pub const VRING_DESC_F_NEXT: u16 = 1;
 pub const VRING_DESC_F_WRITE: u16 = 2;
 
 pub struct VirtioDevice {
@@ -330,6 +331,59 @@ impl SplitQueue {
         Some(idx)
     }
 
+    /// Submit a 2-descriptor chain: device-readable command + device-writable response.
+    /// Only the head descriptor is added to the available ring.
+    pub fn add_buf_chain(
+        &mut self,
+        cmd_paddr: u64, cmd_len: u32,
+        resp_paddr: u64, resp_len: u32,
+    ) -> Option<u16> {
+        if self.num_free < 2 { return None; }
+
+        let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
+
+        // Allocate two descriptors from the free list
+        let head = self.free_head;
+        let (next_free_after_head, resp_idx) = unsafe {
+            let h = &mut *desc_ptr.add(head as usize);
+            let resp = h.next;
+            let r = &mut *desc_ptr.add(resp as usize);
+            let tail = r.next;
+            (tail, resp)
+        };
+
+        unsafe {
+            // Command descriptor: readable, chained to response
+            let h = &mut *desc_ptr.add(head as usize);
+            h.addr = cmd_paddr;
+            h.len = cmd_len;
+            h.flags = VRING_DESC_F_NEXT;
+            h.next = resp_idx;
+
+            // Response descriptor: writable, end of chain
+            let r = &mut *desc_ptr.add(resp_idx as usize);
+            r.addr = resp_paddr;
+            r.len = resp_len;
+            r.flags = VRING_DESC_F_WRITE;
+            r.next = 0;
+        }
+
+        self.free_head = next_free_after_head;
+        self.num_free -= 2;
+
+        // Add only the head to the available ring
+        let avail_ptr = self.avail.as_mut_ptr::<u16>();
+        unsafe {
+            let avail_idx = core::ptr::read_volatile(avail_ptr.add(1));
+            let ring_idx = (avail_idx % self.size) as usize;
+            core::ptr::write_volatile(avail_ptr.add(2 + ring_idx), head);
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            core::ptr::write_volatile(avail_ptr.add(1), avail_idx.wrapping_add(1));
+        }
+
+        Some(head)
+    }
+
     pub fn poll_used(&mut self) -> Option<(u16, u32)> {
         let used_ptr = self.used.as_ptr::<u8>();
         unsafe {
@@ -343,12 +397,19 @@ impl SplitQueue {
             let len = core::ptr::read_volatile(elem_ptr.add(4) as *const u32);
             self.last_used = self.last_used.wrapping_add(1);
 
-            // Return descriptor to free list
+            // Return entire descriptor chain to the free list
             let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
-            let d = &mut *desc_ptr.add(id as usize);
-            d.next = self.free_head;
-            self.free_head = id as u16;
-            self.num_free += 1;
+            let mut cur = id as u16;
+            loop {
+                let d = &mut *desc_ptr.add(cur as usize);
+                let has_next = d.flags & VRING_DESC_F_NEXT != 0;
+                let next = d.next;
+                d.flags = 0;
+                d.next = self.free_head;
+                self.free_head = cur;
+                self.num_free += 1;
+                if has_next { cur = next; } else { break; }
+            }
 
             Some((id as u16, len))
         }

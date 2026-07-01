@@ -8,4 +8,5 @@ name = "console"
 [service]
 provides = "console"
 requires = ["policy", "kbd0"]
+wants = ["display"]
 optional = true

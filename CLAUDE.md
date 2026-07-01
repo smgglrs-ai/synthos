@@ -16,7 +16,14 @@ cd bootloader-uefi && cargo build --release
 # Build polymer-link tool (separate workspace)
 cd tools/polymer-link && cargo build --release
 
-# Full boot test (builds everything, runs in QEMU, expects exit code 33)
+# Build a monomer (separate workspace, builds from its own directory)
+cd monomers/compositor && cargo build --release
+# Convert ELF to .poly (always pass --manifest when .toml exists)
+polymer-link link target/x86_64-synthos-catalyst/release/compositor \
+  -o compositor.poly --manifest compositor.toml
+
+# Full boot test (builds kernel + bootloader, uses pre-built .poly files, expects exit code 33)
+# Uses virtio-gpu-pci (no VGA), 1 GB RAM
 ./scripts/test-catalyst-boot.sh --headless
 
 # Kernel log levels (compile-time, zero overhead when disabled)
@@ -80,7 +87,7 @@ When adding or modifying code in `catalyst-verified/`:
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables
 - **Interfaces** — shared types (BootInfo, MemoryRegion)
 - **Libsynthos** — user-space syscall wrapper library
-- **Monomers** — user-space servers (shared memory server, PolicyServer planned)
+- **Monomers** — user-space servers (compositor, gpu-driver, console-server, input-router, policy-server, etc.)
 
 ### Boot Chain
 ```
@@ -98,6 +105,9 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Capability-native** — 16 syscalls with capability-based access control
 - **Direct serial I/O** — kernel uses port 0x3F8 directly (no UEFI ConOut after boot)
 - **Typed pool allocator** — cross-disciplinary design (thermodynamics/biology/Noether), not buddy/slab from Linux legacy
+- **Dynamic frame allocator** — runtime-sized bitmap (no compile-time RAM cap); Verus proves the algorithm on a bounded instance, same code runs on the dynamic variant with a caller-provided bitmap; provenance tracked by the capability system, not a per-frame metadata table
+- **GPU-first display pipeline** — compositor writes to virtio-GPU DMA buffer via capability grant, GPU driver does TRANSFER+FLUSH; GOP framebuffer is a fallback, not the primary path; boot splash rendered through the GPU scanout
+- **Virtqueue descriptor chaining** — virtio command+response submitted as a single descriptor chain (VRING_DESC_F_NEXT), not two independent submissions
 - **Process pool lifecycle** — per-process pools initialized at spawn, destroyed atomically at exit (apoptosis)
 - **Structured console protocol** — typed IPC commands, not VT100 escape sequences; per-PID style isolation
 - **Console routing** — kernel console_pid inherited at spawn, dual output (serial always + console if set)

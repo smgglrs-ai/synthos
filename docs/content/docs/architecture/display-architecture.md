@@ -147,25 +147,26 @@ Compositor → Client (SYS_SEND):
 ### Message Flow
 
 ```
-Client                          Compositor              Framebuffer
-  │                                │                        │
-  │── SURFACE_CREATE(w,h,fmt) ────→│                        │
-  │←─ surface_id ─────────────────│                        │
-  │                                │                        │
-  │── SET_BUFFER(sid, shm_id) ───→│                        │
-  │←─ ok ─────────────────────────│                        │
-  │                                │                        │
-  │  (writes pixels to shm)       │                        │
-  │                                │                        │
-  │── SURFACE_DAMAGE(rect) ──────→│  (accumulates)         │
-  │── SURFACE_DAMAGE(rect) ──────→│  (accumulates)         │
-  │                                │                        │
-  │── SURFACE_COMMIT(sid) ───────→│                        │
-  │←─ ok ─────────────────────────│                        │
-  │                                │── composite ──────────→│
-  │←─ FRAME_DONE(sid) ───────────│                        │
-  │                                │                        │
-  │  (safe to write shm again)   │                        │
+Client                    Compositor              GPU Driver         Scanout
+  │                          │                        │                  │
+  │── SURFACE_CREATE ──────→│                        │                  │
+  │←─ surface_id ───────────│                        │                  │
+  │                          │                        │                  │
+  │── SET_BUFFER(shm_id) ──→│                        │                  │
+  │←─ ok ───────────────────│                        │                  │
+  │                          │                        │                  │
+  │  (writes pixels to shm) │                        │                  │
+  │                          │                        │                  │
+  │── SURFACE_DAMAGE ──────→│  (accumulates)         │                  │
+  │                          │                        │                  │
+  │── SURFACE_COMMIT ──────→│                        │                  │
+  │←─ ok ───────────────────│                        │                  │
+  │                          │── compose to GPU buf ─→│                  │
+  │                          │── TRANSFER(rid,w,h) ──→│── to_host_2d ──→│
+  │                          │── FLUSH(rid,w,h) ─────→│── flush ───────→│
+  │←─ FRAME_DONE ───────────│                        │                  │
+  │                          │                        │                  │
+  │  (safe to write shm)    │                        │
 ```
 
 ### Buffer Ownership State Machine
@@ -189,15 +190,22 @@ the compositor reads the other. `SET_BUFFER` swaps the active buffer.
   mouse-driver ──────────→│ input-router │←────────────────── compositor
                           │              │                        │
                           └──────┬───────┘                        │
-                                 │                                │
-                     (SYS_SEND to│focused process)                │
+                                 │                          (compose to
+                     (SYS_SEND to│focused process)           GPU DMA buf)
                                  │                                │
                                  ▼                                ▼
                           ┌──────────────┐                 ┌──────────────┐
-                          │   clients    │                 │ framebuffer  │
-                          │ (shell, tui, │                 │ (or gpu0)    │
-                          │  apps...)    │                 └──────────────┘
-                          └──────────────┘
+                          │   clients    │                 │  gpu-driver  │
+                          │ (console,    │                 │  (gpu0)      │
+                          │  shell, tui) │                 │  TRANSFER +  │
+                          └──────────────┘                 │  FLUSH       │
+                                                           └──────┬───────┘
+                                                                  │
+                                                                  ▼
+                                                           ┌──────────────┐
+                                                           │ virtio-gpu   │
+                                                           │ scanout      │
+                                                           └──────────────┘
 ```
 
 ### Session Scoping
@@ -269,14 +277,21 @@ They do not know or care that pixels now flow through the compositor.
 ```
 UEFI → bootloader → kernel → primer (PID 1)
   primer spawns (session_id=0):
-    compositor       → registers as "display", maps framebuffer
+    gpu-driver       → discovers virtio-gpu, sets up scanout, registers "gpu0"
+    compositor       → maps GPU framebuffer via capability grant, draws boot splash
     input-router     → registers as "input"
     kbd-driver       → sends scancodes to input-router
-    console-server   → creates fullscreen surface via compositor
+    console-server   → gets display info from compositor, creates surface, renders text
     LoginService     → displays login prompt via console-server
 ```
 
-**Boot screen (identical to today):**
+**Boot splash (GPU scanout):**
+
+The compositor draws a dark background (#0d1117) with the centered
+SynthOS logo, composited through the GPU DMA buffer. This is the first
+thing visible on screen — before any text services start.
+
+**Login screen (compositor surface):**
 ```
 ┌──────────────────────────────────────────────────┐
 │                                                  │
@@ -287,10 +302,9 @@ UEFI → bootloader → kernel → primer (PID 1)
 └──────────────────────────────────────────────────┘
 ```
 
-The user sees the same terminal they see today. Console-server creates
-a fullscreen surface and renders text into it. The difference is
-invisible: pixels flow through the compositor instead of direct
-framebuffer writes.
+Console-server creates a fullscreen surface, replacing the boot splash.
+All pixels flow: client shm → compositor → GPU DMA buffer → virtio-GPU
+TRANSFER+FLUSH → scanout. No VGA or GOP required.
 
 **After login, TUI dashboard launched:**
 ```
@@ -313,21 +327,26 @@ surface has focus (managed by input-router).
 
 ## Kernel Changes
 
-**None.** The entire display stack is user-space monomers communicating
-over existing IPC primitives. The kernel already provides everything
-needed:
+The display protocol is entirely user-space. The kernel changes in this
+area are infrastructure improvements, not display-specific:
+
+| Change                          | What                                      |
+|---------------------------------|-------------------------------------------|
+| `DynamicPageFrameAllocator`     | Runtime-sized bitmap, no 256 MB RAM cap   |
+| `FrameMetadataTable` removed    | Provenance tracked by capability system   |
+| `SYS_SPAWN_DATA` limit          | Raised from 1 MB to 4 MB (boot splash)    |
+| `SYS_CAP_GRANT` for DMA         | GPU grants framebuffer capability to compositor |
+
+Existing syscalls used by the display pipeline:
 
 | Mechanism              | Syscall                | Used by                  |
 |------------------------|------------------------|--------------------------|
-| Framebuffer mapping    | INFO_MAP_FRAMEBUFFER   | Compositor               |
-| Shared memory          | SYS_SHM_CREATE         | Clients (pixel buffers)  |
-| Request-reply IPC      | SYS_CALL / SYS_REPLY   | Client → compositor      |
-| Fire-and-forget IPC    | SYS_SEND               | Compositor → client      |
+| Shared memory          | SYS_SHM_CREATE         | GPU framebuffer, client pixel buffers |
+| Capability grant       | SYS_CAP_GRANT          | GPU → compositor (DMA buffer) |
+| Page mapping           | SYS_MAP                | Compositor maps GPU pages |
+| Request-reply IPC      | SYS_CALL / SYS_REPLY   | Client → compositor, compositor → GPU |
+| Fire-and-forget IPC    | SYS_SEND               | Compositor → client (FRAME_DONE) |
 | Service registry       | register/lookup_service | All display monomers     |
-| Session ID on process  | ProcessEntry.session_id | Surface visibility       |
-
-No new syscalls. No kernel modifications. The display protocol is
-entirely a user-space convention built on existing kernel mechanisms.
 
 ## User-Space Components
 
@@ -342,11 +361,13 @@ entirely a user-space convention built on existing kernel mechanisms.
 | tui-dashboard   | program           | —                    | SYNTHOS-062|
 | console-server  | monomer (modified)| "console" (global)   | adapted    |
 
-**compositor:** Owns the framebuffer. Manages surface table (create,
-destroy, z-order). Reads shm buffers on commit, composites via
-Porter-Duff alpha blending, writes result to framebuffer. Sends
-FRAME_DONE notifications. Sends FOCUS_CHANGE to input-router on
-hit-test surface changes.
+**compositor:** Manages surface table (create, destroy, z-order).
+Reads shm buffers on commit, composites via Porter-Duff alpha blending,
+writes result to the GPU DMA buffer (or GOP framebuffer as fallback).
+After composition, sends TRANSFER+FLUSH IPC to the GPU driver to push
+pixels to the virtio-GPU scanout. Draws a boot splash (centered logo on
+dark background) at startup before clients connect. Sends FRAME_DONE
+notifications and FOCUS_CHANGE to input-router.
 
 **input-router:** Receives raw input events from kbd-driver and
 mouse-driver. Maintains the current focus surface. Delivers keyboard
@@ -357,9 +378,13 @@ hit-test surface. Focus changes arrive from compositor via SYS_SEND.
 (dx, dy, buttons) to input-router. Does not track cursor position —
 that is the compositor's responsibility (cursor is a special surface).
 
-**gpu-driver:** virtio-gpu device driver. Exposes GPU resources to
-the compositor. Used for hardware-accelerated composition when the
-DualPipeline verification proves GPU equivalence.
+**gpu-driver:** virtio-gpu 2D device driver. Initializes the virtio-GPU
+device (PCI discovery, control queue, resource creation, scanout setup).
+Allocates a DMA-backed framebuffer and grants the capability to the
+compositor via `MAP_FRAMEBUFFER` IPC. Handles `TRANSFER` and `FLUSH`
+commands from the compositor to push composed frames to the device.
+Uses proper virtqueue descriptor chaining (VRING_DESC_F_NEXT) for
+command+response pairs.
 
 **ctp-server:** Capability Tunnel Protocol server. Forwards display
 protocol messages and compressed pixel data over the network. A
@@ -370,10 +395,12 @@ Session-scoped — remote sessions get their own session_id.
 decorations, tiling/stacking, and session-local UI. Optional — the
 compositor works without it (surfaces positioned by clients).
 
-**console-server (modified):** Creates a fullscreen surface instead
-of mapping the framebuffer directly. Renders text grid into an shm
-buffer. Submits damage rects for changed character cells. Receives
-keyboard input from input-router instead of kbd0 directly.
+**console-server (modified):** Creates a fullscreen surface via the
+compositor's display protocol. Gets display dimensions from GOP if
+available, otherwise from the compositor's GET_DISPLAY_INFO. Renders
+text grid into an shm buffer. Submits damage rects for changed
+character cells. Works without VGA/GOP — the compositor abstracts
+the output backend (GPU or framebuffer).
 
 ## Formal Verification Plan
 

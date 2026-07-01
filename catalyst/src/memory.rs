@@ -5,34 +5,32 @@
 //! This module integrates the formally verified allocator from catalyst-verified
 //! with the kernel's runtime environment.
 
-use catalyst_verified::{PageFrameAllocator, PhysAddr};
-use catalyst_verified::frame_metadata::{FrameMetadataTable, FrameUsage};
+use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr};
 use spin::Mutex;
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
 /// Wrapper for allocator pointer to implement Send/Sync
 /// Safety: The bootloader-provided allocator is valid for kernel lifetime
-struct AllocatorPtr(*mut PageFrameAllocator);
+struct AllocatorPtr(*mut DynamicPageFrameAllocator);
 unsafe impl Send for AllocatorPtr {}
 unsafe impl Sync for AllocatorPtr {}
 
+struct FixedAllocatorPtr(*mut PageFrameAllocator);
+unsafe impl Send for FixedAllocatorPtr {}
+unsafe impl Sync for FixedAllocatorPtr {}
+
 /// Global physical memory allocator (pointer to bootloader-provided allocator)
-/// Using raw pointer to allow mutable access without moving 8KB struct
 static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
 
 /// Base address of the managed memory region
 /// Frame numbers are offsets from this base
 static mut FRAME_BASE_ADDR: usize = 0;
 
-/// Per-frame metadata for cross-validation against bitmap allocator
-static FRAME_METADATA: Mutex<FrameMetadataTable> = Mutex::new(FrameMetadataTable::const_new());
-
-
 /// Number of frames reserved for page table structures
 const PT_POOL_FRAMES: usize = 512;
 
-/// Dedicated frame allocator for page table structures
-static PT_FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
+/// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
+static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None);
 
 /// Base address of the page-table frame pool
 static mut PT_FRAME_BASE_ADDR: usize = 0;
@@ -52,18 +50,15 @@ pub enum MemoryError {
 /// 2. Initializes the PageFrameAllocator with the largest usable region
 /// 3. Marks bootloader-reserved regions as allocated
 pub fn init(boot_info: &'static BootInfo) {
-    let allocator_ptr = boot_info.frame_allocator_addr as *const PageFrameAllocator;
+    let allocator_ptr = boot_info.frame_allocator_addr as *const DynamicPageFrameAllocator;
     if allocator_ptr.is_null() {
         log_error!("No allocator from bootloader!\n\r");
         loop { core::hint::spin_loop(); }
     }
 
-    let allocator_mut_ptr = allocator_ptr as *mut PageFrameAllocator;
+    let allocator_mut_ptr = allocator_ptr as *mut DynamicPageFrameAllocator;
     unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
     *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
-
-    let num_frames = unsafe { (*allocator_ptr).num_frames() };
-    FRAME_METADATA.lock().init(num_frames);
 
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
 
@@ -82,7 +77,7 @@ pub fn init(boot_info: &'static BootInfo) {
     let pt_pool_base = allocate_contiguous_frames(PT_POOL_FRAMES)
         .expect("PT pool: cannot reserve frames");
     unsafe { PT_FRAME_BASE_ADDR = pt_pool_base.as_usize(); }
-    *PT_FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(pt_alloc_ptr));
+    *PT_FRAME_ALLOCATOR.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
 
     log_debug!("PT pool: initialized\n\r");
     log_debug_val!("  PT pool: base=", hex pt_pool_base.as_usize() as u64);
@@ -119,10 +114,6 @@ fn find_largest_usable_region(regions: &MemoryRegions) -> (usize, usize) {
 /// Returns the physical address of the allocated frame, or MemoryError::OutOfMemory
 /// if no frames are available. The frame is zeroed before return.
 pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
-    allocate_frame_typed(FrameUsage::KernelHeap)
-}
-
-pub fn allocate_frame_typed(usage: FrameUsage) -> Result<PhysAddr, MemoryError> {
     let allocator = FRAME_ALLOCATOR.lock();
 
     match allocator.as_ref() {
@@ -130,18 +121,10 @@ pub fn allocate_frame_typed(usage: FrameUsage) -> Result<PhysAddr, MemoryError> 
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
-                    let frame_idx = frame.as_usize();
                     let offset_addr = frame.to_phys_addr().as_usize();
                     let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
                     unsafe {
                         core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
-                    }
-                    drop(allocator);
-                    let valid = FRAME_METADATA.lock().mark_allocated(frame_idx, 0, usage);
-                    if !valid {
-                        log_error!("METADATA: bitmap/metadata mismatch on alloc frame ");
-                        crate::kprint::print_u64(frame_idx as u64);
-                        log_error!("\n\r");
                     }
                     Ok(PhysAddr::new(absolute_addr))
                 }
@@ -174,15 +157,13 @@ pub unsafe fn free_frame(addr: PhysAddr) {
         let absolute_addr = addr.as_usize();
         let offset_addr = absolute_addr - FRAME_BASE_ADDR;
         let frame = PhysAddr::new(offset_addr).to_page_frame();
-        let frame_idx = frame.as_usize();
-        alloc.free(frame);
-        drop(allocator);
-        let valid = FRAME_METADATA.lock().release(frame_idx);
-        if !valid {
-            log_error!("METADATA: double-free detected on frame ");
-            crate::kprint::print_u64(frame_idx as u64);
+        if !alloc.is_allocated(frame) {
+            log_error!("double-free detected on frame ");
+            crate::kprint::print_u64(frame.as_usize() as u64);
             log_error!("\n\r");
+            return;
         }
+        alloc.free(frame);
     }
 }
 
@@ -238,7 +219,7 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     let allocator = PT_FRAME_ALLOCATOR.lock();
 
     match allocator.as_ref() {
-        Some(AllocatorPtr(ptr)) => {
+        Some(FixedAllocatorPtr(ptr)) => {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
@@ -272,7 +253,7 @@ pub fn alloc_pt_frame() -> Option<PhysAddr> {
 pub unsafe fn free_pt_frame(addr: PhysAddr) {
     let allocator = PT_FRAME_ALLOCATOR.lock();
 
-    if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
+    if let Some(FixedAllocatorPtr(ptr)) = allocator.as_ref() {
         let alloc = &mut **ptr;
         let absolute_addr = addr.as_usize();
         let offset_addr = absolute_addr - PT_FRAME_BASE_ADDR;
@@ -288,7 +269,7 @@ pub fn get_pt_pool_stats() -> (usize, usize) {
     let allocator = PT_FRAME_ALLOCATOR.lock();
 
     match allocator.as_ref() {
-        Some(AllocatorPtr(ptr)) => {
+        Some(FixedAllocatorPtr(ptr)) => {
             let alloc = unsafe { &**ptr };
             (alloc.free_count(), alloc.allocated_count())
         }
@@ -784,11 +765,10 @@ mod verification {
     /// Property: AllocatorPtr pointer validity
     #[kani::proof]
     fn verify_allocator_ptr_null_check() {
-        use super::AllocatorPtr;
-        use catalyst_verified::PageFrameAllocator;
+        use catalyst_verified::DynamicPageFrameAllocator;
 
         let ptr_val: usize = kani::any();
-        let ptr = ptr_val as *mut PageFrameAllocator;
+        let ptr = ptr_val as *mut DynamicPageFrameAllocator;
 
         let is_null = ptr.is_null();
 
