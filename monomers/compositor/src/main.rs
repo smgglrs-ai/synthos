@@ -169,6 +169,108 @@ fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
     if result > 255 { 255 } else { result as u8 }
 }
 
+/// Decode a pixel from any supported format into (r, g, b, a) as u8.
+/// For formats wider than 8-bit, values are quantized down.
+fn decode_pixel(base: *const u8, off: usize, fmt: u8) -> (u8, u8, u8, u8) {
+    unsafe {
+        match fmt {
+            0x02 => {
+                // XBGR8888: [R, G, B, X]
+                let r = core::ptr::read_volatile(base.add(off));
+                let g = core::ptr::read_volatile(base.add(off + 1));
+                let b = core::ptr::read_volatile(base.add(off + 2));
+                (r, g, b, 255)
+            }
+            0x01 => {
+                // ARGB8888: [B, G, R, A]
+                let b = core::ptr::read_volatile(base.add(off));
+                let g = core::ptr::read_volatile(base.add(off + 1));
+                let r = core::ptr::read_volatile(base.add(off + 2));
+                let a = core::ptr::read_volatile(base.add(off + 3));
+                (r, g, b, a)
+            }
+            0x03 => {
+                // R10G10B10A2: packed LE u32 — [r:10][g:10][b:10][a:2]
+                let b0 = core::ptr::read_volatile(base.add(off)) as u32;
+                let b1 = core::ptr::read_volatile(base.add(off + 1)) as u32;
+                let b2 = core::ptr::read_volatile(base.add(off + 2)) as u32;
+                let b3 = core::ptr::read_volatile(base.add(off + 3)) as u32;
+                let packed = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+                let r10 = (packed & 0x3FF) as u16;
+                let g10 = ((packed >> 10) & 0x3FF) as u16;
+                let b10 = ((packed >> 20) & 0x3FF) as u16;
+                let a2 = ((packed >> 30) & 0x3) as u8;
+                // Quantize 10-bit to 8-bit: >> 2
+                let r = (r10 >> 2) as u8;
+                let g = (g10 >> 2) as u8;
+                let b = (b10 >> 2) as u8;
+                let a = a2 * 85; // 0->0, 1->85, 2->170, 3->255
+                (r, g, b, a)
+            }
+            0x04 => {
+                // R16G16B16A16F: 4 × IEEE 754 half-float (f16), 8 bytes per pixel
+                // Read 4 u16 values, convert f16→u8 via simple clamp
+                let rh = read_u16_le(base, off);
+                let gh = read_u16_le(base, off + 2);
+                let bh = read_u16_le(base, off + 4);
+                let ah = read_u16_le(base, off + 6);
+                (f16_to_u8(rh), f16_to_u8(gh), f16_to_u8(bh), f16_to_u8(ah))
+            }
+            _ => {
+                // XRGB8888 (0x00) and fallback: [B, G, R, X]
+                let b = core::ptr::read_volatile(base.add(off));
+                let g = core::ptr::read_volatile(base.add(off + 1));
+                let r = core::ptr::read_volatile(base.add(off + 2));
+                (r, g, b, 255)
+            }
+        }
+    }
+}
+
+fn read_u16_le(base: *const u8, off: usize) -> u16 {
+    unsafe {
+        let lo = core::ptr::read_volatile(base.add(off)) as u16;
+        let hi = core::ptr::read_volatile(base.add(off + 1)) as u16;
+        lo | (hi << 8)
+    }
+}
+
+/// Convert IEEE 754 half-float to u8 [0,255], clamped to [0.0, 1.0].
+fn f16_to_u8(bits: u16) -> u8 {
+    let sign = (bits >> 15) & 1;
+    let exp = (bits >> 10) & 0x1F;
+    let frac = bits & 0x3FF;
+    if sign != 0 { return 0; } // negative → 0
+    if exp == 0 {
+        // Subnormal or zero — close enough to 0
+        return 0;
+    }
+    if exp == 0x1F {
+        // Inf/NaN → 255
+        return 255;
+    }
+    // f16 value = 2^(exp-15) * (1 + frac/1024)
+    // We want val * 255, clamped to [0, 255]
+    let biased = exp as i16 - 15;
+    if biased >= 1 { return 255; } // >= 2.0 → clamp
+    if biased < -8 { return 0; }   // very small
+    // For exp giving [0.0, 1.0]: biased in [-15, 0]
+    // mantissa = 1024 + frac (in 1.10 fixed point, range [1024, 2047])
+    let mantissa = 1024u32 + frac as u32;
+    // val = mantissa * 2^(biased-10) (since mantissa is 1.10 fixed)
+    // u8 = val * 255
+    let shift = 10 - biased; // shift is in [10, 25]
+    let result = (mantissa * 255) >> shift as u32;
+    if result > 255 { 255 } else { result as u8 }
+}
+
+fn bytes_per_pixel(fmt: u8) -> usize {
+    match fmt {
+        0x04 => 8, // R16G16B16A16F
+        _    => 4, // all 32-bit formats
+    }
+}
+
 fn compose_surface(surface: &Surface, target: &ComposeTarget) {
     if surface.shm_vaddr == 0 || surface.buf_width == 0 || surface.buf_height == 0 {
         return;
@@ -196,10 +298,7 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
 
     let is_bgr = target.is_bgr;
     let fmt = surface.pixel_format;
-    // XRGB8888 (0x00) and XBGR8888 (0x02) are opaque when surface opacity is full
-    let opaque = surface.opacity == 255 && (fmt == 0x00 || fmt == 0x02);
-    // XBGR8888 stores pixels as [R, G, B, X] — swap R and B relative to XRGB/ARGB
-    let src_is_bgr = fmt != 0x02; // XRGB and ARGB are [B, G, R, A]; XBGR is [R, G, B, X]
+    let bpp = bytes_per_pixel(fmt);
 
     for row in 0..copy_h {
         let src_y = sy_start + row;
@@ -210,22 +309,14 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
         for col in 0..copy_w {
             let src_x = sx_start + col;
             let dst_x = dx_start + col;
-            let src_off = src_row_off + (src_x as usize) * 4;
-            let dst_off = dst_row_off + (dst_x as usize) * 4;
+            let src_off = src_row_off + (src_x as usize) * bpp;
+            let dst_off = dst_row_off + (dst_x as usize) * 4; // output always 4 BPP
+
+            let (sr, sg, sb, sa) = decode_pixel(src_base, src_off, fmt);
+            let alpha = ((sa as u16 * surface.opacity as u16 + 128) >> 8) as u8;
 
             unsafe {
-                let b0 = core::ptr::read_volatile(src_base.add(src_off));
-                let b1 = core::ptr::read_volatile(src_base.add(src_off + 1));
-                let b2 = core::ptr::read_volatile(src_base.add(src_off + 2));
-
-                // Normalize to (r, g, b) regardless of source format
-                let (sr, sg, sb) = if src_is_bgr {
-                    (b2, b1, b0) // [B, G, R, _] -> (r=b2, g=b1, b=b0)
-                } else {
-                    (b0, b1, b2) // [R, G, B, _] -> (r=b0, g=b1, b=b2)
-                };
-
-                if opaque {
+                if alpha == 255 {
                     if is_bgr {
                         core::ptr::write_volatile(fb_base.add(dst_off), sb);
                         core::ptr::write_volatile(fb_base.add(dst_off + 1), sg);
@@ -236,26 +327,17 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
                         core::ptr::write_volatile(fb_base.add(dst_off + 2), sb);
                     }
                 } else {
-                    let sa = core::ptr::read_volatile(src_base.add(src_off + 3));
-                    let alpha = ((sa as u16 * surface.opacity as u16 + 128) >> 8) as u8;
                     let db = core::ptr::read_volatile(fb_base.add(dst_off));
                     let dg = core::ptr::read_volatile(fb_base.add(dst_off + 1));
                     let dr = core::ptr::read_volatile(fb_base.add(dst_off + 2));
-                    // Output is always in target format (BGR or RGB)
                     if is_bgr {
-                        let ob = alpha_blend_channel(sb, db, alpha);
-                        let og = alpha_blend_channel(sg, dg, alpha);
-                        let or = alpha_blend_channel(sr, dr, alpha);
-                        core::ptr::write_volatile(fb_base.add(dst_off), ob);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), og);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), or);
+                        core::ptr::write_volatile(fb_base.add(dst_off), alpha_blend_channel(sb, db, alpha));
+                        core::ptr::write_volatile(fb_base.add(dst_off + 1), alpha_blend_channel(sg, dg, alpha));
+                        core::ptr::write_volatile(fb_base.add(dst_off + 2), alpha_blend_channel(sr, dr, alpha));
                     } else {
-                        let or = alpha_blend_channel(sr, dr, alpha);
-                        let og = alpha_blend_channel(sg, dg, alpha);
-                        let ob = alpha_blend_channel(sb, db, alpha);
-                        core::ptr::write_volatile(fb_base.add(dst_off), or);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), og);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), ob);
+                        core::ptr::write_volatile(fb_base.add(dst_off), alpha_blend_channel(sr, dr, alpha));
+                        core::ptr::write_volatile(fb_base.add(dst_off + 1), alpha_blend_channel(sg, dg, alpha));
+                        core::ptr::write_volatile(fb_base.add(dst_off + 2), alpha_blend_channel(sb, db, alpha));
                     }
                 }
             }

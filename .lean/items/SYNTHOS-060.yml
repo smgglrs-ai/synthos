@@ -1,15 +1,16 @@
 id: "SYNTHOS-060"
-title: "Virtio-GPU driver monomer (2D mode)"
-status: in_progress
+title: "Virtio-GPU driver monomer (2D + 3D)"
+status: done
 notes: |
-  Driver code complete — PCI probe, virtio modern transport, controlq
-  virtqueue, GET_DISPLAY_INFO all working. Registers as gpu0 service.
-  Blocked on display output: QEMU virtio-gpu as secondary device
-  reports no scanout (0 enabled displays). Needs either:
-  (a) virtio-vga device (VGA compat + virtio-gpu) with bootloader
-      GOP support, or
-  (b) QEMU multi-head config with virtio-gpu as primary display.
-  Leaving in_progress until display rendering is verified.
+  Complete: PCI probe, virtio modern transport, controlq, GET_DISPLAY_INFO,
+  2D scanout pipeline (create, attach, set_scanout, transfer, flush),
+  VIRGL feature negotiation, capset query/cache, 3D context lifecycle
+  (create/destroy/attach/detach), RESOURCE_CREATE_3D, SUBMIT_3D with
+  3-descriptor chains, 3D transfers. IPC protocol: 16 commands total.
+  Fixed compositor XBGR8888 bug. Extended formats: R10G10B10A2, R16G16B16A16F.
+  Verus proofs for format/linear-blend. TLA+ VirtioGPU.tla with 11 invariants.
+  QEMU: virtio-gpu-gl-pci + EGL headless. Boot test passes.
+  Future: fence synchronization, multi-display, cursorq (separate items).
 priority: medium
 effort: L
 depends_on: ['SYNTHOS-056']
