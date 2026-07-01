@@ -219,12 +219,19 @@ QEMU_ARGS=(
     -device igb,netdev=net0
     -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
     -vga none
-    -device virtio-gpu-pci,xres=1920,yres=1080
+    -device virtio-gpu-gl-pci,xres=1920,yres=1080
     -device virtio-keyboard-pci
 )
 
 if [ $HEADLESS -eq 1 ]; then
-    QEMU_ARGS+=(-display none)
+    # Try EGL headless for virgl support; fall back to none
+    if qemu-system-x86_64 -display help 2>&1 | grep -q egl-headless; then
+        QEMU_ARGS+=(-display egl-headless)
+    else
+        QEMU_ARGS+=(-display none)
+    fi
+else
+    QEMU_ARGS+=(-display sdl,gl=on)
 fi
 
 if [ $INJECT_KEYS -eq 1 ]; then

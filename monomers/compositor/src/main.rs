@@ -195,7 +195,11 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
     if copy_w == 0 || copy_h == 0 { return; }
 
     let is_bgr = target.is_bgr;
-    let opaque = surface.opacity == 255 && surface.pixel_format == 0x00; // XRGB8888
+    let fmt = surface.pixel_format;
+    // XRGB8888 (0x00) and XBGR8888 (0x02) are opaque when surface opacity is full
+    let opaque = surface.opacity == 255 && (fmt == 0x00 || fmt == 0x02);
+    // XBGR8888 stores pixels as [R, G, B, X] — swap R and B relative to XRGB/ARGB
+    let src_is_bgr = fmt != 0x02; // XRGB and ARGB are [B, G, R, A]; XBGR is [R, G, B, X]
 
     for row in 0..copy_h {
         let src_y = sy_start + row;
@@ -210,9 +214,16 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
             let dst_off = dst_row_off + (dst_x as usize) * 4;
 
             unsafe {
-                let sb = core::ptr::read_volatile(src_base.add(src_off));
-                let sg = core::ptr::read_volatile(src_base.add(src_off + 1));
-                let sr = core::ptr::read_volatile(src_base.add(src_off + 2));
+                let b0 = core::ptr::read_volatile(src_base.add(src_off));
+                let b1 = core::ptr::read_volatile(src_base.add(src_off + 1));
+                let b2 = core::ptr::read_volatile(src_base.add(src_off + 2));
+
+                // Normalize to (r, g, b) regardless of source format
+                let (sr, sg, sb) = if src_is_bgr {
+                    (b2, b1, b0) // [B, G, R, _] -> (r=b2, g=b1, b=b0)
+                } else {
+                    (b0, b1, b2) // [R, G, B, _] -> (r=b0, g=b1, b=b2)
+                };
 
                 if opaque {
                     if is_bgr {
@@ -230,12 +241,22 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
                     let db = core::ptr::read_volatile(fb_base.add(dst_off));
                     let dg = core::ptr::read_volatile(fb_base.add(dst_off + 1));
                     let dr = core::ptr::read_volatile(fb_base.add(dst_off + 2));
-                    let ob = alpha_blend_channel(sb, db, alpha);
-                    let og = alpha_blend_channel(sg, dg, alpha);
-                    let or = alpha_blend_channel(sr, dr, alpha);
-                    core::ptr::write_volatile(fb_base.add(dst_off), ob);
-                    core::ptr::write_volatile(fb_base.add(dst_off + 1), og);
-                    core::ptr::write_volatile(fb_base.add(dst_off + 2), or);
+                    // Output is always in target format (BGR or RGB)
+                    if is_bgr {
+                        let ob = alpha_blend_channel(sb, db, alpha);
+                        let og = alpha_blend_channel(sg, dg, alpha);
+                        let or = alpha_blend_channel(sr, dr, alpha);
+                        core::ptr::write_volatile(fb_base.add(dst_off), ob);
+                        core::ptr::write_volatile(fb_base.add(dst_off + 1), og);
+                        core::ptr::write_volatile(fb_base.add(dst_off + 2), or);
+                    } else {
+                        let or = alpha_blend_channel(sr, dr, alpha);
+                        let og = alpha_blend_channel(sg, dg, alpha);
+                        let ob = alpha_blend_channel(sb, db, alpha);
+                        core::ptr::write_volatile(fb_base.add(dst_off), or);
+                        core::ptr::write_volatile(fb_base.add(dst_off + 1), og);
+                        core::ptr::write_volatile(fb_base.add(dst_off + 2), ob);
+                    }
                 }
             }
         }

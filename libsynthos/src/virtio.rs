@@ -384,6 +384,63 @@ impl SplitQueue {
         Some(head)
     }
 
+    /// Submit a 3-descriptor chain: two device-readable buffers + one device-writable response.
+    /// Used for SUBMIT_3D where the command header and command data are separate.
+    pub fn add_buf_chain_3(
+        &mut self,
+        r1_paddr: u64, r1_len: u32,
+        r2_paddr: u64, r2_len: u32,
+        w_paddr: u64, w_len: u32,
+    ) -> Option<u16> {
+        if self.num_free < 3 { return None; }
+
+        let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
+
+        let head = self.free_head;
+        let (mid, tail_idx, next_free) = unsafe {
+            let h = &*desc_ptr.add(head as usize);
+            let mid = h.next;
+            let m = &*desc_ptr.add(mid as usize);
+            let tail = m.next;
+            let t = &*desc_ptr.add(tail as usize);
+            (mid, tail, t.next)
+        };
+
+        unsafe {
+            let h = &mut *desc_ptr.add(head as usize);
+            h.addr = r1_paddr;
+            h.len = r1_len;
+            h.flags = VRING_DESC_F_NEXT;
+            h.next = mid;
+
+            let m = &mut *desc_ptr.add(mid as usize);
+            m.addr = r2_paddr;
+            m.len = r2_len;
+            m.flags = VRING_DESC_F_NEXT;
+            m.next = tail_idx;
+
+            let t = &mut *desc_ptr.add(tail_idx as usize);
+            t.addr = w_paddr;
+            t.len = w_len;
+            t.flags = VRING_DESC_F_WRITE;
+            t.next = 0;
+        }
+
+        self.free_head = next_free;
+        self.num_free -= 3;
+
+        let avail_ptr = self.avail.as_mut_ptr::<u16>();
+        unsafe {
+            let avail_idx = core::ptr::read_volatile(avail_ptr.add(1));
+            let ring_idx = (avail_idx % self.size) as usize;
+            core::ptr::write_volatile(avail_ptr.add(2 + ring_idx), head);
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            core::ptr::write_volatile(avail_ptr.add(1), avail_idx.wrapping_add(1));
+        }
+
+        Some(head)
+    }
+
     pub fn poll_used(&mut self) -> Option<(u16, u32)> {
         let used_ptr = self.used.as_ptr::<u8>();
         unsafe {

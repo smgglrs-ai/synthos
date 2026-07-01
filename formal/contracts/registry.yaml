@@ -341,6 +341,49 @@ contracts:
       - property: alpha_blend_bounded
         proof: verify_alpha_blend_channel_no_overflow
         description: Alpha blending never overflows u8
+      - property: format_valid
+        tla_invariant: FormatValid
+        description: Active surfaces have a supported pixel format; free surfaces have none
+      - property: linear_blend_bounded
+        proof: verify_linear_blend_no_overflow
+        description: Linear-space (u16) alpha blending never overflows 12-bit range
+      - property: format_bpp_valid
+        proof: verify_format_bpp_valid
+        description: All defined pixel formats produce valid bytes-per-pixel (4 or 8)
+
+  - name: virtio-gpu-3d
+    layer: 5
+    source: monomers/gpu-driver/src/main.rs
+    tla_spec: formal/tla/VirtioGPU.tla
+    assumes:
+      - contract: sync-ipc
+        properties: [call_reply_ptr_saved, no_reply_without_request]
+        reason: GPU IPC commands use synchronous CALL/REPLY
+      - contract: shared-memory
+        properties: [region_conservation, capability_correctness]
+        reason: DMA buffers for framebuffer and command submission use shm regions
+    guarantees:
+      - property: descriptor_chain_well_formed
+        tla_invariant: DescriptorChainWellFormed
+        description: Virtqueue descriptor chains have valid shape (2- or 3-descriptor)
+      - property: resource_lifecycle_valid
+        tla_invariant: ResourceLifecycleValid
+        description: No TRANSFER/FLUSH on unref'd or non-scanout resources
+      - property: grant_before_map
+        tla_invariant: GrantBeforeMap
+        description: Compositor maps GPU buffer only after capability grant
+      - property: transfer_before_flush
+        tla_invariant: TransferBeforeFlush
+        description: FLUSH only after TRANSFER completes
+      - property: context_ownership
+        tla_invariant: ContextOwnership
+        description: Only the owner process can submit to a 3D context
+      - property: submit_requires_context
+        tla_invariant: SubmitRequiresContext
+        description: SUBMIT_3D requires a live rendering context
+      - property: no_use_after_ctx_destroy
+        tla_invariant: NoUseAfterCtxDestroy
+        description: Destroyed contexts have no attached resources
 
   - name: input-routing
     layer: 5

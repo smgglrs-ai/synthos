@@ -608,3 +608,11 @@
   summary: "TUI dashboard: program scaffolding, surface rendering, input handling via display protocol. Code compiles. Blocked on display verification — same dependency as SYNTHOS-060 GPU display. Marked in_progress."
   iteration: 7
   max_iterations: 20
+
+- timestamp: "2026-07-01T12:00:00Z"
+  actor: claude
+  action: feature-implementation
+  item: "SYNTHOS-060"
+  summary: "Virtio-GPU 3D support: negotiated VIRTIO_GPU_F_VIRGL feature bit, added capset query/cache at init, 3-descriptor chain to SplitQueue for SUBMIT_3D, full 3D IPC protocol (11 new commands: QUERY_3D, GET_CAPSET_INFO, GET_CAPSET, CTX_CREATE/DESTROY, CTX_ATTACH/DETACH_RESOURCE, CREATE_RESOURCE_3D, SUBMIT_3D, TRANSFER_TO/FROM_HOST_3D), context table with ownership validation, resource tracking table. Fixed compositor XBGR8888 channel swizzle bug and added opaque fast path for BGR sources. Extended display protocol with R10G10B10A2 and R16G16B16A16F pixel formats. Added Verus-proven format_bytes_per_pixel, format_has_alpha, alpha_blend_linear (u16 12-bit linear space), framebuffer_size_wide. Added 4 Kani harnesses. Extended VirtioGPU.tla with 3D context lifecycle and 3-descriptor chains (4 new invariants). Extended DisplayProtocol.tla with surfaceFormat state and FormatValid invariant. Updated registry.yaml with virtio-gpu-3d contract entry. QEMU boot script updated to virtio-gpu-gl-pci with EGL headless. All tests pass (exit code 33), all Verus proofs pass (109 verified, 0 errors)."
+  iteration: 8
+  max_iterations: 20

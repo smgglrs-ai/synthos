@@ -108,6 +108,8 @@ pub const RSP_UNKNOWN_COMMAND: u8 = 0xFF;
 pub const PIXEL_FORMAT_XRGB8888: u8 = 0x00; // 32-bit, no alpha (opaque)
 pub const PIXEL_FORMAT_ARGB8888: u8 = 0x01; // 32-bit, premultiplied alpha
 pub const PIXEL_FORMAT_XBGR8888: u8 = 0x02; // 32-bit, BGR, no alpha
+pub const PIXEL_FORMAT_R10G10B10A2: u8 = 0x03; // 10-bit color, 2-bit alpha
+pub const PIXEL_FORMAT_R16G16B16A16F: u8 = 0x04; // 64-bit float16 HDR
 
 // ---------------------------------------------------------------------------
 // Types

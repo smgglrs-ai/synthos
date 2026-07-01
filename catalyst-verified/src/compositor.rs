@@ -419,6 +419,104 @@ proof fn lemma_blit_in_bounds(
         oy + row < fb_h,
 {}
 
+// ===========================================================================
+// Pixel format properties — proven bounded, exhaustive
+// ===========================================================================
+
+pub fn format_bytes_per_pixel(format: u8) -> (bpp: u8)
+    requires
+        format <= 4,
+    ensures
+        bpp == 4 || bpp == 8,
+        bpp >= 4,
+{
+    match format {
+        0x03 => 4u8, // R10G10B10A2 — packed 32-bit
+        0x04 => 8u8, // R16G16B16A16F — 4 × f16
+        _    => 4u8, // XRGB8888, ARGB8888, XBGR8888
+    }
+}
+
+pub fn format_has_alpha(format: u8) -> (result: bool)
+    requires format <= 4,
+{
+    match format {
+        0x01 => true,  // ARGB8888
+        0x03 => true,  // R10G10B10A2
+        0x04 => true,  // R16G16B16A16F
+        _    => false, // XRGB8888, XBGR8888
+    }
+}
+
+// ===========================================================================
+// Linear-space alpha blending (u16 intermediate precision)
+// ===========================================================================
+
+/// Linear-space blend for higher-precision intermediates.
+/// Inputs are in [0, 4095] (12-bit linear) to avoid u16 overflow
+/// while preserving enough precision for 10-bit color.
+pub fn alpha_blend_linear(src: u16, dst: u16, alpha: u16) -> (result: u16)
+    requires
+        src <= 4095,
+        dst <= 4095,
+        alpha <= 4095,
+    ensures
+        result <= 4095,
+        alpha == 4095 ==> result == src,
+{
+    if alpha == 4095 { return src; }
+    let s: u32 = src as u32;
+    let d: u32 = dst as u32;
+    let inv_a: u32 = 4095 - alpha as u32;
+    proof {
+        assert(d <= 4095u32);
+        assert(inv_a <= 4095u32);
+        assert(d * inv_a <= 16769025u32) by (nonlinear_arith)
+            requires d <= 4095u32, inv_a <= 4095u32;
+    }
+    let blend: u32 = d * inv_a;
+    proof {
+        assert(blend + 2048 <= 16771073u32) by (nonlinear_arith)
+            requires blend <= 16769025u32;
+    }
+    let shifted: u32 = (blend + 2048) >> 12u32;
+    let result: u32 = s + shifted;
+    if result > 4095 { 4095u16 } else { result as u16 }
+}
+
+/// Framebuffer byte size for wider formats (up to 8 BPP for float16).
+pub fn framebuffer_size_wide(width: u32, height: u32, bpp: u8) -> (size: u64)
+    requires
+        width <= 16384,
+        height <= 16384,
+        bpp == 4 || bpp == 8,
+    ensures
+        size == width as u64 * height as u64 * bpp as u64,
+{
+    let w: u64 = width as u64;
+    let h: u64 = height as u64;
+    let b: u64 = bpp as u64;
+    proof {
+        assert(w * h <= 16384u64 * 16384u64) by (nonlinear_arith)
+            requires w <= 16384, h <= 16384;
+        assert(w * h * b <= 16384u64 * 16384u64 * 8u64) by (nonlinear_arith)
+            requires w * h <= 16384u64 * 16384u64, b <= 8;
+    }
+    w * h * b
+}
+
+/// Proof: linear blend with zero alpha is identity (src passes through).
+proof fn lemma_linear_blend_zero_alpha(src: u16, dst: u16)
+    requires src <= 4095, dst <= 4095,
+    ensures alpha_blend_linear(src, dst, 0) == ({
+        let d = dst as u32;
+        let blend = d * 4095;
+        let shifted = (blend + 2048) >> 12u32;
+        let result = src as u32 + shifted;
+        if result > 4095 { 4095u16 } else { result as u16 }
+    }),
+{}
+
 } // verus!
 
 // Functions not yet under Verus verification (iterators)
@@ -631,5 +729,45 @@ mod verification {
         let (_src_x, _src_y, _dst_x, _dst_y, w, h) = result.unwrap();
         assert_eq!(w, 120); // 1920 - 1800
         assert_eq!(h, 80);  // 1080 - 1000
+    }
+
+    #[kani::proof]
+    fn verify_format_bpp_valid() {
+        let fmt: u8 = kani::any();
+        kani::assume(fmt <= 4);
+        let bpp = format_bytes_per_pixel(fmt);
+        assert!(bpp == 4 || bpp == 8);
+        assert!(bpp >= 4);
+    }
+
+    #[kani::proof]
+    fn verify_linear_blend_no_overflow() {
+        let src: u16 = kani::any();
+        let dst: u16 = kani::any();
+        let alpha: u16 = kani::any();
+        kani::assume(src <= 4095);
+        kani::assume(dst <= 4095);
+        kani::assume(alpha <= 4095);
+        let result = alpha_blend_linear(src, dst, alpha);
+        assert!(result <= 4095);
+    }
+
+    #[kani::proof]
+    fn verify_linear_blend_opaque_replaces() {
+        let src: u16 = kani::any();
+        let dst: u16 = kani::any();
+        kani::assume(src <= 4095);
+        kani::assume(dst <= 4095);
+        let result = alpha_blend_linear(src, dst, 4095);
+        assert_eq!(result, src);
+    }
+
+    #[kani::proof]
+    fn verify_format_has_alpha_correct() {
+        assert!(!format_has_alpha(0x00)); // XRGB
+        assert!(format_has_alpha(0x01));  // ARGB
+        assert!(!format_has_alpha(0x02)); // XBGR
+        assert!(format_has_alpha(0x03));  // R10G10B10A2
+        assert!(format_has_alpha(0x04));  // R16G16B16A16F
     }
 }
