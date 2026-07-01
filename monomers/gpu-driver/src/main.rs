@@ -186,21 +186,11 @@ pub extern "C" fn _start() -> ! {
 
     get_display_info(&dev, &mut controlq, &cmd_buf, &resp_buf);
 
-    // GET_DISPLAY_INFO reports the current host window size, which starts
-    // small (640x480) with GTK. We drive the resolution via SET_SCANOUT —
-    // the host window resizes to match. Use the reported size only if it
-    // exceeds our default, otherwise force 1920x1080.
-    let (w, h) = unsafe { (DISPLAY_WIDTH, DISPLAY_HEIGHT) };
-    if w > 1920 || h > 1080 {
-        print::str(b"[GPU] Display: ");
-        print::u64(w as u64);
-        print::str(b"x");
-        print::u64(h as u64);
-        print::str(b" (from host)\n");
-    } else {
-        unsafe { DISPLAY_WIDTH = 1920; DISPLAY_HEIGHT = 1080; }
-        print::str(b"[GPU] Display: 1920x1080\n");
-    }
+    // The guest drives the resolution via SET_SCANOUT — the host window
+    // resizes to match. GET_DISPLAY_INFO only tells us if a display is
+    // connected. Default to 1920x1080; future: read from boot config.
+    unsafe { DISPLAY_WIDTH = 1920; DISPLAY_HEIGHT = 1080; }
+    print::str(b"[GPU] Display: 1920x1080\n");
 
     // Set up scanout: create resource, attach backing, set scanout
     let (dw, dh) = unsafe { (DISPLAY_WIDTH, DISPLAY_HEIGHT) };

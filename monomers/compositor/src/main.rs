@@ -486,6 +486,8 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
+    // Register as "display" — clients (console-server) can now connect.
+    // The splash stays visible until a client creates a covering surface.
     services::register(b"display").unwrap_or_else(|_| {
         print::str(b"[COMPOSITOR] FAIL: register service\n");
         process::exit(1);
