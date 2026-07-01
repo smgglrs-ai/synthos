@@ -284,7 +284,6 @@ impl TypedPool {
         let word = index / 64;
         let bit = index % 64;
         let bit_u64 = bit as u64;
-        assume(bit < 64);
         let mask: u64 = 1u64 << bit_u64;
         if (self.slot_bitmap[word] & mask) != 0 {
             return None;
@@ -335,7 +334,6 @@ impl TypedPool {
         }
         let word = idx / 64;
         let bit = idx % 64;
-        assume(bit < 64);
         (self.slot_bitmap[word] & (1u64 << (bit as u64))) != 0
     }
 

@@ -132,7 +132,14 @@ impl PageFrameAllocator {
                     continue;
                 }
                 let bit_u64 = bit as u64;
-                assume(bit < 64);
+                proof {
+                    use vstd::std_specs::bits::{axiom_u64_trailing_zeros, u64_trailing_zeros};
+                    let not_word: u64 = !word;
+                    assert(word != u64::MAX ==> !word != 0u64) by (bit_vector);
+                    axiom_u64_trailing_zeros(not_word);
+                    assert(not_word != 0u64);
+                    assert(u64_trailing_zeros(not_word) < 64u32);
+                }
                 self.bitmap[w] = self.bitmap[w] | (1u64 << bit_u64);
                 self.allocated = self.allocated + 1;
                 self.next_free = frame_index + 1;
@@ -166,7 +173,14 @@ impl PageFrameAllocator {
                     continue;
                 }
                 let bit_u64 = bit as u64;
-                assume(bit < 64);
+                proof {
+                    use vstd::std_specs::bits::{axiom_u64_trailing_zeros, u64_trailing_zeros};
+                    let not_word: u64 = !word;
+                    assert(word != u64::MAX ==> !word != 0u64) by (bit_vector);
+                    axiom_u64_trailing_zeros(not_word);
+                    assert(not_word != 0u64);
+                    assert(u64_trailing_zeros(not_word) < 64u32);
+                }
                 self.bitmap[w2] = self.bitmap[w2] | (1u64 << bit_u64);
                 self.allocated = self.allocated + 1;
                 self.next_free = frame_index + 1;
@@ -242,7 +256,6 @@ impl PageFrameAllocator {
         let word_idx = frame_num / 64;
         let bit_idx = frame_num % 64;
         let bit_u64 = bit_idx as u64;
-        assume(bit_idx < 64);
         (self.bitmap[word_idx] & (1u64 << bit_u64)) != 0
     }
 
