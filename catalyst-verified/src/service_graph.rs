@@ -177,7 +177,9 @@ proof fn lemma_single_node_tier_zero()
 /// Compute the maximum tier across the first `count` nodes.
 /// Precondition: count fits within the slice and within MAX_MONOMERS.
 pub fn max_tier_verified(nodes: &[GraphNode; MAX_MONOMERS], count: usize) -> (result: u8)
-    requires count <= MAX_MONOMERS,
+    requires
+        count <= MAX_MONOMERS,
+        forall|j: int| 0 <= j < count as int ==> nodes[j].tier as usize <= count,
     ensures result as usize <= count,
 {
     let mut max: u8 = 0;
@@ -187,13 +189,11 @@ pub fn max_tier_verified(nodes: &[GraphNode; MAX_MONOMERS], count: usize) -> (re
             i <= count,
             count <= MAX_MONOMERS,
             max as usize <= count,
+            forall|j: int| 0 <= j < count as int ==> nodes[j].tier as usize <= count,
         decreases count - i,
     {
         if nodes[i].tier > max {
-            // assume: tier values are bounded by count after assign_tiers.
-            // Z3 cannot derive this from the relaxation loop without
-            // a full inductive invariant over the fixpoint computation.
-            assume(nodes[i as int].tier as usize <= count);
+            assert(nodes[i as int].tier as usize <= count);
             max = nodes[i].tier;
         }
         i = i + 1;

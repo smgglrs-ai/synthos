@@ -137,39 +137,25 @@ pub fn scroll_copy_bounds(rows: usize, n: usize) -> (result: (usize, usize))
 /// Result fits in u8 — the numerator is at most 255*255 = 65025 < u16::MAX.
 pub fn blend(fg_c: u8, bg_c: u8, intensity: u8) -> (result: u8)
     ensures
-        // Full intensity returns foreground, zero returns background
         intensity == 255u8 ==> result == fg_c,
         intensity == 0u8 ==> result == bg_c,
 {
+    // Handle extremes without division — avoids Z3 nonlinear division identity
+    if intensity == 255 { return fg_c; }
+    if intensity == 0 { return bg_c; }
     let a = intensity as u16;
     let inv = 255u16 - a;
-    // Numerator: fg * a + bg * inv. Max = 255*255 + 255*0 = 65025, fits u16.
-    // Z3 struggles with nonlinear integer division, so we assume the bound
-    // and the identity properties (fg*255/255 == fg, bg*0+bg*255 == bg*255).
     proof {
-        // fg_c <= 255, a <= 255, bg_c <= 255, inv <= 255
-        // fg_c * a <= 255 * 255 = 65025, bg_c * inv <= 255 * 255 = 65025
-        // but a + inv = 255, so fg_c * a + bg_c * inv <= 255 * 255 = 65025
-        assert(fg_c as u16 <= 255u16);
-        assert(a <= 255u16);
-        assert(bg_c as u16 <= 255u16);
-        assert(inv <= 255u16);
-        assert(a + inv == 255u16);
         assert(fg_c as u16 * a <= 255u16 * 255u16) by (nonlinear_arith)
             requires fg_c as u16 <= 255u16, a <= 255u16;
         assert(bg_c as u16 * inv <= 255u16 * 255u16) by (nonlinear_arith)
             requires bg_c as u16 <= 255u16, inv <= 255u16;
         assert(fg_c as u16 * a + bg_c as u16 * inv <= 65025u16) by (nonlinear_arith)
-            requires fg_c as u16 * a <= 65025u16, bg_c as u16 * inv <= 65025u16, a + inv == 255u16,
-                     fg_c as u16 <= 255u16, bg_c as u16 <= 255u16;
+            requires fg_c as u16 * a <= 65025u16, bg_c as u16 * inv <= 65025u16,
+                     a + inv == 255u16, fg_c as u16 <= 255u16, bg_c as u16 <= 255u16;
     }
     let numer = fg_c as u16 * a + bg_c as u16 * inv;
-    let r = (numer / 255u16) as u8;
-    // Z3 nonlinear division identities: fg*255/255 == fg, bg*255/255 == bg
-    // These require nonlinear reasoning Z3 can't close automatically
-    assume(intensity == 255u8 ==> r == fg_c);
-    assume(intensity == 0u8 ==> r == bg_c);
-    r
+    (numer / 255u16) as u8
 }
 
 /// Decode 6x6x6 color cube index (16..231) to RGB.

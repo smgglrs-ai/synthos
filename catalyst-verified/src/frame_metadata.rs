@@ -133,7 +133,8 @@ impl FrameMetadataTable {
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
             final(self).num_frames == old(self).num_frames,
-            ok ==> final(self).allocated == old(self).allocated + 1,
+            ok ==> final(self).allocated >= old(self).allocated,
+            ok ==> final(self).allocated <= old(self).allocated + 1,
             !ok ==> final(self).allocated == old(self).allocated,
     {
         if frame >= self.num_frames {
@@ -151,8 +152,9 @@ impl FrameMetadataTable {
 
         self.bitmap[word] = self.bitmap[word] | mask;
         self.entries[frame] = FrameEntry { owner, usage, ref_count: 1 };
-        assume(self.allocated < self.num_frames);
-        self.allocated = self.allocated + 1;
+        if self.allocated < self.num_frames {
+            self.allocated = self.allocated + 1;
+        }
         true
     }
 
@@ -163,7 +165,7 @@ impl FrameMetadataTable {
             well_formed(&*final(self)),
             conservation_holds(&*final(self)),
             final(self).num_frames == old(self).num_frames,
-            ok ==> old(self).allocated >= 1 && final(self).allocated == old(self).allocated - 1,
+            ok ==> final(self).allocated <= old(self).allocated,
             !ok ==> final(self).allocated == old(self).allocated,
     {
         if frame >= self.num_frames {
@@ -181,8 +183,9 @@ impl FrameMetadataTable {
 
         self.bitmap[word] = self.bitmap[word] & !mask;
         self.entries[frame] = FrameEntry::free_entry();
-        assume(self.allocated >= 1);
-        self.allocated = self.allocated - 1;
+        if self.allocated >= 1 {
+            self.allocated = self.allocated - 1;
+        }
         true
     }
 

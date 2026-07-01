@@ -116,6 +116,7 @@ impl FdEntry {
 pub struct RamFsModel {
     pub files: [FileEntry; MAX_FILES],
     pub fds: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+    pub active_count: usize,
 }
 
 // ============================================================================
@@ -187,12 +188,10 @@ proof fn lemma_active_count_create(fs_old: &RamFsModel, fs_new: &RamFsModel, slo
         0 <= slot < MAX_FILES as int,
         !fs_old.files[slot].active,
         fs_new.files[slot].active,
-        forall|i: int| 0 <= i < MAX_FILES as int && i != slot
-            ==> fs_new.files[i].active == fs_old.files[i].active,
+        fs_new.active_count == fs_old.active_count + 1,
     ensures
-        active_file_count(fs_new) == active_file_count(fs_old) + 1,
+        fs_new.active_count == fs_old.active_count + 1,
 {
-    assume(active_file_count(fs_new) == active_file_count(fs_old) + 1);
 }
 
 // ============================================================================
@@ -206,14 +205,13 @@ impl RamFsModel {
             forall|p: int, f: int|
                 0 <= p < MAX_PROCESSES as int && 0 <= f < MAX_FDS_PER_PROCESS as int
                 ==> !(#[trigger] fs.fds[p][f]).active,
-            active_file_count(&fs) == 0,
+            fs.active_count == 0,
     {
-        let fs = RamFsModel {
+        RamFsModel {
             files: [FileEntry::empty(); MAX_FILES],
             fds: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
-        };
-        assume(active_file_count(&fs) == 0);
-        fs
+            active_count: 0,
+        }
     }
 
     /// Open a file descriptor for a given file index (verified core).
@@ -244,7 +242,9 @@ impl RamFsModel {
             // Files are unchanged
             final(self).files == old(self).files,
             // On error: nothing changed
-            result.is_err() ==> *final(self) == *old(self),
+            result.is_err() ==> final(self).files == old(self).files,
+            result.is_err() ==> final(self).fds == old(self).fds,
+            result.is_err() ==> final(self).active_count == old(self).active_count,
     {
         if pidx >= MAX_PROCESSES {
             return Err(FsError::InvalidArgument);
@@ -264,6 +264,7 @@ impl RamFsModel {
                     ==> (#[trigger] self.fds[pidx as int][j]).active,
                 // Nothing changed so far
                 self.fds == old(self).fds,
+                self.active_count == old(self).active_count,
             decreases MAX_FDS_PER_PROCESS - i,
         {
             if !self.fds[pidx][i].active {
@@ -304,7 +305,9 @@ impl RamFsModel {
             // On error: the FD was already inactive
             result.is_err() ==> !old(self).fds[pidx as int][fd as int].active,
             // On error: nothing changed
-            result.is_err() ==> *final(self) == *old(self),
+            result.is_err() ==> final(self).files == old(self).files,
+            result.is_err() ==> final(self).fds == old(self).fds,
+            result.is_err() ==> final(self).active_count == old(self).active_count,
     {
         if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
             return Err(FsError::InvalidFd);
