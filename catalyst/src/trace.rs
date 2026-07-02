@@ -198,6 +198,59 @@ pub fn drain_to_serial() {
     x86_64::instructions::interrupts::enable();
 }
 
+/// Lock event types for concurrency trace validation
+#[repr(u8)]
+#[derive(Clone, Copy)]
+pub enum LockEvent {
+    Acquire = 1,
+    Release = 2,
+    TryLockFail = 3,
+}
+
+/// Record a lock acquire/release event in the trace buffer.
+/// Only active when trace mode is enabled AND trace-log feature is on.
+/// Uses syscall_num field = 0xFFxx where xx is the LockId.
+#[cfg(feature = "trace-log")]
+#[inline]
+pub fn record_lock(cpu: u8, lock_id: u8, event: LockEvent) {
+    let m = mode();
+    if m == 0 {
+        return;
+    }
+
+    let cpu_idx = cpu as usize;
+    if cpu_idx >= MAX_CPUS {
+        return;
+    }
+
+    let tsc = read_tsc();
+    let idx = TRACE_WRITE_IDX[cpu_idx].fetch_add(1, Ordering::Relaxed) % BUFFER_SIZE;
+
+    unsafe {
+        TRACE_BUFFERS[cpu_idx][idx] = TraceEntry {
+            timestamp: tsc,
+            cpu_id: cpu,
+            _pad: [0; 3],
+            pid: 0,
+            syscall_num: 0xFF00 | (lock_id as u32),
+            _pad2: [0; 4],
+            arg1: event as u64,
+            arg2: 0,
+            arg3: 0,
+            arg4: 0,
+            arg5: 0,
+            arg6: 0,
+            result: 0,
+            duration: 0,
+            _reserved: [0; 5],
+        };
+    }
+}
+
+#[cfg(not(feature = "trace-log"))]
+#[inline(always)]
+pub fn record_lock(_cpu: u8, _lock_id: u8, _event: LockEvent) {}
+
 pub fn init(boot_info: &crate::boot::BootInfo) {
     TRACE_MODE.store(0, Ordering::Release);
     for entry in TRACE_WRITE_IDX.iter().take(MAX_CPUS) {

@@ -16,10 +16,10 @@ use x86_64::{
     VirtAddr as X86VirtAddr,
 };
 use catalyst_verified::{PhysAddr, VirtAddr, ProcessId, MemoryCapability, Permissions};
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 /// Global page table (initially None until initialized)
-static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None);
+static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None, LockId::PageTable);
 
 /// Physical memory offset (set during initialization)
 pub static mut PHYS_MEM_OFFSET: u64 = 0;

@@ -8,7 +8,7 @@
 //! Phase 3D: Extended with shared memory capabilities for zero-copy IPC.
 
 use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 #[cfg(not(kani))]
 pub const MAX_QUEUE_SIZE: usize = 64;
@@ -232,7 +232,7 @@ impl MemCapTable {
     }
 }
 
-static MEM_CAP_TABLE: Mutex<MemCapTable> = Mutex::new(MemCapTable::new());
+static MEM_CAP_TABLE: Mutex<MemCapTable> = Mutex::new(MemCapTable::new(), LockId::MemCapTable);
 
 /// Central IPC system
 pub struct IpcSystem {
@@ -477,7 +477,7 @@ impl IpcSystem {
 /// Global IPC instance (const-initialized to avoid relocations)
 /// CRITICAL: Must use const initialization like SCHEDULER to avoid memcpy relocations!
 /// IpcSystem::new() generates runtime code with function pointer calls that need relocations.
-static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new());
+static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new(), LockId::Ipc);
 
 /// Initialize IPC subsystem
 pub fn init() {
@@ -699,7 +699,7 @@ impl IoCapTable {
     }
 }
 
-static IO_CAP_TABLE: Mutex<IoCapTable> = Mutex::new(IoCapTable::new());
+static IO_CAP_TABLE: Mutex<IoCapTable> = Mutex::new(IoCapTable::new(), LockId::IoCapTable);
 
 pub fn init_process_mem_caps(pid: ProcessId) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
@@ -886,7 +886,7 @@ impl ServiceRegistry {
     }
 }
 
-static SERVICE_REGISTRY: Mutex<ServiceRegistry> = Mutex::new(ServiceRegistry::new());
+static SERVICE_REGISTRY: Mutex<ServiceRegistry> = Mutex::new(ServiceRegistry::new(), LockId::ServiceRegistry);
 
 pub fn register_service(name: &[u8], pid: ProcessId) -> Result<(), IpcError> {
     SERVICE_REGISTRY.lock().register(name, pid)
@@ -912,7 +912,7 @@ pub fn has_registered_service(pid: ProcessId) -> bool {
 
 // --- PolicyServer PID tracking ---
 
-static POLICY_SERVER_PID: Mutex<Option<ProcessId>> = Mutex::new(None);
+static POLICY_SERVER_PID: Mutex<Option<ProcessId>> = Mutex::new(None, LockId::PolicyServerPid);
 
 pub fn register_policy_server(pid: ProcessId) -> Result<(), IpcError> {
     let mut guard = POLICY_SERVER_PID.lock();

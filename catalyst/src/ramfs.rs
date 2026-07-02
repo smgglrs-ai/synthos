@@ -1,5 +1,5 @@
 use catalyst_verified::ProcessId;
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 #[cfg(not(kani))]
 const MAX_FILES: usize = 128;
@@ -346,8 +346,8 @@ impl FdTable {
     }
 }
 
-static RAMFS: Mutex<RamFs> = Mutex::new(RamFs::new());
-static FD_TABLE: Mutex<FdTable> = Mutex::new(FdTable::new());
+static RAMFS: Mutex<RamFs> = Mutex::new(RamFs::new(), LockId::Ramfs);
+static FD_TABLE: Mutex<FdTable> = Mutex::new(FdTable::new(), LockId::FdTable);
 
 pub fn init() {
     log_info!("RamFS: Initialized (max ");

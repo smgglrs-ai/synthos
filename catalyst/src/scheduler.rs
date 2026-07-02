@@ -16,7 +16,7 @@
 
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use polymer_format::ProcessManifest;
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use core::sync::atomic::{AtomicU8, Ordering};
 
 #[cfg(not(kani))]
@@ -579,7 +579,7 @@ impl Scheduler {
 }
 
 /// Global scheduler instance
-static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new(), LockId::Scheduler);
 
 /// Per-CPU pending ticks — incremented when timer try_lock fails,
 /// applied on next successful acquisition (OPP-2 fix).

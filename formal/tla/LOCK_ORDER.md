@@ -78,3 +78,20 @@ sys_call()            : SCHEDULER (release) -> IPC (sequential, not nested)
 - `SchedulerIPC_LockOrder.tla` — verifies IPC+SCHEDULER lock ordering (OPP-1, OPP-2)
 - `PreemptionRace.tla` — verifies preemption window atomicity (OPP-3)
 - `PageFaultLocking.tla` — verifies interrupt-context lock safety (OPP-4, OPP-5)
+
+### SYNTHOS-068 Concurrency Model Checking (formal/pluscal/)
+
+- `SchedulerTimer.tla` — scheduler+timer tick conservation, mutual exclusion, quantum bounds
+- `IPC.tla` — IPC message integrity, capability revocation consistency, receive_or_block atomicity
+- `PageTable.tla` — TLB shootdown + frame reuse safety, per-CPU IPI flush, deadlock freedom
+
+## Runtime Lock Ordering Enforcement
+
+`catalyst/src/lock_order.rs` provides `TrackedMutex<T>`, a `spin::Mutex` wrapper that
+instruments lock acquire/release with ordering checks (debug-log feature only).
+
+- 17 individual `LockId` variants (not 3 coarse levels)
+- Per-CPU held-lock stack (depth 4)
+- Detects: level violations, leaf-leaf nesting, double acquire
+- Trace integration: lock events recorded to trace channel when trace-log is enabled
+- Validation: `tools/trace-validate/validate-locks.py` parses serial trace output
