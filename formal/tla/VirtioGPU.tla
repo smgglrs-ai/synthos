@@ -27,7 +27,7 @@
 (* Corresponds to:                                                        *)
 (*   monomers/gpu-driver/src/main.rs     (device init, IPC dispatch)     *)
 (*   monomers/compositor/src/main.rs     (GPU mode, compose+flush)       *)
-(*   libsynthos/src/virtio.rs            (SplitQueue, add_buf_chain*)    *)
+(*   libsynthos/src/virtio.rs            (SplitQueue, descriptor chains) *)
 (**************************************************************************)
 
 EXTENDS Naturals, FiniteSets, Sequences
@@ -259,6 +259,7 @@ CtxCreate(c) ==
 CtxDestroy(c) ==
     /\ contextState[c] = "created"
     /\ contextOwner[c] = 1  \* Only owner can destroy
+    /\ ~submitPending        \* Can't destroy while submit is in-flight (synchronous IPC)
     /\ contextState' = [contextState EXCEPT ![c] = "none"]
     /\ contextOwner' = [contextOwner EXCEPT ![c] = 0]
     /\ contextResource' = [contextResource EXCEPT ![c] = {}]

@@ -162,6 +162,8 @@ fn notify_focus(surface_id: u32, owner_pid: u64) {
 }
 
 fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
+    if src_alpha == 255 { return src; }
+    if src_alpha == 0 { return dst; }
     let s = src as u16;
     let d = dst as u16;
     let inv_a = 255 - src_alpha as u16;

@@ -69,9 +69,10 @@ pub fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> (result: u8)
     ensures
         result <= 255,
         src_alpha == 255 ==> result == src,
+        src_alpha == 0 ==> result == dst,
 {
-    // Opaque: src replaces dst entirely — no blend math needed
     if src_alpha == 255 { return src; }
+    if src_alpha == 0 { return dst; }
     let s: u32 = src as u32;
     let d: u32 = dst as u32;
     let inv_a: u32 = 255 - src_alpha as u32;

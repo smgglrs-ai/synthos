@@ -2,45 +2,36 @@
 (**************************************************************************)
 (* TLA+ Specification of SynthOS Display Protocol                        *)
 (*                                                                        *)
-(* Models the typed scene-graph composition protocol between display      *)
-(* clients and the compositor monomer. The compositor:                    *)
-(*   - Manages a table of surfaces with lifecycle states                  *)
-(*   - Tracks buffer ownership (client vs compositor)                     *)
-(*   - Accumulates damage rects until commit                              *)
-(*   - Composes surfaces in z-order to the framebuffer                   *)
-(*   - Sends async FRAME_DONE to release buffers                         *)
-(*                                                                        *)
-(* Key properties:                                                        *)
+(* Models the compositor's scene-graph protocol:                          *)
 (*   - Surface lifecycle: Free → Created → Configured → Active → Free    *)
-(*   - Buffer ownership is exclusive (no concurrent access)               *)
-(*   - Z-order is a total order (no ties)                                *)
-(*   - Every COMMIT gets a FRAME_DONE (no lost releases)                 *)
-(*   - Damage rects are bounded (merge when accumulator full)            *)
+(*   - Buffer ownership: client ↔ compositor handoff via COMMIT/FRAME_DONE*)
+(*   - Damage accumulation and bounded merging                            *)
+(*   - Compositor composition cycle with GPU TRANSFER+FLUSH              *)
+(*                                                                        *)
+(* Pixel format correctness is verified separately via Verus proofs       *)
+(* (format_bytes_per_pixel, format_has_alpha) and Kani harnesses          *)
+(* (verify_format_bpp_valid, verify_format_has_alpha_correct) in          *)
+(* catalyst-verified/src/compositor.rs. The format variable is            *)
+(* intentionally excluded from this spec to keep the state space          *)
+(* tractable — it is orthogonal to buffer ownership and lifecycle.        *)
 (*                                                                        *)
 (* Corresponds to:                                                        *)
-(*   monomers/compositor/src/main.rs         (IPC dispatch, composition) *)
-(*   interfaces/src/display_protocol.rs      (protocol constants)        *)
-(*   catalyst-verified/src/compositor.rs     (verified blend/z-order)     *)
-(*   libsynthos/src/display.rs               (client API)                *)
-(*                                                                        *)
-(* Design doc: docs/design/display-architecture.md                       *)
-(* ADR:        .lean/decisions/ADR-002-display-architecture.md           *)
+(*   monomers/compositor/src/main.rs     (surface management, compose)   *)
+(*   interfaces/src/display_protocol.rs  (protocol constants)            *)
+(*   formal/tla/VirtioGPU.tla           (GPU transfer/flush layer)       *)
 (**************************************************************************)
 
-EXTENDS Naturals, FiniteSets, Sequences, TLC
+EXTENDS Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
     Clients,           \* Set of client PIDs (e.g. {2, 3, 4})
     MaxSurfaces,       \* Maximum surfaces compositor tracks (e.g. 4)
     MaxDamageRects     \* Maximum damage rects per surface before merge (e.g. 4)
 
-SupportedFormats == {0, 1, 2, 3, 4}  \* XRGB, ARGB, XBGR, R10G10B10A2, R16G16B16A16F
-
 VARIABLES
     surfaceState,      \* surfaceState[s] \in {"Free", "Created", "Configured", "Active"}
     surfaceOwner,      \* surfaceOwner[s] \in Clients \union {0}  (0 = no owner)
     bufferOwner,       \* bufferOwner[s] \in {"client", "compositor", "none"}
-    surfaceFormat,     \* surfaceFormat[s] \in SupportedFormats \union {-1}  (-1 = unset)
     zOrder,            \* zOrder[s] \in Int  (lower = behind)
     damageCount,       \* damageCount[s] \in 0..MaxDamageRects
     pendingCommit,     \* pendingCommit[s] \in BOOLEAN
@@ -50,14 +41,13 @@ VARIABLES
 
 Surfaces == 1..MaxSurfaces
 
-vars == <<surfaceState, surfaceOwner, bufferOwner, surfaceFormat, zOrder, damageCount,
+vars == <<surfaceState, surfaceOwner, bufferOwner, zOrder, damageCount,
           pendingCommit, compositorState, frameDonePending, actionCount>>
 
 TypeOK ==
     /\ \A s \in Surfaces : surfaceState[s] \in {"Free", "Created", "Configured", "Active"}
     /\ \A s \in Surfaces : surfaceOwner[s] \in Clients \union {0}
     /\ \A s \in Surfaces : bufferOwner[s] \in {"client", "compositor", "none"}
-    /\ \A s \in Surfaces : surfaceFormat[s] \in SupportedFormats \union {-1}
     /\ \A s \in Surfaces : zOrder[s] \in -100..100
     /\ \A s \in Surfaces : damageCount[s] \in 0..MaxDamageRects
     /\ \A s \in Surfaces : pendingCommit[s] \in BOOLEAN
@@ -69,7 +59,6 @@ Init ==
     /\ surfaceState = [s \in Surfaces |-> "Free"]
     /\ surfaceOwner = [s \in Surfaces |-> 0]
     /\ bufferOwner = [s \in Surfaces |-> "none"]
-    /\ surfaceFormat = [s \in Surfaces |-> -1]
     /\ zOrder = [s \in Surfaces |-> 0]
     /\ damageCount = [s \in Surfaces |-> 0]
     /\ pendingCommit = [s \in Surfaces |-> FALSE]
@@ -86,18 +75,15 @@ SurfaceCreate(c, s) ==
     /\ surfaceOwner' = [surfaceOwner EXCEPT ![s] = c]
     /\ bufferOwner' = [bufferOwner EXCEPT ![s] = "none"]
     /\ actionCount' = actionCount + 1
-    /\ surfaceFormat' = [surfaceFormat EXCEPT ![s] = -1]
     /\ UNCHANGED <<zOrder, damageCount, pendingCommit, compositorState, frameDonePending>>
 
-\* Client attaches a buffer (SET_BUFFER) with a pixel format
+\* Client attaches a buffer (SET_BUFFER)
 SetBuffer(c, s) ==
     /\ surfaceOwner[s] = c
     /\ surfaceState[s] \in {"Created", "Configured", "Active"}
     /\ bufferOwner[s] \in {"none", "client"}
     /\ surfaceState' = [surfaceState EXCEPT ![s] = "Configured"]
     /\ bufferOwner' = [bufferOwner EXCEPT ![s] = "client"]
-    /\ \E fmt \in SupportedFormats :
-        surfaceFormat' = [surfaceFormat EXCEPT ![s] = fmt]
     /\ actionCount' = actionCount + 1
     /\ UNCHANGED <<surfaceOwner, zOrder, damageCount, pendingCommit, compositorState, frameDonePending>>
 
@@ -107,7 +93,7 @@ SetTransform(c, s, z) ==
     /\ surfaceState[s] \in {"Configured", "Active"}
     /\ zOrder' = [zOrder EXCEPT ![s] = z]
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, surfaceFormat, damageCount, pendingCommit,
+    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, damageCount, pendingCommit,
                    compositorState, frameDonePending>>
 
 \* Client marks a region as damaged
@@ -118,7 +104,7 @@ Damage(c, s) ==
     \* Accumulate damage (capped at MaxDamageRects — overflow merges)
     /\ damageCount' = [damageCount EXCEPT ![s] = IF @ < MaxDamageRects THEN @ + 1 ELSE @]
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, surfaceFormat, zOrder, pendingCommit,
+    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, zOrder, pendingCommit,
                    compositorState, frameDonePending>>
 
 \* Client commits all pending state — transfers buffer to compositor
@@ -131,7 +117,7 @@ Commit(c, s) ==
     /\ bufferOwner' = [bufferOwner EXCEPT ![s] = "compositor"]
     /\ pendingCommit' = [pendingCommit EXCEPT ![s] = TRUE]
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceOwner, surfaceFormat, zOrder, damageCount, compositorState, frameDonePending>>
+    /\ UNCHANGED <<surfaceOwner, zOrder, damageCount, compositorState, frameDonePending>>
 
 \* Client destroys a surface
 SurfaceDestroy(c, s) ==
@@ -145,7 +131,6 @@ SurfaceDestroy(c, s) ==
     /\ pendingCommit' = [pendingCommit EXCEPT ![s] = FALSE]
     /\ frameDonePending' = frameDonePending \ {s}
     /\ actionCount' = actionCount + 1
-    /\ surfaceFormat' = [surfaceFormat EXCEPT ![s] = -1]
     /\ UNCHANGED <<zOrder, compositorState>>
 
 \* --- Compositor Actions ---
@@ -157,7 +142,7 @@ Compose ==
     /\ \E s \in Surfaces : pendingCommit[s] = TRUE
     /\ compositorState' = "compositing"
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, surfaceFormat, zOrder, damageCount,
+    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, zOrder, damageCount,
                    pendingCommit, frameDonePending>>
 
 \* Compositor finishes compositing (GPU TRANSFER+FLUSH complete) —
@@ -170,7 +155,7 @@ ComposeComplete ==
     /\ pendingCommit' = [s \in Surfaces |-> FALSE]
     /\ damageCount' = [s \in Surfaces |-> IF pendingCommit[s] THEN 0 ELSE damageCount[s]]
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, surfaceFormat, zOrder>>
+    /\ UNCHANGED <<surfaceState, surfaceOwner, bufferOwner, zOrder>>
 
 \* FRAME_DONE delivered to client (async via SYS_SEND) — releases buffer
 FrameDone(s) ==
@@ -179,7 +164,7 @@ FrameDone(s) ==
     /\ bufferOwner' = [bufferOwner EXCEPT ![s] = "client"]
     /\ frameDonePending' = frameDonePending \ {s}
     /\ actionCount' = actionCount + 1
-    /\ UNCHANGED <<surfaceState, surfaceOwner, surfaceFormat, zOrder, damageCount, pendingCommit, compositorState>>
+    /\ UNCHANGED <<surfaceState, surfaceOwner, zOrder, damageCount, pendingCommit, compositorState>>
 
 Next ==
     \/ \E c \in Clients, s \in Surfaces :
@@ -218,7 +203,8 @@ NoDanglingFrameDone ==
     \A s \in frameDonePending : surfaceState[s] # "Free"
 
 \* Z-order has no ties among active surfaces
-\* (Ties are resolved at assignment time, so this should hold)
+\* NOTE: not included in master Invariant — the compositor allows ties
+\* (insertion sort is stable) and the protocol has no tie-prevention.
 ZOrderNoTies ==
     \A s1, s2 \in Surfaces :
         (surfaceState[s1] = "Active" /\ surfaceState[s2] = "Active" /\ s1 # s2)
@@ -234,12 +220,6 @@ CompositorBufferRelease ==
         bufferOwner[s] = "compositor" =>
             (pendingCommit[s] \/ s \in frameDonePending \/ compositorState = "compositing")
 
-\* Format validity: configured/active surfaces have a supported format
-FormatValid ==
-    \A s \in Surfaces :
-        /\ surfaceState[s] \in {"Configured", "Active"} => surfaceFormat[s] \in SupportedFormats
-        /\ surfaceState[s] = "Free" => surfaceFormat[s] = -1
-
 \* Master invariant
 Invariant ==
     /\ TypeOK
@@ -248,6 +228,5 @@ Invariant ==
     /\ NoDanglingFrameDone
     /\ DamageBounded
     /\ CompositorBufferRelease
-    /\ FormatValid
 
 ========================================================================

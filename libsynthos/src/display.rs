@@ -27,6 +27,7 @@ const RSP_PERMISSION_DENIED: u8 = 0x04;
 
 pub const PIXEL_FORMAT_XRGB8888: u8 = 0x00;
 pub const PIXEL_FORMAT_ARGB8888: u8 = 0x01;
+pub const PIXEL_FORMAT_XBGR8888: u8 = 0x02;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]

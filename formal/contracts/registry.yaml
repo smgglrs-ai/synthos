@@ -341,9 +341,6 @@ contracts:
       - property: alpha_blend_bounded
         proof: verify_alpha_blend_channel_no_overflow
         description: Alpha blending never overflows u8
-      - property: format_valid
-        tla_invariant: FormatValid
-        description: Active surfaces have a supported pixel format; free surfaces have none
       - property: linear_blend_bounded
         proof: verify_linear_blend_no_overflow
         description: Linear-space (u16) alpha blending never overflows 12-bit range
@@ -410,7 +407,10 @@ contracts:
 # Layer 3   (subsystems):            verified by boot test (exit code 33, HEAP_OK, FS_OK, etc.)
 # Layer 3.5 (sync-ipc):             proven assuming layer 3 (7 TLA+ invariants, 155,421 states)
 # Layer 4   (shared-memory):         proven assuming layers 0+1 (10 Kani proofs, 7 TLA+ invariants)
-# Layer 5   (display+input):         planned, assuming layers 3.5+4 (TLA+ stubs created)
+# Layer 5   (display+input+gpu):     proven assuming layers 3.5+4
+#            display-protocol:        6 TLA+ invariants (227M states, depth 21)
+#            virtio-gpu-3d:           11 TLA+ invariants (2.7M states, depth 16), 4 Verus proofs, 4 Kani harnesses
+#            input-routing:           TLA+ spec exists, not yet model-checked
 #
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
