@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 libsynthos = { path = "../../libsynthos" }
+noto-sans-mono-bitmap = { version = "0.3", default-features = false, features = ["size_16", "regular", "unicode-basic-latin"] }
 
 [profile.release]
 panic = "abort"

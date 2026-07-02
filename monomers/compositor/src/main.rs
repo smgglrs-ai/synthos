@@ -354,8 +354,7 @@ fn compose_all(target: &ComposeTarget) {
 
     unsafe {
         for i in 0..MAX_SURFACES {
-            if SURFACES[i].committed && SURFACES[i].state == SurfaceState::Active {
-                // Insertion sort by z_order
+            if SURFACES[i].state == SurfaceState::Active && SURFACES[i].shm_vaddr != 0 {
                 let z = SURFACES[i].z_order;
                 let mut pos = z_count;
                 while pos > 0 && z_sorted[pos - 1].0 > z {

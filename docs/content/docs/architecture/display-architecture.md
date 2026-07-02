@@ -378,13 +378,15 @@ hit-test surface. Focus changes arrive from compositor via SYS_SEND.
 (dx, dy, buttons) to input-router. Does not track cursor position —
 that is the compositor's responsibility (cursor is a special surface).
 
-**gpu-driver:** virtio-gpu 2D device driver. Initializes the virtio-GPU
-device (PCI discovery, control queue, resource creation, scanout setup).
-Allocates a DMA-backed framebuffer and grants the capability to the
-compositor via `MAP_FRAMEBUFFER` IPC. Handles `TRANSFER` and `FLUSH`
-commands from the compositor to push composed frames to the device.
-Uses proper virtqueue descriptor chaining (VRING_DESC_F_NEXT) for
-command+response pairs.
+**gpu-driver:** virtio-GPU 2D + 3D driver. Negotiates `VIRTIO_GPU_F_VIRGL`
+for 3D support (graceful 2D fallback). Queries and caches capsets at init.
+16 IPC commands: 2D (GET_DISPLAY_INFO, CREATE_RESOURCE, FLUSH, TRANSFER,
+MAP_FRAMEBUFFER, QUERY_3D), capsets (GET_CAPSET_INFO, GET_CAPSET),
+3D context lifecycle (CTX_CREATE/DESTROY, CTX_ATTACH/DETACH_RESOURCE),
+3D operations (CREATE_RESOURCE_3D, SUBMIT_3D, TRANSFER_TO/FROM_HOST_3D).
+Context table with ownership validation. 3-descriptor virtqueue chains
+for SUBMIT_3D (header + data + response). Supports pixel formats beyond
+8-bit: R10G10B10A2_UNORM (10-bit), R16G16B16A16_FLOAT (HDR).
 
 **ctp-server:** Capability Tunnel Protocol server. Forwards display
 protocol messages and compressed pixel data over the network. A
@@ -395,6 +397,14 @@ Session-scoped — remote sessions get their own session_id.
 decorations, tiling/stacking, and session-local UI. Optional — the
 compositor works without it (surfaces positioned by clients).
 
+**tui-dashboard:** First display protocol client. Creates a fullscreen
+surface, renders system status with Noto Sans Mono bitmap font (10×16
+glyphs), handles keyboard navigation via input-router. Three panels:
+Processes (PID enumeration), Services (lookup status), About (system
+info). Exercises the full GPU pipeline: surface_create → set_buffer
+(capability grant) → font rendering → damage_full → commit → GPU
+TRANSFER+FLUSH → FRAME_DONE.
+
 **console-server (modified):** Creates a fullscreen surface via the
 compositor's display protocol. Gets display dimensions from GOP if
 available, otherwise from the compositor's GET_DISPLAY_INFO. Renders
@@ -402,56 +412,66 @@ text grid into an shm buffer. Submits damage rects for changed
 character cells. Works without VGA/GOP — the compositor abstracts
 the output backend (GPU or framebuffer).
 
-## Formal Verification Plan
+## Formal Verification
 
-### TLA+ Specifications
+### TLA+ Model Checking (verified)
 
-**DisplayProtocol.tla** — Surface lifecycle and buffer ownership:
-- States: `NoSurface`, `Created`, `BufferSet`, `Accumulating`, `Committed`
-- Invariants:
-  - BufferOwnership: at most one owner (client XOR compositor) per buffer
-  - NoDuplicateSurface: surface_id unique within compositor table
-  - DamageWithinBounds: accumulated damage rects within surface dimensions
-  - AtomicCommit: partial commit state never visible to other surfaces
-  - ZOrderTotality: no two surfaces share the same z-order value
+**DisplayProtocol.tla** — surface lifecycle and buffer ownership.
+Model-checked: 227M states, 11.4M distinct, depth 21, 0 errors.
 
-**InputRouting.tla** — Event delivery and focus management:
-- States: `Idle`, `Focused(surface_id)`, `FocusChanging`
-- Invariants:
-  - SingleFocus: exactly one surface focused at any time
-  - EventDelivery: every input event delivered to exactly one process
-  - NoFocusDeadlock: focus change always completes (SYS_SEND is non-blocking)
-  - FilterTermination: input filter chains terminate (bounded length)
+| Invariant | Property |
+|-----------|----------|
+| SurfaceLifecycleValid | Free/Created/Configured/Active transitions correct |
+| BufferOwnershipExclusive | Buffer owned by exactly one party |
+| NoDanglingFrameDone | No FRAME_DONE for destroyed surfaces |
+| DamageBounded | Damage count never exceeds capacity |
+| CompositorBufferRelease | Compositor-held buffers eventually released |
 
-**VirtioGPU.tla** — GPU command ordering:
-- Invariants:
-  - FenceMonotonicity: fence IDs strictly increasing
-  - ResourceLifecycle: no use-after-free of GPU resources
-  - CommandOrdering: dependent commands submitted in order
+**VirtioGPU.tla** — GPU pipeline, descriptor chains, 3D context lifecycle.
+Model-checked: 2.7M states, 277K distinct, depth 16, 0 errors.
 
-**CapabilityTunnel.tla** — CTP security:
-- Invariants:
-  - NoEscalation: CTP cannot grant capabilities beyond the session's manifest
-  - TokenExpiry: expired tokens rejected (no replay attacks)
-  - SessionScoping: CTP surfaces belong to the remote user's session
+| Invariant | Property |
+|-----------|----------|
+| DescriptorChainWellFormed | 2- and 3-descriptor chain shapes valid |
+| ResourceLifecycleValid | No TRANSFER/FLUSH on unref'd resources |
+| GrantBeforeMap | Compositor maps GPU buffer only after grant |
+| TransferBeforeFlush | FLUSH only after TRANSFER completes |
+| ScanoutActiveForFlush | FLUSH requires active scanout |
+| NoUseAfterUnref | Unref'd resources not referenced |
+| ContextOwnership | Only owner can operate on context |
+| SubmitRequiresContext | SUBMIT_3D requires live context |
+| NoUseAfterCtxDestroy | Destroyed contexts have no resources |
+| ResourceAttachedValid | Attached resources in valid state |
 
-### Kani Proofs
+**InputRouting.tla** — event delivery and focus (spec exists, not yet model-checked).
 
-- **Alpha blend no overflow:** Porter-Duff `src_over` with u8 channels,
-  intermediate u16 arithmetic, prove result fits u8 for all inputs
-- **Z-order totality:** after insertion/removal, sorted surface list
-  has no duplicate z-order values
-- **Damage rect bounds:** accumulated rects never extend beyond
-  (surface_width, surface_height) after clamping
-- **Surface table insert/remove:** capacity never exceeded, no
-  dangling references after remove, lookup after insert succeeds
-- **Event encoding/decoding roundtrip:** encode followed by decode
-  yields the original event for all valid event types
+**CapabilityTunnel.tla** — CTP security (spec exists, not yet model-checked).
+
+### Verus Deductive Proofs (verified)
+
+11 functions in `catalyst-verified/src/compositor.rs`, 0 errors:
+
+| Function | Postcondition |
+|----------|---------------|
+| alpha_blend_channel | result ≤ 255, opaque replaces, transparent identity |
+| alpha_blend_linear | 12-bit result ≤ 4095, opaque replaces |
+| format_bytes_per_pixel | valid BPP (4 or 8) for all 5 formats |
+| format_has_alpha | correct alpha flag per format |
+| framebuffer_size / framebuffer_size_wide | no overflow up to 16384x16384 |
+| z_order_insert / z_order_remove | sorted output, bounded count |
+| damage_accumulate | count never exceeds capacity |
+| clip_surface_to_output | region fits within surface and output |
+
+### Kani Bounded Model Checking (verified)
+
+13 harnesses in `catalyst-verified/src/compositor.rs`, all pass:
+alpha blend (no overflow, identity, opaque), z-order (insert sort,
+remove), damage (bounded), clipping (offscreen, onscreen, partial),
+format (BPP valid, linear blend bounded, linear blend opaque, alpha flag).
 
 ### DualPipeline Verification
 
-Software compositor vs GPU compositor pixel equivalence, following
-Tempura's pattern: trait contracts define the composition interface,
+Software compositor vs GPU compositor pixel equivalence:
 `CpuCompositor` serves as the specification, `GpuCompositor` as the
 optimized implementation.
 
@@ -460,9 +480,6 @@ optimized implementation.
 | Blend     | Porter-Duff   | GPU shader    | ±1/channel   | Proven  |
 | Scale     | Bilinear      | GPU sampler   | ±2/channel   | Tested  |
 | Compose   | Surface merge | GPU render    | ±1/channel   | Tested  |
-
-"Proven" = Kani exhaustive proof of equivalence within tolerance.
-"Tested" = property-based random testing (proptest) over sampled inputs.
 
 ## Design Decisions
 

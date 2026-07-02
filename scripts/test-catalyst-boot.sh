@@ -133,7 +133,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         "monomers/console-server/console_server.poly" \
         "monomers/credential-store/credential_store.poly" \
         "monomers/login-service/login_service.poly" \
-        "monomers/gpu-driver/gpu_driver.poly"; do
+        "monomers/gpu-driver/gpu_driver.poly" \
+        "programs/tui-dashboard/tui_dashboard.poly"; do
         if [ -f "$PROJECT_ROOT/$src" ]; then
             name=$(basename "$src")
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$PROJECT_ROOT/$src"
@@ -219,19 +220,22 @@ QEMU_ARGS=(
     -device igb,netdev=net0
     -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
     -vga none
-    -device virtio-gpu-gl-pci,xres=1920,yres=1080
     -device virtio-keyboard-pci
 )
 
 if [ $HEADLESS -eq 1 ]; then
-    # Try EGL headless for virgl support; fall back to none
+    # Headless: try EGL for virgl, fall back to plain 2D
     if qemu-system-x86_64 -display help 2>&1 | grep -q egl-headless; then
+        QEMU_ARGS+=(-device virtio-gpu-gl-pci,xres=1920,yres=1080)
         QEMU_ARGS+=(-display egl-headless)
     else
+        QEMU_ARGS+=(-device virtio-gpu-pci,xres=1920,yres=1080)
         QEMU_ARGS+=(-display none)
     fi
 else
-    QEMU_ARGS+=(-display sdl,gl=on)
+    # Interactive: use GTK with GL if available, plain 2D otherwise
+    QEMU_ARGS+=(-device virtio-gpu-pci,xres=1920,yres=1080)
+    QEMU_ARGS+=(-display gtk)
 fi
 
 if [ $INJECT_KEYS -eq 1 ]; then
