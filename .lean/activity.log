@@ -624,3 +624,15 @@
   summary: "Concurrency model checking complete. Phase 2 (IPC): PlusCal spec with receive_or_block atomicity, capability revocation, concurrent senders — TLC 115K states, all pass. Phase 3 (PageTable): PlusCal spec with multi-CPU TLB shootdown, per-CPU IPI flush targets, frame reuse safety — TLC 3.4M states, all pass. Fixed Phase 1 SchedulerTimer TLC compatibility. Rewrote lock_order.rs: 17 LockId variants, TrackedMutex<T> wrapper wired into 13 kernel modules. Added lock event tracing (trace.rs) and trace-to-spec validator (tools/trace-validate/). Updated registry.yaml with 3 concurrency contracts. TLC found concurrent-shootdown bug (global shootdown_vpage clobbered by parallel unmaps) — fixed with per-CPU ipi_flush_vpage. Merged to main."
   iteration: 9
   max_iterations: 20
+
+- timestamp: "2026-07-02T15:30:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-060"
+  summary: "Fully verified virtio-GPU 3D. TLA+ VirtioGPU.tla (2.7M states, 11 invariants, 0 errors — fixed CtxDestroy spec bug). TLA+ DisplayProtocol.tla first-ever TLC run (227M states, 6 invariants, 0 errors). Kani 13/13 harnesses pass (fixed alpha_blend_channel identity). Verus 11 proofs pass. Compositor compose_all bug fixed: was only compositing committed surfaces, now composites all active surfaces."
+
+- timestamp: "2026-07-02T15:30:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-062"
+  summary: "TUI server dashboard implemented and visually verified. Bitmap font rendering (Noto Sans Mono 10x16), 3 panels (Processes, Services, About), keyboard navigation. Exercises full GPU pipeline end-to-end. Verified via QEMU GTK screendump showing rendered dashboard with title bar, panel tabs, process list, status bar."

@@ -1,6 +1,6 @@
 id: "SYNTHOS-062"
 title: "TUI server dashboard (first display protocol client)"
-status: planned
+status: done
 priority: medium
 effort: M
 depends_on: ['SYNTHOS-056', 'SYNTHOS-057']

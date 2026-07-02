@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 63 completed items
+# 64 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -382,6 +382,13 @@ Known limitations:
     priority: medium
     effort: L
     depends_on: ['SYNTHOS-056']
+
+  - id: "SYNTHOS-062"
+    title: "TUI server dashboard (first display protocol client)"
+    status: done
+    priority: medium
+    effort: M
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
 
   - id: "SYNTHOS-066"
     title: "Lifetime-scoped preemption and interrupt guards"
