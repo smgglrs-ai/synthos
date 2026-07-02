@@ -49,7 +49,7 @@ vars == <<lockHolder, pendingTicks, running, readyQueue, quantumLeft,
 (**************************************************************************)
 
 TypeOK ==
-    /\ lockHolder \in CPUs \cup {-1}
+    /\ lockHolder \in CPUs \cup {NumCPUs}
     /\ pendingTicks \in [CPUs -> Nat]
     /\ running \in [CPUs -> 0..NumProcs]
     /\ readyQueue \subseteq Procs
@@ -63,7 +63,7 @@ TypeOK ==
 (**************************************************************************)
 
 Init ==
-    /\ lockHolder = -1
+    /\ lockHolder = NumCPUs
     /\ pendingTicks = [cpu \in CPUs |-> 0]
     /\ running = [cpu \in CPUs |-> IF cpu = 0 /\ NumProcs >= 1 THEN 1 ELSE 0]
     /\ readyQueue = IF NumProcs >= 2 THEN Procs \ {1} ELSE {}
@@ -80,7 +80,7 @@ Init ==
 TimerTick(cpu) ==
     /\ ~preemptDisabled[cpu]
     /\ totalTicks' = totalTicks + 1
-    /\ IF lockHolder = -1
+    /\ IF lockHolder = NumCPUs
        THEN \* Lock acquired — apply tick + drain pending
             /\ lockHolder' = cpu
             /\ LET ticks == 1 + pendingTicks[cpu]
@@ -104,7 +104,7 @@ TimerTick(cpu) ==
                          /\ readyQueue' = readyQueue' \ {next}
                          /\ quantumLeft' = [quantumLeft' EXCEPT ![next] = Quantum]
                ELSE /\ UNCHANGED <<running, readyQueue>>
-            /\ lockHolder' = -1  \* Release lock
+            /\ lockHolder' = NumCPUs  \* Release lock
             /\ UNCHANGED preemptDisabled
        ELSE \* Lock contended — defer tick
             /\ pendingTicks' = [pendingTicks EXCEPT ![cpu] = pendingTicks[cpu] + 1]
@@ -114,7 +114,7 @@ TimerTick(cpu) ==
 \* Syscall yield: voluntary context switch
 SyscallYield(cpu) ==
     /\ running[cpu] > 0
-    /\ lockHolder = -1
+    /\ lockHolder = NumCPUs
     /\ lockHolder' = cpu
     /\ LET pid == running[cpu]
        IN /\ readyQueue' = readyQueue \cup {pid}
@@ -124,7 +124,7 @@ SyscallYield(cpu) ==
               /\ running' = [running EXCEPT ![cpu] = next]
               /\ readyQueue' = readyQueue' \ {next}
        ELSE /\ UNCHANGED running
-    /\ lockHolder' = -1
+    /\ lockHolder' = NumCPUs
     /\ UNCHANGED <<pendingTicks, totalTicks, appliedTicks, preemptDisabled>>
 
 \* Preempt disable/enable

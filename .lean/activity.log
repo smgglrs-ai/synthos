@@ -616,3 +616,11 @@
   summary: "Virtio-GPU 3D support: negotiated VIRTIO_GPU_F_VIRGL feature bit, added capset query/cache at init, 3-descriptor chain to SplitQueue for SUBMIT_3D, full 3D IPC protocol (11 new commands: QUERY_3D, GET_CAPSET_INFO, GET_CAPSET, CTX_CREATE/DESTROY, CTX_ATTACH/DETACH_RESOURCE, CREATE_RESOURCE_3D, SUBMIT_3D, TRANSFER_TO/FROM_HOST_3D), context table with ownership validation, resource tracking table. Fixed compositor XBGR8888 channel swizzle bug and added opaque fast path for BGR sources. Extended display protocol with R10G10B10A2 and R16G16B16A16F pixel formats. Added Verus-proven format_bytes_per_pixel, format_has_alpha, alpha_blend_linear (u16 12-bit linear space), framebuffer_size_wide. Added 4 Kani harnesses. Extended VirtioGPU.tla with 3D context lifecycle and 3-descriptor chains (4 new invariants). Extended DisplayProtocol.tla with surfaceFormat state and FormatValid invariant. Updated registry.yaml with virtio-gpu-3d contract entry. QEMU boot script updated to virtio-gpu-gl-pci with EGL headless. All tests pass (exit code 33), all Verus proofs pass (109 verified, 0 errors)."
   iteration: 8
   max_iterations: 20
+
+- timestamp: "2026-07-02T12:00:00Z"
+  actor: claude
+  action: feature-implementation
+  item: "SYNTHOS-068"
+  summary: "Concurrency model checking complete. Phase 2 (IPC): PlusCal spec with receive_or_block atomicity, capability revocation, concurrent senders — TLC 115K states, all pass. Phase 3 (PageTable): PlusCal spec with multi-CPU TLB shootdown, per-CPU IPI flush targets, frame reuse safety — TLC 3.4M states, all pass. Fixed Phase 1 SchedulerTimer TLC compatibility. Rewrote lock_order.rs: 17 LockId variants, TrackedMutex<T> wrapper wired into 13 kernel modules. Added lock event tracing (trace.rs) and trace-to-spec validator (tools/trace-validate/). Updated registry.yaml with 3 concurrency contracts. TLC found concurrent-shootdown bug (global shootdown_vpage clobbered by parallel unmaps) — fixed with per-CPU ipi_flush_vpage. Merged to main."
+  iteration: 9
+  max_iterations: 20

@@ -6,7 +6,7 @@
 //! with the kernel's runtime environment.
 
 use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr};
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
 /// Wrapper for allocator pointer to implement Send/Sync
@@ -20,7 +20,7 @@ unsafe impl Send for FixedAllocatorPtr {}
 unsafe impl Sync for FixedAllocatorPtr {}
 
 /// Global physical memory allocator (pointer to bootloader-provided allocator)
-static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None);
+static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None, LockId::FrameAllocator);
 
 /// Base address of the managed memory region
 /// Frame numbers are offsets from this base
@@ -30,7 +30,7 @@ static mut FRAME_BASE_ADDR: usize = 0;
 const PT_POOL_FRAMES: usize = 512;
 
 /// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
-static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None);
+static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None, LockId::PtFrameAllocator);
 
 /// Base address of the page-table frame pool
 static mut PT_FRAME_BASE_ADDR: usize = 0;

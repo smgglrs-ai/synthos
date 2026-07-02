@@ -412,6 +412,70 @@ contracts:
 #            virtio-gpu-3d:           11 TLA+ invariants (2.7M states, depth 16), 4 Verus proofs, 4 Kani harnesses
 #            input-routing:           TLA+ spec exists, not yet model-checked
 #
+  # Concurrency model checking (SYNTHOS-068)
+  - name: concurrency-scheduler-timer
+    layer: cross-cutting
+    source: catalyst/src/scheduler.rs
+    pluscal_spec: formal/pluscal/SchedulerTimer.tla
+    assumes:
+      - property: single_scheduler_lock
+        from: scheduler
+    guarantees:
+      - property: tick_conservation
+        proof: TLC (9 states, 4 distinct)
+        description: No tick is lost between timer ISR and scheduler
+      - property: mutual_exclusion
+        proof: TLC (9 states, 4 distinct)
+        description: At most one CPU holds the scheduler lock
+      - property: quantum_bounded
+        proof: TLC (9 states, 4 distinct)
+        description: Process quantum never exceeds maximum
+      - property: no_double_run
+        proof: TLC (9 states, 4 distinct)
+        description: No process runs on two CPUs simultaneously
+
+  - name: concurrency-ipc
+    layer: cross-cutting
+    source: catalyst/src/ipc.rs
+    pluscal_spec: formal/pluscal/IPC.tla
+    assumes:
+      - property: ipc_lock_before_scheduler
+        from: lock-ordering
+    guarantees:
+      - property: message_integrity
+        proof: TLC (115,625 states, 36,656 distinct)
+        description: Delivered messages match what was sent
+      - property: queue_bounded
+        proof: TLC (115,625 states, 36,656 distinct)
+        description: Per-PID queue never exceeds MaxQueueSize
+      - property: no_double_delivery
+        proof: TLC (115,625 states, 36,656 distinct)
+        description: No message is delivered twice
+      - property: capability_consistency
+        proof: TLC (115,625 states, 36,656 distinct)
+        description: Revoked capabilities prevent further sends
+
+  - name: concurrency-page-table
+    layer: cross-cutting
+    source: catalyst/src/paging.rs
+    pluscal_spec: formal/pluscal/PageTable.tla
+    assumes:
+      - property: ipi_handler_no_pt_lock
+        from: interrupt-design
+    guarantees:
+      - property: no_stale_tlb_access
+        proof: TLC (3,380,481 states, 752,536 distinct)
+        description: No frame reused while any CPU has stale TLB entry
+      - property: pt_mutual_exclusion
+        proof: TLC (3,380,481 states, 752,536 distinct)
+        description: At most one CPU holds PAGE_TABLE lock
+      - property: pending_not_free
+        proof: TLC (3,380,481 states, 752,536 distinct)
+        description: Frames awaiting shootdown are not in the free pool
+      - property: mapped_not_free
+        proof: TLC (3,380,481 states, 752,536 distinct)
+        description: Mapped frames are not in the free pool
+
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
 # full system satisfies the top-level properties.

@@ -5,7 +5,7 @@
 //! deadlocks when the page fault handler fires during scheduler operations.
 
 use catalyst_verified::ProcessId;
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 #[cfg(not(kani))]
 const MAX_PROCESSES: usize = 64;
@@ -69,7 +69,7 @@ impl VmaTableInner {
     }
 }
 
-static VMA_TABLE: Mutex<VmaTableInner> = Mutex::new(VmaTableInner::new());
+static VMA_TABLE: Mutex<VmaTableInner> = Mutex::new(VmaTableInner::new(), LockId::VmaTable);
 
 pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;

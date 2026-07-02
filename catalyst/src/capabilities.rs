@@ -7,12 +7,12 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use interfaces::{Capability, Rights, ObjectId, ProcessId};
-use spin::Mutex;
+use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use sha2::{Sha256, Digest};
 use crate::println;
 
 /// Global capability authority that manages all capabilities
-static CAPABILITY_AUTHORITY: Mutex<CapabilityAuthority> = Mutex::new(CapabilityAuthority::new());
+static CAPABILITY_AUTHORITY: Mutex<CapabilityAuthority> = Mutex::new(CapabilityAuthority::new(), LockId::CapabilityAuthority);
 
 /// Cryptographic key for signing capabilities (in real system, this would be in secure storage)
 const CAPABILITY_SIGNING_KEY: [u8; 32] = [0x42; 32]; // Placeholder
