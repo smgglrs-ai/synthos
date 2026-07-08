@@ -603,6 +603,85 @@ impl Blend for CpuCompositor {
     }
 }
 
+impl Compose for CpuCompositor {
+    fn compose_layers(
+        layers: &[LayerRef],
+        layer_data: &[&[Pixel]],
+        output: &mut [Pixel],
+        out_w: u32,
+        out_h: u32,
+    ) -> Result<(), CompError> {
+        if layers.len() != layer_data.len() {
+            return Err(CompError::DimensionMismatch);
+        }
+        let out_len = out_w as usize * out_h as usize;
+        if output.len() < out_len {
+            return Err(CompError::OutOfBounds);
+        }
+
+        // Clear output to opaque black
+        for p in output[..out_len].iter_mut() {
+            *p = Pixel::opaque(0, 0, 0);
+        }
+
+        // Sort layers by z_order (back-to-front via insertion sort)
+        let mut sorted_indices = [0usize; 64];
+        let mut sorted_z = [0i32; 64];
+        let count = layers.len().min(64);
+        for i in 0..count {
+            let z = layers[i].z_order;
+            let mut pos = i;
+            while pos > 0 && sorted_z[pos - 1] > z {
+                sorted_indices[pos] = sorted_indices[pos - 1];
+                sorted_z[pos] = sorted_z[pos - 1];
+                pos -= 1;
+            }
+            sorted_indices[pos] = i;
+            sorted_z[pos] = z;
+        }
+
+        // Compose each layer back-to-front
+        for si in 0..count {
+            let li = sorted_indices[si];
+            let layer = &layers[li];
+            let pixels = layer_data[li];
+
+            if out_w == 0 || out_h == 0 { continue; }
+            let clip = clip_surface_to_output(
+                layer.x, layer.y, layer.width, layer.height, out_w, out_h,
+            );
+            let (src_x, src_y, dst_x, dst_y, clip_w, clip_h) = match clip {
+                Some(c) => c,
+                None => continue,
+            };
+
+            for row in 0..clip_h {
+                for col in 0..clip_w {
+                    let sx = (src_x + col) as usize;
+                    let sy = (src_y + row) as usize;
+                    let dx = (dst_x + col) as usize;
+                    let dy = (dst_y + row) as usize;
+
+                    let src_idx = sy * layer.width as usize + sx;
+                    let dst_idx = dy * out_w as usize + dx;
+
+                    if src_idx >= pixels.len() || dst_idx >= out_len { continue; }
+
+                    let sp = pixels[src_idx];
+                    let dp = output[dst_idx];
+                    let (r, g, b) = alpha_blend_pixel(
+                        sp.r, sp.g, sp.b, sp.a,
+                        dp.r, dp.g, dp.b,
+                    );
+                    output[dst_idx] = Pixel { r, g, b, a: 255 };
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
 /// Compare two pixel buffers within a per-channel tolerance.
 /// Returns (pass, max_deviation).
 pub fn compare_outputs(a: &[Pixel], b: &[Pixel], tolerance: u8) -> (bool, u8) {
@@ -770,5 +849,81 @@ mod verification {
         assert!(!format_has_alpha(0x02)); // XBGR
         assert!(format_has_alpha(0x03));  // R10G10B10A2
         assert!(format_has_alpha(0x04));  // R16G16B16A16F
+    }
+
+    // --- Algebraic property harnesses ---
+
+    #[kani::proof]
+    fn verify_blend_transparent_identity() {
+        let dr: u8 = kani::any();
+        let dg: u8 = kani::any();
+        let db: u8 = kani::any();
+        let (r, g, b) = alpha_blend_pixel(0, 0, 0, 0, dr, dg, db);
+        assert_eq!(r, dr);
+        assert_eq!(g, dg);
+        assert_eq!(b, db);
+    }
+
+    #[kani::proof]
+    fn verify_blend_opaque_occlusion() {
+        let sr: u8 = kani::any();
+        let sg: u8 = kani::any();
+        let sb: u8 = kani::any();
+        let dr: u8 = kani::any();
+        let dg: u8 = kani::any();
+        let db: u8 = kani::any();
+        let (r, g, b) = alpha_blend_pixel(sr, sg, sb, 255, dr, dg, db);
+        assert_eq!(r, sr);
+        assert_eq!(g, sg);
+        assert_eq!(b, sb);
+    }
+
+    #[kani::proof]
+    fn verify_compose_empty_scene() {
+        let mut output = [Pixel::opaque(99, 99, 99); 4];
+        let result = CpuCompositor::compose_layers(&[], &[], &mut output, 2, 2);
+        assert!(result.is_ok());
+        for p in &output {
+            assert_eq!(p.r, 0);
+            assert_eq!(p.g, 0);
+            assert_eq!(p.b, 0);
+        }
+    }
+
+    #[kani::proof]
+    fn verify_compose_transparent_layer_identity() {
+        let bg = [Pixel::opaque(0, 0, 0); 4];
+        let mut output = [Pixel::transparent(); 4];
+        let transparent_pixels = [Pixel::transparent(); 4];
+        let layers = [LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 0 }];
+        let data: [&[Pixel]; 1] = [&transparent_pixels];
+        let result = CpuCompositor::compose_layers(&layers, &data, &mut output, 2, 2);
+        assert!(result.is_ok());
+        // Transparent layer over black background = black
+        for p in &output {
+            assert_eq!(p.r, 0);
+            assert_eq!(p.g, 0);
+            assert_eq!(p.b, 0);
+        }
+    }
+
+    #[kani::proof]
+    fn verify_compose_opaque_layer_occludes() {
+        let mut output = [Pixel::transparent(); 4];
+        let red = [Pixel::opaque(255, 0, 0); 4];
+        let blue = [Pixel::opaque(0, 0, 255); 4];
+        let layers = [
+            LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 0 },
+            LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 1 },
+        ];
+        let data: [&[Pixel]; 2] = [&red, &blue];
+        let result = CpuCompositor::compose_layers(&layers, &data, &mut output, 2, 2);
+        assert!(result.is_ok());
+        // Blue (z=1) painted last, occludes red (z=0)
+        for p in &output {
+            assert_eq!(p.r, 0);
+            assert_eq!(p.g, 0);
+            assert_eq!(p.b, 255);
+        }
     }
 }
