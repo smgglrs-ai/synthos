@@ -5,19 +5,19 @@
 version: 1
 
 items:
+  - id: "SYNTHOS-064"
+    title: "Graphical desktop session (window management policy monomer)"
+    status: in_progress
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
+
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned
     priority: low
     effort: XL
     depends_on: ['SYNTHOS-059']
-
-  - id: "SYNTHOS-064"
-    title: "Graphical desktop session (window management policy monomer)"
-    status: planned
-    priority: low
-    effort: XL
-    depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"

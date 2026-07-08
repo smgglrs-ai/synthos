@@ -1,0 +1,8 @@
+[manifest]
+version = 1
+privileged = false
+
+[service]
+provides = "desktop"
+requires = ["display", "input"]
+optional = true

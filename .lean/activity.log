@@ -648,3 +648,9 @@
   action: completed
   item: "SYNTHOS-061"
   summary: "DualPipeline compositor verification: implemented Compose for CpuCompositor (full scene composition using Verus-proven primitives), added 5 algebraic property Kani harnesses (blend identity/occlusion, compose empty/transparent/occlusion), rewrote tools/compositor-verify with 8 DualPipeline tests — all pass."
+
+- timestamp: "2026-07-08T22:00:00Z"
+  actor: claude
+  action: feature-implementation
+  item: "SYNTHOS-064"
+  summary: "Desktop session monomer: wallpaper + taskbar surfaces, tiling layout engine, window decorations, bitmap font. Compositor: dynamic surface table (SHM-backed, grows on demand). Fixed IPC blocking on commit. Marked in_progress."

@@ -46,7 +46,8 @@ const RSP_UNKNOWN: u8 = 0xFF;
 // Input-router focus notification
 const CMD_INPUT_SET_FOCUS: u8 = 0x22;
 
-const MAX_SURFACES: usize = 16;
+const INITIAL_SURFACES: usize = 16;
+const SURFACE_PAGE_SLOTS: usize = 4096 / core::mem::size_of::<Surface>(); // ~25 per page
 const FB_VADDR: u64 = 0x6F00_0000_0000;
 const SHM_MAP_BASE: u64 = 0x6F00_0100_0000;
 
@@ -114,18 +115,71 @@ impl Surface {
     }
 }
 
-static mut SURFACES: [Surface; MAX_SURFACES] = [Surface::free(); MAX_SURFACES];
+const SURFACE_TABLE_VADDR: u64 = 0x500000;
+
+static mut SURFACE_PTR: *mut Surface = core::ptr::null_mut();
+static mut SURFACE_CAP: usize = 0;
 static mut NEXT_ID: u32 = 1;
 static mut NEXT_SHM_VADDR: u64 = SHM_MAP_BASE;
 static mut FOCUSED_SURFACE: u32 = 0;
 static mut INPUT_ROUTER_PID: u64 = 0;
 
-fn find_surface(id: u32) -> Option<usize> {
+fn surface_count() -> usize {
+    unsafe { SURFACE_CAP }
+}
+
+fn surface_ref(i: usize) -> &'static Surface {
+    unsafe { &*SURFACE_PTR.add(i) }
+}
+
+fn surface_mut(i: usize) -> &'static mut Surface {
+    unsafe { &mut *SURFACE_PTR.add(i) }
+}
+
+fn grow_surface_table() -> bool {
     unsafe {
-        for i in 0..MAX_SURFACES {
-            if SURFACES[i].state != SurfaceState::Free && SURFACES[i].id == id {
-                return Some(i);
+        let old_cap = SURFACE_CAP;
+        let new_pages: u64 = 1;
+        let vaddr = SURFACE_TABLE_VADDR + (old_cap * core::mem::size_of::<Surface>()) as u64;
+        let page_aligned = vaddr & !0xFFF;
+        // Only allocate if we haven't already mapped this page
+        let need_alloc = old_cap == 0 || (vaddr & 0xFFF) == 0;
+        if need_alloc {
+            match memory::shm_create(page_aligned, new_pages) {
+                Ok(_) => {}
+                Err(_) => {
+                    print::str(b"[COMPOSITOR] grow_surface_table: shm_create failed\n");
+                    return false;
+                }
             }
+        }
+        if old_cap == 0 {
+            SURFACE_PTR = SURFACE_TABLE_VADDR as *mut Surface;
+        }
+        let slot_size = core::mem::size_of::<Surface>();
+        let new_slots = (4096 - (vaddr as usize & 0xFFF)) / slot_size;
+        let new_slots = new_slots.max(1);
+        for i in old_cap..old_cap + new_slots {
+            core::ptr::write_volatile(SURFACE_PTR.add(i), Surface::free());
+        }
+        SURFACE_CAP = old_cap + new_slots;
+        print::str(b"[COMPOSITOR] Surface table: ");
+        print::u64(SURFACE_CAP as u64);
+        print::str(b" slots\n");
+        true
+    }
+}
+
+fn init_surface_table() {
+    grow_surface_table();
+}
+
+fn find_surface(id: u32) -> Option<usize> {
+    let cap = surface_count();
+    for i in 0..cap {
+        let s = surface_ref(i);
+        if s.state != SurfaceState::Free && s.id == id {
+            return Some(i);
         }
     }
     None
@@ -133,15 +187,34 @@ fn find_surface(id: u32) -> Option<usize> {
 
 fn alloc_surface(owner_pid: u64) -> Option<(usize, u32)> {
     unsafe {
-        for i in 0..MAX_SURFACES {
-            if SURFACES[i].state == SurfaceState::Free {
+        // Try to find a free slot
+        for i in 0..SURFACE_CAP {
+            if (*SURFACE_PTR.add(i)).state == SurfaceState::Free {
                 let id = NEXT_ID;
                 NEXT_ID += 1;
-                SURFACES[i] = Surface::free();
-                SURFACES[i].state = SurfaceState::Created;
-                SURFACES[i].id = id;
-                SURFACES[i].owner_pid = owner_pid;
+                let s = &mut *SURFACE_PTR.add(i);
+                *s = Surface::free();
+                s.state = SurfaceState::Created;
+                s.id = id;
+                s.owner_pid = owner_pid;
                 return Some((i, id));
+            }
+        }
+        // Table full — grow and retry
+        if grow_surface_table() {
+            let i = SURFACE_CAP - 1; // at least one new slot
+            // Find the first new free slot
+            for j in 0..SURFACE_CAP {
+                if (*SURFACE_PTR.add(j)).state == SurfaceState::Free {
+                    let id = NEXT_ID;
+                    NEXT_ID += 1;
+                    let s = &mut *SURFACE_PTR.add(j);
+                    *s = Surface::free();
+                    s.state = SurfaceState::Created;
+                    s.id = id;
+                    s.owner_pid = owner_pid;
+                    return Some((j, id));
+                }
             }
         }
     }
@@ -327,13 +400,14 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
 
 fn compose_all(target: &ComposeTarget) {
     // Build z-order sorted list
-    let mut z_sorted: [(i32, usize); MAX_SURFACES] = [(0, 0); MAX_SURFACES];
+    const MAX_Z_SORTED: usize = 256;
+    let mut z_sorted: [(i32, usize); MAX_Z_SORTED] = [(0, 0); MAX_Z_SORTED];
     let mut z_count = 0usize;
 
     unsafe {
-        for i in 0..MAX_SURFACES {
-            if SURFACES[i].state == SurfaceState::Active && SURFACES[i].shm_vaddr != 0 {
-                let z = SURFACES[i].z_order;
+        for i in 0..SURFACE_CAP {
+            if (*SURFACE_PTR.add(i)).state == SurfaceState::Active && (*SURFACE_PTR.add(i)).shm_vaddr != 0 {
+                let z = (*SURFACE_PTR.add(i)).z_order;
                 let mut pos = z_count;
                 while pos > 0 && z_sorted[pos - 1].0 > z {
                     z_sorted[pos] = z_sorted[pos - 1];
@@ -348,7 +422,7 @@ fn compose_all(target: &ComposeTarget) {
     // Compose back-to-front
     for i in 0..z_count {
         let idx = z_sorted[i].1;
-        let surface = unsafe { &SURFACES[idx] };
+        let surface = unsafe { &(*SURFACE_PTR.add(idx)) };
         compose_surface(surface, target);
     }
 
@@ -372,15 +446,15 @@ fn compose_all(target: &ComposeTarget) {
 
     // Send FRAME_DONE to committed clients
     unsafe {
-        for i in 0..MAX_SURFACES {
-            if SURFACES[i].committed && SURFACES[i].state == SurfaceState::Active {
-                let owner = ProcessId::new(SURFACES[i].owner_pid);
-                let sid = SURFACES[i].id.to_le_bytes();
+        for i in 0..SURFACE_CAP {
+            if (*SURFACE_PTR.add(i)).committed && (*SURFACE_PTR.add(i)).state == SurfaceState::Active {
+                let owner = ProcessId::new((*SURFACE_PTR.add(i)).owner_pid);
+                let sid = (*SURFACE_PTR.add(i)).id.to_le_bytes();
                 let done = [CMD_FRAME_DONE, sid[0], sid[1], sid[2], sid[3]];
                 ipc::send(owner, &done).ok();
-                SURFACES[i].committed = false;
-                SURFACES[i].damage_w = 0;
-                SURFACES[i].damage_h = 0;
+                (*SURFACE_PTR.add(i)).committed = false;
+                (*SURFACE_PTR.add(i)).damage_w = 0;
+                (*SURFACE_PTR.add(i)).damage_h = 0;
             }
         }
     }
@@ -456,6 +530,7 @@ fn draw_boot_splash(target: &ComposeTarget) {
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     print::str(b"[COMPOSITOR] Starting software compositor\n");
+    init_surface_table();
 
     // Try GOP framebuffer (may not exist without VGA)
     let fb = Framebuffer::open(FB_VADDR).ok();
@@ -603,7 +678,7 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            SURFACES[idx].state = SurfaceState::Free;
+                            (*SURFACE_PTR.add(idx)).state = SurfaceState::Free;
                             if FOCUSED_SURFACE == id {
                                 FOCUSED_SURFACE = 0;
                                 notify_focus(0, 0);
@@ -653,14 +728,14 @@ pub extern "C" fn _start() -> ! {
 
                         if mapped {
                             unsafe {
-                                SURFACES[idx].shm_handle = shm_handle;
-                                SURFACES[idx].shm_vaddr = vaddr;
-                                SURFACES[idx].buf_width = width;
-                                SURFACES[idx].buf_height = height;
-                                SURFACES[idx].buf_stride = stride;
-                                SURFACES[idx].pixel_format = format;
-                                if SURFACES[idx].state == SurfaceState::Created {
-                                    SURFACES[idx].state = SurfaceState::Configured;
+                                (*SURFACE_PTR.add(idx)).shm_handle = shm_handle;
+                                (*SURFACE_PTR.add(idx)).shm_vaddr = vaddr;
+                                (*SURFACE_PTR.add(idx)).buf_width = width;
+                                (*SURFACE_PTR.add(idx)).buf_height = height;
+                                (*SURFACE_PTR.add(idx)).buf_stride = stride;
+                                (*SURFACE_PTR.add(idx)).pixel_format = format;
+                                if (*SURFACE_PTR.add(idx)).state == SurfaceState::Created {
+                                    (*SURFACE_PTR.add(idx)).state = SurfaceState::Configured;
                                 }
                             }
                             ipc::reply(caller, &[RSP_OK]).ok();
@@ -677,9 +752,9 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            SURFACES[idx].x = i32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-                            SURFACES[idx].y = i32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
-                            SURFACES[idx].z_order = i32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
+                            (*SURFACE_PTR.add(idx)).x = i32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+                            (*SURFACE_PTR.add(idx)).y = i32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).z_order = i32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
@@ -691,7 +766,7 @@ pub extern "C" fn _start() -> ! {
                 let id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
                 match find_surface(id) {
                     Some(idx) => {
-                        unsafe { SURFACES[idx].opacity = msg.data[5]; }
+                        unsafe { (*SURFACE_PTR.add(idx)).opacity = msg.data[5]; }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
                     None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
@@ -703,10 +778,10 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            SURFACES[idx].damage_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
-                            SURFACES[idx].damage_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
-                            SURFACES[idx].damage_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                            SURFACES[idx].damage_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).damage_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
+                            (*SURFACE_PTR.add(idx)).damage_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
+                            (*SURFACE_PTR.add(idx)).damage_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                            (*SURFACE_PTR.add(idx)).damage_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
@@ -719,9 +794,9 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            SURFACES[idx].committed = true;
-                            if SURFACES[idx].state == SurfaceState::Configured {
-                                SURFACES[idx].state = SurfaceState::Active;
+                            (*SURFACE_PTR.add(idx)).committed = true;
+                            if (*SURFACE_PTR.add(idx)).state == SurfaceState::Configured {
+                                (*SURFACE_PTR.add(idx)).state = SurfaceState::Active;
                             }
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
@@ -733,7 +808,7 @@ pub extern "C" fn _start() -> ! {
                         unsafe {
                             if FOCUSED_SURFACE == 0 {
                                 FOCUSED_SURFACE = id;
-                                notify_focus(id, SURFACES[idx].owner_pid);
+                                notify_focus(id, (*SURFACE_PTR.add(idx)).owner_pid);
                             }
                         }
                     }
@@ -746,10 +821,10 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            SURFACES[idx].input_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
-                            SURFACES[idx].input_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
-                            SURFACES[idx].input_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                            SURFACES[idx].input_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).input_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
+                            (*SURFACE_PTR.add(idx)).input_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
+                            (*SURFACE_PTR.add(idx)).input_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                            (*SURFACE_PTR.add(idx)).input_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
@@ -775,24 +850,24 @@ pub extern "C" fn _start() -> ! {
                 let mut hit_sid: u32 = 0;
                 let mut hit_pid: u64 = 0;
                 unsafe {
-                    for i in 0..MAX_SURFACES {
-                        if SURFACES[i].state == SurfaceState::Active {
-                            let sx = SURFACES[i].x;
-                            let sy = SURFACES[i].y;
-                            let sw = SURFACES[i].buf_width as i32;
-                            let sh = SURFACES[i].buf_height as i32;
+                    for i in 0..SURFACE_CAP {
+                        if (*SURFACE_PTR.add(i)).state == SurfaceState::Active {
+                            let sx = (*SURFACE_PTR.add(i)).x;
+                            let sy = (*SURFACE_PTR.add(i)).y;
+                            let sw = (*SURFACE_PTR.add(i)).buf_width as i32;
+                            let sh = (*SURFACE_PTR.add(i)).buf_height as i32;
                             if (hx as i32) >= sx && (hx as i32) < sx + sw
                                 && (hy as i32) >= sy && (hy as i32) < sy + sh
                             {
-                                if hit_sid == 0 || SURFACES[i].z_order > {
+                                if hit_sid == 0 || (*SURFACE_PTR.add(i)).z_order > {
                                     let prev = find_surface(hit_sid);
                                     match prev {
-                                        Some(p) => SURFACES[p].z_order,
+                                        Some(p) => (*SURFACE_PTR.add(p)).z_order,
                                         None => i32::MIN,
                                     }
                                 } {
-                                    hit_sid = SURFACES[i].id;
-                                    hit_pid = SURFACES[i].owner_pid;
+                                    hit_sid = (*SURFACE_PTR.add(i)).id;
+                                    hit_pid = (*SURFACE_PTR.add(i)).owner_pid;
                                 }
                             }
                         }
