@@ -8,6 +8,7 @@ use crate::dma::DmaBuffer;
 use crate::mmio::MmioRegion;
 use crate::pci;
 use crate::types::SyscallError;
+use crate::untyped::Pod;
 
 const VIRTIO_PCI_CAP_COMMON_CFG: u8 = 1;
 const VIRTIO_PCI_CAP_NOTIFY_CFG: u8 = 2;
@@ -250,6 +251,24 @@ pub struct VirtqDesc {
     pub flags: u16,
     pub next: u16,
 }
+unsafe impl Pod for VirtqDesc {}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UsedElem {
+    id: u32,
+    len: u32,
+}
+unsafe impl Pod for UsedElem {}
+
+const DESC_SIZE: usize = 16; // core::mem::size_of::<VirtqDesc>()
+const AVAIL_FLAGS: usize = 0;
+const AVAIL_IDX: usize = 2;
+const AVAIL_RING: usize = 4;
+const USED_FLAGS: usize = 0;
+const USED_IDX: usize = 2;
+const USED_RING: usize = 4;
+const USED_ELEM_SIZE: usize = 8;
 
 pub struct SplitQueue {
     pub desc: DmaBuffer,
@@ -281,16 +300,15 @@ impl SplitQueue {
         used.zero();
 
         // Initialize free descriptor chain
-        let desc_ptr = desc.as_mut_ptr::<VirtqDesc>();
         let mut i = 0u16;
         while i < size {
-            unsafe {
-                let d = &mut *desc_ptr.add(i as usize);
-                d.next = if i + 1 < size { i + 1 } else { 0 };
-                d.flags = 0;
-                d.addr = 0;
-                d.len = 0;
-            }
+            let d = VirtqDesc {
+                addr: 0,
+                len: 0,
+                flags: 0,
+                next: if i + 1 < size { i + 1 } else { 0 },
+            };
+            desc.write_val(i as usize * DESC_SIZE, d);
             i += 1;
         }
 
@@ -303,36 +321,37 @@ impl SplitQueue {
         })
     }
 
+    fn push_avail(&self, head: u16) {
+        let avail_idx: u16 = self.avail.read_val(AVAIL_IDX);
+        let ring_idx = (avail_idx % self.size) as usize;
+        self.avail.write_val(AVAIL_RING + ring_idx * 2, head);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        self.avail.write_val(AVAIL_IDX, avail_idx.wrapping_add(1));
+    }
+
+    fn read_desc(&self, idx: u16) -> VirtqDesc {
+        self.desc.read_val(idx as usize * DESC_SIZE)
+    }
+
+    fn write_desc(&self, idx: u16, d: VirtqDesc) {
+        self.desc.write_val(idx as usize * DESC_SIZE, d);
+    }
+
     pub fn add_buf(&mut self, buf_paddr: u64, len: u32, flags: u16) -> Option<u16> {
         if self.num_free == 0 { return None; }
 
         let idx = self.free_head;
-        let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
-        unsafe {
-            let d = &mut *desc_ptr.add(idx as usize);
-            self.free_head = d.next;
-            d.addr = buf_paddr;
-            d.len = len;
-            d.flags = flags;
-            d.next = 0;
-        }
+        let old: VirtqDesc = self.desc.read_val(idx as usize * DESC_SIZE);
+        self.free_head = old.next;
+        let d = VirtqDesc { addr: buf_paddr, len, flags, next: 0 };
+        self.desc.write_val(idx as usize * DESC_SIZE, d);
         self.num_free -= 1;
 
-        // Add to available ring
-        let avail_ptr = self.avail.as_mut_ptr::<u16>();
-        unsafe {
-            let avail_idx = core::ptr::read_volatile(avail_ptr.add(1));
-            let ring_idx = (avail_idx % self.size) as usize;
-            core::ptr::write_volatile(avail_ptr.add(2 + ring_idx), idx);
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            core::ptr::write_volatile(avail_ptr.add(1), avail_idx.wrapping_add(1));
-        }
-
+        self.push_avail(idx);
         Some(idx)
     }
 
     /// Submit a 2-descriptor chain: device-readable command + device-writable response.
-    /// Only the head descriptor is added to the available ring.
     pub fn add_buf_chain(
         &mut self,
         cmd_paddr: u64, cmd_len: u32,
@@ -340,52 +359,25 @@ impl SplitQueue {
     ) -> Option<u16> {
         if self.num_free < 2 { return None; }
 
-        let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
-
-        // Allocate two descriptors from the free list
         let head = self.free_head;
-        let (next_free_after_head, resp_idx) = unsafe {
-            let h = &mut *desc_ptr.add(head as usize);
-            let resp = h.next;
-            let r = &mut *desc_ptr.add(resp as usize);
-            let tail = r.next;
-            (tail, resp)
-        };
+        let h_old = self.read_desc(head);
+        let resp_idx = h_old.next;
+        let r_old = self.read_desc(resp_idx);
+        self.free_head = r_old.next;
 
-        unsafe {
-            // Command descriptor: readable, chained to response
-            let h = &mut *desc_ptr.add(head as usize);
-            h.addr = cmd_paddr;
-            h.len = cmd_len;
-            h.flags = VRING_DESC_F_NEXT;
-            h.next = resp_idx;
-
-            // Response descriptor: writable, end of chain
-            let r = &mut *desc_ptr.add(resp_idx as usize);
-            r.addr = resp_paddr;
-            r.len = resp_len;
-            r.flags = VRING_DESC_F_WRITE;
-            r.next = 0;
-        }
-
-        self.free_head = next_free_after_head;
+        self.write_desc(head, VirtqDesc {
+            addr: cmd_paddr, len: cmd_len, flags: VRING_DESC_F_NEXT, next: resp_idx,
+        });
+        self.write_desc(resp_idx, VirtqDesc {
+            addr: resp_paddr, len: resp_len, flags: VRING_DESC_F_WRITE, next: 0,
+        });
         self.num_free -= 2;
 
-        // Add only the head to the available ring
-        let avail_ptr = self.avail.as_mut_ptr::<u16>();
-        unsafe {
-            let avail_idx = core::ptr::read_volatile(avail_ptr.add(1));
-            let ring_idx = (avail_idx % self.size) as usize;
-            core::ptr::write_volatile(avail_ptr.add(2 + ring_idx), head);
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            core::ptr::write_volatile(avail_ptr.add(1), avail_idx.wrapping_add(1));
-        }
-
+        self.push_avail(head);
         Some(head)
     }
 
     /// Submit a 3-descriptor chain: two device-readable buffers + one device-writable response.
-    /// Used for SUBMIT_3D where the command header and command data are separate.
     pub fn add_buf_chain_3(
         &mut self,
         r1_paddr: u64, r1_len: u32,
@@ -394,81 +386,49 @@ impl SplitQueue {
     ) -> Option<u16> {
         if self.num_free < 3 { return None; }
 
-        let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
-
         let head = self.free_head;
-        let (mid, tail_idx, next_free) = unsafe {
-            let h = &*desc_ptr.add(head as usize);
-            let mid = h.next;
-            let m = &*desc_ptr.add(mid as usize);
-            let tail = m.next;
-            let t = &*desc_ptr.add(tail as usize);
-            (mid, tail, t.next)
-        };
+        let mid = self.read_desc(head).next;
+        let tail_idx = self.read_desc(mid).next;
+        self.free_head = self.read_desc(tail_idx).next;
 
-        unsafe {
-            let h = &mut *desc_ptr.add(head as usize);
-            h.addr = r1_paddr;
-            h.len = r1_len;
-            h.flags = VRING_DESC_F_NEXT;
-            h.next = mid;
-
-            let m = &mut *desc_ptr.add(mid as usize);
-            m.addr = r2_paddr;
-            m.len = r2_len;
-            m.flags = VRING_DESC_F_NEXT;
-            m.next = tail_idx;
-
-            let t = &mut *desc_ptr.add(tail_idx as usize);
-            t.addr = w_paddr;
-            t.len = w_len;
-            t.flags = VRING_DESC_F_WRITE;
-            t.next = 0;
-        }
-
-        self.free_head = next_free;
+        self.write_desc(head, VirtqDesc {
+            addr: r1_paddr, len: r1_len, flags: VRING_DESC_F_NEXT, next: mid,
+        });
+        self.write_desc(mid, VirtqDesc {
+            addr: r2_paddr, len: r2_len, flags: VRING_DESC_F_NEXT, next: tail_idx,
+        });
+        self.write_desc(tail_idx, VirtqDesc {
+            addr: w_paddr, len: w_len, flags: VRING_DESC_F_WRITE, next: 0,
+        });
         self.num_free -= 3;
 
-        let avail_ptr = self.avail.as_mut_ptr::<u16>();
-        unsafe {
-            let avail_idx = core::ptr::read_volatile(avail_ptr.add(1));
-            let ring_idx = (avail_idx % self.size) as usize;
-            core::ptr::write_volatile(avail_ptr.add(2 + ring_idx), head);
-            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-            core::ptr::write_volatile(avail_ptr.add(1), avail_idx.wrapping_add(1));
-        }
-
+        self.push_avail(head);
         Some(head)
     }
 
     pub fn poll_used(&mut self) -> Option<(u16, u32)> {
-        let used_ptr = self.used.as_ptr::<u8>();
-        unsafe {
-            let used_idx = core::ptr::read_volatile(used_ptr.add(2) as *const u16);
-            if used_idx == self.last_used {
-                return None;
-            }
-            let ring_idx = (self.last_used % self.size) as usize;
-            let elem_ptr = used_ptr.add(4 + ring_idx * 8);
-            let id = core::ptr::read_volatile(elem_ptr as *const u32);
-            let len = core::ptr::read_volatile(elem_ptr.add(4) as *const u32);
-            self.last_used = self.last_used.wrapping_add(1);
-
-            // Return entire descriptor chain to the free list
-            let desc_ptr = self.desc.as_mut_ptr::<VirtqDesc>();
-            let mut cur = id as u16;
-            loop {
-                let d = &mut *desc_ptr.add(cur as usize);
-                let has_next = d.flags & VRING_DESC_F_NEXT != 0;
-                let next = d.next;
-                d.flags = 0;
-                d.next = self.free_head;
-                self.free_head = cur;
-                self.num_free += 1;
-                if has_next { cur = next; } else { break; }
-            }
-
-            Some((id as u16, len))
+        let used_idx: u16 = self.used.read_val(USED_IDX);
+        if used_idx == self.last_used {
+            return None;
         }
+        let ring_idx = (self.last_used % self.size) as usize;
+        let elem: UsedElem = self.used.read_val(USED_RING + ring_idx * USED_ELEM_SIZE);
+        self.last_used = self.last_used.wrapping_add(1);
+
+        // Return entire descriptor chain to the free list
+        let mut cur = elem.id as u16;
+        loop {
+            let d = self.read_desc(cur);
+            let has_next = d.flags & VRING_DESC_F_NEXT != 0;
+            let next = d.next;
+            self.write_desc(cur, VirtqDesc {
+                addr: 0, len: 0, flags: 0, next: self.free_head,
+            });
+            self.free_head = cur;
+            self.num_free += 1;
+            if has_next { cur = next; } else { break; }
+        }
+
+        Some((elem.id as u16, elem.len))
     }
 }

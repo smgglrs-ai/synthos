@@ -16,6 +16,7 @@ mod boot_logo;
 use libsynthos::{process, ipc, services, print, memory, capabilities};
 use libsynthos::types::ProcessId;
 use libsynthos::framebuffer::Framebuffer;
+use libsynthos::untyped::UntypedRegion;
 
 const GPU_CMD_GET_DISPLAY_INFO: u8 = 1;
 const GPU_CMD_FLUSH: u8 = 3;
@@ -50,7 +51,7 @@ const FB_VADDR: u64 = 0x6F00_0000_0000;
 const SHM_MAP_BASE: u64 = 0x6F00_0100_0000;
 
 struct ComposeTarget {
-    base: *mut u8,
+    region: UntypedRegion,
     width: u32,
     height: u32,
     stride: u32,
@@ -172,68 +173,47 @@ fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
 }
 
 /// Decode a pixel from any supported format into (r, g, b, a) as u8.
-/// For formats wider than 8-bit, values are quantized down.
-fn decode_pixel(base: *const u8, off: usize, fmt: u8) -> (u8, u8, u8, u8) {
-    unsafe {
-        match fmt {
-            0x02 => {
-                // XBGR8888: [R, G, B, X]
-                let r = core::ptr::read_volatile(base.add(off));
-                let g = core::ptr::read_volatile(base.add(off + 1));
-                let b = core::ptr::read_volatile(base.add(off + 2));
-                (r, g, b, 255)
-            }
-            0x01 => {
-                // ARGB8888: [B, G, R, A]
-                let b = core::ptr::read_volatile(base.add(off));
-                let g = core::ptr::read_volatile(base.add(off + 1));
-                let r = core::ptr::read_volatile(base.add(off + 2));
-                let a = core::ptr::read_volatile(base.add(off + 3));
-                (r, g, b, a)
-            }
-            0x03 => {
-                // R10G10B10A2: packed LE u32 — [r:10][g:10][b:10][a:2]
-                let b0 = core::ptr::read_volatile(base.add(off)) as u32;
-                let b1 = core::ptr::read_volatile(base.add(off + 1)) as u32;
-                let b2 = core::ptr::read_volatile(base.add(off + 2)) as u32;
-                let b3 = core::ptr::read_volatile(base.add(off + 3)) as u32;
-                let packed = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
-                let r10 = (packed & 0x3FF) as u16;
-                let g10 = ((packed >> 10) & 0x3FF) as u16;
-                let b10 = ((packed >> 20) & 0x3FF) as u16;
-                let a2 = ((packed >> 30) & 0x3) as u8;
-                // Quantize 10-bit to 8-bit: >> 2
-                let r = (r10 >> 2) as u8;
-                let g = (g10 >> 2) as u8;
-                let b = (b10 >> 2) as u8;
-                let a = a2 * 85; // 0->0, 1->85, 2->170, 3->255
-                (r, g, b, a)
-            }
-            0x04 => {
-                // R16G16B16A16F: 4 × IEEE 754 half-float (f16), 8 bytes per pixel
-                // Read 4 u16 values, convert f16→u8 via simple clamp
-                let rh = read_u16_le(base, off);
-                let gh = read_u16_le(base, off + 2);
-                let bh = read_u16_le(base, off + 4);
-                let ah = read_u16_le(base, off + 6);
-                (f16_to_u8(rh), f16_to_u8(gh), f16_to_u8(bh), f16_to_u8(ah))
-            }
-            _ => {
-                // XRGB8888 (0x00) and fallback: [B, G, R, X]
-                let b = core::ptr::read_volatile(base.add(off));
-                let g = core::ptr::read_volatile(base.add(off + 1));
-                let r = core::ptr::read_volatile(base.add(off + 2));
-                (r, g, b, 255)
-            }
+fn decode_pixel(region: &UntypedRegion, off: usize, fmt: u8) -> (u8, u8, u8, u8) {
+    match fmt {
+        0x02 => {
+            // XBGR8888: [R, G, B, X]
+            let r: u8 = region.read_val(off);
+            let g: u8 = region.read_val(off + 1);
+            let b: u8 = region.read_val(off + 2);
+            (r, g, b, 255)
         }
-    }
-}
-
-fn read_u16_le(base: *const u8, off: usize) -> u16 {
-    unsafe {
-        let lo = core::ptr::read_volatile(base.add(off)) as u16;
-        let hi = core::ptr::read_volatile(base.add(off + 1)) as u16;
-        lo | (hi << 8)
+        0x01 => {
+            // ARGB8888: [B, G, R, A]
+            let b: u8 = region.read_val(off);
+            let g: u8 = region.read_val(off + 1);
+            let r: u8 = region.read_val(off + 2);
+            let a: u8 = region.read_val(off + 3);
+            (r, g, b, a)
+        }
+        0x03 => {
+            // R10G10B10A2: packed LE u32
+            let packed: u32 = region.read_val(off);
+            let r10 = (packed & 0x3FF) as u16;
+            let g10 = ((packed >> 10) & 0x3FF) as u16;
+            let b10 = ((packed >> 20) & 0x3FF) as u16;
+            let a2 = ((packed >> 30) & 0x3) as u8;
+            ((r10 >> 2) as u8, (g10 >> 2) as u8, (b10 >> 2) as u8, a2 * 85)
+        }
+        0x04 => {
+            // R16G16B16A16F: 4 × f16
+            let rh: u16 = region.read_val(off);
+            let gh: u16 = region.read_val(off + 2);
+            let bh: u16 = region.read_val(off + 4);
+            let ah: u16 = region.read_val(off + 6);
+            (f16_to_u8(rh), f16_to_u8(gh), f16_to_u8(bh), f16_to_u8(ah))
+        }
+        _ => {
+            // XRGB8888 (0x00) and fallback: [B, G, R, X]
+            let b: u8 = region.read_val(off);
+            let g: u8 = region.read_val(off + 1);
+            let r: u8 = region.read_val(off + 2);
+            (r, g, b, 255)
+        }
     }
 }
 
@@ -281,8 +261,8 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
     let fb_w = target.width;
     let fb_h = target.height;
     let fb_stride = target.stride;
-    let fb_base = target.base;
-    let src_base = surface.shm_vaddr as *const u8;
+    let src_size = surface.buf_stride as usize * surface.buf_height as usize;
+    let src = unsafe { UntypedRegion::new(surface.shm_vaddr as usize, src_size) };
 
     // Clip surface to framebuffer bounds
     let sx_start = if surface.x < 0 { (-surface.x) as u32 } else { 0 };
@@ -314,33 +294,31 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
             let src_off = src_row_off + (src_x as usize) * bpp;
             let dst_off = dst_row_off + (dst_x as usize) * 4; // output always 4 BPP
 
-            let (sr, sg, sb, sa) = decode_pixel(src_base, src_off, fmt);
+            let (sr, sg, sb, sa) = decode_pixel(&src, src_off, fmt);
             let alpha = ((sa as u16 * surface.opacity as u16 + 128) >> 8) as u8;
 
-            unsafe {
-                if alpha == 255 {
-                    if is_bgr {
-                        core::ptr::write_volatile(fb_base.add(dst_off), sb);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), sg);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), sr);
-                    } else {
-                        core::ptr::write_volatile(fb_base.add(dst_off), sr);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), sg);
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), sb);
-                    }
+            if alpha == 255 {
+                if is_bgr {
+                    target.region.write_val(dst_off, sb);
+                    target.region.write_val(dst_off + 1, sg);
+                    target.region.write_val(dst_off + 2, sr);
                 } else {
-                    let db = core::ptr::read_volatile(fb_base.add(dst_off));
-                    let dg = core::ptr::read_volatile(fb_base.add(dst_off + 1));
-                    let dr = core::ptr::read_volatile(fb_base.add(dst_off + 2));
-                    if is_bgr {
-                        core::ptr::write_volatile(fb_base.add(dst_off), alpha_blend_channel(sb, db, alpha));
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), alpha_blend_channel(sg, dg, alpha));
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), alpha_blend_channel(sr, dr, alpha));
-                    } else {
-                        core::ptr::write_volatile(fb_base.add(dst_off), alpha_blend_channel(sr, dr, alpha));
-                        core::ptr::write_volatile(fb_base.add(dst_off + 1), alpha_blend_channel(sg, dg, alpha));
-                        core::ptr::write_volatile(fb_base.add(dst_off + 2), alpha_blend_channel(sb, db, alpha));
-                    }
+                    target.region.write_val(dst_off, sr);
+                    target.region.write_val(dst_off + 1, sg);
+                    target.region.write_val(dst_off + 2, sb);
+                }
+            } else {
+                let db: u8 = target.region.read_val(dst_off);
+                let dg: u8 = target.region.read_val(dst_off + 1);
+                let dr: u8 = target.region.read_val(dst_off + 2);
+                if is_bgr {
+                    target.region.write_val(dst_off, alpha_blend_channel(sb, db, alpha));
+                    target.region.write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
+                    target.region.write_val(dst_off + 2, alpha_blend_channel(sr, dr, alpha));
+                } else {
+                    target.region.write_val(dst_off, alpha_blend_channel(sr, dr, alpha));
+                    target.region.write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
+                    target.region.write_val(dst_off + 2, alpha_blend_channel(sb, db, alpha));
                 }
             }
         }
@@ -409,20 +387,17 @@ fn compose_all(target: &ComposeTarget) {
 }
 
 fn draw_boot_splash(target: &ComposeTarget) {
-    let base = target.base as *mut u32;
     let fb_w = target.width as usize;
     let fb_h = target.height as usize;
     let stride_px = target.stride as usize / 4;
 
-    // Fill dark background: #0d1117 → BGRA u32 = 0xFF0D1117
     let bg: u32 = 0xFF0D1117;
     for y in 0..fb_h {
         for x in 0..fb_w {
-            unsafe { core::ptr::write_volatile(base.add(y * stride_px + x), bg); }
+            target.region.write_val((y * stride_px + x) * 4, bg);
         }
     }
 
-    // Center the logo
     let lw = boot_logo::LOGO_WIDTH as usize;
     let lh = boot_logo::LOGO_HEIGHT as usize;
     let logo = boot_logo::LOGO_DATA;
@@ -438,12 +413,12 @@ fn draw_boot_splash(target: &ComposeTarget) {
                 let sa = logo[src_off + 3];
                 if sa == 0 { continue; }
 
-                let dst_idx = (oy + row) * stride_px + (ox + col);
+                let dst_byte = ((oy + row) * stride_px + (ox + col)) * 4;
                 if sa == 255 {
                     let pixel = u32::from_le_bytes([logo[src_off], logo[src_off+1], logo[src_off+2], 0xFF]);
-                    unsafe { core::ptr::write_volatile(base.add(dst_idx), pixel); }
+                    target.region.write_val(dst_byte, pixel);
                 } else {
-                    let dst = unsafe { core::ptr::read_volatile(base.add(dst_idx)) };
+                    let dst: u32 = target.region.read_val(dst_byte);
                     let db = dst as u8;
                     let dg = (dst >> 8) as u8;
                     let dr = (dst >> 16) as u8;
@@ -453,7 +428,7 @@ fn draw_boot_splash(target: &ComposeTarget) {
                     let og = ((logo[src_off+1] as u16 * a + dg as u16 * inv + 128) >> 8) as u8;
                     let or_ = ((logo[src_off+2] as u16 * a + dr as u16 * inv + 128) >> 8) as u8;
                     let pixel = (ob as u32) | ((og as u32) << 8) | ((or_ as u32) << 16) | 0xFF000000;
-                    unsafe { core::ptr::write_volatile(base.add(dst_idx), pixel); }
+                    target.region.write_val(dst_byte, pixel);
                 }
             }
         }
@@ -555,16 +530,18 @@ pub extern "C" fn _start() -> ! {
     // Build compose target: GPU preferred, GOP fallback
     let target = unsafe {
         if GPU_MODE {
+            let fb_size = GPU_WIDTH as usize * GPU_HEIGHT as usize * 4;
             ComposeTarget {
-                base: GPU_FB_VADDR as *mut u8,
+                region: UntypedRegion::new(GPU_FB_VADDR as usize, fb_size),
                 width: GPU_WIDTH,
                 height: GPU_HEIGHT,
                 stride: GPU_WIDTH * 4,
-                is_bgr: true, // B8G8R8X8_UNORM
+                is_bgr: true,
             }
         } else if let Some(ref f) = fb {
+            let fb_size = f.info.stride as usize * f.height() as usize;
             ComposeTarget {
-                base: FB_VADDR as *mut u8,
+                region: UntypedRegion::new(FB_VADDR as usize, fb_size),
                 width: f.width(),
                 height: f.height(),
                 stride: f.info.stride,

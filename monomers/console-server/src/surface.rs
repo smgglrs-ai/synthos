@@ -3,13 +3,14 @@
 use libsynthos::{memory, capabilities, ipc};
 use libsynthos::display::{DisplayClient, SurfaceId, DamageRect, PIXEL_FORMAT_XRGB8888};
 use libsynthos::types::ProcessId;
+use libsynthos::untyped::UntypedRegion;
 
 const SHM_VADDR: u64 = 0x6E00_0000_0000;
 
 pub struct ConsoleSurface {
     client: DisplayClient,
     surface: SurfaceId,
-    buf_ptr: *mut u8,
+    buf: UntypedRegion,
     width: u32,
     height: u32,
     stride: u32,
@@ -48,26 +49,21 @@ impl ConsoleSurface {
             Err(_) => { libsynthos::print::str(b"[CONSOLE] surface: grant failed\n"); return None; }
         };
 
-        // Set buffer on surface
         client.set_buffer(
             surface, granted_idx,
             width as u16, height as u16,
             stride as u16, PIXEL_FORMAT_XRGB8888,
         ).ok()?;
 
-        // Fullscreen, z_order 0
         client.set_transform(surface, 0, 0, width, height, 0).ok()?;
 
-        // Clear buffer to black
-        let ptr = SHM_VADDR as *mut u8;
-        for i in 0..(buf_size as usize) {
-            unsafe { core::ptr::write_volatile(ptr.add(i), 0); }
-        }
+        let buf = unsafe { UntypedRegion::new(SHM_VADDR as usize, buf_size as usize) };
+        buf.zero();
 
         Some(ConsoleSurface {
             client,
             surface,
-            buf_ptr: SHM_VADDR as *mut u8,
+            buf,
             width,
             height,
             stride,
@@ -78,13 +74,10 @@ impl ConsoleSurface {
     pub fn put_pixel(&self, x: u32, y: u32, r: u8, g: u8, b: u8) {
         if x >= self.width || y >= self.height { return; }
         let offset = (y as usize) * (self.stride as usize) + (x as usize) * 4;
-        unsafe {
-            // XRGB8888: B, G, R, X
-            core::ptr::write_volatile(self.buf_ptr.add(offset), b);
-            core::ptr::write_volatile(self.buf_ptr.add(offset + 1), g);
-            core::ptr::write_volatile(self.buf_ptr.add(offset + 2), r);
-            core::ptr::write_volatile(self.buf_ptr.add(offset + 3), 0xFF);
-        }
+        self.buf.write_val::<u8>(offset, b);
+        self.buf.write_val::<u8>(offset + 1, g);
+        self.buf.write_val::<u8>(offset + 2, r);
+        self.buf.write_val::<u8>(offset + 3, 0xFF);
     }
 
     pub fn commit(&self) {

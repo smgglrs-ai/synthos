@@ -134,6 +134,7 @@ impl Superblock {
     }
 }
 
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct JournalEntry {
     pub sequence_number: u64,
@@ -169,6 +170,7 @@ impl JournalEntry {
     }
 }
 
+#[derive(Copy, Clone)]
 #[repr(C)]
 pub struct BTreeNodeHeader {
     pub magic: u32,

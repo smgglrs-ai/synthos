@@ -344,10 +344,6 @@ impl IgbNic {
         self.regs.write32(REG_EIMS, 1 << 0);
     }
 
-    pub fn rx_ring_ptr(&self) -> *const RxDesc {
-        self.rx_ring.as_ptr()
-    }
-
     pub fn status(&self) -> u32 {
         self.regs.read32(REG_STATUS)
     }

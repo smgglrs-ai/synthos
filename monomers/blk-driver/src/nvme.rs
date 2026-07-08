@@ -435,12 +435,12 @@ impl NvmeController {
         self.wait_io_completion(cid).map(|_| ())
     }
 
-    pub fn data_ptr<T>(&self) -> *const T {
-        self.data.as_ptr()
+    pub fn read_data_bytes(&self, offset: usize, buf: &mut [u8]) {
+        self.data.read_bytes(offset, buf);
     }
 
-    pub fn data_mut_ptr<T>(&self) -> *mut T {
-        self.data.as_mut_ptr()
+    pub fn write_data_bytes(&self, offset: usize, buf: &[u8]) {
+        self.data.write_bytes(offset, buf);
     }
 
     pub fn data_paddr(&self) -> u64 {

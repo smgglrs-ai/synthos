@@ -249,7 +249,7 @@ unsafe impl<T: Send> Sync for TrackedMutex<T> {}
 unsafe impl<T: Send> Send for TrackedMutex<T> {}
 
 pub struct TrackedMutexGuard<'a, T> {
-    inner: spin::MutexGuard<'a, T>,
+    inner: spin::MutexGuard<'a, T, spin::Spin>,
     id: LockId,
 }
 

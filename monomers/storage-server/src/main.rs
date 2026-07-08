@@ -16,7 +16,11 @@ mod blob;
 mod hash;
 
 use libsynthos::{process, ipc, services, memory};
+use libsynthos::untyped::{Pod, UntypedRegion};
 use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE, CATALOG_FLAG_INLINE};
+
+unsafe impl Pod for BTreeNodeHeader {}
+unsafe impl Pod for format::JournalEntry {}
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
@@ -68,19 +72,13 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
 
     // Write empty catalog root B-tree node
     print_str(b"[FS] Writing catalog root...\n");
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-        let header = bio.io_buf_mut() as *mut BTreeNodeHeader;
-        core::ptr::write(header, BTreeNodeHeader::new_leaf());
-    }
+    bio.io_region().zero();
+    bio.io_region().write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
     bio.write_block(sb.catalog_root_lba)?;
 
     // Write empty blob index root B-tree node
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-        let header = bio.io_buf_mut() as *mut BTreeNodeHeader;
-        core::ptr::write(header, BTreeNodeHeader::new_leaf());
-    }
+    bio.io_region().zero();
+    bio.io_region().write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
     bio.write_block(sb.blob_index_root_lba)?;
 
     // Initialize free bitmap
@@ -97,14 +95,13 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     let full_bytes = (metadata_blocks / 8) as usize;
     let remaining_bits = (metadata_blocks % 8) as u8;
 
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-        core::ptr::write_bytes(bio.io_buf_mut(), 0xFF, full_bytes.min(BLOCK_SIZE));
-    }
+    bio.io_region().zero();
+    let fill = [0xFFu8; BLOCK_SIZE];
+    bio.io_region().write_bytes(0, &fill[..full_bytes.min(BLOCK_SIZE)]);
 
     if remaining_bits > 0 && full_bytes < BLOCK_SIZE {
         let partial = (1u8 << remaining_bits) - 1;
-        unsafe { core::ptr::write(bio.io_buf_mut().add(full_bytes), partial); }
+        bio.io_region().write_val::<u8>(full_bytes, partial);
     }
 
     bio.write_block(sb.free_bitmap_start_lba)?;
@@ -288,13 +285,7 @@ fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::M
 
         reply[0] = 0;
         reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                bio.io_buf().add(byte_offset),
-                reply[3..].as_mut_ptr(),
-                to_read,
-            );
-        }
+        bio.io_region().read_bytes(byte_offset, &mut reply[3..3 + to_read]);
         fd.offset += to_read as u64;
         (reply, 3 + to_read)
     }
@@ -349,11 +340,8 @@ fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
     let journal_slot = sb.journal_tail % sb.journal_size_blocks;
     let journal_lba = sb.journal_start_lba + journal_slot;
 
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-        let je_ptr = bio.io_buf_mut() as *mut format::JournalEntry;
-        core::ptr::write(je_ptr, je);
-    }
+    bio.io_region().zero();
+    bio.io_region().write_val::<format::JournalEntry>(0, je);
     if bio.write_block(journal_lba).is_err() {
         return 4;
     }
@@ -429,10 +417,8 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
         };
 
         // Write data to the allocated block
-        unsafe {
-            core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-            core::ptr::copy_nonoverlapping(content.as_ptr(), bio.io_buf_mut(), data_len);
-        }
+        bio.io_region().zero();
+        bio.io_region().write_bytes(0, content);
         if bio.write_block(disk_lba).is_err() {
             return 4;
         }
@@ -459,11 +445,8 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
     let journal_slot = sb.journal_tail % sb.journal_size_blocks;
     let journal_lba = sb.journal_start_lba + journal_slot;
 
-    unsafe {
-        core::ptr::write_bytes(bio.io_buf_mut(), 0, BLOCK_SIZE);
-        let je_ptr = bio.io_buf_mut() as *mut format::JournalEntry;
-        core::ptr::write(je_ptr, je);
-    }
+    bio.io_region().zero();
+    bio.io_region().write_val::<format::JournalEntry>(0, je);
     if bio.write_block(journal_lba).is_err() {
         return 4;
     }
@@ -516,7 +499,7 @@ pub extern "C" fn _start() -> ! {
 
     // Verify: read back catalog root to confirm DMA works
     if bio.read_block(sb.catalog_root_lba).is_ok() {
-        let val = unsafe { core::ptr::read_volatile(bio.io_buf() as *const u64) };
+        let val = bio.io_region().read_val::<u64>(0);
         print_str(b"[FS] Readback u64: ");
         print_u64(val);
         print_str(b" (expect ");
@@ -597,17 +580,12 @@ pub extern "C" fn _start() -> ! {
                 let result = if !map_ok {
                     0
                 } else {
+                    let xfer = unsafe { UntypedRegion::new(XFER_VADDR as usize, (num_pages as usize) * 4096) };
                     let fd_table = unsafe { &mut FD_TABLE };
                     if let Some(fd) = fd_table.get_mut(fd_idx) {
                         if fd.disk_lba == 0 && fd.inline_len > 0 {
                             let copy_len = fd.inline_len.min(max_len);
-                            unsafe {
-                                core::ptr::copy_nonoverlapping(
-                                    fd.inline_data.as_ptr(),
-                                    XFER_VADDR as *mut u8,
-                                    copy_len,
-                                );
-                            }
+                            xfer.write_bytes(0, &fd.inline_data[..copy_len]);
                             copy_len
                         } else if fd.disk_lba > 0 {
                             let file_size = fd.size as usize;
@@ -620,13 +598,9 @@ pub extern "C" fn _start() -> ! {
                                     break;
                                 }
                                 let chunk = format::BLOCK_SIZE.min(total - copied);
-                                unsafe {
-                                    core::ptr::copy_nonoverlapping(
-                                        bio.io_buf(),
-                                        (XFER_VADDR as *mut u8).add(copied),
-                                        chunk,
-                                    );
-                                }
+                                let mut tmp = [0u8; format::BLOCK_SIZE];
+                                bio.io_region().read_bytes(0, &mut tmp[..chunk]);
+                                xfer.write_bytes(copied, &tmp[..chunk]);
                                 copied += chunk;
                             }
                             copied

@@ -41,7 +41,7 @@ impl UntypedRegion {
     /// # Safety
     /// Caller must ensure `base..base+len` is validly mapped and that no
     /// safe references to this memory exist.
-    pub unsafe fn new(base: usize, len: usize) -> Self {
+    pub const unsafe fn new(base: usize, len: usize) -> Self {
         UntypedRegion { base, len }
     }
 

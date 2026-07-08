@@ -4,6 +4,7 @@
 //! Maps the NVMe driver's DMA buffer into our address space for zero-copy access.
 
 use libsynthos::{ipc, memory, services, ProcessId};
+use libsynthos::untyped::UntypedRegion;
 use crate::format::BLOCK_SIZE;
 
 const BLK_CMD_CAPACITY: u8 = 3;
@@ -112,25 +113,27 @@ impl BlockIO {
         self.write_zeroes(block_lba * 8, block_count * 8)
     }
 
-    pub fn io_buf_mut(&self) -> *mut u8 {
-        SHARED_BUF_VADDR as *mut u8
+    pub fn io_region(&self) -> UntypedRegion {
+        unsafe { UntypedRegion::new(SHARED_BUF_VADDR as usize, BLOCK_SIZE) }
     }
 
+    // Legacy accessors — filesystem code still uses raw pointers internally.
+    // These will be migrated to io_region() in a follow-up.
     pub fn io_buf(&self) -> *const u8 {
         SHARED_BUF_VADDR as *const u8
     }
 
+    pub fn io_buf_mut(&self) -> *mut u8 {
+        SHARED_BUF_VADDR as *mut u8
+    }
+
     pub fn fill_io_buf(&self, data: &[u8]) {
         let len = data.len().min(BLOCK_SIZE);
-        unsafe {
-            core::ptr::copy_nonoverlapping(data.as_ptr(), self.io_buf_mut(), len);
-        }
+        self.io_region().write_bytes(0, &data[..len]);
     }
 
     pub fn read_io_buf(&self, dst: &mut [u8]) {
         let len = dst.len().min(BLOCK_SIZE);
-        unsafe {
-            core::ptr::copy_nonoverlapping(self.io_buf(), dst.as_mut_ptr(), len);
-        }
+        self.io_region().read_bytes(0, &mut dst[..len]);
     }
 }

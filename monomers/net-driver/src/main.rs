@@ -177,7 +177,7 @@ fn deliver_to_client(
     for client in clients {
         if client.active {
             client.write_rx_data(data);
-            client.header_mut().rx_ready = 1;
+            client.set_rx_ready(1);
             delivered = true;
         }
     }
@@ -314,11 +314,7 @@ pub extern "C" fn _start() -> ! {
                     }
 
                     if map_ok {
-                        clients[slot] = ClientRing {
-                            base_vaddr: vaddr as usize,
-                            pid: msg.from,
-                            active: true,
-                        };
+                        clients[slot] = ClientRing::new(vaddr as usize, msg.from);
                         ipc::reply(caller, &[0]).ok();
                     } else {
                         ipc::reply(caller, &[1]).ok();
@@ -332,7 +328,7 @@ pub extern "C" fn _start() -> ! {
                     let client = &clients[idx];
                     let mut frame_buf = [0u8; 2048];
                     let len = client.read_tx_data(&mut frame_buf);
-                    client.header_mut().tx_ready = 0;
+                    client.set_tx_ready(0);
 
                     if len > 0 {
                         // Run TX hook
@@ -364,7 +360,7 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_RX_POLL => {
                 if let Some(idx) = find_client(&clients, msg.from) {
                     let client = &clients[idx];
-                    if client.header().rx_ready != 0 {
+                    if client.rx_ready() != 0 {
                         ipc::reply(caller, &[0]).ok();
                     } else if pending_rx_len > 0 {
                         client.write_rx_data(&pending_rx[..pending_rx_len]);
@@ -394,7 +390,7 @@ pub extern "C" fn _start() -> ! {
                     let client = &clients[idx];
                     let mut meta_buf = [0u8; 2048];
                     let total_len = client.read_tx_data(&mut meta_buf);
-                    client.header_mut().tx_ready = 0;
+                    client.set_tx_ready(0);
 
                     if total_len < 5 {
                         ipc::reply(caller, &[1]).ok();

@@ -68,18 +68,6 @@ impl DmaBuffer {
         self.region.write_bytes(offset, buf)
     }
 
-    /// Raw pointer access for legacy code migration.
-    /// Prefer read_val/write_val for new code.
-    pub fn as_ptr<T>(&self) -> *const T {
-        self.region.base() as *const T
-    }
-
-    /// Raw pointer access for legacy code migration.
-    /// Prefer read_val/write_val for new code.
-    pub fn as_mut_ptr<T>(&self) -> *mut T {
-        self.region.base() as *mut T
-    }
-
     /// Zero-fill the buffer using volatile writes.
     pub fn zero(&self) {
         self.region.zero();

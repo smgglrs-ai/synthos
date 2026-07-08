@@ -76,13 +76,7 @@ pub extern "C" fn _start() -> ! {
                 match ctrl.read_blocks(sector, 1) {
                     Ok(()) => {
                         let mut reply_buf = [0u8; 8];
-                        unsafe {
-                            let d = ctrl.data_ptr::<u8>();
-                            reply_buf[0] = core::ptr::read_volatile(d);
-                            reply_buf[1] = core::ptr::read_volatile(d.add(1));
-                            reply_buf[2] = core::ptr::read_volatile(d.add(2));
-                            reply_buf[3] = core::ptr::read_volatile(d.add(3));
-                        }
+                        ctrl.read_data_bytes(0, &mut reply_buf[..4]);
                         reply_buf[4] = 0;
                         ipc::reply(caller, &reply_buf).ok();
                     }
@@ -102,8 +96,10 @@ pub extern "C" fn _start() -> ! {
                     continue;
                 }
 
-                unsafe {
-                    core::ptr::write_bytes(ctrl.data_mut_ptr::<u8>(), fill_byte, ctrl.block_size as usize);
+                {
+                    let fill = [fill_byte; 512];
+                    let len = (ctrl.block_size as usize).min(512);
+                    ctrl.write_data_bytes(0, &fill[..len]);
                 }
 
                 match ctrl.write_blocks(sector, 1) {
