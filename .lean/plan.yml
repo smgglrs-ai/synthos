@@ -1,16 +1,10 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 5 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-065"
-    title: "Untyped memory abstraction (MMIO/DMA soundness)"
-    status: planned
-    priority: high
-    effort: L
-
   - id: "SYNTHOS-061"
     title: "DualPipeline compositor verification (software ↔ GPU equivalence)"
     status: planned

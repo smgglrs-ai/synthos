@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 64 completed items
+# 65 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -389,6 +389,12 @@ Known limitations:
     priority: medium
     effort: M
     depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
+
+  - id: "SYNTHOS-065"
+    title: "Untyped memory abstraction (MMIO/DMA soundness)"
+    status: done
+    priority: high
+    effort: L
 
   - id: "SYNTHOS-066"
     title: "Lifetime-scoped preemption and interrupt guards"

@@ -636,3 +636,9 @@
   action: completed
   item: "SYNTHOS-062"
   summary: "TUI server dashboard implemented and visually verified. Bitmap font rendering (Noto Sans Mono 10x16), 3 panels (Processes, Services, About), keyboard navigation. Exercises full GPU pipeline end-to-end. Verified via QEMU GTK screendump showing rendered dashboard with title bar, panel tabs, process list, status bar."
+
+- timestamp: "2026-07-02T17:00:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-065"
+  summary: "Untyped memory abstraction: removed DmaBuffer::as_ptr/as_mut_ptr (primary soundness hole). Rewrote SplitQueue (27 raw pointer ops -> read_val/write_val). Migrated all drivers: blk-driver, net-driver/ring (full rewrite), compositor, console-server, storage-server (partial). Fixed spin::MutexGuard generics. 14 files changed, -401/+267 lines."
