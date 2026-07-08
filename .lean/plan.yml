@@ -1,17 +1,10 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 5 active items
+# 4 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
 
 items:
-  - id: "SYNTHOS-061"
-    title: "DualPipeline compositor verification (software ↔ GPU equivalence)"
-    status: planned
-    priority: medium
-    effort: L
-    depends_on: ['SYNTHOS-056', 'SYNTHOS-060']
-
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned

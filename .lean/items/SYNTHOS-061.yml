@@ -1,6 +1,6 @@
 id: "SYNTHOS-061"
 title: "DualPipeline compositor verification (software ↔ GPU equivalence)"
-status: planned
+status: done
 priority: medium
 effort: L
 depends_on: ['SYNTHOS-056', 'SYNTHOS-060']
