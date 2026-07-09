@@ -16,6 +16,7 @@ const RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
 const FONT_WEIGHT: FontWeight = FontWeight::Regular;
 const SHM_VADDR: u64 = 0x6D00_0000_0000;
 const CMD_FRAME_DONE: u8 = 0x19;
+const CMD_CONFIGURE: u8 = 0x1D;
 
 const PANEL_PROCESS: usize = 0;
 const PANEL_SERVICES: usize = 1;
@@ -130,8 +131,8 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    let w = info.width;
-    let h = info.height;
+    let mut w = info.width;
+    let mut h = info.height;
     let stride = w * 4;
     unsafe { WIDTH = w; HEIGHT = h; STRIDE = stride; }
 
@@ -180,6 +181,15 @@ pub extern "C" fn _start() -> ! {
         if let Ok(msg) = ipc::try_receive() {
             if let Some(msg) = msg {
                 if msg.data[0] == CMD_FRAME_DONE {
+                    continue;
+                }
+                if msg.data[0] == CMD_CONFIGURE && msg.len >= 5 {
+                    w = u16::from_le_bytes([msg.data[1], msg.data[2]]) as u32;
+                    h = u16::from_le_bytes([msg.data[3], msg.data[4]]) as u32;
+                    unsafe { WIDTH = w; HEIGHT = h; }
+                    render_dashboard(w, h);
+                    display.damage_full(surface, w as u16, h as u16).ok();
+                    display.commit(surface).ok();
                     continue;
                 }
                 match msg.data[1] {

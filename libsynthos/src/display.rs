@@ -19,6 +19,7 @@ const CMD_SURFACE_SET_INPUT_REGION: u8 = 0x17;
 const CMD_GET_DISPLAY_INFO: u8 = 0x18;
 const CMD_HIT_TEST: u8 = 0x1B;
 const CMD_LIST_SURFACES: u8 = 0x1C;
+const CMD_RECOMPOSE: u8 = 0x1E;
 
 const RSP_OK: u8 = 0x00;
 const RSP_INVALID_SURFACE: u8 = 0x01;
@@ -228,6 +229,11 @@ impl DisplayClient {
 
     pub fn damage_full(&self, surface: SurfaceId, width: u16, height: u16) -> Result<(), SyscallError> {
         self.damage(surface, DamageRect::new(0, 0, width, height))
+    }
+
+    pub fn recompose(&self) -> Result<(), SyscallError> {
+        let reply = ipc::call(self.compositor_pid, &[CMD_RECOMPOSE])?;
+        check_reply(&reply)
     }
 
     pub fn list_surfaces(&self, owner_pid: u64) -> Result<([SurfaceId; 15], usize), SyscallError> {

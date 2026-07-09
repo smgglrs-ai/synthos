@@ -38,6 +38,7 @@ const CMD_GET_DISPLAY_INFO: u8 = 0x18;
 const CMD_FRAME_DONE: u8 = 0x19;
 const CMD_HIT_TEST: u8 = 0x1B;
 const CMD_LIST_SURFACES: u8 = 0x1C;
+const CMD_RECOMPOSE: u8 = 0x1E;
 
 const RSP_OK: u8 = 0x00;
 const RSP_INVALID_SURFACE: u8 = 0x01;
@@ -928,6 +929,11 @@ pub extern "C" fn _start() -> ! {
                 reply[1..5].copy_from_slice(&hit_sid.to_le_bytes());
                 reply[5..13].copy_from_slice(&hit_pid.to_le_bytes());
                 ipc::reply(caller, &reply[..13]).ok();
+            }
+
+            CMD_RECOMPOSE => {
+                compose_all(&target);
+                ipc::reply(caller, &[RSP_OK]).ok();
             }
 
             CMD_LIST_SURFACES => {

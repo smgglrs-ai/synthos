@@ -14,6 +14,7 @@ use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeig
 const RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
 const FONT_WEIGHT: FontWeight = FontWeight::Regular;
 const CMD_FRAME_DONE: u8 = 0x19;
+const CMD_CONFIGURE: u8 = 0x1D;
 
 const BG_COLOR: u32 = 0xFF0D1B0D;
 const HEADER_BG: u32 = 0xFF1A3A1A;
@@ -243,6 +244,15 @@ pub extern "C" fn _start() -> ! {
         }
         if let Ok(Some(msg)) = ipc::try_receive() {
             if msg.data[0] == CMD_FRAME_DONE {
+                continue;
+            }
+            if msg.data[0] == CMD_CONFIGURE && msg.len >= 5 {
+                let new_w = u16::from_le_bytes([msg.data[1], msg.data[2]]) as u32;
+                let new_h = u16::from_le_bytes([msg.data[3], msg.data[4]]) as u32;
+                unsafe { BUF_W = new_w; BUF_H = new_h; }
+                render(new_w, new_h);
+                display.damage_full(surface, new_w as u16, new_h as u16).ok();
+                display.commit(surface).ok();
                 continue;
             }
         }

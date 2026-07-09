@@ -53,6 +53,7 @@ const KEY_RIGHT_ALT: u16 = 100;
 const CMD_INPUT_READ_EVENT: u8 = 0x24;
 const INPUT_TYPE_KEY: u8 = 0x01;
 const CMD_FRAME_DONE: u8 = 0x19;
+const CMD_CONFIGURE: u8 = 0x1D;
 
 // ── Virtual address layout ──
 
@@ -443,7 +444,20 @@ fn relayout(display: &DisplayClient) {
             .ok();
 
         render_decor(display, i);
+
+        // Notify the app of its assigned dimensions
+        if win_ref(i).app_pid != 0 {
+            let wl = (w as u16).to_le_bytes();
+            let hl = (h as u16).to_le_bytes();
+            ipc::send(
+                ProcessId::new(win_ref(i).app_pid),
+                &[CMD_CONFIGURE, wl[0], wl[1], hl[0], hl[1]],
+            )
+            .ok();
+        }
     }
+
+    display.recompose().ok();
 }
 
 fn tiling_geometry(aidx: usize, count: usize, sw: u32, usable_h: u32) -> (i32, i32, u32, u32) {
@@ -1154,10 +1168,6 @@ pub extern "C" fn _start() -> ! {
     if let Some(ref t) = taskbar {
         render_taskbar(&display, t);
     }
-
-    // Force recomposition with updated window positions
-    display.damage_full(wallpaper.id, unsafe { SCREEN_W } as u16, unsafe { SCREEN_H } as u16).ok();
-    display.commit(wallpaper.id).ok();
 
     // Main event loop
     let sources = [EventSource::ipc(0)];

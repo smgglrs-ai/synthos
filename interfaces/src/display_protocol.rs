@@ -89,6 +89,17 @@ pub const CMD_FOCUS_CHANGED: u8 = 0x1A;
 /// Reply:    [RSP_OK, surface_id:u32, owner_pid:u64, ...]
 pub const CMD_HIT_TEST: u8 = 0x1B;
 
+/// Notify an app of its assigned window dimensions (fire-and-forget).
+/// Sent by desktop-session to app PID after relayout.
+/// Message: [CMD, width:u16 LE, height:u16 LE]
+pub const CMD_CONFIGURE: u8 = 0x1D;
+
+/// Request immediate recomposition without requiring a surface commit.
+/// Sent by desktop-session after relayout to refresh the display.
+/// Request:  [CMD]
+/// Reply:    [RSP_OK]
+pub const CMD_RECOMPOSE: u8 = 0x1E;
+
 // ---------------------------------------------------------------------------
 // Response codes (byte 0 of reply)
 // ---------------------------------------------------------------------------
