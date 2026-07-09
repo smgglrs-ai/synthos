@@ -835,7 +835,7 @@ fn is_system_service(name: &[u8]) -> bool {
 }
 
 fn wait_for_surface(display: &DisplayClient, owner_pid: u64) -> Option<SurfaceId> {
-    for _ in 0..5000u32 {
+    for _ in 0..10000u32 {
         if let Ok((ids, count)) = display.list_surfaces(owner_pid) {
             if count > 0 {
                 return Some(ids[0]);
@@ -843,6 +843,9 @@ fn wait_for_surface(display: &DisplayClient, owner_pid: u64) -> Option<SurfaceId
         }
         process::yield_now();
     }
+    print::str(b"[DESKTOP] surface wait timed out PID ");
+    print::u64(owner_pid);
+    print::str(b"\n");
     None
 }
 
@@ -891,11 +894,18 @@ fn discover_user_programs(display: &DisplayClient) {
                 let pid_val = pid.as_u64();
                 // Wait for the app to create its surface before creating the decoration
                 let app_sid = wait_for_surface(display, pid_val);
-                if let Some(slot) = add_window(display, pid_val, base_name) {
-                    if let Some(sid) = app_sid {
-                        win_mut(slot).app_surface = sid;
-                        print::str(b"[DESKTOP] Adopted surface ");
-                        print::u64(sid.0 as u64);
+                match add_window(display, pid_val, base_name) {
+                    Some(slot) => {
+                        if let Some(sid) = app_sid {
+                            win_mut(slot).app_surface = sid;
+                            print::str(b"[DESKTOP] Adopted surface ");
+                            print::u64(sid.0 as u64);
+                            print::str(b"\n");
+                        }
+                    }
+                    None => {
+                        print::str(b"[DESKTOP] add_window failed for ");
+                        print::str(base_name);
                         print::str(b"\n");
                     }
                 }
@@ -1144,6 +1154,10 @@ pub extern "C" fn _start() -> ! {
     if let Some(ref t) = taskbar {
         render_taskbar(&display, t);
     }
+
+    // Force recomposition with updated window positions
+    display.damage_full(wallpaper.id, unsafe { SCREEN_W } as u16, unsafe { SCREEN_H } as u16).ok();
+    display.commit(wallpaper.id).ok();
 
     // Main event loop
     let sources = [EventSource::ipc(0)];

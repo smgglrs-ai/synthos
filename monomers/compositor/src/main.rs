@@ -87,6 +87,8 @@ struct Surface {
     pixel_format: u8,
     x: i32,
     y: i32,
+    display_w: u32,
+    display_h: u32,
     z_order: i32,
     opacity: u8,
     committed: bool,
@@ -108,7 +110,8 @@ impl Surface {
             shm_handle: 0, shm_vaddr: 0,
             buf_width: 0, buf_height: 0, buf_stride: 0,
             pixel_format: 0,
-            x: 0, y: 0, z_order: 0, opacity: 255,
+            x: 0, y: 0, display_w: 0, display_h: 0,
+            z_order: 0, opacity: 255,
             committed: false,
             damage_x: 0, damage_y: 0, damage_w: 0, damage_h: 0,
             input_x: 0, input_y: 0, input_w: 0, input_h: 0,
@@ -380,8 +383,17 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
     if dx_start >= fb_w || dy_start >= fb_h { return; }
     if sx_start >= surface.buf_width as u32 || sy_start >= surface.buf_height as u32 { return; }
 
-    let copy_w = (surface.buf_width as u32 - sx_start).min(fb_w - dx_start);
-    let copy_h = (surface.buf_height as u32 - sy_start).min(fb_h - dy_start);
+    // Effective render size: display dimensions (from set_transform) if set,
+    // otherwise the full buffer dimensions
+    let render_w = if surface.display_w > 0 { surface.display_w } else { surface.buf_width as u32 };
+    let render_h = if surface.display_h > 0 { surface.display_h } else { surface.buf_height as u32 };
+
+    let copy_w = (surface.buf_width as u32 - sx_start)
+        .min(render_w - sx_start)
+        .min(fb_w - dx_start);
+    let copy_h = (surface.buf_height as u32 - sy_start)
+        .min(render_h - sy_start)
+        .min(fb_h - dy_start);
 
     if copy_w == 0 || copy_h == 0 { return; }
 
@@ -788,6 +800,8 @@ pub extern "C" fn _start() -> ! {
                         unsafe {
                             (*SURFACE_PTR.add(idx)).x = i32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
                             (*SURFACE_PTR.add(idx)).y = i32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).display_w = u32::from_le_bytes([msg.data[13], msg.data[14], msg.data[15], msg.data[16]]);
+                            (*SURFACE_PTR.add(idx)).display_h = u32::from_le_bytes([msg.data[17], msg.data[18], msg.data[19], msg.data[20]]);
                             (*SURFACE_PTR.add(idx)).z_order = i32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
@@ -888,8 +902,10 @@ pub extern "C" fn _start() -> ! {
                         if (*SURFACE_PTR.add(i)).state == SurfaceState::Active {
                             let sx = (*SURFACE_PTR.add(i)).x;
                             let sy = (*SURFACE_PTR.add(i)).y;
-                            let sw = (*SURFACE_PTR.add(i)).buf_width as i32;
-                            let sh = (*SURFACE_PTR.add(i)).buf_height as i32;
+                            let dw = (*SURFACE_PTR.add(i)).display_w;
+                            let dh = (*SURFACE_PTR.add(i)).display_h;
+                            let sw = if dw > 0 { dw as i32 } else { (*SURFACE_PTR.add(i)).buf_width as i32 };
+                            let sh = if dh > 0 { dh as i32 } else { (*SURFACE_PTR.add(i)).buf_height as i32 };
                             if (hx as i32) >= sx && (hx as i32) < sx + sw
                                 && (hy as i32) >= sy && (hy as i32) < sy + sh
                             {
