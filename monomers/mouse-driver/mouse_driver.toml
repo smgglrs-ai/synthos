@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "mouse0"
+
+[service]
+provides = "mouse0"
+requires = ["policy"]
+optional = true

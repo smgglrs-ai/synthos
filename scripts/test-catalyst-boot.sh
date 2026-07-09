@@ -130,6 +130,7 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         "monomers/compositor/compositor.poly" \
         "monomers/ctp-server/ctp_server.poly" \
         "monomers/kbd-driver/kbd_driver.poly" \
+        "monomers/mouse-driver/mouse_driver.poly" \
         "monomers/console-server/console_server.poly" \
         "monomers/credential-store/credential_store.poly" \
         "monomers/login-service/login_service.poly" \
@@ -222,6 +223,7 @@ QEMU_ARGS=(
     -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
     -vga none
     -device virtio-keyboard-pci
+    -device virtio-tablet-pci
 )
 
 if [ $HEADLESS -eq 1 ]; then

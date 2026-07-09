@@ -52,6 +52,7 @@ const KEY_RIGHT_ALT: u16 = 100;
 
 const CMD_INPUT_READ_EVENT: u8 = 0x24;
 const INPUT_TYPE_KEY: u8 = 0x01;
+const INPUT_TYPE_MOUSE: u8 = 0x02;
 const CMD_FRAME_DONE: u8 = 0x19;
 const CMD_CONFIGURE: u8 = 0x1D;
 
@@ -64,6 +65,10 @@ const DECOR_BASE_VADDR: u64 = 0x6D03_0000_0000;
 const DECOR_SLOT_SIZE: u64 = 0x10_0000; // 1 MiB per decoration slot
 const LOAD_BUF_BASE: u64 = 0x6D10_0000_0000;
 const LOAD_BUF_MAX_PAGES: u64 = 128;
+const CURSOR_VADDR: u64 = 0x6D04_0000_0000;
+const CURSOR_SIZE: u32 = 16;
+const CURSOR_Z: i32 = 200;
+const PIXEL_FORMAT_ARGB8888: u8 = 0x01;
 
 // ── Window mode ──
 
@@ -136,6 +141,10 @@ static mut ALT_HELD: bool = false;
 static mut NEXT_DECOR_SLOT: u64 = 0;
 static mut NEXT_SPAWN_IDX: u64 = 0;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
+static mut CURSOR_SURFACE: SurfaceId = SurfaceId(0);
+static mut CURSOR_X: i32 = 0;
+static mut CURSOR_Y: i32 = 0;
+static mut PREV_BUTTONS: u8 = 0;
 
 fn grow_window_table() -> bool {
     unsafe {
@@ -846,6 +855,7 @@ fn is_system_service(name: &[u8]) -> bool {
         || name == b"gpu_driver"
         || name == b"ctp_server"
         || name == b"desktop_session"
+        || name == b"mouse_driver"
 }
 
 fn wait_for_surface(display: &DisplayClient, owner_pid: u64) -> Option<SurfaceId> {
@@ -1046,6 +1056,127 @@ fn forward_key_to_focused(flags: u8, keycode: u16) {
     }
 }
 
+fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, buttons: u8, raw_x: i16, raw_y: i16) {
+    let sw = unsafe { SCREEN_W } as i32;
+    let sh = unsafe { SCREEN_H } as i32;
+
+    let cx = (raw_x as i32 * sw / 32768).clamp(0, sw - 1);
+    let cy = (raw_y as i32 * sh / 32768).clamp(0, sh - 1);
+
+    let (prev_cx, prev_cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+    unsafe {
+        CURSOR_X = cx;
+        CURSOR_Y = cy;
+    }
+
+    let cursor_sid = unsafe { CURSOR_SURFACE };
+    if cursor_sid != SurfaceId::NONE {
+        display.set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+        if cx != prev_cx || cy != prev_cy {
+            display.recompose().ok();
+        }
+    }
+
+    let prev = unsafe { PREV_BUTTONS };
+    unsafe { PREV_BUTTONS = buttons; }
+
+    // Left button down transition → click-to-focus
+    if buttons & 1 != 0 && prev & 1 == 0 {
+        if let Ok((hit_sid, _hit_pid)) = display.hit_test(cx as u32, cy as u32) {
+            if hit_sid != SurfaceId::NONE {
+                let cap = unsafe { WINDOW_CAP };
+                for i in 0..cap {
+                    if !win_ref(i).active {
+                        continue;
+                    }
+                    if win_ref(i).app_surface == hit_sid || win_ref(i).decor_surface == hit_sid {
+                        if !win_ref(i).focused {
+                            set_focus(display, i);
+                            if let Some(ref t) = taskbar {
+                                render_taskbar(display, t);
+                            }
+                        }
+                        // Check close button on decoration
+                        if win_ref(i).decor_surface == hit_sid {
+                            let gw = unsafe { GLYPH_W as i32 };
+                            let decor_local_x = cx - win_ref(i).x;
+                            let close_x = win_ref(i).width as i32 - gw - 6;
+                            if decor_local_x >= close_x {
+                                close_focused(display);
+                                relayout(display);
+                                if let Some(ref t) = taskbar {
+                                    render_taskbar(display, t);
+                                }
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn create_cursor(display: &DisplayClient) {
+    let stride = CURSOR_SIZE * 4;
+    let pages = 1u64;
+    let (cap, _) = match memory::shm_create(CURSOR_VADDR, pages) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    let grant = match capabilities::grant(cap as u64, display.pid()) {
+        Ok(g) => g as u32,
+        Err(_) => return,
+    };
+    let sid = match display.surface_create() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    if display.set_buffer(sid, grant, CURSOR_SIZE as u16, CURSOR_SIZE as u16, stride as u16, PIXEL_FORMAT_ARGB8888).is_err() {
+        return;
+    }
+    display.set_transform(sid, 0, 0, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+
+    // Render arrow cursor (white outline, black fill)
+    #[rustfmt::skip]
+    const ARROW: [u8; 16 * 16] = [
+        1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        1,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        1,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,
+        1,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0,
+        1,2,2,2,2,1,0,0,0,0,0,0,0,0,0,0,
+        1,2,2,2,2,2,1,0,0,0,0,0,0,0,0,0,
+        1,2,2,2,2,2,2,1,0,0,0,0,0,0,0,0,
+        1,2,2,2,2,2,2,2,1,0,0,0,0,0,0,0,
+        1,2,2,2,2,2,2,2,2,1,0,0,0,0,0,0,
+        1,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,
+        1,2,2,1,2,2,1,0,0,0,0,0,0,0,0,0,
+        1,2,1,0,1,2,2,1,0,0,0,0,0,0,0,0,
+        1,1,0,0,1,2,2,1,0,0,0,0,0,0,0,0,
+        1,0,0,0,0,1,2,2,1,0,0,0,0,0,0,0,
+        0,0,0,0,0,1,1,1,0,0,0,0,0,0,0,0,
+    ];
+
+    let ptr = CURSOR_VADDR as *mut u32;
+    for y in 0..16 {
+        for x in 0..16 {
+            let pixel = match ARROW[y * 16 + x] {
+                1 => 0xFFFFFFFF, // white outline
+                2 => 0xFF000000, // black fill
+                _ => 0x00000000, // transparent
+            };
+            unsafe { core::ptr::write_volatile(ptr.add(y * CURSOR_SIZE as usize + x), pixel); }
+        }
+    }
+
+    display.damage_full(sid, CURSOR_SIZE as u16, CURSOR_SIZE as u16).ok();
+    display.commit(sid).ok();
+
+    unsafe { CURSOR_SURFACE = sid; }
+    print::str(b"[DESKTOP] Cursor created\n");
+}
+
 fn process_pushed_event(
     display: &DisplayClient,
     taskbar: &Option<Surface>,
@@ -1056,15 +1187,17 @@ fn process_pushed_event(
         return;
     }
 
-    // Pushed event from input-router:
-    // [CMD_INPUT_READ_EVENT(0x24), event_type, event_type_dup, flags, kc_lo, kc_hi, mod, ...]
-    // The event_type is duplicated at bytes 1 and 2 due to the forward code copying msg.data[2..]
     let event_type = data[1];
 
     if event_type == INPUT_TYPE_KEY && len >= 6 {
         let flags = data[3];
         let keycode = u16::from_le_bytes([data[4], data[5]]);
         handle_key_event(display, taskbar, flags, keycode);
+    } else if event_type == INPUT_TYPE_MOUSE && len >= 8 {
+        let buttons = data[3];
+        let raw_x = i16::from_le_bytes([data[4], data[5]]);
+        let raw_y = i16::from_le_bytes([data[6], data[7]]);
+        handle_mouse_event(display, taskbar, buttons, raw_x, raw_y);
     }
 }
 
@@ -1140,6 +1273,9 @@ pub extern "C" fn _start() -> ! {
             None
         }
     };
+
+    // Create mouse cursor surface
+    create_cursor(&display);
 
     // Render initial content
     render_wallpaper_text(&display, &wallpaper);
