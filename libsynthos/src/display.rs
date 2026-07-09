@@ -18,6 +18,7 @@ const CMD_SURFACE_COMMIT: u8 = 0x16;
 const CMD_SURFACE_SET_INPUT_REGION: u8 = 0x17;
 const CMD_GET_DISPLAY_INFO: u8 = 0x18;
 const CMD_HIT_TEST: u8 = 0x1B;
+const CMD_LIST_SURFACES: u8 = 0x1C;
 
 const RSP_OK: u8 = 0x00;
 const RSP_INVALID_SURFACE: u8 = 0x01;
@@ -227,6 +228,26 @@ impl DisplayClient {
 
     pub fn damage_full(&self, surface: SurfaceId, width: u16, height: u16) -> Result<(), SyscallError> {
         self.damage(surface, DamageRect::new(0, 0, width, height))
+    }
+
+    pub fn list_surfaces(&self, owner_pid: u64) -> Result<([SurfaceId; 15], usize), SyscallError> {
+        let mut msg = [0u8; 9];
+        msg[0] = CMD_LIST_SURFACES;
+        msg[1..9].copy_from_slice(&owner_pid.to_le_bytes());
+        let reply = ipc::call(self.compositor_pid, &msg)?;
+        check_reply(&reply)?;
+        let count = reply.data[1] as usize;
+        let mut ids = [SurfaceId::NONE; 15];
+        for i in 0..count.min(15) {
+            let off = 2 + i * 4;
+            if off + 4 <= 64 {
+                ids[i] = SurfaceId::new(u32::from_le_bytes([
+                    reply.data[off], reply.data[off + 1],
+                    reply.data[off + 2], reply.data[off + 3],
+                ]));
+            }
+        }
+        Ok((ids, count.min(15)))
     }
 }
 

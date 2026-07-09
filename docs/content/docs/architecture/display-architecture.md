@@ -393,9 +393,14 @@ protocol messages and compressed pixel data over the network. A
 remote CTP client creates surfaces on behalf of a remote user.
 Session-scoped — remote sessions get their own session_id.
 
-**desktop-session:** Per-session window manager. Manages window
-decorations, tiling/stacking, and session-local UI. Optional — the
-compositor works without it (surfaces positioned by clients).
+**desktop-session:** Per-session window manager with three layout modes
+(tiling, floating, fullscreen). Dynamic page-backed window table — no
+artificial limit on managed windows. Acts as input intermediary: receives
+all keyboard events via the input-router, handles hotkeys (Alt+Tab focus
+cycle, Alt+T mode toggle, Alt+F fullscreen, Alt+L launcher, Alt+W close),
+forwards remaining events to the focused application. Renders server-side
+window decorations (title bar with close button) and a taskbar showing
+layout mode and window list. Optional — the compositor works without it.
 
 **tui-dashboard:** First display protocol client. Creates a fullscreen
 surface, renders system status with Noto Sans Mono bitmap font (10×16
@@ -442,6 +447,16 @@ Model-checked: 2.7M states, 277K distinct, depth 16, 0 errors.
 | SubmitRequiresContext | SUBMIT_3D requires live context |
 | NoUseAfterCtxDestroy | Destroyed contexts have no resources |
 | ResourceAttachedValid | Attached resources in valid state |
+
+**DesktopSession.tla** — window management invariants (spec exists, not yet model-checked).
+
+| Invariant | Property |
+|-----------|----------|
+| FocusSingularity | At most one window focused |
+| FocusExistence | If windows exist, exactly one is focused |
+| DecorationCoupling | Active windows always have decoration surfaces |
+| FocusedIsActive | Focused window is always in Active state |
+| CountConsistency | Window count matches actual active windows |
 
 **InputRouting.tla** — event delivery and focus (spec exists, not yet model-checked).
 

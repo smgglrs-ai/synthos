@@ -585,6 +585,7 @@ fn disk_discovery(nodes: &[GraphNode; MAX_NODES], count: usize) {
     let skip_names: &[&[u8]] = &[
         b"primer", b"policy_server", b"blk_driver", b"net_driver",
         b"storage_server", b"shm_server",
+        b"tui_dashboard",
     ];
 
     let mut offset: u8 = 0;

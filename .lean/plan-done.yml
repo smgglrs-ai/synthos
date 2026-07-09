@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 66 completed items
+# 67 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -396,6 +396,13 @@ Known limitations:
     priority: medium
     effort: M
     depends_on: ['SYNTHOS-056', 'SYNTHOS-057']
+
+  - id: "SYNTHOS-064"
+    title: "Graphical desktop session (window management policy monomer)"
+    status: done
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
 
   - id: "SYNTHOS-065"
     title: "Untyped memory abstraction (MMIO/DMA soundness)"

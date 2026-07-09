@@ -37,6 +37,7 @@ const CMD_SURFACE_SET_INPUT_REGION: u8 = 0x17;
 const CMD_GET_DISPLAY_INFO: u8 = 0x18;
 const CMD_FRAME_DONE: u8 = 0x19;
 const CMD_HIT_TEST: u8 = 0x1B;
+const CMD_LIST_SURFACES: u8 = 0x1C;
 
 const RSP_OK: u8 = 0x00;
 const RSP_INVALID_SURFACE: u8 = 0x01;
@@ -116,6 +117,7 @@ impl Surface {
 }
 
 const SURFACE_TABLE_VADDR: u64 = 0x500000;
+const Z_SORT_VADDR: u64 = 0x600000;
 
 static mut SURFACE_PTR: *mut Surface = core::ptr::null_mut();
 static mut SURFACE_CAP: usize = 0;
@@ -123,6 +125,9 @@ static mut NEXT_ID: u32 = 1;
 static mut NEXT_SHM_VADDR: u64 = SHM_MAP_BASE;
 static mut FOCUSED_SURFACE: u32 = 0;
 static mut INPUT_ROUTER_PID: u64 = 0;
+
+static mut Z_SORT_PTR: *mut (i32, usize) = core::ptr::null_mut();
+static mut Z_SORT_CAP: usize = 0;
 
 fn surface_count() -> usize {
     unsafe { SURFACE_CAP }
@@ -170,8 +175,37 @@ fn grow_surface_table() -> bool {
     }
 }
 
+fn grow_z_sort_buffer() {
+    unsafe {
+        let entry_size = core::mem::size_of::<(i32, usize)>();
+        let old_cap = Z_SORT_CAP;
+        let vaddr = Z_SORT_VADDR + (old_cap * entry_size) as u64;
+        let page_aligned = vaddr & !0xFFF;
+        let need_alloc = old_cap == 0 || (vaddr & 0xFFF) == 0;
+        if need_alloc {
+            if memory::shm_create(page_aligned, 1).is_err() {
+                print::str(b"[COMPOSITOR] grow_z_sort_buffer: shm_create failed\n");
+                return;
+            }
+        }
+        if old_cap == 0 {
+            Z_SORT_PTR = Z_SORT_VADDR as *mut (i32, usize);
+        }
+        let new_slots = (4096 - (vaddr as usize & 0xFFF)) / entry_size;
+        let new_slots = new_slots.max(1);
+        Z_SORT_CAP = old_cap + new_slots;
+    }
+}
+
+fn ensure_z_sort_capacity(needed: usize) {
+    while unsafe { Z_SORT_CAP } < needed {
+        grow_z_sort_buffer();
+    }
+}
+
 fn init_surface_table() {
     grow_surface_table();
+    grow_z_sort_buffer();
 }
 
 fn find_surface(id: u32) -> Option<usize> {
@@ -399,21 +433,21 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
 }
 
 fn compose_all(target: &ComposeTarget) {
-    // Build z-order sorted list
-    const MAX_Z_SORTED: usize = 256;
-    let mut z_sorted: [(i32, usize); MAX_Z_SORTED] = [(0, 0); MAX_Z_SORTED];
+    // Build z-order sorted list (page-backed, grows with surface table)
     let mut z_count = 0usize;
 
     unsafe {
+        ensure_z_sort_capacity(SURFACE_CAP);
+
         for i in 0..SURFACE_CAP {
             if (*SURFACE_PTR.add(i)).state == SurfaceState::Active && (*SURFACE_PTR.add(i)).shm_vaddr != 0 {
                 let z = (*SURFACE_PTR.add(i)).z_order;
                 let mut pos = z_count;
-                while pos > 0 && z_sorted[pos - 1].0 > z {
-                    z_sorted[pos] = z_sorted[pos - 1];
+                while pos > 0 && (*Z_SORT_PTR.add(pos - 1)).0 > z {
+                    core::ptr::write_volatile(Z_SORT_PTR.add(pos), *Z_SORT_PTR.add(pos - 1));
                     pos -= 1;
                 }
-                z_sorted[pos] = (z, i);
+                core::ptr::write_volatile(Z_SORT_PTR.add(pos), (z, i));
                 z_count += 1;
             }
         }
@@ -421,7 +455,7 @@ fn compose_all(target: &ComposeTarget) {
 
     // Compose back-to-front
     for i in 0..z_count {
-        let idx = z_sorted[i].1;
+        let (_, idx) = unsafe { *Z_SORT_PTR.add(i) };
         let surface = unsafe { &(*SURFACE_PTR.add(idx)) };
         compose_surface(surface, target);
     }
@@ -878,6 +912,33 @@ pub extern "C" fn _start() -> ! {
                 reply[1..5].copy_from_slice(&hit_sid.to_le_bytes());
                 reply[5..13].copy_from_slice(&hit_pid.to_le_bytes());
                 ipc::reply(caller, &reply[..13]).ok();
+            }
+
+            CMD_LIST_SURFACES => {
+                // [CMD, owner_pid:u64 LE] → [RSP_OK, count, sid1:u32, sid2:u32, ...]
+                let owner = u64::from_le_bytes([
+                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
+                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                ]);
+                let mut reply_buf = [0u8; 62];
+                reply_buf[0] = RSP_OK;
+                let mut count: u8 = 0;
+                let mut off = 2usize;
+                unsafe {
+                    for i in 0..SURFACE_CAP {
+                        if (*SURFACE_PTR.add(i)).state != SurfaceState::Free
+                            && (*SURFACE_PTR.add(i)).owner_pid == owner
+                        {
+                            if off + 4 > reply_buf.len() { break; }
+                            let sid = (*SURFACE_PTR.add(i)).id;
+                            reply_buf[off..off + 4].copy_from_slice(&sid.to_le_bytes());
+                            off += 4;
+                            count += 1;
+                        }
+                    }
+                }
+                reply_buf[1] = count;
+                ipc::reply(caller, &reply_buf[..off]).ok();
             }
 
             _ => {

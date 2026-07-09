@@ -1,6 +1,6 @@
 id: "SYNTHOS-064"
 title: "Graphical desktop session (window management policy monomer)"
-status: in_progress
+status: done
 priority: low
 effort: XL
 depends_on: ['SYNTHOS-056', 'SYNTHOS-057', 'SYNTHOS-059']
