@@ -47,6 +47,7 @@ static mut PENDING_X: i16 = 0;
 static mut PENDING_Y: i16 = 0;
 static mut BUTTONS: u8 = 0;
 static mut INPUT_DEV: Option<input::InputDevice> = None;
+static mut FIRST_EVENT: bool = true;
 
 fn find_second_virtio_input() -> Option<usize> {
     let count = pci::device_count().ok()?;
@@ -95,6 +96,16 @@ fn process_event(ev: &VirtioInputEvent) {
             }
         }
         EV_SYN => {
+            unsafe {
+                if FIRST_EVENT {
+                    FIRST_EVENT = false;
+                    print::str(b"[MOUSE] First event: x=");
+                    print::u64(PENDING_X as u64);
+                    print::str(b" y=");
+                    print::u64(PENDING_Y as u64);
+                    print::str(b"\n");
+                }
+            }
             flush_event();
         }
         _ => {}

@@ -499,10 +499,11 @@ fn floating_geometry(slot: usize, sw: u32, usable_h: u32) -> (i32, i32, u32, u32
     if w.float_initialized {
         return (w.float_x, w.float_y, w.float_w, w.float_h);
     }
-    let fw = sw * 6 / 10;
-    let fh = (usable_h - DECOR_HEIGHT) * 6 / 10;
-    let fx = ((sw - fw) / 2) as i32;
-    let fy = (DECOR_HEIGHT + (usable_h - DECOR_HEIGHT - fh) / 2) as i32;
+    let aidx = active_index_of(slot) as i32;
+    let fw = sw * 55 / 100;
+    let fh = (usable_h - DECOR_HEIGHT) * 55 / 100;
+    let fx = ((sw - fw) / 2) as i32 + aidx * 60;
+    let fy = (DECOR_HEIGHT + (usable_h - DECOR_HEIGHT - fh) / 2) as i32 + aidx * 50;
     let wm = win_mut(slot);
     wm.float_x = fx;
     wm.float_y = fy;
@@ -749,14 +750,23 @@ fn close_focused(display: &DisplayClient) {
 // ── Mode switching ──
 
 fn toggle_mode(display: &DisplayClient) {
-    unsafe {
-        LAYOUT_MODE = match LAYOUT_MODE {
+    let new_mode = unsafe {
+        match LAYOUT_MODE {
             WindowMode::Tiling => WindowMode::Floating,
             WindowMode::Floating => WindowMode::Tiling,
             WindowMode::Fullscreen => WindowMode::Tiling,
-        };
+        }
+    };
+    if new_mode == WindowMode::Floating {
+        let cap = unsafe { WINDOW_CAP };
+        for i in 0..cap {
+            if win_ref(i).active {
+                win_mut(i).float_initialized = false;
+            }
+        }
     }
-    let mode_name = match unsafe { LAYOUT_MODE } {
+    unsafe { LAYOUT_MODE = new_mode; }
+    let mode_name = match new_mode {
         WindowMode::Tiling => b"Tiling" as &[u8],
         WindowMode::Floating => b"Floating" as &[u8],
         WindowMode::Fullscreen => b"Fullscreen" as &[u8],
