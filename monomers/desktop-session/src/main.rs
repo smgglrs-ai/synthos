@@ -34,8 +34,8 @@ const DECOR_HEIGHT: u32 = 24;
 
 const BG_COLOR: u32 = 0xFF1A1A2E;
 const TASKBAR_COLOR: u32 = 0xFF16213E;
-const DECOR_FOCUSED: u32 = 0xFF0F3460;
-const DECOR_UNFOCUSED: u32 = 0xFF333333;
+const DECOR_FOCUSED: u32 = 0xFF1A5276;
+const DECOR_UNFOCUSED: u32 = 0xFF2C2C2C;
 const ACCENT: u32 = 0xFFE94560;
 
 // ── Linux evdev scancodes ──
