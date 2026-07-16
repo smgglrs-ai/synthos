@@ -75,8 +75,8 @@ fn flush_event() {
 fn process_event(ev: &VirtioInputEvent) {
     match ev.type_ {
         EV_ABS => match ev.code {
-            ABS_X => unsafe { PENDING_X = ev.value as i16; },
-            ABS_Y => unsafe { PENDING_Y = ev.value as i16; },
+            ABS_X => unsafe { PENDING_X = ev.value.min(32767) as i16; },
+            ABS_Y => unsafe { PENDING_Y = ev.value.min(32767) as i16; },
             _ => {}
         },
         EV_KEY => {
@@ -173,7 +173,9 @@ pub extern "C" fn _start() -> ! {
 
     let msix = match pci::request_msix(dev_idx, 0) {
         Ok(v) => {
-            irq::register(v).ok();
+            // request_msix already registers the IRQ forward in the kernel —
+            // do NOT call irq::register(v) again (double-registration wastes
+            // IRQ_FORWARDS table slots)
             print::str(b"[MOUSE] MSI-X vector ");
             print::u64(v as u64);
             print::str(b"\n");
@@ -185,7 +187,7 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    dev.setup_queue(0, &eventq, msix as u16);
+    dev.setup_queue(0, &eventq, 0);
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
     dev.notify_queue(0);
 
@@ -206,10 +208,13 @@ pub extern "C" fn _start() -> ! {
 
     print::str(b"[MOUSE] Registered as 'mouse0', entering service loop\n");
 
-    // Yield-poll: MSI-X for the second virtio-input device doesn't wake
-    // wait_events::wait (PCI MSI-X config issue). Yield-polling the used
-    // ring works reliably — 10 yields between polls balances latency
-    // vs CPU usage.
+    // MSI-X vectors are rejected by QEMU's virtio-input devices (the
+    // QUEUE_MSIX_VECTOR readback returns 0xFFFF). This is a kernel MSI-X
+    // configuration bug — enable_msix may not properly program the
+    // MSI-X table before the device accepts queue vectors.
+    //
+    // Workaround: yield-poll the used ring. 10 yields between polls
+    // balances latency vs CPU usage while avoiding starvation.
     loop {
         let mut got_event = false;
         while let Some((desc_idx, _len)) = eventq.poll_used() {

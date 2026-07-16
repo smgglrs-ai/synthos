@@ -172,7 +172,6 @@ pub extern "C" fn _start() -> ! {
 
     let msix = match pci::request_msix(dev_idx, 0) {
         Ok(v) => {
-            irq::register(v).ok();
             print::str(b"[KBD] MSI-X vector ");
             print::u64(v as u64);
             print::str(b"\n");
@@ -184,7 +183,9 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    dev.setup_queue(0, &eventq, msix as u16);
+    // QUEUE_MSIX_VECTOR takes the MSI-X table entry index (0), not the
+    // CPU interrupt vector (48+). request_msix used table_entry=0.
+    dev.setup_queue(0, &eventq, 0);
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
     dev.notify_queue(0);
 

@@ -232,6 +232,11 @@ impl VirtioDevice {
         self.select_queue(queue_idx);
         self.set_queue_size(queue.size);
         self.set_queue_msix_vector(msix_vector);
+        // Per virtio spec: device returns 0xFFFF if it cannot honor the vector
+        let readback = self.common.read16(COMMON_QUEUE_MSIX_VECTOR);
+        if readback == 0xFFFF && msix_vector != 0xFFFF {
+            crate::print::str(b"[VIRTIO] MSI-X vector rejected by device\n");
+        }
         self.set_queue_desc(queue.desc.paddr());
         self.set_queue_avail(queue.avail.paddr());
         self.set_queue_used(queue.used.paddr());

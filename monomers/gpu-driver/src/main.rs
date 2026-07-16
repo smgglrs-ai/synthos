@@ -384,7 +384,7 @@ pub extern "C" fn _start() -> ! {
         irq::register(msix).ok();
     }
 
-    dev.setup_queue(0, &controlq, msix as u16);
+    dev.setup_queue(0, &controlq, 0);
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);
     print::str(b"[GPU] Device initialized\n");
 
