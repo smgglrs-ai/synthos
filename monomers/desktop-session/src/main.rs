@@ -465,7 +465,9 @@ fn relayout(display: &DisplayClient) {
             .ok();
         }
     }
+}
 
+fn recompose(display: &DisplayClient) {
     display.recompose().ok();
 }
 
@@ -1011,35 +1013,30 @@ fn handle_key_event(display: &DisplayClient, taskbar: &Option<Surface>, flags: u
         match keycode {
             KEY_TAB => {
                 cycle_focus(display);
-                if let Some(ref t) = taskbar {
-                    render_taskbar(display, t);
-                }
+                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                recompose(display);
             }
             KEY_T => {
                 toggle_mode(display);
-                if let Some(ref t) = taskbar {
-                    render_taskbar(display, t);
-                }
+                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                recompose(display);
             }
             KEY_F => {
                 toggle_fullscreen(display);
-                if let Some(ref t) = taskbar {
-                    render_taskbar(display, t);
-                }
+                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                recompose(display);
             }
             KEY_W => {
                 close_focused(display);
                 relayout(display);
-                if let Some(ref t) = taskbar {
-                    render_taskbar(display, t);
-                }
+                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                recompose(display);
             }
             KEY_L => {
                 launch_next_program(display);
                 relayout(display);
-                if let Some(ref t) = taskbar {
-                    render_taskbar(display, t);
-                }
+                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                recompose(display);
             }
             _ => {
                 forward_key_to_focused(flags, keycode);
@@ -1107,11 +1104,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                     if win_ref(i).app_surface == hit_sid || win_ref(i).decor_surface == hit_sid {
                         if !win_ref(i).focused {
                             set_focus(display, i);
-                            if let Some(ref t) = taskbar {
-                                render_taskbar(display, t);
-                            }
+                            if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                            recompose(display);
                         }
-                        // Check close button on decoration
                         if win_ref(i).decor_surface == hit_sid {
                             let gw = unsafe { GLYPH_W as i32 };
                             let decor_local_x = cx - win_ref(i).x;
@@ -1119,9 +1114,8 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                             if decor_local_x >= close_x {
                                 close_focused(display);
                                 relayout(display);
-                                if let Some(ref t) = taskbar {
-                                    render_taskbar(display, t);
-                                }
+                                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                                recompose(display);
                             }
                         }
                         break;
@@ -1323,6 +1317,7 @@ pub extern "C" fn _start() -> ! {
     if let Some(ref t) = taskbar {
         render_taskbar(&display, t);
     }
+    recompose(&display);
 
     // Main event loop
     let sources = [EventSource::ipc(0)];

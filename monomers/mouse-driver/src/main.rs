@@ -227,7 +227,10 @@ pub extern "C" fn _start() -> ! {
         if got_event {
             dev.notify_queue(0);
         }
-        process::yield_now();
+        // Yield multiple times to avoid starving other processes
+        for _ in 0..10u32 {
+            process::yield_now();
+        }
     }
 }
 
