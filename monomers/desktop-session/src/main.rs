@@ -1092,8 +1092,13 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
 
     // Left button down transition → click-to-focus
     if buttons & 1 != 0 && prev & 1 == 0 {
+        // Move cursor off-screen temporarily so hit_test finds the window underneath
+        let cursor_sid = unsafe { CURSOR_SURFACE };
+        if cursor_sid != SurfaceId::NONE {
+            display.set_transform(cursor_sid, -100, -100, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+        }
         if let Ok((hit_sid, _hit_pid)) = display.hit_test(cx as u32, cy as u32) {
-            if hit_sid != SurfaceId::NONE {
+            if hit_sid != SurfaceId::NONE && hit_sid != cursor_sid {
                 let cap = unsafe { WINDOW_CAP };
                 for i in 0..cap {
                     if !win_ref(i).active {
@@ -1123,6 +1128,10 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                     }
                 }
             }
+        }
+        // Restore cursor position
+        if cursor_sid != SurfaceId::NONE {
+            display.set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
         }
     }
 }
