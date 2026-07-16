@@ -1,3 +1,9 @@
+- timestamp: "2026-07-10T12:00:00Z"
+  actor: claude
+  action: session
+  item: "SYNTHOS-064"
+  summary: "Desktop session continued: mouse driver (virtio-tablet, yield-poll then IRQ-driven), cursor rendering (16x16 ARGB8888 arrow), click-to-focus (hit_test + cursor dodge), floating mode stagger, size-aware tiling (CMD_CONFIGURE 0x1D), non-blocking recompose (CMD_RECOMPOSE 0x1E reply-before-compose), sysinfo program, display clipping (display_w/display_h in compositor). Fixed MSI-X QUEUE_MSIX_VECTOR bug (table entry index not CPU vector, TLA+ MSIXConfiguration.tla), kernel IRQ wakeup deadlock (try_drain from ISR via try_lock), compositor IPC blocking (TLA+ CompositorDesktopIPC.tla), service discovery race (TLA+ ServiceDiscovery.tla). Console surface hide, decoration contrast, drag-to-move wired. Primer updated to skip user programs for desktop spawning."
+
 - timestamp: "2026-07-09T12:00:00Z"
   actor: claude
   action: session
