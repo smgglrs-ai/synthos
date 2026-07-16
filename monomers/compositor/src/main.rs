@@ -932,8 +932,8 @@ pub extern "C" fn _start() -> ! {
             }
 
             CMD_RECOMPOSE => {
-                compose_all(&target);
                 ipc::reply(caller, &[RSP_OK]).ok();
+                compose_all(&target);
             }
 
             CMD_LIST_SURFACES => {

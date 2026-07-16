@@ -12,7 +12,6 @@ use libsynthos::virtio::{
     VirtioDevice, SplitQueue, VRING_DESC_F_WRITE,
     STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK,
 };
-use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::dma::DmaBuffer;
 use libsynthos::input;
 
@@ -207,13 +206,10 @@ pub extern "C" fn _start() -> ! {
 
     print::str(b"[MOUSE] Registered as 'mouse0', entering service loop\n");
 
-    let sources = if msix != 0 {
-        [EventSource::irq(msix, 0), EventSource::ipc(1)]
-    } else {
-        [EventSource::ipc(0), EventSource::ipc(1)]
-    };
-    let source_count = if msix != 0 { 2 } else { 1 };
-
+    // Yield-poll: MSI-X for the second virtio-input device doesn't wake
+    // wait_events::wait (PCI MSI-X config issue). Yield-polling the used
+    // ring works reliably — 10 yields between polls balances latency
+    // vs CPU usage.
     loop {
         let mut got_event = false;
         while let Some((desc_idx, _len)) = eventq.poll_used() {
@@ -227,7 +223,6 @@ pub extern "C" fn _start() -> ! {
         if got_event {
             dev.notify_queue(0);
         }
-        // Yield multiple times to avoid starving other processes
         for _ in 0..10u32 {
             process::yield_now();
         }

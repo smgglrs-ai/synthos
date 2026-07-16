@@ -1307,6 +1307,22 @@ pub extern "C" fn _start() -> ! {
     input::set_focus(wallpaper.id.0, unsafe { MY_PID }).ok();
     print::str(b"[DESKTOP] Input focus acquired\n");
 
+    // Hide console-server surface (retry until it registers)
+    for _ in 0..2000u32 {
+        if let Ok(console_pid) = services::lookup(b"console") {
+            if let Ok((ids, count)) = display.list_surfaces(console_pid) {
+                for j in 0..count {
+                    display.set_transform(ids[j], -10000, 0, 1, 1, -100).ok();
+                }
+                if count > 0 {
+                    print::str(b"[DESKTOP] Console surface hidden\n");
+                }
+            }
+            break;
+        }
+        process::yield_now();
+    }
+
     // Mount the SynthFS data partition to access user programs
     fs::mount(b"/data/", b"fs").ok();
 
