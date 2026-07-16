@@ -208,13 +208,11 @@ pub extern "C" fn _start() -> ! {
 
     print::str(b"[MOUSE] Registered as 'mouse0', entering service loop\n");
 
-    // MSI-X vectors are rejected by QEMU's virtio-input devices (the
-    // QUEUE_MSIX_VECTOR readback returns 0xFFFF). This is a kernel MSI-X
-    // configuration bug — enable_msix may not properly program the
-    // MSI-X table before the device accepts queue vectors.
-    //
-    // Workaround: yield-poll the used ring. 10 yields between polls
-    // balances latency vs CPU usage while avoiding starvation.
+    // Yield-poll the used ring. MSI-X QUEUE_MSIX_VECTOR is now accepted
+    // by the device, but wait_events::wait with IRQ source still doesn't
+    // wake reliably (drain_irq_wakeups runs on timer ticks, and the
+    // system can deadlock if no other runnable process drives ticks).
+    // Yield-poll avoids this by keeping the process in the ready queue.
     loop {
         let mut got_event = false;
         while let Some((desc_idx, _len)) = eventq.poll_used() {
