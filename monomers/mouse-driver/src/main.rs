@@ -215,29 +215,19 @@ pub extern "C" fn _start() -> ! {
     let source_count = if msix != 0 { 2 } else { 1 };
 
     loop {
-        let event = match libsynthos::wait_events::wait(
-            &sources[..source_count],
-            WaitMode::Deterministic,
-        ) {
-            Ok(e) => e,
-            Err(_) => {
-                process::yield_now();
-                continue;
-            }
-        };
-
+        let mut got_event = false;
         while let Some((desc_idx, _len)) = eventq.poll_used() {
             let buf_offset = (desc_idx as usize) * EVENT_BUF_SIZE;
             let ev: VirtioInputEvent = event_bufs.read_val(buf_offset);
             process_event(&ev);
             let buf_paddr = event_bufs.paddr() + (desc_idx as u64) * EVENT_BUF_SIZE as u64;
             eventq.add_buf(buf_paddr, EVENT_BUF_SIZE as u32, VRING_DESC_F_WRITE);
+            got_event = true;
         }
-        dev.notify_queue(0);
-
-        if event.is_irq() {
-            irq::ack(msix).ok();
+        if got_event {
+            dev.notify_queue(0);
         }
+        process::yield_now();
     }
 }
 
