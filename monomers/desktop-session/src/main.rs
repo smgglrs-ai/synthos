@@ -34,8 +34,8 @@ const DECOR_HEIGHT: u32 = 24;
 
 const BG_COLOR: u32 = 0xFF1A1A2E;
 const TASKBAR_COLOR: u32 = 0xFF16213E;
-const DECOR_FOCUSED: u32 = 0xFF1A5276;
-const DECOR_UNFOCUSED: u32 = 0xFF2C2C2C;
+const DECOR_FOCUSED: u32 = 0xFF2471A3;
+const DECOR_UNFOCUSED: u32 = 0xFF1C1C1C;
 const ACCENT: u32 = 0xFFE94560;
 
 // ── Linux evdev scancodes ──
@@ -143,6 +143,10 @@ static mut NEXT_SPAWN_IDX: u64 = 0;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
 static mut CURSOR_SURFACE: SurfaceId = SurfaceId(0);
 static mut CURSOR_X: i32 = 0;
+static mut DRAG_ACTIVE: bool = false;
+static mut DRAG_SLOT: usize = 0;
+static mut DRAG_OFFSET_X: i32 = 0;
+static mut DRAG_OFFSET_Y: i32 = 0;
 static mut CURSOR_Y: i32 = 0;
 static mut PREV_BUTTONS: u8 = 0;
 
@@ -1087,9 +1091,45 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
     let prev = unsafe { PREV_BUTTONS };
     unsafe { PREV_BUTTONS = buttons; }
 
-    // Left button down transition → click-to-focus
+    // Drag in progress: move the window (floating mode only)
+    if unsafe { DRAG_ACTIVE } && buttons & 1 != 0 {
+        if unsafe { LAYOUT_MODE } == WindowMode::Floating {
+            let slot = unsafe { DRAG_SLOT };
+            if win_ref(slot).active {
+                let new_x = cx - unsafe { DRAG_OFFSET_X };
+                let new_y = cy - unsafe { DRAG_OFFSET_Y };
+                let w = win_ref(slot).width;
+                let h = win_ref(slot).height;
+
+                win_mut(slot).x = new_x;
+                win_mut(slot).y = new_y;
+                win_mut(slot).float_x = new_x;
+                win_mut(slot).float_y = new_y;
+
+                let z = APP_Z_BASE + 50;
+                if win_ref(slot).app_surface != SurfaceId::NONE {
+                    display.set_transform(win_ref(slot).app_surface, new_x, new_y, w, h, z).ok();
+                }
+                display.set_transform(
+                    win_ref(slot).decor_surface,
+                    new_x, new_y - DECOR_HEIGHT as i32,
+                    w, DECOR_HEIGHT,
+                    z + DECOR_Z_OFFSET,
+                ).ok();
+                display.recompose().ok();
+            }
+        }
+        return;
+    }
+
+    // Button released → end drag
+    if buttons & 1 == 0 && prev & 1 != 0 {
+        unsafe { DRAG_ACTIVE = false; }
+        return;
+    }
+
+    // Left button down transition → click-to-focus + start drag
     if buttons & 1 != 0 && prev & 1 == 0 {
-        // Move cursor off-screen temporarily so hit_test finds the window underneath
         let cursor_sid = unsafe { CURSOR_SURFACE };
         if cursor_sid != SurfaceId::NONE {
             display.set_transform(cursor_sid, -100, -100, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
@@ -1107,6 +1147,7 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                             if let Some(ref t) = taskbar { render_taskbar(display, t); }
                             recompose(display);
                         }
+                        // Decoration click: close button or start drag
                         if win_ref(i).decor_surface == hit_sid {
                             let gw = unsafe { GLYPH_W as i32 };
                             let decor_local_x = cx - win_ref(i).x;
@@ -1116,6 +1157,13 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                                 relayout(display);
                                 if let Some(ref t) = taskbar { render_taskbar(display, t); }
                                 recompose(display);
+                            } else if unsafe { LAYOUT_MODE } == WindowMode::Floating {
+                                unsafe {
+                                    DRAG_ACTIVE = true;
+                                    DRAG_SLOT = i;
+                                    DRAG_OFFSET_X = cx - win_ref(i).x;
+                                    DRAG_OFFSET_Y = cy - (win_ref(i).y - DECOR_HEIGHT as i32);
+                                }
                             }
                         }
                         break;
@@ -1123,7 +1171,6 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                 }
             }
         }
-        // Restore cursor position
         if cursor_sid != SurfaceId::NONE {
             display.set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
         }
@@ -1307,20 +1354,21 @@ pub extern "C" fn _start() -> ! {
     input::set_focus(wallpaper.id.0, unsafe { MY_PID }).ok();
     print::str(b"[DESKTOP] Input focus acquired\n");
 
-    // Hide console-server surface (retry until it registers)
-    for _ in 0..2000u32 {
-        if let Ok(console_pid) = services::lookup(b"console") {
+    // Hide console-server surface — wait for it to register AND create
+    // its surface, then move it off-screen
+    if let Ok(console_pid) = services::lookup(b"console") {
+        for _ in 0..5000u32 {
             if let Ok((ids, count)) = display.list_surfaces(console_pid) {
-                for j in 0..count {
-                    display.set_transform(ids[j], -10000, 0, 1, 1, -100).ok();
-                }
                 if count > 0 {
+                    for j in 0..count {
+                        display.set_transform(ids[j], -10000, 0, 1, 1, -100).ok();
+                    }
                     print::str(b"[DESKTOP] Console surface hidden\n");
+                    break;
                 }
             }
-            break;
+            process::yield_now();
         }
-        process::yield_now();
     }
 
     // Mount the SynthFS data partition to access user programs
