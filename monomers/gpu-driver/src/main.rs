@@ -380,9 +380,6 @@ pub extern "C" fn _start() -> ! {
     });
 
     let msix = pci::request_msix(dev_idx, 0).unwrap_or(0);
-    if msix != 0 {
-        irq::register(msix).ok();
-    }
 
     dev.setup_queue(0, &controlq, 0);
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK);

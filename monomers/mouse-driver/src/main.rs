@@ -208,27 +208,36 @@ pub extern "C" fn _start() -> ! {
 
     print::str(b"[MOUSE] Registered as 'mouse0', entering service loop\n");
 
-    // Yield-poll the used ring. MSI-X QUEUE_MSIX_VECTOR is now accepted
-    // by the device, but wait_events::wait with IRQ source still doesn't
-    // wake reliably (drain_irq_wakeups runs on timer ticks, and the
-    // system can deadlock if no other runnable process drives ticks).
-    // Yield-poll avoids this by keeping the process in the ready queue.
+    let wait_sources = [
+        libsynthos::wait_events::EventSource::irq(msix, 0),
+        libsynthos::wait_events::EventSource::ipc(1),
+    ];
+    let wait_count = if msix != 0 { 2 } else { 1 };
+
     loop {
-        let mut got_event = false;
+        match libsynthos::wait_events::wait(
+            &wait_sources[..wait_count],
+            libsynthos::wait_events::WaitMode::Deterministic,
+        ) {
+            Ok(ev) => {
+                if ev.is_irq() {
+                    irq::ack(msix).ok();
+                }
+            }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
+        }
+
         while let Some((desc_idx, _len)) = eventq.poll_used() {
             let buf_offset = (desc_idx as usize) * EVENT_BUF_SIZE;
             let ev: VirtioInputEvent = event_bufs.read_val(buf_offset);
             process_event(&ev);
             let buf_paddr = event_bufs.paddr() + (desc_idx as u64) * EVENT_BUF_SIZE as u64;
             eventq.add_buf(buf_paddr, EVENT_BUF_SIZE as u32, VRING_DESC_F_WRITE);
-            got_event = true;
         }
-        if got_event {
-            dev.notify_queue(0);
-        }
-        for _ in 0..10u32 {
-            process::yield_now();
-        }
+        dev.notify_queue(0);
     }
 }
 

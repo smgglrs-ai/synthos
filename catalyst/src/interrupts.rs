@@ -110,15 +110,22 @@ pub fn ack_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) {
 }
 
 /// Called from interrupt handlers to notify registered user-space processes.
-/// Only updates atomic pending count — does NOT take any locks.
+/// Sets atomic wakeup flag, then tries to drain immediately if the
+/// scheduler lock is available. Falls back to deferred drain via tick()
+/// if the lock is held (avoids deadlock with spinlock from ISR).
 fn notify_irq_forward(vector: u8) {
+    let mut any_pending = false;
     for entry in &IRQ_FORWARDS {
         if entry.active.load(Ordering::Relaxed)
             && entry.vector.load(Ordering::Relaxed) == vector
         {
             entry.pending_count.fetch_add(1, Ordering::Relaxed);
             entry.wakeup_pending.store(true, Ordering::Release);
+            any_pending = true;
         }
+    }
+    if any_pending {
+        crate::scheduler::try_drain_irq_wakeups();
     }
 }
 

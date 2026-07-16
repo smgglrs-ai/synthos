@@ -715,6 +715,14 @@ pub fn tick() {
     SCHEDULER.lock().tick()
 }
 
+/// Try to drain IRQ wakeups from interrupt context.
+/// Uses try_lock to avoid deadlocking if the scheduler lock is held.
+pub fn try_drain_irq_wakeups() {
+    if let Some(mut sched) = SCHEDULER.try_lock() {
+        sched.drain_irq_wakeups();
+    }
+}
+
 /// Current process yields
 pub fn yield_current() {
     SCHEDULER.lock().yield_current()
