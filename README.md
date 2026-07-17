@@ -1,148 +1,109 @@
 # SynthOS
 
 [![Verification](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml)
-[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-507-blue)](./catalyst-verified/)
-[![TLA+ Properties](https://img.shields.io/badge/TLA+_Properties-105-green)](./formal/tla/)
-[![TLA+ ↔ Kani](https://img.shields.io/badge/TLA+_↔_Kani-100%25-brightgreen)](./formal/refinement/)
-[![Unsafe Coverage](https://img.shields.io/badge/Unsafe_Coverage-48%25-yellow)](./analyze-coverage.sh)
-[![Phase](https://img.shields.io/badge/Phase-5G_Complete-brightgreen)](./docs/)
+[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-951-blue)](./catalyst-verified/)
+[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-39-green)](./formal/tla/)
+[![Verus Proofs](https://img.shields.io/badge/Verus_Proofs-194-purple)](./catalyst-verified/)
 
-A formally verified microkernel operating system built from first principles, combining capability-based security with compositional verification.
+A formally verified microkernel operating system built from first principles, combining capability-based security with three-layer compositional verification (Verus, Kani, TLA+).
 
 ## Design Philosophy
 
-SynthOS is governed by six axioms defined in the [Constitution](./docs/CONSTITUTION.md), descended from the Axiom OS specification (2025):
+SynthOS is governed by six axioms:
 
-1. **Provability** — Correctness is proven with machine-checked proofs (TLA+ and Kani), not just tested.
+1. **Provability** — Correctness is proven with machine-checked proofs, not just tested.
 2. **Minimalism** — The kernel (Catalyst) is the smallest possible trusted computing base; drivers and filesystems run in user space.
 3. **Capabilities** — No process has ambient authority; all resource access requires explicit, unforgeable capability tokens.
-4. **Intent** — Processes declare their allowed behavior in a manifest; the system enforces it as mandatory access control.
+4. **Intent** — Processes declare their allowed behavior in a manifest; the kernel enforces it.
 5. **Structured Communication** — Native IPC uses strongly-typed structured data, not unstructured byte streams.
-6. **AI-Native Safety** — AI workloads get domain-specific isolation: GPU capability gating, Dilithium2 model signing, per-model sandboxing, and tamper-evident provenance.
+6. **Cross-disciplinary** — Research principles from biology, physics, and mathematics before defaulting to established CS patterns.
 
-## 🔬 Formal Verification
+## What It Does
 
-SynthOS uses a hybrid verification approach combining:
+SynthOS boots to a graphical desktop with tiling/floating/fullscreen window management, mouse and keyboard input, login, shell, NVMe storage, igb networking, and 14 user-space servers — all capability-secured with post-quantum signatures (ML-DSA-44).
 
-- **[Kani](https://model-checking.github.io/kani/)** - 507 harnesses verifying core data structures (bounded model checking)
-- **[TLA+](https://lamport.azurewebsites.net/tla/tla.html)** - 105 properties across 14 specifications with invariants and liveness
-- **100% TLA+ ↔ Kani Correspondence** - All TLA+ properties have corresponding Kani verification harnesses
-- **Automated CI** - All proofs check on every commit
+**Kernel (Catalyst):** 24K lines of Rust. 33 syscalls covering process management, IPC, memory, capabilities, I/O, filesystem. Preemptive SMP scheduler. Demand paging. MSI-X interrupts.
 
-### Verification Coverage
+**User space:** 14 monomers (GPU driver, compositor, desktop session, console, storage server, network driver, input router, shell, login, credential store, policy server, CTP server, keyboard driver, mouse driver). 6 user programs.
 
-| Component | Harnesses | TLA+ | Status |
-|-----------|-----------|------|--------|
-| Types & Properties (catalyst-verified) | 85 | — | ✅ Verified |
-| Catalyst Implementation | 91 | ✓ | ✅ Verified |
-| Bootloader (UEFI) | 19 | ✓ | ✅ Verified |
-| Polymer Format | 12 | — | ✅ Verified |
-| Memory Management | 10 | ✓ | ✅ Verified |
+## Formal Verification
 
-**Coverage Metrics:**
-- **507 Kani harnesses** across all crates (catalyst-verified: 116, catalyst: 360, bootloader: 31)
-- **48% unsafe block coverage** (38/79 unsafe blocks in verified files)
-- **105 TLA+ properties** across 14 specifications (invariants and liveness)
-- **100% TLA+ ↔ Kani correspondence** - Complete formal mapping (480 harnesses mapped to 105 properties)
-- **3 refinement mappings** (IPC-Memory, Scheduler-IPC, complete TLA+→Kani semantic mapping)
+Three complementary verification methods with a compositional contract registry:
 
-Run `./analyze-coverage.sh` for quick analysis or `./analyze-coverage.sh --kani` for full Kani source coverage.
+| Method | Tool | Coverage | What it proves |
+|--------|------|----------|----------------|
+| **Deductive** | [Verus](https://verus-lang.github.io/verus/) | 194 spec/proof functions, 8 assumes | Properties hold for ALL inputs (unbounded) |
+| **Bounded** | [Kani](https://model-checking.github.io/kani/) | 951 proof harnesses | Corner cases up to bounded input sizes |
+| **Protocol** | [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | 39 specs, 44 configs | Concurrent protocols, state machines |
 
-## ✨ Key Features
+**Verified subsystems:** page frame allocator, typed pool allocator (thermodynamics-inspired), IPC, scheduler, paging, capabilities, sessions, IFC labels, compositor blend, CTP protocol, service graph, shared memory, interrupt forwarding, MSI-X, TLB shootdown, virtio-GPU, display protocol, preemption, sleep/wake.
 
-- **Capability-based security** - All operations require unforgeable capabilities
-- **Polymer binary format** - Custom executable format with embedded capabilities and post-quantum signatures
-- **Verified bootloader** - 80-90% coverage (exceeds seL4's ~40%)
-- **Microkernel design** - Minimal trusted computing base (TCB)
-- **Zero-copy IPC** - Shared memory with capability-based permission enforcement
+**Contract registry** (`formal/contracts/registry.yaml`): assume-guarantee chains across 6 layers, from frame allocator to display pipeline.
 
-## 🚀 Quick Start
+### Build & Verify
+
+```bash
+# Build
+cargo build --workspace
+cd bootloader-uefi && cargo build --release && cd ..
+
+# Test
+./scripts/test-catalyst-boot.sh --headless    # QEMU boot test (expects exit 33)
+./scripts/run-tests.sh                        # Unit tests
+
+# Verify
+./scripts/run-kani.sh                         # Kani (951 harnesses)
+./scripts/run-verus.sh                        # Verus (194 specs)
+cd formal/tla && tlc -workers auto Scheduler_Interrupt_Atomicity.tla \
+  -config Scheduler_Interrupt_Atomicity.cfg   # TLA+ (one spec)
+```
 
 ### Prerequisites
 
 ```bash
-# Install Rust nightly
-rustup toolchain install nightly
+# Rust nightly (pinned in rust-toolchain.toml)
+rustup toolchain install nightly-2026-05-31
 
-# Install Kani (for verification)
-cargo install --locked kani-verifier
-cargo kani setup
-
-# Install QEMU (for testing)
+# QEMU + UEFI firmware
 sudo apt install qemu-system-x86 ovmf mtools dosfstools
 
-# Install TLA+ (for specification checking)
-# Download from https://github.com/tlaplus/tlaplus/releases
+# Kani (bounded model checking)
+cargo install --locked kani-verifier@0.67.0 && cargo kani setup
+
+# Verus (deductive verification) — optional, see scripts/run-verus.sh
+# TLA+ (protocol verification) — install tla2tools.jar
 ```
 
-### Build & Test
+## Architecture
+
+```
+UEFI firmware → synthos-boot.efi → catalyst.poly → user programs (.poly)
+```
+
+| Component | Description |
+|-----------|-------------|
+| **Catalyst** | Microkernel: scheduler, IPC, paging, syscalls, interrupts (24K lines) |
+| **catalyst-verified** | Pure safe Rust: verified algorithms with inline Verus specs (13K lines) |
+| **Polymer format** | Custom binary format with ML-DSA-44 post-quantum signatures |
+| **libsynthos** | User-space syscall wrapper library (4.6K lines) |
+| **Monomers** | 14 user-space servers (11K lines) |
+| **libdatapath** | Verified packet processing library (1.9K lines) |
+
+## Documentation
+
+The documentation site is built with [Zola](https://www.getzola.org/):
 
 ```bash
-# Build the kernel
-cargo build --workspace
-
-# Run all tests (UEFI boot in QEMU)
-./test-catalyst-boot.sh
-
-# Run verification
-./run-kani.sh                                    # Kani verification (all harnesses)
-./analyze-coverage.sh                            # Quick coverage analysis
-./analyze-coverage.sh --kani                     # Full Kani source coverage
-
-# TLA+ verification
-tlc -workers 4 formal/tla/Scheduler.tla -config formal/tla/Scheduler.cfg
-
-# Runtime coverage (experimental)
-./run-coverage.sh                                # Build with minicov + run in QEMU
+cd docs && zola build    # Build docs
+cd docs && zola serve    # Local preview at http://127.0.0.1:1111
 ```
 
-## 📖 Documentation
+- [Architecture](./docs/content/docs/architecture/) — boot chain, components, design principles, sessions
+- [Kernel](./docs/content/docs/kernel/) — scheduler, IPC, paging, capabilities
+- [Security](./docs/content/docs/security/) — capability model, IFC labels, manifests
+- [Verification](./docs/content/docs/verification/) — Kani, Verus, TLA+ coverage
+- [Development](./docs/content/docs/development/) — building, testing, adding monomers
 
-- **[CLAUDE.md](./CLAUDE.md)** - Project status and build instructions
-- **[SPEC.md](./SPEC.md)** - System specification
-- **[formal/](./formal/)** - TLA+ specifications and proofs
-- **[docs/](./docs/)** - Research papers and design documents
-- **[docs/COVERAGE_TOOLS.md](./docs/COVERAGE_TOOLS.md)** - Coverage analysis tools guide
-- **[docs/COVERAGE_IMPROVEMENT_PLAN.md](./docs/COVERAGE_IMPROVEMENT_PLAN.md)** - Coverage improvement roadmap
+## License
 
-## 🔬 Research & Publication
-
-SynthOS is a research project exploring:
-- Hybrid verification (automated model checking + theorem proving)
-- Verified bootloaders
-- Post-quantum secure executable formats
-- Capability-native operating systems
-
-**Current Status:** Phase 5G Complete - User/Kernel Separation with Polymer Binary Loading
-
-Run `./analyze-coverage.sh` for current verification metrics.
-
-## 📊 Comparison
-
-| System | Tool | Verified LOC | Refinement | Concurrency |
-|--------|------|--------------|------------|-------------|
-| seL4 | Isabelle/HOL | ~10,000 | ✓ Full | ✓ Owicki-Gries |
-| CertiKOS | Coq | ~6,500 | ✓ Layered | ✓ Fine-grained locks |
-| **SynthOS** | **Kani + TLA+** | **~1,223** | **—** | **—** |
-
-**SynthOS Advantages:**
-- ✓ Higher bootloader coverage (80-90% vs seL4's ~40%)
-- ✓ Faster verification (~3s Kani + <1s TLA+ vs hours for Isabelle)
-- ✓ Automated push-button verification (CI/CD ready)
-
-**SynthOS Gaps (Future Work):**
-- ⚠️ No end-to-end refinement proofs
-- ⚠️ No concurrent execution verification
-- ⚠️ Lock implementations not verified
-
-## 📄 License
-
-MIT License - See [LICENSE](./LICENSE) for details.
-
-## 🤝 Contributing
-
-This is a research project. Contributions welcome! Please see [CONTRIBUTING.md](./CONTRIBUTING.md) for guidelines.
-
----
-
-**Generated with [Claude Code](https://claude.com/claude-code)**
+MIT License — See [LICENSE](./LICENSE) for details.

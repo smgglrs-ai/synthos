@@ -29,7 +29,10 @@ trap cleanup EXIT
 echo "Running unit tests (host target)..."
 echo "===================================="
 
-cargo test -p catalyst-verified -p interfaces "$@"
+# catalyst-verified and interfaces are excluded from the workspace,
+# so use --manifest-path instead of -p
+cargo test --manifest-path catalyst-verified/Cargo.toml "$@"
+cargo test --manifest-path interfaces/Cargo.toml "$@"
 
 echo ""
 echo "===================================="

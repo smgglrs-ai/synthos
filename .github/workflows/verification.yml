@@ -20,11 +20,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly-2024-08-06
+          toolchain: nightly-2026-05-31
 
       - name: Install Kani
         run: |
-          cargo install --locked kani-verifier
+          cargo install --locked kani-verifier@0.67.0
           cargo kani setup
 
       - name: Cache Cargo dependencies
@@ -41,7 +41,7 @@ jobs:
       - name: Run Kani verification
         run: |
           echo "::group::Kani Verification Output"
-          ./run-kani.sh | tee kani-output.log
+          ./scripts/run-kani.sh | tee kani-output.log
           echo "::endgroup::"
 
       - name: Check verification results
@@ -68,88 +68,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install TLA+ Toolbox
+      - name: Install TLA+ tools
         run: |
-          wget https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/TLAToolbox-1.8.0-linux.gtk.x86_64.zip
-          unzip -q TLAToolbox-1.8.0-linux.gtk.x86_64.zip -d tla-toolbox
-          echo "$PWD/tla-toolbox/toolbox" >> $GITHUB_PATH
+          mkdir -p ~/.local/share/tlaplus
+          wget -q https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar \
+            -O ~/.local/share/tlaplus/tla2tools.jar
+          mkdir -p ~/.local/bin
+          cat > ~/.local/bin/tlc << 'SCRIPT'
+          #!/bin/bash
+          java -XX:+UseParallelGC -cp ~/.local/share/tlaplus/tla2tools.jar tlc2.TLC "$@"
+          SCRIPT
+          chmod +x ~/.local/bin/tlc
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
 
-      - name: Verify IPC Protocol
+      - name: Verify all TLA+ specifications
         run: |
-          echo "::group::IPC Protocol Verification"
           cd formal/tla
-          tlc -workers auto IPCProtocol.tla -config IPCProtocol.cfg | tee ../../ipc-output.log
-          echo "::endgroup::"
-
-      - name: Verify Scheduler
-        run: |
-          echo "::group::Scheduler Verification"
-          cd formal/tla
-          tlc -workers auto Scheduler.tla -config Scheduler.cfg | tee ../../scheduler-output.log
-          echo "::endgroup::"
-
-      - name: Verify Memory Capability
-        run: |
-          echo "::group::Memory Capability Verification"
-          cd formal/tla
-          tlc -workers auto MemoryCapability.tla -config MemoryCapability.cfg | tee ../../memory-cap-output.log
-          echo "::endgroup::"
-
-      - name: Verify Page Table
-        run: |
-          echo "::group::Page Table Verification"
-          cd formal/tla
-          tlc -workers auto PageTable.tla -config PageTable.cfg | tee ../../page-table-output.log
-          echo "::endgroup::"
-
-      - name: Verify Page Frame Allocator
-        run: |
-          echo "::group::Page Frame Allocator Verification"
-          cd formal/tla
-          tlc -workers auto PageFrameAllocator.tla -config PageFrameAllocator.cfg | tee ../../allocator-output.log
-          echo "::endgroup::"
-
-      - name: Verify Bootloader
-        run: |
-          echo "::group::Bootloader Verification"
-          cd formal/tla
-          tlc -workers auto Bootloader.tla -config Bootloader.cfg | tee ../../bootloader-output.log
-          echo "::endgroup::"
-
-      - name: Verify Service Registry
-        run: |
-          echo "::group::Service Registry Verification"
-          cd formal/tla
-          tlc -workers auto ServiceRegistry.tla -config ServiceRegistry.cfg | tee ../../service-registry-output.log
-          echo "::endgroup::"
-
-      - name: Verify IRQ Forwarding
-        run: |
-          echo "::group::IRQ Forwarding Verification"
-          cd formal/tla
-          tlc -workers auto IrqForwarding.tla -config IrqForwarding.cfg | tee ../../irq-forwarding-output.log
-          echo "::endgroup::"
-
-      - name: Verify Spawn Lifecycle
-        run: |
-          echo "::group::Spawn Lifecycle Verification"
-          cd formal/tla
-          tlc -workers auto SpawnLifecycle.tla -config SpawnLifecycle.cfg | tee ../../spawn-lifecycle-output.log
-          echo "::endgroup::"
-
-      - name: Check TLA+ results
-        run: |
           FAILED=0
-          for log in ipc-output.log scheduler-output.log memory-cap-output.log page-table-output.log allocator-output.log bootloader-output.log service-registry-output.log irq-forwarding-output.log spawn-lifecycle-output.log; do
-            if grep -q "Error:" "$log"; then
-              echo "❌ TLA+ verification failed in $log"
-              FAILED=1
+          CHECKED=0
+          for cfg in *.cfg; do
+            name="${cfg%.cfg}"
+            # Skip variant configs run by the base spec
+            case "$name" in *-large|*-balanced|*-fast|*-minimal) continue;; esac
+            [ ! -f "${name}.tla" ] && continue
+            echo "::group::$name"
+            if tlc -workers auto "${name}.tla" -config "$cfg" 2>&1 | tee "../../${name}-output.log"; then
+              if grep -q "Error:" "../../${name}-output.log"; then
+                echo "❌ $name FAILED"
+                FAILED=$((FAILED + 1))
+              else
+                CHECKED=$((CHECKED + 1))
+              fi
+            else
+              echo "❌ $name FAILED (exit code $?)"
+              FAILED=$((FAILED + 1))
             fi
+            echo "::endgroup::"
           done
-          if [ $FAILED -eq 1 ]; then
-            exit 1
-          fi
-          echo "✅ All TLA+ specifications verified successfully"
+          echo "✅ Checked $CHECKED specs, $FAILED failures"
+          [ $FAILED -gt 0 ] && exit 1
+          echo "TLA_SPEC_COUNT=$CHECKED" >> $GITHUB_ENV
 
       - name: Upload TLA+ results
         uses: actions/upload-artifact@v4
@@ -158,12 +116,10 @@ jobs:
           name: tla-verification-results
           path: |
             *-output.log
-            formal/tla/*.out
 
-  build-test:
-    name: Build & Boot Test
-    runs-on: ubuntu-24.04  # Use 24.04 for 4M OVMF support
-    needs: [kani-verification, tla-verification]
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -171,7 +127,34 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-05-31
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Run unit tests
+        run: ./scripts/run-tests.sh
+
+  build-test:
+    name: Build & Boot Test
+    runs-on: ubuntu-24.04
+    needs: [kani-verification, tla-verification, unit-tests]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2026-05-31
 
       - name: Install dependencies
         run: |
@@ -207,7 +190,7 @@ jobs:
 
       - name: Run boot tests
         run: |
-          ./test-catalyst-boot.sh | tee boot-test.log
+          ./scripts/test-catalyst-boot.sh --headless | tee boot-test.log
           if [ $? -ne 0 ]; then
             echo "❌ Boot test failed"
             exit 1
@@ -224,7 +207,7 @@ jobs:
   verification-summary:
     name: Verification Summary
     runs-on: ubuntu-latest
-    needs: [kani-verification, tla-verification, build-test]
+    needs: [kani-verification, tla-verification, unit-tests, build-test]
     if: always()
     steps:
       - name: Download all artifacts
@@ -232,33 +215,27 @@ jobs:
 
       - name: Generate summary
         run: |
-          echo "# 🔬 SynthOS Verification Summary" >> $GITHUB_STEP_SUMMARY
+          echo "# SynthOS Verification Summary" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
           echo "## Kani Model Checking" >> $GITHUB_STEP_SUMMARY
           if [ -f kani-verification-results/kani-output.log ]; then
             SUCCESS=$(grep -c "VERIFICATION:- SUCCESSFUL" kani-verification-results/kani-output.log || echo "0")
-            echo "- ✅ **$SUCCESS harnesses verified**" >> $GITHUB_STEP_SUMMARY
+            echo "- **$SUCCESS harnesses verified**" >> $GITHUB_STEP_SUMMARY
           fi
           echo "" >> $GITHUB_STEP_SUMMARY
 
           echo "## TLA+ Model Checking" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ IPC Protocol" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Scheduler" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Memory Capability" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Page Table" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Page Frame Allocator" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Bootloader" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Service Registry" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ IRQ Forwarding" >> $GITHUB_STEP_SUMMARY
-          echo "- ✅ Spawn Lifecycle" >> $GITHUB_STEP_SUMMARY
+          SPEC_COUNT=$(ls tla-verification-results/*-output.log 2>/dev/null | wc -l)
+          SPEC_PASS=$(grep -l "Model checking completed. No error" tla-verification-results/*-output.log 2>/dev/null | wc -l)
+          echo "- **$SPEC_PASS / $SPEC_COUNT specs verified**" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
           echo "## Boot Test" >> $GITHUB_STEP_SUMMARY
           if [ -f boot-test-results/boot-test.log ]; then
-            if grep -q "✓ ALL TESTS PASSED" boot-test-results/boot-test.log; then
-              echo "- ✅ **All kernel tests passed**" >> $GITHUB_STEP_SUMMARY
+            if grep -q "ALL TESTS PASSED" boot-test-results/boot-test.log; then
+              echo "- **All kernel tests passed**" >> $GITHUB_STEP_SUMMARY
             else
-              echo "- ❌ Boot tests failed" >> $GITHUB_STEP_SUMMARY
+              echo "- Boot tests failed" >> $GITHUB_STEP_SUMMARY
             fi
           fi
