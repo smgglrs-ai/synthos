@@ -108,4 +108,6 @@ HandshakeMonotonic ==
     /\ state = "Rejected" => state' = "Rejected" \/ state' = "Disconnected"
     /\ state = "Disconnected" => state' = "Disconnected"
 
+StateConstraint == ipcCount <= 8 /\ ipcDenied <= 8
+
 ====
