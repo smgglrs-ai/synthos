@@ -66,6 +66,7 @@ mod ap_trampoline;
 pub mod framebuffer;
 mod process_pools;
 mod trace;
+mod audit;
 mod compiler_builtins;
 mod kernel_tests;
 
@@ -270,6 +271,10 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     test_typed_pool();
     scheduler::init();
     trace::init(boot_info);
+    if boot_info.boot_flags & interfaces::boot_info::BOOT_FLAG_AUDIT != 0 {
+        audit::enable();
+        log_info!("Security audit log enabled\n\r");
+    }
     acpi::init(boot_info.acpi_rsdp_addr);
     pci::init();
 

@@ -51,6 +51,11 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
 
     // Mandatory IFC: Bell-LaPadula no-write-down check
     if !crate::scheduler::check_ifc(sender, target) {
+        crate::audit::ifc_denied(
+            sender.as_u64(), target.as_u64(),
+            crate::scheduler::get_security_label(sender),
+            crate::scheduler::get_security_label(target),
+        );
         return ERR_PERMISSION_DENIED;
     }
 
@@ -250,6 +255,11 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     let target = ProcessId::new(target_pid);
 
     if !crate::scheduler::check_ifc(caller, target) {
+        crate::audit::ifc_denied(
+            caller.as_u64(), target.as_u64(),
+            crate::scheduler::get_security_label(caller),
+            crate::scheduler::get_security_label(target),
+        );
         return ERR_PERMISSION_DENIED;
     }
 
@@ -334,6 +344,11 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     let caller = ProcessId::new(caller_pid);
 
     if !crate::scheduler::check_ifc(replier, caller) {
+        crate::audit::ifc_denied(
+            replier.as_u64(), caller.as_u64(),
+            crate::scheduler::get_security_label(replier),
+            crate::scheduler::get_security_label(caller),
+        );
         return ERR_PERMISSION_DENIED;
     }
 

@@ -24,7 +24,7 @@ pub fn sys_io_in(port: u64, size: u64) -> u64 {
     }
 
     if !crate::ipc::has_io_capability(pid, port as u16) {
-        crate::serial_println!("SYS_IO_IN: No I/O capability for port {:#x}", port);
+        crate::audit::io_denied(pid.as_u64(), port);
         return ERR_PERMISSION_DENIED;
     }
 
@@ -69,7 +69,7 @@ pub fn sys_io_out(port: u64, value: u64, size: u64) -> u64 {
     }
 
     if !crate::ipc::has_io_capability(pid, port as u16) {
-        crate::serial_println!("SYS_IO_OUT: No I/O capability for port {:#x}", port);
+        crate::audit::io_denied(pid.as_u64(), port);
         return ERR_PERMISSION_DENIED;
     }
 

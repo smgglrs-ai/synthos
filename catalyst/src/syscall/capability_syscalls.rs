@@ -59,7 +59,7 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
     // Manifest check: is the target allowed?
     if let Some(ref manifest) = crate::scheduler::get_manifest(current_pid) {
         if !crate::manifest::check_ipc_target(manifest, target) {
-            crate::serial_println!("SYS_CAP_DERIVE: Manifest denied target PID {}", target_pid);
+            crate::audit::cap_derive_denied(current_pid.as_u64(), target_pid);
             return ERR_MANIFEST_DENIED;
         }
     }
@@ -142,7 +142,7 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
     // Manifest check: is the target allowed?
     if let Some(ref manifest) = crate::scheduler::get_manifest(granter) {
         if !crate::manifest::check_ipc_target(manifest, target) {
-            crate::serial_println!("SYS_CAP_GRANT: Manifest denied target PID {}", target_pid);
+            crate::audit::cap_derive_denied(granter.as_u64(), target_pid);
             return ERR_MANIFEST_DENIED;
         }
     }
