@@ -4,7 +4,7 @@
 //! Leaf entries are fixed-size (48 bytes): hash(32) + lba(8) + size(4) + flags(4).
 
 use crate::blkio::BlockIO;
-use crate::format::{BTreeNodeHeader, BlobEntry, BLOCK_SIZE, BTREE_NODE_MAGIC};
+use crate::format::{BTreeNodeHeader, BlobEntry, BLOCK_SIZE};
 
 const HEADER_SIZE: usize = core::mem::size_of::<BTreeNodeHeader>();
 const ENTRY_SIZE: usize = core::mem::size_of::<BlobEntry>(); // 48 bytes

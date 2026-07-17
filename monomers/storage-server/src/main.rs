@@ -6,6 +6,7 @@
 
 #![no_std]
 #![no_main]
+#![allow(static_mut_refs)]
 
 mod format;
 mod blkio;
@@ -290,7 +291,7 @@ fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &lib
     }
 }
 
-fn handle_read(bio: &blkio::BlockIO, sb: &Superblock, msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
+fn handle_read(bio: &blkio::BlockIO, _sb: &Superblock, msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
     let fd_idx = msg.data[1];
     let max_len = u16::from_le_bytes([msg.data[2], msg.data[3]]) as usize;
 

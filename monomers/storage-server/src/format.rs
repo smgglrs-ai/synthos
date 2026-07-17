@@ -14,8 +14,11 @@ pub const DEFAULT_JOURNAL_BLOCKS: u64 = 1024; // 4 MB
 pub const CATALOG_ENTRY_INLINE_MAX: usize = 2048;
 
 pub const CATALOG_FLAG_INLINE: u16 = 1 << 0;
+#[allow(dead_code)]
 pub const CATALOG_FLAG_PACKED: u16 = 1 << 1;
+#[allow(dead_code)]
 pub const CATALOG_FLAG_CHUNKED: u16 = 1 << 2;
+#[allow(dead_code)]
 pub const CATALOG_FLAG_SECURE_DELETE: u16 = 1 << 3;
 
 pub const JOURNAL_OP_CREATE: u8 = 1;
@@ -201,6 +204,7 @@ impl BTreeNodeHeader {
         }
     }
 
+    #[allow(dead_code)]
     pub fn is_leaf(&self) -> bool {
         self.level == 0
     }
@@ -219,6 +223,7 @@ pub struct BlobEntry {
 }
 
 impl BlobEntry {
+    #[allow(dead_code)]
     pub const fn zeroed() -> Self {
         BlobEntry {
             content_hash: [0; 32],

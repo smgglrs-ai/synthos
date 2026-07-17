@@ -5,7 +5,7 @@
 //! stored in leaf entries for collision resolution.
 
 use crate::blkio::BlockIO;
-use crate::format::{BTreeNodeHeader, BLOCK_SIZE, BTREE_NODE_MAGIC,
+use crate::format::{BTreeNodeHeader, BLOCK_SIZE,
                     CATALOG_FLAG_INLINE, CATALOG_ENTRY_INLINE_MAX};
 
 const HEADER_SIZE: usize = core::mem::size_of::<BTreeNodeHeader>();

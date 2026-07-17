@@ -17,6 +17,7 @@
 //! ```
 
 #![no_std]
+#![allow(dead_code, unexpected_cfgs, static_mut_refs)]
 
 // Module declarations
 mod syscall;  // Raw syscall invocation (unsafe, internal)
