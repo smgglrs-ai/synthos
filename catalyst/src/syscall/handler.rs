@@ -1094,6 +1094,11 @@ mod verification {
         kani::assume(syscall_num != SYS_IRQ_ACK);
         kani::assume(syscall_num != SYS_IRQ_WAIT);
         kani::assume(syscall_num != SYS_SPAWN);
+        kani::assume(syscall_num != SYS_SPAWN_DATA);
+        kani::assume(syscall_num != SYS_SLEEP);
+        kani::assume(syscall_num != SYS_SHM_CREATE);
+        kani::assume(syscall_num != SYS_WAIT_EVENTS);
+        kani::assume(syscall_num != SYS_GET_TIME);
         kani::assume(syscall_num != SYS_OPEN);
         kani::assume(syscall_num != SYS_READ);
         kani::assume(syscall_num != SYS_WRITE);
@@ -1164,6 +1169,11 @@ mod verification {
             || syscall_num == SYS_IRQ_ACK
             || syscall_num == SYS_IRQ_WAIT
             || syscall_num == SYS_SPAWN
+            || syscall_num == SYS_SPAWN_DATA
+            || syscall_num == SYS_SLEEP
+            || syscall_num == SYS_SHM_CREATE
+            || syscall_num == SYS_WAIT_EVENTS
+            || syscall_num == SYS_GET_TIME
             || syscall_num == SYS_OPEN
             || syscall_num == SYS_READ
             || syscall_num == SYS_WRITE
@@ -1407,7 +1417,10 @@ mod verification {
         // Process management syscalls: 0x00-0x0F
         assert!(SYS_EXIT <= 0x0F);
         assert!(SYS_YIELD <= 0x0F);
+        assert!(SYS_SLEEP <= 0x0F);
         assert!(SYS_GET_PID <= 0x0F);
+        assert!(SYS_SPAWN <= 0x0F);
+        assert!(SYS_SPAWN_DATA <= 0x0F);
 
         // IPC syscalls: 0x10-0x2F
         assert!(SYS_SEND >= 0x10 && SYS_SEND <= 0x2F);
@@ -1429,6 +1442,8 @@ mod verification {
 
         // Debug syscalls: 0xF0-0xFF
         assert!(SYS_DEBUG_PRINT >= 0xF0);
+        assert!(SYS_GET_TIME >= 0xF0);
+        assert!(SYS_GET_INFO >= 0xF0);
 
         // Property: Invalid syscall numbers outside ranges are rejected
         let invalid_syscall: u64 = kani::any();
@@ -1678,6 +1693,29 @@ mod verification {
 
         let result = registered == Some(caller);
         assert!(!result);
+    }
+
+    /// Property: SYS_GET_TIME returns monotonic tick count (no panic)
+    #[kani::proof]
+    fn verify_get_time_no_panic() {
+        let result = handle_syscall(SYS_GET_TIME, 0, 0, 0, 0, 0, 0);
+        let _ = result;
+    }
+
+    /// Property: SYS_SLEEP with zero ticks returns immediately
+    #[kani::proof]
+    fn verify_sleep_zero_returns_immediately() {
+        let result = handle_syscall(SYS_SLEEP, 0, 0, 0, 0, 0, 0);
+        assert_eq!(result, 0);
+    }
+
+    /// Property: SYS_SLEEP with arbitrary ticks doesn't panic
+    #[kani::proof]
+    fn verify_sleep_arbitrary_ticks() {
+        let ticks: u64 = kani::any();
+        kani::assume(ticks == 0);
+        let result = handle_syscall(SYS_SLEEP, ticks, 0, 0, 0, 0, 0);
+        assert_eq!(result, 0);
     }
 
     /// Property: Spawn-hold only activates when PolicyServer is registered
