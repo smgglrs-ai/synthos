@@ -223,7 +223,7 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc() {
                 Some(frame) => {
-                    let count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                    let _count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
                     let offset_addr = frame.to_phys_addr().as_usize();
                     let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
                     Ok(PhysAddr::new(absolute_addr))

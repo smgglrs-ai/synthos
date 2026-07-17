@@ -17,7 +17,7 @@
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use polymer_format::ProcessManifest;
 use crate::lock_order::{TrackedMutex as Mutex, LockId};
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 #[cfg(not(kani))]
 pub const MAX_PROCESSES: usize = 64;
@@ -186,6 +186,8 @@ struct ProcessEntry {
     wait_events: WaitEventsState,
     /// True when this process is blocked via SYS_WAIT_EVENTS
     waiting_on_events: bool,
+    /// Tick at which a sleeping process should wake (0 = not sleeping)
+    wake_tick: u64,
 }
 
 impl ProcessEntry {
@@ -208,6 +210,7 @@ impl ProcessEntry {
             console_pid: 0,
             wait_events: WaitEventsState::new(),
             waiting_on_events: false,
+            wake_tick: 0,
         }
     }
 }
@@ -426,17 +429,27 @@ impl Scheduler {
         SchedulerDecision::Idle
     }
 
-    /// Tick: decrement calling CPU's quantum and age waiting processes.
+    /// Tick: decrement calling CPU's quantum, wake sleeping processes, age waiting.
     pub fn tick(&mut self) {
         let cpu = Self::cpu();
+        let now = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+
         if self.per_cpu_current[cpu].is_some() && self.per_cpu_quantum[cpu] > 0 {
             self.per_cpu_quantum[cpu] -= 1;
+        }
+
+        // Wake sleeping processes whose deadline has passed
+        for entry in &mut self.processes {
+            if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
+                entry.wake_tick = 0;
+                entry.state = ProcessState::Runnable;
+                let _ = self.ready_queue.enqueue(entry.pid);
+            }
         }
 
         // Age all runnable processes waiting in the ready queue
         for entry in &mut self.processes {
             if entry.active && entry.state == ProcessState::Runnable {
-                // Don't age processes running on any CPU
                 let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
                 if !running_on_any {
                     entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
@@ -580,6 +593,9 @@ impl Scheduler {
 
 /// Global scheduler instance
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new(), LockId::Scheduler);
+
+/// Monotonic tick counter — incremented every LAPIC timer tick (~10 Hz)
+static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// Per-CPU pending ticks — incremented when timer try_lock fails,
 /// applied on next successful acquisition (OPP-2 fix).
@@ -768,6 +784,33 @@ pub fn should_schedule() -> bool {
 /// Check if current should yield
 pub fn should_yield() -> bool {
     SCHEDULER.lock().should_yield()
+}
+
+/// Get the monotonic tick count (~10 Hz)
+pub fn get_tick_count() -> u64 {
+    TICK_COUNT.load(Ordering::Relaxed)
+}
+
+/// Check if there are runnable processes in the ready queue
+pub fn has_ready_processes() -> bool {
+    SCHEDULER.lock().ready_queue.count > 0
+}
+
+/// Put the current process to sleep for the given number of ticks.
+/// Blocks the process and sets a wake deadline. The process is automatically
+/// unblocked in tick() when the deadline passes.
+pub fn sleep_current(ticks: u64) {
+    let mut sched = SCHEDULER.lock();
+    let cpu = Scheduler::cpu();
+    if let Some(pid) = sched.per_cpu_current[cpu] {
+        let now = TICK_COUNT.load(Ordering::Relaxed);
+        if let Some(entry) = sched.find_process(pid) {
+            entry.wake_tick = now + ticks;
+            entry.state = ProcessState::Blocked;
+        }
+        sched.per_cpu_current[cpu] = None;
+        sched.per_cpu_quantum[cpu] = 0;
+    }
 }
 
 /// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
@@ -1101,12 +1144,7 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
         sched.tick();
     }
 
-    // Preemption: quantum expired with another process ready.
-    // We do NOT context-switch from the timer ISR — the x86-interrupt calling
-    // convention doesn't give us reliable access to all user GPRs. Instead,
-    // the timer returns normally (IRET preserves full user state). The process
-    // cooperatively yields at its next syscall (IPC, yield, exit, etc.).
-    // This is safe because all SynthOS processes do frequent IPC.
+    drop(sched);
 }
 
 /// Perform context switch to a process

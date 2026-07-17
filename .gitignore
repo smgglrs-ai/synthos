@@ -32,6 +32,7 @@ _apalache-out/
 
 # Test artifacts
 boot-test.log
+screenshots/
 
 # Zola build output
 docs/public/

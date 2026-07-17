@@ -278,6 +278,7 @@ extern "C" fn syscall_dispatcher(
     let result = match syscall_num {
         SYS_EXIT => sys_exit(arg1 as u32),
         SYS_YIELD => sys_yield(),
+        SYS_SLEEP => sys_sleep(arg1),
         SYS_GET_PID => sys_get_pid(),
         SYS_SPAWN => super::process_syscalls::sys_spawn(arg1),
         SYS_SPAWN_DATA => super::process_syscalls::sys_spawn_data(arg1, arg2),
@@ -295,6 +296,7 @@ extern "C" fn syscall_dispatcher(
         SYS_CAP_GRANT => super::capability_syscalls::sys_cap_grant(arg1, arg2),
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
         SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
+        SYS_GET_TIME => sys_get_time(),
         SYS_GET_INFO => sys_get_info(arg1, arg2, arg3),
         SYS_IO_IN => super::io_syscalls::sys_io_in(arg1, arg2),
         SYS_IO_OUT => super::io_syscalls::sys_io_out(arg1, arg2, arg3),
@@ -495,6 +497,33 @@ fn sys_yield() -> u64 {
         }
         _ => 0,
     }
+}
+
+fn sys_sleep(ticks: u64) -> u64 {
+    if ticks == 0 { return 0; }
+
+    let old_pid = crate::scheduler::current();
+    crate::scheduler::sleep_current(ticks);
+
+    match crate::scheduler::schedule() {
+        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
+            if let Some(pid) = old_pid {
+                let mut ctx = crate::scheduler::ProcessContext::new(
+                    catalyst_verified::VirtAddr::new(0),
+                    catalyst_verified::VirtAddr::new(0),
+                );
+                unsafe { save_user_context_to(&mut ctx); }
+                ctx.rax = 0;
+                crate::scheduler::update_context(pid, ctx);
+            }
+            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
+        }
+        _ => 0,
+    }
+}
+
+fn sys_get_time() -> u64 {
+    crate::scheduler::get_tick_count()
 }
 
 fn sys_get_pid() -> u64 {

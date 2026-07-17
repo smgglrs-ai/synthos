@@ -300,7 +300,11 @@ pub fn init() {
             idt.double_fault.set_handler_fn(double_fault_handler).set_stack_index(0);
         }
         idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
-        idt[InterruptIndex::Timer.as_u8()].set_handler_fn(timer_interrupt_handler);
+        unsafe {
+            idt[InterruptIndex::Timer.as_u8()].set_handler_addr(
+                x86_64::VirtAddr::new(timer_interrupt_trampoline as *const () as u64)
+            );
+        }
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
         // Device IRQ handlers (PIC1 IRQs 2-7, PIC2 IRQs 8-15)
@@ -813,20 +817,130 @@ unsafe fn init_pit(frequency_hz: u32) {
     // PIT is now generating interrupts at ~frequency_hz
 }
 
-/// Timer interrupt handler
-extern "x86-interrupt" fn timer_interrupt_handler(stack_frame: InterruptStackFrame) {
-    // Notify scheduler of timer tick (pass frame for preemption context save)
-    crate::scheduler::timer_interrupt(&stack_frame);
+/// Saved GPR frame pushed by the naked timer trampoline.
+/// Must match the push order in `timer_interrupt_trampoline`.
+#[repr(C)]
+pub struct SavedRegs {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    // After these 15 pushes (120 bytes), the CPU's interrupt frame follows:
+    // rip, cs, rflags, rsp, ss
+}
 
-    // Forward to registered user-space processes (lockless, safe in interrupt context)
+/// Naked timer ISR trampoline — saves all user GPRs so preemption can
+/// capture the full process state.
+#[unsafe(naked)]
+unsafe extern "C" fn timer_interrupt_trampoline() {
+    core::arch::naked_asm!(
+        // Save all general-purpose registers
+        "push rax",
+        "push rbx",
+        "push rcx",
+        "push rdx",
+        "push rsi",
+        "push rdi",
+        "push rbp",
+        "push r8",
+        "push r9",
+        "push r10",
+        "push r11",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+
+        // RDI = pointer to SavedRegs (top of stack)
+        // RSI = pointer to interrupt frame (rsp + 15*8 = saved regs)
+        "mov rdi, rsp",
+        "lea rsi, [rsp + 120]",
+        "call {handler}",
+
+        // Restore all general-purpose registers
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rbp",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rbx",
+        "pop rax",
+
+        "iretq",
+
+        handler = sym timer_interrupt_inner,
+    );
+}
+
+/// Rust body of the timer ISR — called with all GPRs saved on the stack.
+extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStackFrame) {
+    crate::scheduler::timer_interrupt(int_frame);
+
     notify_irq_forward(InterruptIndex::Timer.as_u8());
 
-    // Send EOI to Local APIC
-    if let Some(apic_virt_addr) = *APIC_VIRT_ADDR.lock() {
-        unsafe {
-            const APIC_EOI: usize = 0x0B0;
-            let eoi_ptr = (apic_virt_addr + APIC_EOI) as *mut u32;
-            core::ptr::write_volatile(eoi_ptr, 0);  // Write 0 to EOI register
+    // Send EOI *before* a potential preemption diverge
+    send_apic_eoi();
+
+    // Preempt if quantum expired, ready queue non-empty, preemption enabled, user mode
+    let from_user = (int_frame.code_segment.0 & 3) == 3;
+    if from_user
+        && crate::scheduler::should_yield()
+        && crate::scheduler::has_ready_processes()
+        && !crate::per_cpu::is_preempt_disabled()
+    {
+        use crate::scheduler::{ProcessContext, update_context, current, yield_current, schedule, perform_context_switch};
+        use catalyst_verified::{SchedulerDecision, VirtAddr};
+
+        let old_pid = current();
+        if let Some(pid) = old_pid {
+            let mut ctx = ProcessContext::new(
+                VirtAddr::new(int_frame.instruction_pointer.as_u64() as usize),
+                VirtAddr::new(int_frame.stack_pointer.as_u64() as usize),
+            );
+            ctx.rflags = int_frame.cpu_flags.bits();
+            ctx.rax = saved.rax;
+            ctx.rbx = saved.rbx;
+            ctx.rbp = saved.rbp;
+            ctx.r12 = saved.r12;
+            ctx.r13 = saved.r13;
+            ctx.r14 = saved.r14;
+            ctx.r15 = saved.r15;
+            ctx.rdi = saved.rdi;
+            ctx.rsi = saved.rsi;
+            ctx.rdx = saved.rdx;
+            ctx.r10 = saved.r10;
+            ctx.r8 = saved.r8;
+            ctx.r9 = saved.r9;
+            ctx.user_mode = true;
+            update_context(pid, ctx);
+        }
+
+        yield_current();
+
+        match schedule() {
+            SchedulerDecision::SwitchTo(next_pid) => {
+                unsafe { perform_context_switch(None, next_pid) }
+            }
+            _ => {} // No switch needed — fall through to normal IRET
         }
     }
 }

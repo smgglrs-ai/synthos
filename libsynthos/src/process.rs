@@ -1,6 +1,6 @@
 //! Process management syscall wrappers
 
-use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_YIELD, SYS_SPAWN, SYS_SPAWN_DATA};
+use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_YIELD, SYS_SPAWN, SYS_SPAWN_DATA};
 use crate::types::{ProcessId, SyscallError};
 
 /// Exit the current process
@@ -48,6 +48,22 @@ pub fn exit(code: u32) -> ! {
 pub fn yield_now() {
     unsafe {
         invoke(SYS_YIELD, 0, 0, 0, 0, 0, 0);
+    }
+}
+
+/// Sleep for the given number of timer ticks (~100ms each at 10 Hz).
+#[inline(never)]
+pub fn sleep(ticks: u64) {
+    unsafe {
+        invoke(SYS_SLEEP, ticks, 0, 0, 0, 0, 0);
+    }
+}
+
+/// Get the monotonic tick count (~10 Hz). Each tick is approximately 100ms.
+pub fn get_time() -> u64 {
+    const SYS_GET_TIME: u64 = 0xF1;
+    unsafe {
+        invoke(SYS_GET_TIME, 0, 0, 0, 0, 0, 0)
     }
 }
 

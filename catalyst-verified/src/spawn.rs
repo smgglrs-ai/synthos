@@ -18,11 +18,13 @@ use crate::types::ProcessId;
 
 pub const MAX_PROGRAMS: usize = 64;
 
+#[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_PROCESSES: usize = 64;
 }
 
+#[allow(dead_code)]
 #[cfg(kani)]
 mod consts {
     pub const MAX_PROCESSES: usize = 4;

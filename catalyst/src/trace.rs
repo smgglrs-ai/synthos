@@ -201,6 +201,7 @@ pub fn drain_to_serial() {
 /// Lock event types for concurrency trace validation
 #[repr(u8)]
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub enum LockEvent {
     Acquire = 1,
     Release = 2,
@@ -249,6 +250,7 @@ pub fn record_lock(cpu: u8, lock_id: u8, event: LockEvent) {
 
 #[cfg(not(feature = "trace-log"))]
 #[inline(always)]
+#[allow(dead_code)]
 pub fn record_lock(_cpu: u8, _lock_id: u8, _event: LockEvent) {}
 
 pub fn init(boot_info: &crate::boot::BootInfo) {
