@@ -163,10 +163,20 @@ impl JournalEntry {
         }
     }
 
+    pub fn as_bytes(&self) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(self as *const _ as *const u8, core::mem::size_of::<Self>()) }
+    }
+
+    pub fn compute_crc(&self) -> u32 {
+        let bytes = self.as_bytes();
+        crc32(&bytes[..bytes.len() - 4])
+    }
+
     pub fn is_valid(&self) -> bool {
         self.sequence_number > 0
             && matches!(self.operation, JOURNAL_OP_CREATE | JOURNAL_OP_WRITE
                         | JOURNAL_OP_DELETE | JOURNAL_OP_RENAME)
+            && self.entry_crc == self.compute_crc()
     }
 }
 

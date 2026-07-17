@@ -118,6 +118,61 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     Ok(sb)
 }
 
+/// Replay journal entries to recover from a crash.
+/// Idempotent: re-applying an already-applied entry is harmless because
+/// catalog::insert on an existing name is a no-op and catalog::remove
+/// on a missing name is a no-op.
+fn replay_journal(bio: &blkio::BlockIO, sb: &mut Superblock) -> u64 {
+    let mut replayed = 0u64;
+    let mut pos = sb.journal_head;
+
+    while pos < sb.journal_tail {
+        let slot = pos % sb.journal_size_blocks;
+        let lba = sb.journal_start_lba + slot;
+
+        if bio.read_block(lba).is_err() {
+            pos += 1;
+            continue;
+        }
+
+        let je: format::JournalEntry = bio.io_region().read_val(0);
+
+        if !je.is_valid() {
+            pos += 1;
+            continue;
+        }
+
+        let name = &je.name[..je.name_len as usize];
+
+        match je.operation {
+            format::JOURNAL_OP_CREATE => {
+                if let Ok(None) = catalog::lookup(bio, sb.catalog_root_lba, name) {
+                    let mut entry = catalog::CatalogEntry::empty();
+                    entry.name_hash = je.name_hash;
+                    entry.name_len = je.name_len;
+                    entry.name[..je.name_len as usize].copy_from_slice(name);
+                    entry.size = je.size;
+                    entry.content_hash = je.content_hash;
+                    let _ = catalog::insert(bio, sb.catalog_root_lba, &entry);
+                    replayed += 1;
+                }
+            }
+            format::JOURNAL_OP_DELETE => {
+                if let Ok(Some(_)) = catalog::lookup(bio, sb.catalog_root_lba, name) {
+                    let _ = catalog::remove(bio, sb.catalog_root_lba, name);
+                    replayed += 1;
+                }
+            }
+            _ => {}
+        }
+
+        pos += 1;
+    }
+
+    sb.journal_head = sb.journal_tail;
+    replayed
+}
+
 /// Try to mount an existing filesystem.
 fn mount(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     bio.read_block(0)?;
@@ -132,6 +187,16 @@ fn mount(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     let expected_crc = sb.compute_crc();
     if sb.crc32 != expected_crc {
         return Err("superblock CRC mismatch");
+    }
+
+    // Replay journal to recover from crash
+    if sb.journal_head < sb.journal_tail {
+        let replayed = replay_journal(bio, &mut sb);
+        if replayed > 0 {
+            print_str(b"[FS] Journal replay: ");
+            print_u64(replayed);
+            print_str(b" entries recovered\n");
+        }
     }
 
     sb.mount_count += 1;
@@ -336,6 +401,7 @@ fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
     je.name_hash = removed.name_hash;
     je.name_len = removed.name_len;
     je.name[..removed.name_len as usize].copy_from_slice(&removed.name[..removed.name_len as usize]);
+    je.entry_crc = je.compute_crc();
 
     let journal_slot = sb.journal_tail % sb.journal_size_blocks;
     let journal_lba = sb.journal_start_lba + journal_slot;
@@ -440,6 +506,7 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
     je.size = entry.size;
     je.name_len = entry.name_len;
     je.name[..name_len].copy_from_slice(name);
+    je.entry_crc = je.compute_crc();
 
     // Write journal entry to disk
     let journal_slot = sb.journal_tail % sb.journal_size_blocks;
@@ -564,7 +631,7 @@ pub extern "C" fn _start() -> ! {
 
                 // Map the caller's physical page into our address space
                 // Use a high user address to avoid conflicting with identity-mapped 2MB pages
-                const XFER_VADDR: u64 = 0x41_0000; // after BSS, within the user PT
+                const XFER_VADDR: u64 = 0x50_0000; // well above BSS end (~0x41C000)
                 let num_pages = ((max_len + 4095) / 4096) as u64;
                 let frame_idx = phys_addr / 4096;
                 let flags: u64 = 0x8000000000000007; // PRESENT | WRITABLE | USER | NO_EXECUTE
