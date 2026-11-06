@@ -72,6 +72,18 @@ fn find_polymer_link(project_root: &Path) -> PathBuf {
     let status = Command::new("cargo")
         .args(["build", "--release"])
         .current_dir(&tool_dir)
+        // Cargo exports the parent build's RUSTFLAGS/target context to
+        // build scripts (CARGO_ENCODED_RUSTFLAGS, TARGET, ...). Without
+        // stripping them, the host-tool build inherits the kernel's
+        // rustflags (--cfg getrandom_backend="custom") and target
+        // context, breaking the link.
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CARGO_RUSTFLAGS")
+        .env_remove("RUSTFLAGS")
+        .env_remove("TARGET")
+        .env_remove("HOST")
+        .env_remove("CARGO_MAKEFLAGS")
+        .env_remove("CARGO_TARGET_DIR")
         .status()
         .expect("Failed to build polymer-link");
 
