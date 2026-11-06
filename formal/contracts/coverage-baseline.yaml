@@ -45,6 +45,7 @@ files:
   "./catalyst-verified/src/io_capabilities.rs": {kani: 4, verus: 4}
   "./catalyst-verified/src/irq_forward.rs": {kani: 5, verus: 2}
   "./catalyst-verified/src/memory.rs": {kani: 12, verus: 0}
+  "./catalyst-verified/src/operators_fast.rs": {kani: 5, verus: 0}
   "./catalyst-verified/src/operators.rs": {kani: 9, verus: 3}
   "./catalyst-verified/src/paging.rs": {kani: 30, verus: 11}
   "./catalyst-verified/src/ramfs.rs": {kani: 8, verus: 8}
