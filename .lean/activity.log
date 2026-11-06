@@ -690,3 +690,9 @@
   action: note
   item: "SYNTHOS-072"
   summary: "Fresh-checkout reproducibility confirmed end-to-end: clean clone -> git submodule update --init third_party/verus -> cargo build -p catalyst succeeds from scratch (polymer-link bootstrapped by catalyst/build.rs, vstd from submodule, kernel linked; zero errors). Required two build.rs fixes: strip leaked parent-cargo env (CARGO_ENCODED_RUSTFLAGS with kernel getrandom cfg) and strip RUSTUP_TOOLCHAIN (shim-exported, overrides tools/polymer-link/rust-toolchain.toml stable pin, which otherwise guards host tools from the root [unstable] build-std config). tools/synthfs-tool pinned stable for the same reason."
+
+- timestamp: "2026-11-06T17:30:00Z"
+  actor: claude
+  action: in-progress
+  item: "SYNTHOS-073"
+  summary: "Slice 1 (verified tensor core) complete: catalyst-verified/src/tensor.rs — Tensor2 (row-major, explicit stride, fixed capacity, no-alloc) with Verus specs (well_formed, index_of, bounds lemma) and 7 Kani harnesses, all SUCCESSFUL. Kani found two real bugs during development: (1) rows*cols and (rows-1)*stride+cols overflow in constructors on extreme shapes (wrapped past the capacity check) — fixed with checked arithmetic; (2) Kani 0.67 f32 PartialEq lowering produces false pointer-validity failures on NaN bit patterns — roundtrip property now uses to_bits (exact bit preservation). Infra fixed along the way: run-kani.sh now runs workspace-excluded crates (catalyst-verified etc.) from their own dirs (-p from root fails); Kani's rust-src component for its pinned nightly installed. Coverage baseline: 949->956 kani, 192->196 verus. Boot test green."

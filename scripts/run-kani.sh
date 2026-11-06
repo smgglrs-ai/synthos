@@ -35,15 +35,46 @@ fi
 
 echo "Running Kani verification..."
 
+# Standalone (workspace-excluded) crates must be verified from their
+# own directories — `-p <crate>` from the root workspace fails for
+# them ("not found in this workspace").
+standalone_pkgs="catalyst-verified bootloader-uefi-verify polymer-format-verify harness-stubs"
+
+run_kani_pkg() {
+    local pkg="$1"; shift
+    if echo "$standalone_pkgs" | grep -qw "$pkg"; then
+        echo "=== Verifying package: $pkg (standalone dir) ==="
+        (cd "$pkg" && cargo kani "$@") || echo "Warning: $pkg verification failed"
+    else
+        echo "=== Verifying package: $pkg ==="
+        cargo kani -p "$pkg" "$@" || echo "Warning: $pkg verification failed"
+    fi
+}
+
 # Run Kani with provided arguments or default to all harnesses
 if [ $# -eq 0 ]; then
     echo "Running all Kani harnesses across all packages..."
     # Run each package with harnesses sequentially
     for pkg in catalyst-verified catalyst bootloader-uefi-verify polymer-format-verify harness-stubs libdatapath; do
-        echo "=== Verifying package: $pkg ==="
-        cargo kani -p "$pkg" || echo "Warning: $pkg verification failed"
+        run_kani_pkg "$pkg"
     done
 else
-    echo "Running: cargo kani $@"
-    cargo kani "$@"
+    # If the first args select an excluded package via -p, redirect
+    # to its directory (e.g. run-kani.sh -p catalyst-verified --harness X)
+    args=("$@")
+    pkg=""
+    for ((i=0; i<${#args[@]}-1; i++)); do
+        if [ "${args[$i]}" == "-p" ] && echo "$standalone_pkgs" | grep -qw "${args[$((i+1))]}"; then
+            pkg="${args[$((i+1))]}"
+            unset 'args[i]' 'args[i+1]'
+            break
+        fi
+    done
+    if [ -n "$pkg" ]; then
+        echo "Running: (cd $pkg && cargo kani ${args[*]})"
+        (cd "$pkg" && cargo kani "${args[@]}") || exit 1
+    else
+        echo "Running: cargo kani $*"
+        cargo kani "$@" || exit 1
+    fi
 fi

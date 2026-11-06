@@ -52,6 +52,7 @@ files:
   "./catalyst-verified/src/shared_memory.rs": {kani: 11, verus: 6}
   "./catalyst-verified/src/size_class_allocator.rs": {kani: 11, verus: 5}
   "./catalyst-verified/src/spawn.rs": {kani: 4, verus: 0}
+  "./catalyst-verified/src/tensor.rs": {kani: 7, verus: 4}
   "./catalyst-verified/src/typed_pool.rs": {kani: 12, verus: 9}
   "./catalyst-verified/src/types.rs": {kani: 23, verus: 16}
   "./catalyst-verified/src/unsafe_patterns.rs": {kani: 31, verus: 12}

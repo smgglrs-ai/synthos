@@ -1,6 +1,6 @@
 id: "SYNTHOS-073"
 title: "Silicon monomer phase 1 — verified CPU inference path (Dual Pipeline)"
-status: planned
+status: in_progress
 priority: high
 effort: XL
 component: monomer
