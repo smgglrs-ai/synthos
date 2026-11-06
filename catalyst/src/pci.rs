@@ -9,7 +9,11 @@ use x86_64::instructions::port::Port;
 const CONFIG_ADDRESS: u16 = 0x0CF8;
 const CONFIG_DATA: u16 = 0x0CFC;
 
-pub const MAX_PCI_DEVICES: usize = 16;
+pub const MAX_PCI_DEVICES: usize = 64;
+
+/// Maximum bus-walk depth (root bus = 0). Guards against malformed
+/// bridge configurations on real firmware (SYNTHOS-071).
+const MAX_BUS_DEPTH: usize = 6;
 
 #[derive(Debug, Clone, Copy)]
 #[allow(dead_code)]
@@ -184,29 +188,18 @@ unsafe fn probe_function(bus: u8, device: u8, function: u8) {
     (*info).count += 1;
 }
 
-/// Enumerate all PCI devices on bus 0.
+/// Enumerate PCI devices, walking behind PCI-to-PCI bridges.
+///
+/// QEMU places every device on bus 0, but real machines hang devices
+/// behind root ports and switches. The walk recurses into each bridge's
+/// secondary bus (class 06:04, header type 1, secondary bus at 0x18).
+/// Bus 0 is always scanned first; recursion is depth-limited and
+/// skips self-referential bridge loops.
 pub fn init() {
-    log_info!("PCI: Enumerating bus 0...\n\r");
+    log_info!("PCI: Enumerating (bridge walk from bus 0)...\n\r");
 
     unsafe {
-        for dev in 0..32u8 {
-            let reg0 = pci_config_read(0, dev, 0, 0x00);
-            let vendor = (reg0 & 0xFFFF) as u16;
-            if vendor == 0xFFFF {
-                continue;
-            }
-
-            probe_function(0, dev, 0);
-
-            // Check for multi-function device
-            let reg3 = pci_config_read(0, dev, 0, 0x0C);
-            let header_type = ((reg3 >> 16) & 0xFF) as u8;
-            if (header_type & 0x80) != 0 {
-                for func in 1..8u8 {
-                    probe_function(0, dev, func);
-                }
-            }
-        }
+        scan_bus(0, 0);
 
         log_info!("PCI: Found ");
         crate::kprint::print_u64(PCI_INFO.count as u64);
@@ -231,6 +224,54 @@ pub fn init() {
             log_info!(" irq=");
             crate::kprint::print_u64(d.irq_line as u64);
             log_info!("\n\r");
+        }
+    }
+}
+
+/// Scan one bus: probe every device/function, then recurse into
+/// secondary buses of any PCI-to-PCI bridges found.
+unsafe fn scan_bus(bus: u8, depth: usize) {
+    if depth > MAX_BUS_DEPTH {
+        log_info!("PCI: bus ");
+        crate::kprint::print_u64(bus as u64);
+        log_info!(" exceeds walk depth, skipping\n\r");
+        return;
+    }
+
+    for dev in 0..32u8 {
+        let reg0 = pci_config_read(bus, dev, 0, 0x00);
+        let vendor = (reg0 & 0xFFFF) as u16;
+        if vendor == 0xFFFF {
+            continue;
+        }
+
+        let reg3 = pci_config_read(bus, dev, 0, 0x0C);
+        let header_type = ((reg3 >> 16) & 0xFF) as u8;
+        let multifunction = (header_type & 0x80) != 0;
+
+        let func_count = if multifunction { 8 } else { 1 };
+        for func in 0..func_count {
+            probe_function(bus, dev, func);
+
+            // PCI-to-PCI bridge (class 06:04)? Follow its secondary bus.
+            let reg2 = pci_config_read(bus, dev, func, 0x08);
+            let class_code = ((reg2 >> 24) & 0xFF) as u8;
+            let subclass = ((reg2 >> 16) & 0xFF) as u8;
+            if class_code == 0x06 && subclass == 0x04 {
+                let secondary = ((pci_config_read(bus, dev, func, 0x18) >> 8) & 0xFF) as u8;
+                if secondary != 0 && secondary != bus {
+                    log_info!("PCI: bridge ");
+                    crate::kprint::print_u64(bus as u64);
+                    log_info!(":");
+                    crate::kprint::print_u64(dev as u64);
+                    log_info!(".");
+                    crate::kprint::print_u64(func as u64);
+                    log_info!(" -> bus ");
+                    crate::kprint::print_u64(secondary as u64);
+                    log_info!("\n\r");
+                    scan_bus(secondary, depth + 1);
+                }
+            }
         }
     }
 }

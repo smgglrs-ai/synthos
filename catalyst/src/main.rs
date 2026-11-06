@@ -278,6 +278,32 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     acpi::init(boot_info.acpi_rsdp_addr);
     pci::init();
 
+    // Bring-up diagnostics (SYNTHOS-071): one-glance hardware summary
+    // on COM1. Designed for real-hardware bring-up: if boot stalls
+    // later, this line proves how far init got and with what hardware.
+    {
+        log_info!("Bring-up: cpus=");
+        kprint::print_u64(acpi::cpu_count() as u64);
+        let (free_frames, used_frames) = memory::get_memory_stats();
+        log_info!(" mem_free=");
+        kprint::print_u64(free_frames as u64);
+        log_info!(" mem_used=");
+        kprint::print_u64(used_frames as u64);
+        log_info!(" pci=");
+        kprint::print_u64(pci::device_count() as u64);
+        if boot_info.fb_present == 1 {
+            log_info!(" fb=");
+            kprint::print_u64(boot_info.framebuffer.width as u64);
+            log_info!("x");
+            kprint::print_u64(boot_info.framebuffer.height as u64);
+            log_info!("@");
+            kprint::print_u64(boot_info.framebuffer.bpp as u64);
+        } else {
+            log_info!(" fb=none");
+        }
+        log_info!("\n\r");
+    }
+
     if boot_info.fb_present == 1 {
         framebuffer::init(&boot_info.framebuffer);
     }
