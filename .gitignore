@@ -4,7 +4,9 @@
 *.pdb
 
 # Local cargo config
-.cargo/
+/.cargo/
+!monomers/*/.cargo/
+!programs/*/.cargo/
 
 # OS development artifacts
 *.elf
