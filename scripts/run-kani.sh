@@ -3,16 +3,41 @@
 #
 # The issue: .cargo/config.toml with build-std=["core","alloc"] conflicts with Kani's core.
 # Solution: Temporarily move workspace config, run Kani, restore config.
+#
+# Memory safety: Kani/CBMC can consume unbounded memory on heavy
+# harnesses. All Kani invocations run under a hard cgroup memory cap
+# (default 4 GiB, override with KANI_MEM_LIMIT) so a pathological
+# harness fails fast instead of taking down the machine.
 
 set -e
 
 EXPECTED_KANI_VERSION="0.67.0"
+MEM_LIMIT="${KANI_MEM_LIMIT:-4G}"
+
+# Wrap a command in a memory-limited, niced scope if possible
+run_capped() {
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope true >/dev/null 2>&1; then
+        systemd-run --user --scope -p MemoryMax="$MEM_LIMIT" -p MemorySwapMax=0 \
+            nice -n 19 "$@"
+    else
+        echo "WARNING: systemd-run not available — running WITHOUT a memory cap" >&2
+        nice -n 19 "$@"
+    fi
+}
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 CONFIG_FILE="$PROJECT_ROOT/.cargo/config.toml"
 BACKUP_FILE="$PROJECT_ROOT/.cargo/config.toml.kani-backup"
+
+# Self-heal: a previous run killed with SIGKILL (e.g. OOM) cannot
+# run its restore trap. If a backup exists without a live config,
+# restore it before doing anything else.
+if [ -f "$PROJECT_ROOT/.cargo/config.toml.kani-backup" ] && [ ! -f "$PROJECT_ROOT/.cargo/config.toml" ]; then
+    echo "WARNING: found orphaned Kani backup — restoring .cargo/config.toml"
+    mv "$PROJECT_ROOT/.cargo/config.toml.kani-backup" "$PROJECT_ROOT/.cargo/config.toml"
+fi
 
 # Check Kani is installed and version matches
 if ! command -v cargo-kani &>/dev/null; then
@@ -44,10 +69,12 @@ run_kani_pkg() {
     local pkg="$1"; shift
     if echo "$standalone_pkgs" | grep -qw "$pkg"; then
         echo "=== Verifying package: $pkg (standalone dir) ==="
-        (cd "$pkg" && cargo kani "$@") || echo "Warning: $pkg verification failed"
+        run_capped bash -c "cd '$pkg' && cargo kani $*" \
+            || echo "Warning: $pkg verification failed"
     else
         echo "=== Verifying package: $pkg ==="
-        cargo kani -p "$pkg" "$@" || echo "Warning: $pkg verification failed"
+        run_capped cargo kani -p "$pkg" "$@" \
+            || echo "Warning: $pkg verification failed"
     fi
 }
 
@@ -72,9 +99,9 @@ else
     done
     if [ -n "$pkg" ]; then
         echo "Running: (cd $pkg && cargo kani ${args[*]})"
-        (cd "$pkg" && cargo kani "${args[@]}") || exit 1
+        run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
     else
         echo "Running: cargo kani $*"
-        cargo kani "$@" || exit 1
+        run_capped cargo kani "$@" || exit 1
     fi
 fi

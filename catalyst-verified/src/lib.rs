@@ -36,6 +36,7 @@ pub mod service_graph;
 pub mod input_routing;
 pub mod ctp_protocol;
 pub mod tensor;
+pub mod operators;
 
 // Re-export all public items for convenience
 pub use types::*;
