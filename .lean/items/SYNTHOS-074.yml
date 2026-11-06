@@ -1,0 +1,55 @@
+id: "SYNTHOS-074"
+title: "Kernel virtual range protection — loader/paging/SYS_MAP guards"
+status: done
+priority: critical
+effort: M
+component: kernel + build
+scope: ['catalyst/src/loader/polymer.rs', 'catalyst/src/paging.rs', 'catalyst/src/syscall/memory_syscalls.rs', 'monomers/*/.cargo/config.toml', 'programs/*/.cargo/config.toml']
+depends_on: []
+description: |
+  Security defect found while validating SYNTHOS-071 boot changes.
+  Chain of failures that let user programs overwrite kernel memory:
+
+  1. BUILD: 9 of 23 user components (policy-server, gpu-driver,
+     net-driver, storage-server, blk-driver, arp, benchmark,
+     ifconfig, ping) were missing their .cargo/config.toml
+     linker-script override, so they linked at the KERNEL's base
+     (0x200000) instead of the user base (0x400000).
+  2. LOADER: load_binary accepted sections at any vaddr, including
+     the kernel's range.
+  3. PAGING: map_page_current_cr3's PageAlreadyMapped and
+     ParentEntryHugePage recovery paths silently unmap the existing
+     (kernel) mapping and remap to the requested frame.
+  4. SYSCALL: SYS_MAP performed no kernel-range validation on
+     user-supplied vaddr/flags.
+
+  Net effect: spawning any of the 9 mis-linked binaries (or a
+  malicious SYS_MAP) replaced live kernel code/rodata page table
+  entries with user frames. Observed as layout-dependent kernel
+  panics (unreachable_unchecked in core::fmt, corrupted panic
+  Locations) — the kernel's own format strings were being read from
+  user program pages.
+
+  Fixes (defense in depth, all three layers):
+  - All 9 components now link at 0x400000 via user.ld (build fix)
+  - loader: validate_no_section_overlap rejects mapped sections
+    below USER_MIN_VADDR (0x400000) with a serial diagnostic
+  - paging: map_page_current_cr3 rejects USER_ACCESSIBLE mappings
+    below USER_MIN_VADDR before the remap recovery paths
+  - syscall: SYS_MAP rejects virt_addr below USER_MIN_VADDR
+
+  Debugging method (for future reference): QEMU gdbstub + breakpoint
+  on core::hint::unreachable_unchecked::precondition_check, walked
+  the active page tables at the panic, found the kernel PT entry for
+  vaddr 0x201000 remapped to a user frame with USER flags, then
+  dumped section vaddrs of every .poly to find the mis-linked set.
+
+  Related: serial_println!/println! macros no longer nest
+  format_args! (latent UB in the panic path — Location strings were
+  among the corrupted rodata, masking the real failure).
+verification: |
+  - test-catalyst-boot.sh --headless: exit 33 / ALL TESTS PASSED,
+    deterministic across repeated runs (previously layout-dependent)
+  - SYS_GET_INFO service registration (the previously panicking
+    syscall path) completes for all monomers
+  - Loader guard visibly rejects kernel-range sections on serial

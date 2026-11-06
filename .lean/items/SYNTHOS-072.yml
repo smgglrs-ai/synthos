@@ -1,0 +1,49 @@
+id: "SYNTHOS-072"
+title: "Verification-debt gate — CI enforcement of proof coverage"
+status: planned
+priority: high
+effort: M
+component: CI + scripts
+scope: ['.github/workflows/verification.yml', 'scripts/']
+depends_on: []
+description: |
+  The project's core asset is ~949 Kani harnesses, ~160 Verus
+  spec/proof functions, and 52 TLA+ specs. All were written
+  alongside the code they verify. The risk as the codebase evolves
+  is silent rot: a refactored function outlives its proof, a new
+  code path bypasses a proven one, harness stubs drift.
+
+  Build a verification-debt gate:
+
+  1. Coverage baseline per module:
+     - For each catalyst-verified module: count proof functions,
+       Kani harnesses, and whether every public verified API has
+       both a Verus spec and at least one Kani harness
+     - Store as formal/contracts/coverage-baseline.yaml (checked in)
+  2. CI gate (extend verification.yml):
+     - Script scripts/check-verification-coverage.sh compares
+       current tree against baseline
+     - FAIL if: a proof/harness is deleted or renamed without a
+       baseline update; a module with a baseline drops to zero
+     - WARN (don't fail) if: new verified module lacks proofs —
+       forces a conscious baseline update decision
+  3. Wire into existing tooling:
+     - scripts/analyze-coverage.sh and generate-harness-mapping.sh
+       already compute harness↔source mappings — reuse, don't
+       duplicate
+  4. Refinement linkage (stretch):
+     - check-refinement-coverage.sh exists; tie its output into
+       the same gate so refinement obligations can't regress
+
+  Design principle: the gate must run WITHOUT executing Kani
+  (source-level counting only) so it's fast enough for every PR;
+  full Kani runs remain on schedule/cron as today.
+
+  Deliverables:
+  - scripts/check-verification-coverage.sh
+  - formal/contracts/coverage-baseline.yaml
+  - verification.yml job (fast, non-Kani)
+  - Docs: docs/content/docs/verification/verification-debt.md
+verification: |
+  - Gate passes on current tree (baseline generated from it)
+  - Deleting a harness in a scratch branch makes the gate fail

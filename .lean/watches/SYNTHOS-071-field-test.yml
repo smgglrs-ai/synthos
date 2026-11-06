@@ -1,0 +1,33 @@
+# SYNTHOS-071 watch: first real-hardware boot attempt
+date: pending
+item: SYNTHOS-071
+type: field-test
+
+hardware:
+  machine: # e.g. "Lenovo ThinkCentre M720q"
+  cpu: # e.g. "Intel i5-8400T (6C)"
+  firmware: # UEFI version, Secure Boot state
+  storage: # NVMe model if testing blk-driver
+  nic: # onboard igb? (Intel 1G) — SYNTHOS-024 driver
+
+setup:
+  image: synthos-boot.img (commit: TBD)
+  serial: USB-TTL 3.3V on COM1 header, 115200 8N1
+
+checkpoints:
+  - [ ] bootloader banner on serial
+  - [ ] kernel banner: "SynthOS Catalyst Microkernel v0.1.0"
+  - [ ] ACPI: CPU count matches hardware
+  - [ ] PCI: device count plausible; bridges followed ("PCI: bridge ... -> bus N")
+  - [ ] "Bring-up:" line printed with sane fb= on real GOP
+  - [ ] SMP: all cores start
+  - [ ] scheduler starts with N processes
+  - [ ] (stretch) NVMe detected by blk-driver
+  - [ ] (stretch) igb link up
+
+serial_log: # attach full log
+
+notes: |
+  Known phase-0 limitations: no keyboard/mouse on real HW (virtio-input
+  only — xHCI driver is phase 1), no virtio-GPU. Desktop is
+  display-only via GOP.

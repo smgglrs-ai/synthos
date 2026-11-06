@@ -1,0 +1,69 @@
+id: "SYNTHOS-073"
+title: "Silicon monomer phase 1 — verified CPU inference path (Dual Pipeline)"
+status: planned
+priority: high
+effort: XL
+component: monomer
+scope: ['monomers/silicon/', 'catalyst-verified/src/', 'interfaces/src/', 'formal/tla/', 'programs/']
+depends_on: ['SYNTHOS-058']
+description: |
+  The SPEC.md thesis — SynthOS as the most secure, verifiable
+  platform for AI workloads — currently has zero AI-facing code.
+  Start with AI on CPU: a verified inference path before any NPU/
+  GPU work, mirroring the compositor's DualPipeline approach
+  (SYNTHOS-061: software pipeline proven correct, fast pipeline
+  verified equivalent to it).
+
+  Phase 1 (this item) — CPU-first, provable:
+  - silicon monomer: multi-tenant AI workload scheduler and
+    executor as a Ring-1 user-space monomer ("silicon" service)
+  - Workload model: capability-scoped compute tasks submitted via
+    typed IPC (no untrusted code execution in phase 1 — the
+    executor runs kernel-blessed operator set, not arbitrary
+    models)
+  - Verified operator core in catalyst-verified (pure safe Rust):
+    - Tensor primitives: bounds-checked indexing (Kani: no OOB
+      on arbitrary shapes), strided copy, padding
+    - Matmul, vector add/act (ReLU, GELU-tanh approx), softmax,
+      layernorm, quantize/dequantize (i8) — fixed-shape first,
+      then shape-generic with Verus specs
+    - Reference float path vs fast path (fused/blocked matmul):
+      DualPipeline equivalence harnesses — fast path within
+      epsilon of proven reference (same structure as compositor
+      CPU/GPU equivalence)
+  - Scheduler: task queue with capability-scoped GPU/CPU time
+    slices, preemption via SYS_SLEEP/wake — TLA+ SiliconScheduler
+    spec (fairness, no starvation, tenant isolation)
+  - Demonstrator program: tiny neural net (e.g. MNIST-scale MLP)
+    running end-to-end as a user program via silicon IPC, output
+    over console/display
+
+  Phase 2 (follow-up) — AcceleratorInterface HAL:
+  - All unsafe GPU/NPU code isolated in the HAL monomer, only
+    consumed by silicon (per SPEC.md 5.2). The verified CPU path
+    becomes the oracle the accelerated path is checked against.
+
+  Why CPU-first: it makes the correctness core fully amenable to
+  Verus/Kani (no driver interaction, deterministic math), and it
+  establishes the equivalence-checking methodology before the
+  unsafe-code surface exists. Same pattern that made DualPipeline
+  compositor tractable.
+
+  Deliverables:
+  - monomers/silicon/ (service, manifest, IPC protocol in
+    interfaces/src/)
+  - catalyst-verified/src/tensor.rs (+ operator modules)
+  - formal/tla/SiliconScheduler.{tla,cfg}
+  - programs/infer (demonstrator)
+  - Verus specs + Kani harnesses for all operators
+  - DualPipeline equivalence harness suite (tools/silicon-verify
+    or extend compositor-verify pattern)
+verification: |
+  - Verus: operator specs (associativity/bounds/determinism where
+    applicable) hold for all inputs
+  - Kani: no panics/OOB on arbitrary tensor shapes and strides
+  - TLA+: scheduler safety + fairness properties model-checked
+  - Equivalence: fast matmul within documented epsilon of
+    reference on all Kani-bounded shapes
+  - End-to-end: demonstrator produces correct classification on
+    bundled test vectors

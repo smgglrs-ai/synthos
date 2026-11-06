@@ -175,6 +175,13 @@ jobs:
             ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}-
             ${{ runner.os }}-cargo-build-
 
+      - name: Build example ELFs (catalyst build.rs inputs)
+        run: |
+          cd examples
+          cargo build --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/hello_user hello_user.elf
+          as hello.s -o hello.elf
+
       - name: Build workspace
         run: cargo build --workspace
 
@@ -187,6 +194,9 @@ jobs:
         run: |
           cd bootloader-uefi
           cargo build --release
+
+      - name: Build monomers and programs
+        run: ./scripts/build-monomers.sh
 
       - name: Run boot tests
         run: |

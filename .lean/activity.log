@@ -661,8 +661,20 @@
   item: "SYNTHOS-061"
   summary: "DualPipeline compositor verification: implemented Compose for CpuCompositor (full scene composition using Verus-proven primitives), added 5 algebraic property Kani harnesses (blend identity/occlusion, compose empty/transparent/occlusion), rewrote tools/compositor-verify with 8 DualPipeline tests — all pass."
 
+- timestamp: "2026-11-06T11:30:00Z"
+  actor: claude
+  action: in-progress
+  item: "SYNTHOS-071"
+  summary: "Phase 0 groundwork: recursive PCI bridge walk (real machines have devices behind root ports; MAX_PCI_DEVICES 16→64, depth-limited), Bring-up diagnostics line on COM1 (cpus/mem/pci/fb), scripts/make-boot-usb.sh (dd-able FAT32 ESP image), scripts/build-monomers.sh (all monomers+programs+primer+shm_server → signed .poly; previously manual per-moner), hardware bring-up guide (docs/content/docs/development/hardware-bringup.md), field-test watch template. Fixed CI reproducibility gaps: examples/*.elf generation step and monomer build step added to verification.yml (catalyst build.rs panics without hello.elf; boot test exited 35 with no monomers). Boot validated in QEMU: bridge walk prints 9 devices (QEMU bus-0 set), Bring-up line prints. Known gap: fresh-checkout build requires local Verus clone at ~/Code/github.com/verus-lang/verus (cloned at HEAD; warnings from vstd atomic.rs, no project code impact) — should be pinned/submoduled."
+
 - timestamp: "2026-07-08T22:00:00Z"
   actor: claude
   action: feature-implementation
   item: "SYNTHOS-064"
   summary: "Desktop session monomer: wallpaper + taskbar surfaces, tiling layout engine, window decorations, bitmap font. Compositor: dynamic surface table (SHM-backed, grows on demand). Fixed IPC blocking on commit. Marked in_progress."
+
+- timestamp: "2026-11-06T14:00:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-074"
+  summary: "Critical kernel security fix discovered via SYNTHOS-071 boot validation. 9 user components (policy-server, gpu-driver, net-driver, storage-server, blk-driver, arp, benchmark, ifconfig, ping) linked at kernel base 0x200000 (missing .cargo linker override); kernel loader + map_page_current_cr3 remap paths + SYS_MAP accepted kernel-range user mappings — spawning them overwrote live kernel PTEs with user frames. Layout-dependent panics (fmt rodata corruption). Fixed at all layers: linker scripts for all 9, USER_MIN_VADDR guard in loader, USER-mapping guard in map_page_current_cr3, vaddr validation in SYS_MAP. Also fixed serial_println!/println! nested format_args! (latent UB). Boot test now deterministic ALL TESTS PASSED with monomers loaded. Debugged via QEMU gdbstub page-table walk at the panic point."

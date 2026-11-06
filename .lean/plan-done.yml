@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 67 completed items
+# 68 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -438,6 +438,12 @@ Known limitations:
 
   - id: "SYNTHOS-070"
     title: "Demand-paged stack frames leak — route through typed pool"
+    status: done
+    priority: critical
+    effort: M
+
+  - id: "SYNTHOS-074"
+    title: "Kernel virtual range protection — loader/paging/SYS_MAP guards"
     status: done
     priority: critical
     effort: M

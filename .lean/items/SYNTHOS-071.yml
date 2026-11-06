@@ -1,0 +1,63 @@
+id: "SYNTHOS-071"
+title: "Real-hardware bring-up (phase 0: serial-only boot)"
+status: in_progress
+priority: high
+effort: L
+component: scripts + docs + kernel diagnostics
+scope: ['scripts/make-boot-usb.sh', 'docs/content/docs/development/hardware-bringup.md', 'catalyst/src/main.rs', 'catalyst/src/pci.rs']
+depends_on: []
+description: |
+  All validation to date runs in QEMU/OVMF. Boot on physical
+  hardware to expose the class of bugs emulation hides: firmware
+  quirks, GOP mode differences, real NVMe/igb timing, MSI-X routing,
+  AP trampoline on real SMM/SMI firmware, MTRR setup.
+
+  Constraint discovered during planning: the current driver set is
+  QEMU-shaped. Real machines have no virtio-input (keyboard/mouse)
+  and no virtio-GPU. Drivers that ARE real-hardware ready: NVMe
+  (blk-driver), igb NIC, GOP framebuffer passthrough, COM1 serial.
+
+  Phased bring-up (each phase gates the next):
+
+  Phase 0 — Serial-only boot (this item):
+  - Bootable USB image: ESP with BOOTX64.EFI + CATALYST.POLY +
+    boot-critical monomers (factor ESP-image creation out of
+    test-catalyst-boot.sh into a reusable script)
+  - Kernel diagnostic banner on COM1: build info, boot mode,
+    GOP details, memory map summary, ACPI table presence
+  - PCI inventory already prints (vendor/device/class/irq);
+    extend with bus numbering beyond bus 0 (real machines have
+    PCI bridges — QEMU puts everything on bus 0)
+  - Bring-up guide: hardware requirements, serial capture setup
+    (USB-TTL 3.3V), expected output, troubleshooting matrix
+  - Success criterion: kernel reaches scheduler idle loop on
+    physical hardware, PCI inventory visible on serial
+
+  Phase 1 — Input on real hardware (follow-up item):
+  - xHCI/USB keyboard driver monomer (replaces virtio-input on
+    real machines; SPEC.md mandates USB/xHCI, no PS/2)
+  - Without this, the desktop is display-only on real HW
+
+  Phase 2 — Real GPU:
+  - Native GPU driver or GOP-software-compositor-only mode
+    (compositor already has a verified CPU pipeline via
+    DualPipeline/SYNTHOS-061 — GOP mode needs no GPU driver)
+
+  Phase 3 — Real NIC (igb is already real; needs physical PHY
+  autoneg validation on actual switches) and real NVme SSDs.
+
+  QEMU parity risk: RDRAND-only entropy (SYNTHOS-039 audit)
+  exists on all modern Intel/AMD; MSI-X on real interrupt
+  controllers may expose vector routing assumptions.
+
+  Deliverables:
+  - scripts/make-boot-usb.sh (dd-able raw ESP image)
+  - docs/content/docs/development/hardware-bringup.md
+  - Kernel bring-up diagnostic output on COM1
+  - PCI enumeration across bridges (recursive bus walk)
+  - Field-test log template in .lean/watches/
+verification: |
+  - Script produces an image that boots in QEMU (same path as
+    test-catalyst-boot.sh uses)
+  - Human field test: boot on physical hardware, capture serial
+    output, record in watches log
