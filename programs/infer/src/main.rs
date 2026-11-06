@@ -19,8 +19,8 @@
 //!   (1,0) -> s=1 -> h=[1,0]   -> y = 1 - 0   = 1
 //!   (1,1) -> s=2 -> h=[2,1]   -> y = 2 - 2   = 0
 //!
-//! Protocol: see monomers/silicon/src/main.rs (two request
-//! messages + one reply per task).
+//! Protocol: see monomers/silicon/src/main.rs (one request
+//! message + one reply per task — atomic, interleave-safe).
 
 #![no_std]
 #![no_main]
@@ -29,19 +29,18 @@ use libsynthos::{process, ipc, services};
 use libsynthos::types::ProcessId;
 
 const CMD_SUBMIT: u8 = 1;
-const CMD_SUBMIT_CONT: u8 = 2;
 
 const OP_MATMUL22: u8 = 1;
-const OP_AXPY8: u8 = 2;
-const OP_RELU8: u8 = 3;
+const OP_AXPY4: u8 = 2;
+const OP_RELU4: u8 = 3;
 
 const STATUS_OK: u8 = 0;
 
 const SLOTS_PER_MSG: usize = 15;
 
-/// Submit one task to silicon. vals = 30 f32 payload slots.
+/// Submit one task to silicon. vals = 15 f32 payload slots.
 /// Returns the result values (up to 15) on success.
-fn submit(op: u8, vals: &[f32; 2 * SLOTS_PER_MSG]) -> Option<[f32; 15]> {
+fn submit(op: u8, vals: &[f32; SLOTS_PER_MSG]) -> Option<[f32; 15]> {
     let silicon = match services::lookup(b"silicon") {
         Ok(pid) => pid,
         Err(_) => {
@@ -51,25 +50,15 @@ fn submit(op: u8, vals: &[f32; 2 * SLOTS_PER_MSG]) -> Option<[f32; 15]> {
     };
     let silicon = ProcessId::new(silicon);
 
-    let mut msg1 = [0u8; 64];
-    msg1[0] = CMD_SUBMIT;
-    msg1[1] = op;
+    // One atomic task message
+    let mut msg = [0u8; 64];
+    msg[0] = CMD_SUBMIT;
+    msg[1] = op;
     for i in 0..SLOTS_PER_MSG {
-        put_f32(&mut msg1, i, vals[i]);
+        put_f32(&mut msg, i, vals[i]);
     }
-    // The protocol is send-header, send-payload, receive-reply
-    if ipc::send(silicon, &msg1).is_err() {
-        process::debug_print(b"[INFER] FAIL: send msg1\n").ok();
-        return None;
-    }
-
-    let mut msg2 = [0u8; 64];
-    msg2[0] = CMD_SUBMIT_CONT;
-    for i in 0..SLOTS_PER_MSG {
-        put_f32(&mut msg2, i, vals[SLOTS_PER_MSG + i]);
-    }
-    if ipc::send(silicon, &msg2).is_err() {
-        process::debug_print(b"[INFER] FAIL: send msg2\n").ok();
+    if ipc::send(silicon, &msg).is_err() {
+        process::debug_print(b"[INFER] FAIL: send\n").ok();
         return None;
     }
 
@@ -116,7 +105,7 @@ fn read_f32(data: &[u8], slot: usize) -> Option<f32> {
 /// One forward pass through the MLP for input (x0, x1).
 /// Returns y, or None on any protocol/execution failure.
 fn forward(x0: f32, x1: f32) -> Option<f32> {
-    let zero = [0.0f32; 2 * SLOTS_PER_MSG];
+    let zero = [0.0f32; SLOTS_PER_MSG];
 
     // Layer 1, step 1: p = W1 · x   (x in column 0 of a 2x2)
     //   A = [[1,1],[1,1]], B = [[x0,0],[x1,0]]  ->  p[0][0] = p[1][0] = s
@@ -132,13 +121,13 @@ fn forward(x0: f32, x1: f32) -> Option<f32> {
     let mut vals = zero;
     vals[0] = 1.0;                      // scale
     vals[1] = s;    vals[2] = s;        // a = [s, s]
-    vals[9] = 0.0;  vals[10] = -1.0;    // b = [0, -1]
-    let q = submit(OP_AXPY8, &vals)?;
+    vals[5] = 0.0;  vals[6] = -1.0;     // b = [0, -1]
+    let q = submit(OP_AXPY4, &vals)?;
 
     // Layer 1, step 3: h = relu(q)
     let mut vals = zero;
     vals[0] = q[0]; vals[1] = q[1];
-    let h = submit(OP_RELU8, &vals)?;
+    let h = submit(OP_RELU4, &vals)?;
 
     // Layer 2: y = W2 · h   (W2 = [1,-2] as row 0 of A, h in column 0)
     let mut vals = zero;

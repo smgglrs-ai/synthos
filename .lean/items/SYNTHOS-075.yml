@@ -1,0 +1,51 @@
+id: "SYNTHOS-075"
+title: "Silicon phase 2 — AcceleratorInterface HAL + verified int8 path"
+status: done
+priority: high
+effort: XL
+component: kernel-verified + monomer
+scope: ['catalyst-verified/src/operators_i8.rs', 'monomers/accel-hal/', 'monomers/silicon/', 'programs/infer/']
+depends_on: ['SYNTHOS-073']
+description: |
+  Phase 2 of the Silicon AI framework (SPEC.md 5.2):
+  the AcceleratorInterface HAL with verified int8 kernels.
+
+  1. catalyst-verified/src/operators_i8.rs — true integer kernels:
+     Int8Mat/Int32Mat, i8_matmul (i32 accumulation; overflow
+     analysis: max |term| = 16384, k <= 4096 -> 67M < 2^31),
+     requantize_i8 (fixed-point, core-safe). 6 Kani harnesses:
+     transpose identity (A·B)^T = B^T·A^T on FULLY symbolic i8
+     operands (cheap — bitvectors, no float theory), exact
+     equivalence to the float fast path on sign-combination
+     concrete cases (structural small-int float exactness), dot
+     bound, requantize lattice/rounding, shape rejection,
+     totality. Kani caught a real bound bug during development
+     (|i8×i8| max is 16384 = 128², not 127²).
+
+  2. monomers/accel-hal/ — the HAL per SPEC §5.2: 100% of
+     accelerator-facing unsafe code quarantined in
+     backend::device (currently an empty, audited module — real
+     MMIO arrives via UntypedRegion per SYNTHOS-065); safe typed
+     API consumed only by silicon; CPU backend executes the
+     verified int8 kernels. Registers as "accel".
+
+  3. silicon verify-then-trust offload: MATMUL22 tasks try the
+     HAL first (integer-domain eligibility check — core-safe,
+     f32::fract is std-only), then VERIFY the accelerator's i32
+     result against the local float fast-path oracle before
+     accepting it. Mismatch -> logged, oracle result used. The
+     accelerator is never trusted blindly.
+
+  4. Protocol hardening found by the boot test: two concurrent
+     infer instances interleaved multi-message tasks and
+     desynced silicon's queue. Tasks are now ONE atomic IPC
+     message (vector ops resized 4-wide to fit 15 f32 slots) —
+     immune to interleaving; validated under the concurrent
+     spawn (both instances clean, 0 failures, 0 mismatches).
+
+  Boot: ALL TESTS PASSED; accel-hal registers, silicon logs
+  "accel verified" per offloaded matmul, XOR MLP passes.
+verification: |
+  - 6/6 operators_i8 Kani harnesses SUCCESSFUL (2 GiB cap)
+  - Boot test: ALL TESTS PASSED with accel-hal + silicon + infer
+  - 0 accel/oracle mismatches across all runs

@@ -27,7 +27,6 @@ use builtin::*;
 use builtin_macros::*;
 
 use crate::tensor::Tensor2;
-use crate::operators;
 
 verus! {
 
@@ -212,7 +211,7 @@ pub fn matmul_add_relu(prev: &Tensor2, a: &Tensor2, b: &Tensor2, out: &mut Tenso
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use operators::matmul;
+    use crate::operators::{self, matmul};
 
     fn any_small_int() -> f32 {
         let v: f32 = kani::any();

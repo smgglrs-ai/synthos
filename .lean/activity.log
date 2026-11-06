@@ -720,3 +720,9 @@
   action: completed
   item: "SYNTHOS-073"
   summary: "Slice 5 (end-to-end demonstrator) complete — SYNTHOS-073 DONE. programs/infer: 2-layer relu MLP solving XOR (W1=[[1,1],[1,1]], b1=[0,-1], W2=[1,-2]), executed entirely through silicon via the two-message task protocol; integer-valued weights make expected outputs exact. Boot output: all 4 XOR cases PASS, clean system shutdown, QEMU exit Success. Two integration bugs found and fixed by the demonstrator: (1) silicon passed B directly to matmul_fast, which expects the TRANSPOSE (computes A·B^T — x1 silently dropped; fixed with explicit transpose buffer); (2) vector ops used the 2x2 matmul statics as 2x4 (set failures; fixed with dedicated VEC buffers); plus a bug in my own layer-2 weights (y=h0-h1 is a step function, not XOR — W2=[1,-2] is correct). Full chain now live at boot: typed IPC -> silicon monomer -> bit-exact verified operators -> correct results. Phase 2 (AcceleratorInterface HAL, int8/GPU paths reduced to the bit-exact fast path) remains future work per the item's phase 2 description."
+
+- timestamp: "2026-11-06T23:30:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-075"
+  summary: "Silicon phase 2 complete: AcceleratorInterface HAL (accel-hal monomer, unsafe quarantine in backend::device, CPU backend on verified int8 kernels) + silicon verify-then-trust offload (HAL results checked against the float fast-path oracle; mismatches logged and oracle used). operators_i8.rs: i8/i32 kernels with 6 Kani proofs — symbolic transpose identity, concrete exact equivalence to the float path, overflow bounds (Kani caught 128^2=16384 not 127^2), requantize, shape rejection, totality. Boot-test hardening: concurrent infer spawns desynced the multi-message protocol -> tasks are now single atomic IPC messages. Boot: ALL TESTS PASSED, 'accel verified' logged, 0 mismatches."

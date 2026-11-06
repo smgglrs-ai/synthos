@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 70 completed items
+# 71 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -460,4 +460,11 @@ Known limitations:
     status: done
     priority: critical
     effort: M
+
+  - id: "SYNTHOS-075"
+    title: "Silicon phase 2 — AcceleratorInterface HAL + verified int8 path"
+    status: done
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-073']
 

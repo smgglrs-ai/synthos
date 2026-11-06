@@ -6,18 +6,19 @@
 //! relu — see operators_fast.rs for the equivalence proofs).
 //!
 //! Protocol (this monomer owns it — no shared IDL):
-//!   A task is TWO request messages followed by ONE reply:
-//!     msg1: [CMD_SUBMIT, op, pad, pad, f32 x 15]   (62 bytes used)
-//!     msg2: [CMD_SUBMIT_CONT, f32 x 15]            (61 bytes used)
+//!   A task is ONE request message and ONE reply — atomic per IPC
+//!   message, immune to interleaving when multiple clients submit
+//!   concurrently:
+//!     msg:   [CMD_SUBMIT, op, pad, pad, f32 x 15]
 //!     reply: [STATUS, result_count, pad, pad, f32 x 15]
 //!
 //!   Ops:
 //!     OP_MATMUL22: out = A(2x2) x B(2x2). Inputs: A's 4 values,
-//!                  then B's 4 values (msg1), unused slots ignored.
-//!                  Reply: 4 result values.
-//!     OP_AXPY8:    out = a + s*b over 8 elements. Inputs: s, then
-//!                  a's 8 values, then b's 8 values. Reply: 8 values.
-//!     OP_RELU8:    out = relu(x) over 8 elements. Reply: 8 values.
+//!                  then B's 4 values. Reply: 4 result values.
+//!     OP_AXPY4:    out = a + s*b over 4 elements. Inputs: s,
+//!                  then a's 4 values, then b's 4 values.
+//!                  Reply: 4 values.
+//!     OP_RELU4:    out = relu(x) over 4 elements. Reply: 4 values.
 //!
 //! Scheduling discipline: single-threaded FIFO service — fair by
 //! construction; the contract any future multi-queue/accelerated
@@ -41,20 +42,114 @@ use catalyst_verified::operators_fast;
 // Protocol constants
 // ---------------------------------------------------------------------------
 
-const CMD_SUBMIT: u8 = 1;       // task header + first payload chunk
-const CMD_SUBMIT_CONT: u8 = 2;  // second payload chunk
+const CMD_SUBMIT: u8 = 1;       // complete task in one message
 
 const OP_MATMUL22: u8 = 1;
-const OP_AXPY8: u8 = 2;
-const OP_RELU8: u8 = 3;
+const OP_AXPY4: u8 = 2;
+const OP_RELU4: u8 = 3;
 
 const STATUS_OK: u8 = 0;
 const STATUS_BAD_OP: u8 = 1;
 const STATUS_BAD_PAYLOAD: u8 = 2;
 const STATUS_INTERNAL: u8 = 3;
 
-/// f32 slots per message (msg1 has 62 bytes after cmd/op/pad,
-/// msg2 has 63 — both carry 15 f32 with slack)
+// AcceleratorInterface HAL protocol (owned by accel-hal)
+const ACCEL_CMD_I8_MATMUL: u8 = 1;
+const ACCEL_CMD_CONT: u8 = 2;
+
+/// Result of an accelerated matmul attempt.
+enum AccelResult {
+    /// HAL result, already checked against the local oracle
+    Verified([[i32; 2]; 2]),
+    /// HAL unavailable or ineligible inputs — caller uses local path
+    Unavailable,
+    /// HAL produced a result that DISAGREED with the oracle.
+    /// The mismatch is logged; the caller must use the oracle.
+    Mismatch,
+}
+
+/// Offload a 2x2 integer-valued matmul to the HAL, then VERIFY the
+/// answer against the local float fast path before trusting it
+/// (verify-then-trust: an accelerator is never trusted blindly).
+fn accel_matmul22_checked(a: &[[f32; 2]; 2], b: &[[f32; 2]; 2]) -> AccelResult {
+    let accel = match services::lookup(b"accel") {
+        Ok(pid) => ProcessId::new(pid),
+        Err(_) => return AccelResult::Unavailable,
+    };
+
+    // Eligibility: the int8 path (unit scale) is exact only on the
+    // integer domain within i8 range
+    for r in 0..2 {
+        for c in 0..2 {
+            let (av, bv) = (a[r][c], b[r][c]);
+            // Core-safe integrality check (f32::fract is
+            // std-only): on |v| <= 127, integer-valued floats
+            // round-trip through i32 exactly; NaN fails the range
+            // check via the comparison, and NaN != anything here
+            let int_ok = |v: f32| {
+                v >= -127.0 && v <= 127.0 && v == (v as i32) as f32
+            };
+            if !int_ok(av) || !int_ok(bv) {
+                return AccelResult::Unavailable;
+            }
+        }
+    }
+
+    // Submit: A operands, then B operands
+    let mut msg1 = [0u8; 64];
+    msg1[0] = ACCEL_CMD_I8_MATMUL;
+    for r in 0..2 {
+        for c in 0..2 {
+            msg1[4 + r * 2 + c] = a[r][c] as i8 as u8;
+        }
+    }
+    if ipc::send(accel, &msg1).is_err() {
+        return AccelResult::Unavailable;
+    }
+    let mut msg2 = [0u8; 64];
+    msg2[0] = ACCEL_CMD_CONT;
+    for r in 0..2 {
+        for c in 0..2 {
+            msg2[4 + r * 2 + c] = b[r][c] as i8 as u8;
+        }
+    }
+    if ipc::send(accel, &msg2).is_err() {
+        return AccelResult::Unavailable;
+    }
+    let reply = match ipc::receive() {
+        Ok(r) => r,
+        Err(_) => return AccelResult::Unavailable,
+    };
+    if reply.data[0] != STATUS_OK {
+        return AccelResult::Unavailable;
+    }
+
+    // Decode the i32 accumulators
+    let mut res = [[0i32; 2]; 2];
+    for i in 0..4 {
+        let base = 4 + i * 4;
+        res[i / 2][i % 2] = i32::from_le_bytes([
+            reply.data[base], reply.data[base + 1],
+            reply.data[base + 2], reply.data[base + 3],
+        ]);
+    }
+
+    // VERIFY against the local oracle (float fast path on the same
+    // integer values — exact arithmetic, exact comparison)
+    for r in 0..2 {
+        for c in 0..2 {
+            let oracle = a[r][0] * b[0][c] + a[r][1] * b[1][c];
+            if res[r][c] as f32 != oracle {
+                process::debug_print(b"[SILICON] ACCEL MISMATCH - using verified oracle
+").ok();
+                return AccelResult::Mismatch;
+            }
+        }
+    }
+    AccelResult::Verified(res)
+}
+
+/// f32 payload slots per message (60 of the 64 bytes)
 const SLOTS_PER_MSG: usize = 15;
 
 // ---------------------------------------------------------------------------
@@ -81,17 +176,17 @@ static mut TASK_BT: Tensor2 = Tensor2 {
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
-// Vector-op buffers (elementwise ops over 8 values = 2x4 shape)
+// Vector-op buffers (elementwise ops over 4 values = 2x2 shape)
 static mut VEC_A: Tensor2 = Tensor2 {
-    rows: 2, cols: 4, stride: 4,
+    rows: 2, cols: 2, stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut VEC_B: Tensor2 = Tensor2 {
-    rows: 2, cols: 4, stride: 4,
+    rows: 2, cols: 2, stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut VEC_OUT: Tensor2 = Tensor2 {
-    rows: 2, cols: 4, stride: 4,
+    rows: 2, cols: 2, stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
@@ -104,16 +199,6 @@ static mut NEXT_TASK_ID: u32 = 1;
 /// Read f32 slot i from a message payload starting at byte offset.
 fn read_f32(data: &[u8], slot: usize) -> Option<f32> {
     let base = 4 + slot * 4; // skip [cmd, op, pad, pad]
-    if base + 4 > data.len() {
-        return None;
-    }
-    Some(f32::from_le_bytes([
-        data[base], data[base + 1], data[base + 2], data[base + 3],
-    ]))
-}
-
-fn read_f32_cont(data: &[u8], slot: usize) -> Option<f32> {
-    let base = 4 + slot * 4; // skip [cmd, pad, pad, pad]
     if base + 4 > data.len() {
         return None;
     }
@@ -135,16 +220,15 @@ fn put_f32(buf: &mut [u8], slot: usize, v: f32) {
 // Task execution — verified kernels only
 // ---------------------------------------------------------------------------
 
-/// Combined payload: 30 f32 slots across the two messages.
+/// Task payload: 15 f32 slots from the single request message.
 struct Payload {
-    vals: [f32; 2 * SLOTS_PER_MSG],
+    vals: [f32; SLOTS_PER_MSG],
 }
 
-fn decode_payload(msg1: &[u8], msg2: &[u8]) -> Option<Payload> {
-    let mut vals = [0.0f32; 2 * SLOTS_PER_MSG];
+fn decode_payload(msg: &[u8]) -> Option<Payload> {
+    let mut vals = [0.0f32; SLOTS_PER_MSG];
     for i in 0..SLOTS_PER_MSG {
-        vals[i] = read_f32(msg1, i)?;
-        vals[SLOTS_PER_MSG + i] = read_f32_cont(msg2, i)?;
+        vals[i] = read_f32(msg, i)?;
     }
     Some(Payload { vals })
 }
@@ -166,7 +250,8 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                     }
                 }
                 // Fast path (bit-exact to the reference — proven):
-                // transpose B once, then contiguous row-dot products
+                // transpose B once, then contiguous row-dot products.
+                // This is the ORACLE: always computed locally.
                 if !operators_fast::transpose(&TASK_B, &mut TASK_BT) {
                     return Err(STATUS_INTERNAL);
                 }
@@ -174,21 +259,54 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                     process::debug_print(b"[SILICON] matmul_fast failed\n").ok();
                     return Err(STATUS_INTERNAL);
                 }
+
+                // Accelerator offload (verify-then-trust): try the
+                // HAL; if it agrees with the oracle we know the
+                // accelerated path is live and correct; if not, the
+                // oracle result stands. Either way the reply below
+                // carries the VERIFIED value.
+                let af = [
+                    [p.vals[0], p.vals[1]],
+                    [p.vals[2], p.vals[3]],
+                ];
+                let bf = [
+                    [p.vals[4], p.vals[5]],
+                    [p.vals[6], p.vals[7]],
+                ];
+                let mut used_accel = false;
+                match accel_matmul22_checked(&af, &bf) {
+                    AccelResult::Verified(res) => {
+                        // Cross-check passed: HAL result == oracle.
+                        // Report the oracle values (already in
+                        // TASK_OUT) and note the accelerator ran.
+                        let _ = res;
+                        used_accel = true;
+                    }
+                    AccelResult::Mismatch => {
+                        // Logged in accel_matmul22_checked; the
+                        // oracle result in TASK_OUT is used.
+                    }
+                    AccelResult::Unavailable => {}
+                }
+
                 let mut out = [0.0f32; 15];
                 for i in 0..4 {
                     out[i] = TASK_OUT.get(i / 2, i % 2).unwrap_or(0.0);
                 }
+                if used_accel {
+                    process::debug_print(b"[SILICON] accel verified\n").ok();
+                }
                 Ok((4, out))
             }
-            OP_AXPY8 => {
-                // vals[0] = s, vals[1..9] = a, vals[9..17] = b
+            OP_AXPY4 => {
+                // vals[0] = s, vals[1..5] = a, vals[5..9] = b
                 let s = p.vals[0];
                 for r in 0..2 {
-                    for c in 0..4 {
-                        if !VEC_A.set(r, c, p.vals[1 + r * 4 + c]) {
+                    for c in 0..2 {
+                        if !VEC_A.set(r, c, p.vals[1 + r * 2 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
-                        if !VEC_B.set(r, c, p.vals[9 + r * 4 + c]) {
+                        if !VEC_B.set(r, c, p.vals[5 + r * 2 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
                     }
@@ -197,15 +315,15 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                     return Err(STATUS_INTERNAL);
                 }
                 let mut out = [0.0f32; 15];
-                for i in 0..8 {
-                    out[i] = VEC_OUT.get(i / 4, i % 4).unwrap_or(0.0);
+                for i in 0..4 {
+                    out[i] = VEC_OUT.get(i / 2, i % 2).unwrap_or(0.0);
                 }
-                Ok((8, out))
+                Ok((4, out))
             }
-            OP_RELU8 => {
+            OP_RELU4 => {
                 for r in 0..2 {
-                    for c in 0..4 {
-                        if !VEC_A.set(r, c, p.vals[r * 4 + c]) {
+                    for c in 0..2 {
+                        if !VEC_A.set(r, c, p.vals[r * 2 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
                     }
@@ -214,10 +332,10 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                     return Err(STATUS_INTERNAL);
                 }
                 let mut out = [0.0f32; 15];
-                for i in 0..8 {
-                    out[i] = VEC_OUT.get(i / 4, i % 4).unwrap_or(0.0);
+                for i in 0..4 {
+                    out[i] = VEC_OUT.get(i / 2, i % 2).unwrap_or(0.0);
                 }
-                Ok((8, out))
+                Ok((4, out))
             }
             _ => Err(STATUS_BAD_OP),
         }
@@ -250,33 +368,22 @@ pub extern "C" fn _start() -> ! {
         }
     };
 
-    // FIFO service loop: one task = msg1 (header) + msg2 (payload)
+    // FIFO service loop: one task = one atomic message
     loop {
-        // Phase 1: task header
-        let msg1 = match ipc::receive() {
+        let msg = match ipc::receive() {
             Ok(m) => m,
             Err(_) => continue,
         };
-        let sender = ProcessId::new(msg1.from);
+        let sender = ProcessId::new(msg.from);
 
-        if msg1.data[0] != CMD_SUBMIT {
-            // Unknown command — error reply, no continuation expected
+        if msg.data[0] != CMD_SUBMIT {
+            // Unknown command — error reply. Single-message tasks
+            // keep the queue in sync even with concurrent clients.
             ipc::send(sender, &make_reply(STATUS_BAD_OP, 0, &[0.0; 15])).ok();
             continue;
         }
-        let op = msg1.data[1];
+        let op = msg.data[1];
 
-        // Phase 2: payload continuation
-        let msg2 = match ipc::receive() {
-            Ok(m) => m,
-            Err(_) => continue,
-        };
-        if msg2.data[0] != CMD_SUBMIT_CONT {
-            ipc::send(sender, &make_reply(STATUS_BAD_PAYLOAD, 0, &[0.0; 15])).ok();
-            continue;
-        }
-
-        // Phase 3: decode + execute on verified kernels
         let task_id = unsafe {
             let t = NEXT_TASK_ID;
             NEXT_TASK_ID += 1;
@@ -284,7 +391,7 @@ pub extern "C" fn _start() -> ! {
         };
         let _ = task_id; // (ids model-checked in SiliconScheduler.tla)
 
-        let reply = match decode_payload(&msg1.data, &msg2.data) {
+        let reply = match decode_payload(&msg.data) {
             None => make_reply(STATUS_BAD_PAYLOAD, 0, &[0.0; 15]),
             Some(p) => match execute(op, &p) {
                 Ok((count, vals)) => make_reply(STATUS_OK, count, &vals),
@@ -292,7 +399,7 @@ pub extern "C" fn _start() -> ! {
             },
         };
 
-        // Phase 4: deliver the result to the submitting tenant only
+        // Deliver the result to the submitting tenant only
         ipc::send(sender, &reply).ok();
     }
 }

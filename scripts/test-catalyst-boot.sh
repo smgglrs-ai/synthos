@@ -137,7 +137,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         "monomers/gpu-driver/gpu_driver.poly" \
         "programs/tui-dashboard/tui_dashboard.poly" \
         "monomers/desktop-session/desktop_session.poly" \
-        "monomers/silicon/silicon.poly"; do
+        "monomers/silicon/silicon.poly" \
+        "monomers/accel-hal/accel_hal.poly"; do
         if [ -f "$PROJECT_ROOT/$src" ]; then
             name=$(basename "$src")
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$PROJECT_ROOT/$src"

@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "accel"
+
+[service]
+provides = "accel"
+requires = []
+optional = true
