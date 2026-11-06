@@ -70,13 +70,25 @@ macro_rules! serial_print {
 #[macro_export]
 macro_rules! serial_println {
     () => ($crate::serial_print!("\n"));
-    ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
+    // NOTE: do NOT nest format_args! here. The old expansion
+    // (`serial_print!("{}\n", format_args!(...))`) passed a nested
+    // Arguments as an outer format argument, which is UB: the
+    // inner Arguments' Placeholder data can be stale when
+    // core::fmt::write drains it (kernel panic via
+    // unreachable_unchecked in fmt::rt::Argument::fmt, layout
+    // dependent). Append the newline at compile time instead.
+    ($fmt:literal $(, $($arg:tt)*)?) => (
+        $crate::serial_print!(concat!($fmt, "\n") $(, $($arg)*)?)
+    );
 }
 
 #[macro_export]
 macro_rules! println {
     () => ($crate::serial_print!("\n"));
-    ($($arg:tt)*) => ($crate::serial_print!("{}\n", format_args!($($arg)*)));
+    // Same fix as serial_println! (see note there)
+    ($fmt:literal $(, $($arg:tt)*)?) => (
+        $crate::serial_print!(concat!($fmt, "\n") $(, $($arg)*)?)
+    );
 }
 
 #[macro_export]
