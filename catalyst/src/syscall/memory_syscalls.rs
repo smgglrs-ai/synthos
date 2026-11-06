@@ -52,6 +52,14 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
         return ERR_INVALID_ARGUMENT;
     }
 
+    // Security: user mappings must stay out of the kernel's virtual
+    // range (kernel image + low identity map). Without this check a
+    // process could remap over live kernel pages.
+    if virt_addr < crate::loader::polymer::USER_MIN_VADDR {
+        crate::serial_println!("SYS_MAP:Rejected kernel-range vaddr {:#x}", virt_addr);
+        return ERR_INVALID_ARGUMENT;
+    }
+
     // Validate capability index
     if cap_idx >= crate::ipc::MAX_CAPABILITIES_PER_PROCESS as u64 {
         crate::serial_println!("SYS_MAP: Capability index out of bounds");

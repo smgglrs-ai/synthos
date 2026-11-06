@@ -9,6 +9,20 @@ use crate::paging::{self};
 use catalyst_verified::{VirtAddr, ProcessId, PAGE_SIZE};
 use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
+/// Minimum virtual address for user program sections.
+/// The kernel image and low-memory identity map occupy everything
+/// below this; user sections must not overlap them.
+pub const USER_MIN_VADDR: u64 = 0x400000;
+
+/// Is this a section type that gets mapped into the address space?
+/// (Metadata sections like Manifest with vaddr 0 are excluded.)
+fn is_mapped_section_type(section: &SectionTableEntry) -> bool {
+    matches!(
+        SectionType::from_u32(section.section_type),
+        Some(SectionType::Code | SectionType::RoData | SectionType::Data | SectionType::Bss)
+    )
+}
+
 /// Loader errors
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadError {
@@ -194,6 +208,17 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
         if a.virtual_addr == 0 { continue; }
         let a_start = a.virtual_addr;
         let a_end = a_start.checked_add(a.section_size).ok_or(LoadError::InvalidSectionTable)?;
+
+        // User programs must not map into the kernel's virtual range
+        // (kernel image + low identity region live below USER_MIN_VADDR).
+        // Without this check, a mis-linked binary would overwrite kernel
+        // page table entries (see map_page_current_cr3's remap paths).
+        if is_mapped_section_type(&a) && a_start < USER_MIN_VADDR {
+            log_error!("Section at vaddr ");
+            crate::kprint::print_hex(a_start);
+            log_error!(" is inside kernel virtual range\n\r");
+            return Err(LoadError::InvalidSectionTable);
+        }
 
         for j in (i + 1)..count {
             let b = match binary.section(j) {

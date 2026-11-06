@@ -492,6 +492,18 @@ where
     let level_4_table = active_level_4_table(phys_offset);
     let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
 
+    // Security invariant: the kernel's virtual range (image + low
+    // identity map) must never be silently remapped by these error
+    // recovery paths. A user mapping request that collides with an
+    // existing kernel mapping is a bug or an attack — reject it
+    // instead of unmap+remap over live kernel pages.
+    let page_vaddr = page.start_address().as_u64();
+    let page_is_user = flags.contains(PageTableFlags::USER_ACCESSIBLE);
+    let in_kernel_range = page_vaddr < crate::loader::polymer::USER_MIN_VADDR;
+    if page_is_user && in_kernel_range {
+        return Err(PagingError::NoCapability);
+    }
+
     match mapper.map_to(page, frame, flags, frame_allocator) {
         Ok(flush) => {
             flush.flush();
