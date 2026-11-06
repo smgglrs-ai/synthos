@@ -684,3 +684,9 @@
   action: completed
   item: "SYNTHOS-072"
   summary: "Verification-debt gate implemented and wired into CI. scripts/check-verification-coverage.sh: per-file source-level counting of #[kani::proof] harnesses and spec/proof fns vs checked-in baseline (formal/contracts/coverage-baseline.yaml, 166 files / 949 kani / 192 verus — matches README claims). FAIL on proof deletion or file removal, WARN on new untracked proof files (forces conscious baseline update). No prover executed — seconds per PR. Verified both failure modes: harness removal fails the gate, new file warns. CI job 'verification-debt' added; make coverage-gate / coverage-gate-update targets; docs/content/docs/verification/verification-debt.md. Also: Verus pinned as git submodule at third_party/verus (release/0.2026.07.12.0b42f4c), catalyst-verified now builds from relative paths — fresh checkout reproducible."
+
+- timestamp: "2026-11-06T16:15:00Z"
+  actor: claude
+  action: note
+  item: "SYNTHOS-072"
+  summary: "Fresh-checkout reproducibility confirmed end-to-end: clean clone -> git submodule update --init third_party/verus -> cargo build -p catalyst succeeds from scratch (polymer-link bootstrapped by catalyst/build.rs, vstd from submodule, kernel linked; zero errors). Required two build.rs fixes: strip leaked parent-cargo env (CARGO_ENCODED_RUSTFLAGS with kernel getrandom cfg) and strip RUSTUP_TOOLCHAIN (shim-exported, overrides tools/polymer-link/rust-toolchain.toml stable pin, which otherwise guards host tools from the root [unstable] build-std config). tools/synthfs-tool pinned stable for the same reason."
