@@ -72,14 +72,19 @@ fn find_polymer_link(project_root: &Path) -> PathBuf {
     let status = Command::new("cargo")
         .args(["build", "--release"])
         .current_dir(&tool_dir)
-        // Cargo exports the parent build's RUSTFLAGS/target context to
-        // build scripts (CARGO_ENCODED_RUSTFLAGS, TARGET, ...). Without
-        // stripping them, the host-tool build inherits the kernel's
-        // rustflags (--cfg getrandom_backend="custom") and target
-        // context, breaking the link.
+        // Cargo exports the parent build's context to build scripts
+        // (CARGO_ENCODED_RUSTFLAGS, TARGET, ...). Without stripping
+        // them, the host-tool build inherits the kernel's rustflags
+        // (--cfg getrandom_backend="custom") and target context,
+        // breaking the link. RUSTUP_TOOLCHAIN must also go: the shim
+        // exports it for the whole process tree, and it overrides
+        // tools/polymer-link/rust-toolchain.toml (stable) — without
+        // this, the root workspace's [unstable] build-std applies to
+        // the host tool and produces duplicate lang items.
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .env_remove("TARGET")
         .env_remove("HOST")
         .env_remove("CARGO_MAKEFLAGS")
