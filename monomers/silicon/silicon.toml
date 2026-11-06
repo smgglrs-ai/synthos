@@ -1,0 +1,11 @@
+[manifest]
+version = 1
+privileged = false
+
+[[services]]
+name = "silicon"
+
+[service]
+provides = "silicon"
+requires = []
+optional = true

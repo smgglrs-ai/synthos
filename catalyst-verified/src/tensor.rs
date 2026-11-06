@@ -43,7 +43,7 @@ mod consts {
 }
 
 #[allow(unused_imports)]
-use consts::*;
+pub use consts::*;
 
 verus! {
 
