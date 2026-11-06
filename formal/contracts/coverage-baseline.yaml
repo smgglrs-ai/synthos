@@ -31,6 +31,7 @@ files:
   "./catalyst/src/syscall/tss.rs": {kani: 5, verus: 0}
   "./catalyst/src/trace.rs": {kani: 12, verus: 0}
   "./catalyst/src/verification.rs": {kani: 49, verus: 0}
+  "./catalyst-verified/src/activations.rs": {kani: 9, verus: 0}
   "./catalyst-verified/src/allocator.rs": {kani: 15, verus: 4}
   "./catalyst-verified/src/capabilities.rs": {kani: 10, verus: 18}
   "./catalyst-verified/src/compartment.rs": {kani: 6, verus: 6}

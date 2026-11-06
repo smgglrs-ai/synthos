@@ -39,6 +39,7 @@ pub mod tensor;
 pub mod operators;
 pub mod operators_fast;
 pub mod operators_i8;
+pub mod activations;
 
 // Re-export all public items for convenience
 pub use types::*;

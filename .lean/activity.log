@@ -732,3 +732,9 @@
   action: in-progress
   item: "SYNTHOS-076"
   summary: "Silicon phase 3 slice A (region tensors + tiled kernels): silicon v2 adds shm-backed region tensors (SYS_SHM_CREATE + capability derivation to clients, compositor-surface pattern) with ALLOC/FREE/MATMUL/LINEAR_RELU commands. Large matmuls are TILED through the verified 4096-element kernels (64x64 tiles, add_scaled accumulation across k-tiles with swap buffers — the verified kernels reject aliasing, forcing clean dataflow). infer v2 exercises multi-tile paths: 5x130x7 matmul (3 k-tiles) and 70x130 linear-relu (2 strips x 3 tiles), verified exactly against local naive computation on integer-valued patterns. Boot: ALL TESTS PASS."
+
+- timestamp: "2026-11-07T01:30:00Z"
+  actor: claude
+  action: in-progress
+  item: "SYNTHOS-076"
+  summary: "Silicon phase 3 slice B (verified activations): catalyst-verified/src/activations.rs — core-only deterministic exp_f32 (range reduction to |r|<=ln2/2, degree-6 Horner, exponent-field ldexp), inv_sqrt_f32 (Quake seed + 4 Newton-Raphson iterations — f32::sqrt is std-only), numerically-stable softmax_row (max subtraction), layernorm_row. 9 Kani harnesses: exact exp(0)=1, saturation bounds, embedded reference values (<1e-5 rel err), monotonicity grid, reciprocal identity, inv_sqrt references, softmax (non-negative, sum~1, argmax-preserved), layernorm (mean~0, std~1, constant rows->0), totality. Two Kani-found bugs: (1) REAL — exponent-field wrap for x in (-103,-87.7): n+127 went negative, as-u32 wrapped, garbage (negative) results — fixed by clamping the low range to -80 plus a defensive n bounds check; (2) mine — a wrong hand-written reference constant (1/sqrt(3.7)): the kernel was correct, converged to y^2*x = 1.0000000. Kani 0.67 quirks documented: tuple-array iteration and f64-in-tuples trip its pointer/index models — parallel f32 arrays instead. Baseline: 976->985 kani. Boot green."
