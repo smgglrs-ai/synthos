@@ -1,6 +1,6 @@
 id: "SYNTHOS-072"
 title: "Verification-debt gate — CI enforcement of proof coverage"
-status: planned
+status: done
 priority: high
 effort: M
 component: CI + scripts

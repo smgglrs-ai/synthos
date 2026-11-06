@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 68 completed items
+# 69 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -440,6 +440,12 @@ Known limitations:
     title: "Demand-paged stack frames leak — route through typed pool"
     status: done
     priority: critical
+    effort: M
+
+  - id: "SYNTHOS-072"
+    title: "Verification-debt gate — CI enforcement of proof coverage"
+    status: done
+    priority: high
     effort: M
 
   - id: "SYNTHOS-074"

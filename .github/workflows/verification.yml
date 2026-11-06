@@ -149,6 +149,18 @@ jobs:
       - name: Run unit tests
         run: ./scripts/run-tests.sh
 
+  verification-debt:
+    name: Verification-Debt Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check proof inventory against baseline
+        run: ./scripts/check-verification-coverage.sh
+
   build-test:
     name: Build & Boot Test
     runs-on: ubuntu-24.04

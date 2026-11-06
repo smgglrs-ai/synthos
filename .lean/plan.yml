@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 5 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -10,12 +10,6 @@ items:
     status: in_progress
     priority: high
     effort: L
-
-  - id: "SYNTHOS-072"
-    title: "Verification-debt gate — CI enforcement of proof coverage"
-    status: planned
-    priority: high
-    effort: M
 
   - id: "SYNTHOS-073"
     title: "Silicon monomer phase 1 — verified CPU inference path (Dual Pipeline)"

@@ -9,7 +9,7 @@
 #   make clean        # Clean all artifacts
 
 .PHONY: all build kernel bootloader polymer-link \
-        test boot verify verify-full coverage coverage-quick \
+        test boot verify verify-full coverage coverage-quick coverage-gate coverage-gate-update \
         fmt clippy clean clean-all help
 
 # Default target
@@ -50,6 +50,12 @@ boot:  ## Run UEFI boot test in QEMU
 
 verify:  ## Run Kani verification (quick, catalyst-verified only)
 	./scripts/run-kani.sh
+
+coverage-gate:  ## Check proof inventory against baseline (fast, no prover)
+	./scripts/check-verification-coverage.sh
+
+coverage-gate-update:  ## Regenerate the verification-debt baseline
+	./scripts/check-verification-coverage.sh --update
 
 verify-full:  ## Run Kani on all crates (slow)
 	./scripts/run-kani.sh --all
