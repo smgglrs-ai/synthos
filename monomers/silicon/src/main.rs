@@ -74,6 +74,27 @@ static mut TASK_OUT: Tensor2 = Tensor2 {
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
+// Vector-op buffers (elementwise ops over 8 values = 2x4 shape)
+// B-transpose buffer for the fast matmul (row-dot form needs B^T)
+static mut TASK_BT: Tensor2 = Tensor2 {
+    rows: 2, cols: 2, stride: 2,
+    data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
+};
+
+// Vector-op buffers (elementwise ops over 8 values = 2x4 shape)
+static mut VEC_A: Tensor2 = Tensor2 {
+    rows: 2, cols: 4, stride: 4,
+    data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
+};
+static mut VEC_B: Tensor2 = Tensor2 {
+    rows: 2, cols: 4, stride: 4,
+    data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
+};
+static mut VEC_OUT: Tensor2 = Tensor2 {
+    rows: 2, cols: 4, stride: 4,
+    data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
+};
+
 static mut NEXT_TASK_ID: u32 = 1;
 
 // ---------------------------------------------------------------------------
@@ -136,6 +157,7 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                 for r in 0..2 {
                     for c in 0..2 {
                         if !TASK_A.set(r, c, p.vals[r * 2 + c]) {
+                            process::debug_print(b"[SILICON] set A failed\n").ok();
                             return Err(STATUS_INTERNAL);
                         }
                         if !TASK_B.set(r, c, p.vals[4 + r * 2 + c]) {
@@ -143,8 +165,13 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                         }
                     }
                 }
-                // Fast path (bit-exact to the reference — proven)
-                if !operators_fast::matmul_fast(&TASK_A, &TASK_B, &mut TASK_OUT) {
+                // Fast path (bit-exact to the reference — proven):
+                // transpose B once, then contiguous row-dot products
+                if !operators_fast::transpose(&TASK_B, &mut TASK_BT) {
+                    return Err(STATUS_INTERNAL);
+                }
+                if !operators_fast::matmul_fast(&TASK_A, &TASK_BT, &mut TASK_OUT) {
+                    process::debug_print(b"[SILICON] matmul_fast failed\n").ok();
                     return Err(STATUS_INTERNAL);
                 }
                 let mut out = [0.0f32; 15];
@@ -157,44 +184,38 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                 // vals[0] = s, vals[1..9] = a, vals[9..17] = b
                 let s = p.vals[0];
                 for r in 0..2 {
-                    for c in 0..2 {
-                        if !TASK_A.set(r, c, p.vals[1 + r * 4 + c]) {
+                    for c in 0..4 {
+                        if !VEC_A.set(r, c, p.vals[1 + r * 4 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
-                        if !TASK_A.set(r, c + 2, p.vals[5 + r * 4 + c]) {
-                            return Err(STATUS_INTERNAL);
-                        }
-                        if !TASK_B.set(r, c, p.vals[9 + r * 4 + c]) {
-                            return Err(STATUS_INTERNAL);
-                        }
-                        if !TASK_B.set(r, c + 2, p.vals[13 + r * 4 + c]) {
+                        if !VEC_B.set(r, c, p.vals[9 + r * 4 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
                     }
                 }
-                if !operators::add_scaled(&TASK_A, s, &TASK_B, &mut TASK_OUT) {
+                if !operators::add_scaled(&VEC_A, s, &VEC_B, &mut VEC_OUT) {
                     return Err(STATUS_INTERNAL);
                 }
                 let mut out = [0.0f32; 15];
                 for i in 0..8 {
-                    out[i] = TASK_OUT.get(i / 4, i % 4).unwrap_or(0.0);
+                    out[i] = VEC_OUT.get(i / 4, i % 4).unwrap_or(0.0);
                 }
                 Ok((8, out))
             }
             OP_RELU8 => {
                 for r in 0..2 {
                     for c in 0..4 {
-                        if !TASK_A.set(r, c, p.vals[r * 4 + c]) {
+                        if !VEC_A.set(r, c, p.vals[r * 4 + c]) {
                             return Err(STATUS_INTERNAL);
                         }
                     }
                 }
-                if !operators::relu(&TASK_A, &mut TASK_OUT) {
+                if !operators::relu(&VEC_A, &mut VEC_OUT) {
                     return Err(STATUS_INTERNAL);
                 }
                 let mut out = [0.0f32; 15];
                 for i in 0..8 {
-                    out[i] = TASK_OUT.get(i / 4, i % 4).unwrap_or(0.0);
+                    out[i] = VEC_OUT.get(i / 4, i % 4).unwrap_or(0.0);
                 }
                 Ok((8, out))
             }

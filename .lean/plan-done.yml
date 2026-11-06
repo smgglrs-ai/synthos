@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 69 completed items
+# 70 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -447,6 +447,13 @@ Known limitations:
     status: done
     priority: high
     effort: M
+
+  - id: "SYNTHOS-073"
+    title: "Silicon monomer phase 1 — verified CPU inference path (Dual Pipeline)"
+    status: done
+    priority: high
+    effort: XL
+    depends_on: ['SYNTHOS-058']
 
   - id: "SYNTHOS-074"
     title: "Kernel virtual range protection — loader/paging/SYS_MAP guards"
