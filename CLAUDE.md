@@ -49,7 +49,7 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 # Proves properties for ALL inputs, not just bounded instances
 ./scripts/run-verus.sh                    # verify all Verus proofs
 # Requires: Verus release in ~/.local/verus/ (see scripts/run-verus.sh)
-# Requires: Verus source at ~/Code/github.com/verus-lang/verus/ (for builtin_macros)
+# Requires: Verus source submodule — git submodule update --init (third_party/verus)
 ```
 
 ## Verus Inline Verification

@@ -43,6 +43,11 @@ Three complementary verification methods with a compositional contract registry:
 ### Build & Verify
 
 ```bash
+# Clone with the Verus submodule (pinned at third_party/verus):
+git clone --recurse-submodules <repo-url>
+# ...or in an existing checkout:
+git submodule update --init
+
 # Build
 cargo build --workspace
 cd bootloader-uefi && cargo build --release && cd ..

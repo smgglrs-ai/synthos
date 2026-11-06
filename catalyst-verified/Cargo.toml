@@ -12,9 +12,9 @@ path = "src/lib.rs"
 [workspace]
 
 [dependencies]
-builtin = { package = "verus_builtin", path = "/home/fdupont/Code/github.com/verus-lang/verus/source/builtin" }
-builtin_macros = { package = "verus_builtin_macros", path = "/home/fdupont/Code/github.com/verus-lang/verus/source/builtin_macros" }
-vstd = { path = "/home/fdupont/Code/github.com/verus-lang/verus/source/vstd", default-features = false }
+builtin = { package = "verus_builtin", path = "../third_party/verus/source/builtin" }
+builtin_macros = { package = "verus_builtin_macros", path = "../third_party/verus/source/builtin_macros" }
+vstd = { path = "../third_party/verus/source/vstd", default-features = false }
 
 [dev-dependencies]
 # Kani is installed separately, not as a dependency

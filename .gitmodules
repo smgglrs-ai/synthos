@@ -1,3 +1,7 @@
 [submodule "docs/themes/adidoks"]
 	path = docs/themes/adidoks
 	url = https://github.com/aaranxu/adidoks.git
+[submodule "third_party/verus"]
+	path = third_party/verus
+	url = https://github.com/verus-lang/verus.git
+	shallow = true
