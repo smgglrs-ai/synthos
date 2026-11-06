@@ -25,14 +25,242 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services};
+use libsynthos::{process, ipc, services, memory};
 use libsynthos::types::ProcessId;
 
 const CMD_SUBMIT: u8 = 1;
+const CMD_TENSOR_ALLOC: u8 = 3;
+const CMD_TENSOR_FREE: u8 = 4;
+const CMD_MATMUL: u8 = 5;
+const CMD_LINEAR_RELU: u8 = 6;
 
 const OP_MATMUL22: u8 = 1;
 const OP_AXPY4: u8 = 2;
 const OP_RELU4: u8 = 3;
+
+/// Client-side mapping base for silicon region tensors
+const REGION_MAP_BASE: u64 = 0x6F00_0300_0000;
+const PAGE_SIZE: usize = 4096;
+
+/// A mapped silicon region tensor (client side).
+struct MappedTensor {
+    vaddr: u64,
+    rows: usize,
+    cols: usize,
+    handle: u32,
+}
+
+impl MappedTensor {
+    fn get(&self, r: usize, c: usize) -> f32 {
+        unsafe { core::ptr::read_volatile((self.vaddr + ((r * self.cols + c) * 4) as u64) as *const f32) }
+    }
+    fn set(&self, r: usize, c: usize, v: f32) {
+        unsafe { core::ptr::write_volatile((self.vaddr + ((r * self.cols + c) * 4) as u64) as *mut f32, v) }
+    }
+}
+
+/// Allocate a region tensor from silicon and map it locally.
+fn tensor_alloc(rows: usize, cols: usize) -> Option<MappedTensor> {
+    let silicon = ProcessId::new(services::lookup(b"silicon").ok()?);
+    let mut msg = [0u8; 64];
+    msg[0] = CMD_TENSOR_ALLOC;
+    msg[2..4].copy_from_slice(&(rows as u16).to_le_bytes());
+    msg[4..6].copy_from_slice(&(cols as u16).to_le_bytes());
+    ipc::send(silicon, &msg).ok()?;
+    let reply = ipc::receive().ok()?;
+    if reply.data[0] != STATUS_OK {
+        return None;
+    }
+    let cap_idx = reply.data[1] as u64;
+    let pages = u16::from_le_bytes([reply.data[2], reply.data[3]]) as usize;
+    let phys_page = u32::from_le_bytes([reply.data[4], reply.data[5], reply.data[6], reply.data[7]]);
+    let handle = u32::from_le_bytes([reply.data[8], reply.data[9], reply.data[10], reply.data[11]]);
+
+    // Map the pages at our own address (compositor-surface pattern)
+    let vaddr = REGION_MAP_BASE + (handle as u64) * 0x10_0000;
+    for p in 0..pages {
+        memory::map_page(
+            vaddr + (p * PAGE_SIZE) as u64,
+            phys_page as u64 + p as u64,
+            0x8000000000000007,
+            cap_idx,
+        ).ok()?;
+    }
+    Some(MappedTensor { vaddr, rows, cols, handle })
+}
+
+fn tensor_free(t: &MappedTensor) {
+    let silicon = match services::lookup(b"silicon") {
+        Ok(pid) => ProcessId::new(pid),
+        Err(_) => return,
+    };
+    let mut msg = [0u8; 64];
+    msg[0] = CMD_TENSOR_FREE;
+    msg[4..8].copy_from_slice(&t.handle.to_le_bytes());
+    let _ = ipc::send(silicon, &msg);
+    let _ = ipc::receive();
+}
+
+/// out = A·B via silicon's tiled region matmul.
+fn region_matmul(a: &MappedTensor, b: &MappedTensor, out: &MappedTensor) -> bool {
+    let silicon = match services::lookup(b"silicon") {
+        Ok(pid) => ProcessId::new(pid),
+        Err(_) => return false,
+    };
+    let mut msg = [0u8; 64];
+    msg[0] = CMD_MATMUL;
+    msg[2..6].copy_from_slice(&a.handle.to_le_bytes());
+    msg[6..10].copy_from_slice(&b.handle.to_le_bytes());
+    msg[10..14].copy_from_slice(&out.handle.to_le_bytes());
+    msg[14..16].copy_from_slice(&(a.rows as u16).to_le_bytes());
+    msg[16..18].copy_from_slice(&(b.cols as u16).to_le_bytes());
+    msg[18..20].copy_from_slice(&(a.cols as u16).to_le_bytes());
+    if ipc::send(silicon, &msg).is_err() {
+        return false;
+    }
+    match ipc::receive() {
+        Ok(r) => r.data[0] == STATUS_OK,
+        Err(_) => false,
+    }
+}
+
+/// out = relu(W·x + b) via silicon's fused region op.
+fn region_linear_relu(w: &MappedTensor, x: &MappedTensor, b: &MappedTensor,
+                      out: &MappedTensor) -> bool {
+    let silicon = match services::lookup(b"silicon") {
+        Ok(pid) => ProcessId::new(pid),
+        Err(_) => return false,
+    };
+    let mut msg = [0u8; 64];
+    msg[0] = CMD_LINEAR_RELU;
+    msg[2..6].copy_from_slice(&w.handle.to_le_bytes());
+    msg[6..10].copy_from_slice(&x.handle.to_le_bytes());
+    msg[10..14].copy_from_slice(&b.handle.to_le_bytes());
+    msg[14..18].copy_from_slice(&out.handle.to_le_bytes());
+    msg[18..20].copy_from_slice(&(w.rows as u16).to_le_bytes());
+    msg[20..22].copy_from_slice(&(w.cols as u16).to_le_bytes());
+    if ipc::send(silicon, &msg).is_err() {
+        return false;
+    }
+    match ipc::receive() {
+        Ok(r) => r.data[0] == STATUS_OK,
+        Err(_) => false,
+    }
+}
+
+/// Region-tensor test: exercises multi-tile matmul (k=130 spans
+/// 3 tiles of 64) and multi-strip linear-relu (m=70 spans 2
+/// strips). Integer-valued patterns make expected results exact.
+fn region_tensor_test() -> bool {
+    print_tag(b"[INFER] Region tensor test (tiled kernels)\n");
+
+    // --- MATMUL: A(5x130) · B(130x7) ---
+    let a = match tensor_alloc(5, 130) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc A\n"); return false; }
+    };
+    let b = match tensor_alloc(130, 7) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc B\n"); return false; }
+    };
+    let out = match tensor_alloc(5, 7) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc out\n"); return false; }
+    };
+    // Integer-valued patterns
+    for r in 0..5 {
+        for c in 0..130 {
+            a.set(r, c, (((r * 7 + c) % 11) as i32 - 5) as f32);
+        }
+    }
+    for r in 0..130 {
+        for c in 0..7 {
+            b.set(r, c, (((r * 3 + c * 5) % 13) as i32 - 6) as f32);
+        }
+    }
+    if !region_matmul(&a, &b, &out) {
+        print_tag(b"[INFER] FAIL: region matmul\n");
+        return false;
+    }
+    // Verify against a local naive computation (exact: integers)
+    let mut matmul_ok = true;
+    'outer: for i in 0..5 {
+        for j in 0..7 {
+            let mut want = 0.0f32;
+            for kk in 0..130 {
+                want += a.get(i, kk) * b.get(kk, j);
+            }
+            if (out.get(i, j) - want).abs() > 0.0 {
+                matmul_ok = false;
+                break 'outer;
+            }
+        }
+    }
+    if matmul_ok {
+        print_tag(b"[INFER] tiled matmul 5x130x7: PASS\n");
+    } else {
+        print_tag(b"[INFER] tiled matmul 5x130x7: FAIL\n");
+    }
+
+    // --- LINEAR_RELU: W(70x130) x(130x1) + b(70x1) ---
+    let w = match tensor_alloc(70, 130) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc W\n"); return false; }
+    };
+    let x = match tensor_alloc(130, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc x\n"); return false; }
+    };
+    let bias = match tensor_alloc(70, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc b\n"); return false; }
+    };
+    let y = match tensor_alloc(70, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc y\n"); return false; }
+    };
+    for r in 0..70 {
+        for c in 0..130 {
+            w.set(r, c, (((r * 5 + c * 3) % 17) as i32 - 8) as f32);
+        }
+        bias.set(r, 0, ((r % 7) as i32 - 3) as f32);
+    }
+    for r in 0..130 {
+        x.set(r, 0, (((r * 11) % 19) as i32 - 9) as f32);
+    }
+    if !region_linear_relu(&w, &x, &bias, &y) {
+        print_tag(b"[INFER] FAIL: region linear-relu\n");
+        return false;
+    }
+    let mut lin_ok = true;
+    'outer2: for i in 0..70 {
+        let mut want = 0.0f32;
+        for kk in 0..130 {
+            want += w.get(i, kk) * x.get(kk, 0);
+        }
+        want += bias.get(i, 0);
+        if want < 0.0 { want = 0.0; }
+        if (y.get(i, 0) - want).abs() > 0.0 {
+            lin_ok = false;
+            break 'outer2;
+        }
+    }
+    if lin_ok {
+        print_tag(b"[INFER] linear-relu 70x130: PASS\n");
+    } else {
+        print_tag(b"[INFER] linear-relu 70x130: FAIL\n");
+    }
+
+    tensor_free(&a);
+    tensor_free(&b);
+    tensor_free(&out);
+    tensor_free(&w);
+    tensor_free(&x);
+    tensor_free(&bias);
+    tensor_free(&y);
+
+    matmul_ok && lin_ok
+}
 
 const STATUS_OK: u8 = 0;
 
@@ -211,8 +439,17 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    if passes == 4 {
+    let xor_ok = passes == 4;
+    if xor_ok {
         print_tag(b"[INFER] ALL 4 CASES PASS - verified inference pipeline OK\n");
+    } else {
+        print_tag(b"[INFER] FAILURES DETECTED\n");
+    }
+
+    let region_ok = region_tensor_test();
+
+    if xor_ok && region_ok {
+        print_tag(b"[INFER] ALL TESTS PASS\n");
         process::exit(0);
     } else {
         print_tag(b"[INFER] FAILURES DETECTED\n");

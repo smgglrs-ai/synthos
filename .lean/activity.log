@@ -726,3 +726,9 @@
   action: completed
   item: "SYNTHOS-075"
   summary: "Silicon phase 2 complete: AcceleratorInterface HAL (accel-hal monomer, unsafe quarantine in backend::device, CPU backend on verified int8 kernels) + silicon verify-then-trust offload (HAL results checked against the float fast-path oracle; mismatches logged and oracle used). operators_i8.rs: i8/i32 kernels with 6 Kani proofs — symbolic transpose identity, concrete exact equivalence to the float path, overflow bounds (Kani caught 128^2=16384 not 127^2), requantize, shape rejection, totality. Boot-test hardening: concurrent infer spawns desynced the multi-message protocol -> tasks are now single atomic IPC messages. Boot: ALL TESTS PASSED, 'accel verified' logged, 0 mismatches."
+
+- timestamp: "2026-11-07T00:30:00Z"
+  actor: claude
+  action: in-progress
+  item: "SYNTHOS-076"
+  summary: "Silicon phase 3 slice A (region tensors + tiled kernels): silicon v2 adds shm-backed region tensors (SYS_SHM_CREATE + capability derivation to clients, compositor-surface pattern) with ALLOC/FREE/MATMUL/LINEAR_RELU commands. Large matmuls are TILED through the verified 4096-element kernels (64x64 tiles, add_scaled accumulation across k-tiles with swap buffers — the verified kernels reject aliasing, forcing clean dataflow). infer v2 exercises multi-tile paths: 5x130x7 matmul (3 k-tiles) and 70x130 linear-relu (2 strips x 3 tiles), verified exactly against local naive computation on integer-valued patterns. Boot: ALL TESTS PASS."
