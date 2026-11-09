@@ -17,3 +17,4 @@ use vstd::prelude::*;
 pub mod memory;
 pub mod allocator;
 pub mod compositor;
+pub mod tensor;

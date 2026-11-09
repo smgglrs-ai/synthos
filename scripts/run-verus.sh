@@ -49,6 +49,19 @@ else
     echo "All catalyst-verified memory functions have Verus counterparts."
 fi
 
+# Tensor core drift detection (SYNTHOS-073)
+CATALYST_TENSOR_FN_NAMES=$(grep 'pub fn' "$PROJECT_ROOT/catalyst-verified/src/tensor.rs" \
+    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
+VERUS_TENSOR_FN_NAMES=$(grep 'pub fn' "$VERUS_CRATE/src/tensor.rs" \
+    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
+TENSOR_MISSING=$(comm -23 <(echo "$CATALYST_TENSOR_FN_NAMES") <(echo "$VERUS_TENSOR_FN_NAMES"))
+if [ -n "$TENSOR_MISSING" ]; then
+    echo "Warning: Functions in catalyst-verified/tensor.rs but missing from verus-verified:"
+    echo "$TENSOR_MISSING" | sed 's/^/  /'
+else
+    echo "All catalyst-verified tensor functions have Verus counterparts."
+fi
+
 # Typed pool drift detection
 CATALYST_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/typed_pool.rs" \
     | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
@@ -79,3 +92,7 @@ echo "Verifying: src/allocator.rs"
 echo ""
 echo "Verifying: src/compositor.rs (GPU framebuffer arithmetic)"
 "$VERUS_BIN" src/compositor.rs "$@"
+
+echo ""
+echo "Verifying: src/tensor.rs (Silicon tensor core — access-bounds theorem)"
+"$VERUS_BIN" src/tensor.rs "$@"
