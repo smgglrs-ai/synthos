@@ -810,6 +810,18 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             let target = catalyst_verified::ProcessId::new(arg2);
             if crate::scheduler::is_active(target) { 1 } else { 0 }
         }
+        INFO_IS_SYSTEM_IDLE => {
+            // SYNTHOS-077: revalidation for the 0xFF shutdown signal.
+            // The signal is queued when only_idle_remain() holds at exit
+            // time, but processes spawned afterwards make it stale by the
+            // time PID 1 reads it. PID 1 calls this on receiving 0xFF and
+            // only exits on confirmation. Returns 1 if only init and
+            // registered services remain, 0 otherwise.
+            if pid.as_u64() != 1 {
+                return ERR_PERMISSION_DENIED;
+            }
+            if crate::scheduler::only_idle_remain() { 1 } else { 0 }
+        }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64
         }

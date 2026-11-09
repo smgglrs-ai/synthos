@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 71 completed items
+# 73 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -467,4 +467,17 @@ Known limitations:
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-073']
+
+  - id: "SYNTHOS-077"
+    title: "Stale shutdown signal: only_idle_remain races with in-flight spawns"
+    status: done
+    priority: high
+    effort: M
+
+  - id: "SYNTHOS-078"
+    title: "Intermittent stack-page demand fault kills user processes"
+    status: done
+    priority: critical
+    effort: M
+    depends_on: ['SYNTHOS-070']
 

@@ -67,6 +67,8 @@ pub const INFO_SET_SECURITY_LABEL: u64 = 0x34;
 pub const INFO_GET_SECURITY_LABEL: u64 = 0x35;
 pub const INFO_GET_PROCESS_STATE: u64 = 0x36;
 
+pub const INFO_IS_SYSTEM_IDLE: u64 = 0x37;
+
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;
 pub const INFO_PCI_DEVICE_INFO: u64 = 0x41;

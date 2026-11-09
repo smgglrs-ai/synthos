@@ -131,13 +131,21 @@ pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_page
     Ok(())
 }
 
-pub fn find_vma_try(pid: ProcessId, addr: u64) -> Option<Vma> {
+/// Find the VMA covering `addr` for `pid`.
+///
+/// Spins on the VMA table lock rather than giving up (SYNTHOS-078):
+/// this is called from the page fault handler, where a failed lookup
+/// terminates the faulting process. The table is only ever held for
+/// short, non-blocking critical sections (add/cleanup/record), so
+/// spinning on contention from another CPU is safe — the fault
+/// handler holds no other lock while acquiring this one.
+pub fn find_vma(pid: ProcessId, addr: u64) -> Option<Vma> {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES {
         return None;
     }
 
-    let table = VMA_TABLE.try_lock()?;
+    let table = VMA_TABLE.lock();
     for entry in &table.entries[idx] {
         if entry.contains(addr) {
             return Some(*entry);
@@ -146,21 +154,27 @@ pub fn find_vma_try(pid: ProcessId, addr: u64) -> Option<Vma> {
     None
 }
 
+/// Record that a page in a VMA has been mapped.
+///
+/// Spins on the VMA table lock rather than giving up (SYNTHOS-078):
+/// returning false here makes the page fault handler kill the process
+/// even though the mapping was successfully installed. Lock contention
+/// with another CPU (e.g. add_vma during a concurrent spawn) must not
+/// be reported as a failure.
 pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
     let idx = pid.as_u64() as usize;
     if idx >= MAX_PROCESSES {
         return false;
     }
 
-    if let Some(mut table) = VMA_TABLE.try_lock() {
-        for entry in &mut table.entries[idx] {
-            if entry.contains(addr) {
-                if entry.mapped_pages < entry.max_pages {
-                    entry.mapped_pages += 1;
-                    return true;
-                }
-                return false;
+    let mut table = VMA_TABLE.lock();
+    for entry in &mut table.entries[idx] {
+        if entry.contains(addr) {
+            if entry.mapped_pages < entry.max_pages {
+                entry.mapped_pages += 1;
+                return true;
             }
+            return false;
         }
     }
     false

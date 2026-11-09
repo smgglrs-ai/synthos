@@ -56,6 +56,13 @@ pub struct ProcessContext {
     pub r10: u64,
     pub r8: u64,
     pub r9: u64,
+    // RCX and R11 are syscall-scratch per the syscall ABI, but a TIMER
+    // preemption can interrupt arbitrary user code that holds live values
+    // in them (SYNTHOS-078: silicon's _start stack-probe loop keeps its
+    // bound in R11). They are saved/restored across preemption; contexts
+    // captured on the syscall path leave them 0 (dead per ABI).
+    pub rcx: u64,
+    pub r11: u64,
 }
 
 impl ProcessContext {
@@ -67,6 +74,7 @@ impl ProcessContext {
             rax: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0,
             user_mode: true,
             rdi: 0, rsi: 0, rdx: 0, r10: 0, r8: 0, r9: 0,
+            rcx: 0, r11: 0,
         }
     }
 }
@@ -765,10 +773,14 @@ pub fn current() -> Option<ProcessId> {
 }
 
 /// Get current running process without blocking.
-/// Returns None if the lock is contended or no process is running.
-/// Safe to call from interrupt context (page fault handler).
+/// Returns None if no process is running on this CPU.
+///
+/// Note: this SPINS on the scheduler lock (formerly try_lock — a failed
+/// try in the page fault handler was fatal, see SYNTHOS-078). Safe from
+/// interrupt context: handler paths call it before acquiring any other
+/// lock, and scheduler critical sections never block.
 pub fn try_current() -> Option<ProcessId> {
-    SCHEDULER.try_lock()?.current()
+    SCHEDULER.lock().current()
 }
 
 /// Get remaining quantum
@@ -1268,6 +1280,10 @@ pub unsafe fn preempt_current(int_frame: &x86_64::structures::idt::InterruptStac
                 catalyst_verified::VirtAddr::new(int_frame.instruction_pointer.as_u64() as usize),
                 catalyst_verified::VirtAddr::new(int_frame.stack_pointer.as_u64() as usize),
             );
+            // NOTE (SYNTHOS-078): this path cannot recover the user's RCX/R11
+            // from the interrupt frame alone — the caller must pass the full
+            // saved-register set (see timer_interrupt_inner) or user state
+            // holding live values in those registers will be corrupted.
             ctx.rflags = int_frame.cpu_flags.bits();
             ctx.user_mode = true;
             update_context(pid, ctx);
@@ -2268,8 +2284,9 @@ mod verification {
     /// Property: ProcessContext has correct size
     #[kani::proof]
     fn verify_process_context_size() {
-        // RIP (8) + RSP (8) + RFLAGS (8) = 24 bytes
-        assert_eq!(core::mem::size_of::<ProcessContext>(), 24);
+        // Full register file saved across preemption:
+        // 16 GPRs + rflags + user_mode (+ padding) + rcx + r11 = 152 bytes
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 152);
     }
 
     /// Property: ProcessContext has correct alignment

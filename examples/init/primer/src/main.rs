@@ -364,8 +364,15 @@ pub extern "C" fn _start() -> ! {
         match ipc::receive() {
             Ok(msg) => {
                 if msg.data[0] == 0xFF {
-                    print_str(b"[PRIMER] Shutdown signal received\n");
-                    process::exit(0);
+                    // SYNTHOS-077: the signal may be stale — the kernel
+                    // queues it when the system looks idle at a process
+                    // exit, but processes spawned after that check may
+                    // have come up since. Revalidate before shutting down.
+                    if process::system_idle() {
+                        print_str(b"[PRIMER] Shutdown signal received\n");
+                        process::exit(0);
+                    }
+                    print_str(b"[PRIMER] Stale shutdown signal ignored\n");
                 }
             }
             Err(_) => process::yield_now(),

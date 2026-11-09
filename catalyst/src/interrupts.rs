@@ -561,16 +561,34 @@ extern "x86-interrupt" fn page_fault_handler(
     let from_user = (cs & 3) == 3;
 
     if from_user {
-        if let Some(pid) = crate::scheduler::try_current() {
+        // Spin rather than give up (SYNTHOS-078): try_current()'s try_lock
+        // returned None when another CPU held the scheduler lock (timer
+        // tick, yield, schedule), making a user fault fall through to the
+        // kernel-fault panic below and killing the whole system. current()
+        // spins; that is safe here because the handler holds no lock yet
+        // and scheduler critical sections are short leaf sections.
+        if let Some(pid) = crate::scheduler::current() {
             // Check if a VMA covers the faulting address (demand paging)
-            if let Some(vma) = crate::vma::find_vma_try(pid, fault_addr) {
+            let vma_found = crate::vma::find_vma(pid, fault_addr);
+            if let Some(vma) = vma_found {
                 match vma.vma_type {
                     crate::vma::VmaType::Stack | crate::vma::VmaType::Anonymous => {
                         if demand_page(pid, fault_addr, &vma) {
                             return;
                         }
+                        log_info!("Demand-paging failed (VMA full? mapped=");
+                        crate::kprint::print_u64(vma.mapped_pages as u64);
+                        log_info!(" max=");
+                        crate::kprint::print_u64(vma.max_pages as u64);
+                        log_info!(" range=");
+                        crate::kprint::print_hex(vma.start);
+                        log_info!("-");
+                        crate::kprint::print_hex(vma.end);
+                        log_info!("\n\r");
                     }
                 }
+            } else {
+                log_info!("No VMA covers fault (SYNTHOS-078 diagnostic)\n\r");
             }
 
             // No VMA or demand paging failed: terminate the process
@@ -634,6 +652,23 @@ extern "x86-interrupt" fn page_fault_handler(
 fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate::vma::Vma) -> bool {
     use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
+    // Page-align the faulting address
+    let page_addr = fault_addr & !0xFFF;
+    let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(page_addr));
+
+    // Idempotence check (SYNTHOS-078): if the page is already mapped in
+    // the current CR3, this is a recurrent fault (e.g. a stale TLB entry
+    // on another CPU after migration). Mapping again would unmap the live
+    // page, remap a fresh zeroed frame (silent data loss), and double-
+    // count mapped_pages toward the VMA cap — eventually killing the
+    // process. Just resume instead.
+    if unsafe {
+        crate::paging::translate_current_cr3(page.start_address()).is_some()
+    } {
+        log_debug!("Demand-paged page already mapped\n\r");
+        return true;
+    }
+
     // Allocate a physical frame
     let phys = match crate::memory::allocate_frame() {
         Ok(p) => p,
@@ -646,9 +681,6 @@ fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate:
         core::ptr::write_bytes(frame_ptr, 0, 4096);
     }
 
-    // Page-align the faulting address
-    let page_addr = fault_addr & !0xFFF;
-    let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(page_addr));
     let frame = PhysFrame::<Size4KiB>::containing_address(
         x86_64::PhysAddr::new(phys.as_usize() as u64)
     );
@@ -930,6 +962,13 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
             ctx.r10 = saved.r10;
             ctx.r8 = saved.r8;
             ctx.r9 = saved.r9;
+            // SYNTHOS-078: RCX/R11 hold arbitrary live user values when the
+            // timer interrupts user code (they are only syscall-scratch on
+            // the syscall path). Zeroing them on resume corrupted user
+            // state — e.g. silicon's _start stack-probe loop bound (R11),
+            // making it run off the stack region and get killed.
+            ctx.rcx = saved.rcx;
+            ctx.r11 = saved.r11;
             ctx.user_mode = true;
             update_context(pid, ctx);
         }

@@ -110,13 +110,18 @@ pub unsafe extern "C" fn resume_to_user(
         "mov rdi, [r10 + 88]",
         "mov rsi, [r10 + 96]",
 
+        // Restore RCX/R11 from the saved context (SYNTHOS-078: they hold
+        // live user values across timer preemption; zeroing them corrupted
+        // user loop state). The IRETQ frame was already pushed above, so
+        // RCX is free to reload here.
+        "mov rcx, [r10 + 136]",
+        "mov r11, [r10 + 144]",
+
         // Clear remaining caller-saved registers
-        "xor rcx, rcx",
         "xor rdx, rdx",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",
-        "xor r11, r11",
 
         "iretq",
     )
@@ -162,13 +167,15 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov rdi, [r10 + 88]",
         "mov rsi, [r10 + 96]",
 
+        // Restore RCX/R11 from the saved context (SYNTHOS-078)
+        "mov rcx, [r10 + 136]",
+        "mov r11, [r10 + 144]",
+
         // Clear remaining caller-saved registers
-        "xor rcx, rcx",
         "xor rdx, rdx",
         "xor r8, r8",
         "xor r9, r9",
         "xor r10, r10",
-        "xor r11, r11",
 
         "iretq",
     )
@@ -193,18 +200,22 @@ mod verification {
         assert_eq!(offset_of!(ProcessContext, r14), 64);
         assert_eq!(offset_of!(ProcessContext, r15), 72);
         assert_eq!(offset_of!(ProcessContext, user_mode), 80);
+        assert_eq!(offset_of!(ProcessContext, rdi), 88);
+        assert_eq!(offset_of!(ProcessContext, rsi), 96);
+        assert_eq!(offset_of!(ProcessContext, rcx), 136);
+        assert_eq!(offset_of!(ProcessContext, r11), 144);
     }
 
     #[kani::proof]
     fn verify_context_size_for_assembly() {
-        assert_eq!(core::mem::size_of::<ProcessContext>(), 136);
+        assert_eq!(core::mem::size_of::<ProcessContext>(), 152);
     }
 
     #[kani::proof]
     fn verify_option_context_layout() {
         let size = core::mem::size_of::<Option<ProcessContext>>();
         let align = core::mem::align_of::<Option<ProcessContext>>();
-        assert_eq!(size, 144);
+        assert_eq!(size, 160);
         assert_eq!(align, 8);
     }
 

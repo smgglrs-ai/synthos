@@ -1,6 +1,6 @@
 id: "SYNTHOS-078"
 title: "Intermittent stack-page demand fault kills user processes"
-status: planned
+status: done
 priority: critical
 effort: M
 component: kernel
@@ -34,3 +34,39 @@ description: |
 
   This is the current blocker for making the MNIST CI job
   reliable (it is flaky-pass today).
+
+  RESOLVED: three stacked bugs, all in the fault/preempt paths.
+
+  1. try_lock anti-pattern in the fault path: find_vma_try() and
+     record_mapped_page() gave up on VMA_TABLE contention and the
+     handler killed the process; try_current() gave up on
+     SCHEDULER contention and a user fault fell through to the
+     kernel-fault PANIC. All three now spin (safe: leaf locks,
+     short critical sections, no lock held on entry).
+
+  2. demand_page() was not idempotent: a recurrent fault on an
+     already-mapped page (stale TLB after CPU migration) unmaped
+     the live page, remapped a fresh zeroed frame (silent data
+     loss) and double-counted mapped_pages toward the VMA cap.
+     Now checks translate_current_cr3() first and just resumes.
+
+  3. ROOT CAUSE of the intermittent kill: timer preemption did
+     not preserve RCX/R11. ProcessContext had no fields for them
+     and resume_to_user() explicitly zeroed them — but they are
+     only syscall-scratch on the syscall path; user code
+     interrupted by the timer can hold live values there.
+     silicon's _start stack-probe loop keeps its bound in R11
+     (cmp %r11,%rsp; jne): preemption mid-probe set R11=0, the
+     loop never terminated, RSP walked below the stack VMA and
+     the process was killed ("No VMA covers fault"). This also
+     explains the historical rip=0x00000000 manifestation.
+     ProcessContext now carries rcx/r11 (offsets 136/144, size
+     152), the timer path saves them from SavedRegs, and
+     resume_to_user()/start_process() restore them.
+
+  Validation: ./scripts/test-mnist.sh 6/6 boots pass (was ~1 in 3
+  failures); boot test and host unit tests pass. Fault-path
+  diagnostics added (distinguishes "no VMA" from "demand failed").
+  SYNTHOS-077's stale-shutdown fix was exercised incidentally:
+  the early silicon death queued a stale 0xFF which the primer
+  correctly revalidated and ignored.

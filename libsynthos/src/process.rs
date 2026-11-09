@@ -201,6 +201,22 @@ pub fn is_alive(pid: u64) -> bool {
     ret == 1
 }
 
+/// Ask the kernel whether the system is idle: only PID 1 (init) and
+/// registered services remain (SYNTHOS-077).
+///
+/// Intended for PID 1, which uses it to revalidate a queued 0xFF
+/// shutdown signal before acting on it — the signal may have been sent
+/// before later-spawned processes came up. Other processes get a
+/// permission error (reported as `false`).
+pub fn system_idle() -> bool {
+    const SYS_GET_INFO: u64 = 0xF2;
+    const INFO_IS_SYSTEM_IDLE: u64 = 0x37;
+    let ret = unsafe {
+        invoke(SYS_GET_INFO, INFO_IS_SYSTEM_IDLE, 0, 0, 0, 0, 0)
+    };
+    ret == 1
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

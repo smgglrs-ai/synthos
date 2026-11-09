@@ -1,6 +1,6 @@
 id: "SYNTHOS-077"
 title: "Stale shutdown signal: only_idle_remain races with in-flight spawns"
-status: planned
+status: done
 priority: high
 effort: M
 component: kernel
@@ -42,3 +42,10 @@ description: |
 
   Workaround in place: the MNIST test image includes a NIC so
   net_driver registers and never exits (no early shutdown).
+
+  RESOLVED: implemented fix direction (1) — primer-side revalidation.
+  New INFO_IS_SYSTEM_IDLE (0x37) subcommand (PID 1 only) returns
+  whether only_idle_remain() still holds; libsynthos process::
+  system_idle() wraps it; the primer revalidates on receiving 0xFF
+  and ignores stale signals. Verified live: stale signals are now
+  logged and ignored during the disk-spawn wave.

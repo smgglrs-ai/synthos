@@ -472,6 +472,18 @@ where
     }
 }
 
+/// Translate a virtual address using the currently active CR3.
+///
+/// Returns the physical address if the page is mapped, None otherwise.
+/// Used by the page fault handler to detect already-mapped pages
+/// (SYNTHOS-078: recurrent faults must not remap a live page).
+pub unsafe fn translate_current_cr3(addr: X86VirtAddr) -> Option<X86PhysAddr> {
+    let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
+    let level_4_table = active_level_4_table(phys_offset);
+    let mapper = OffsetPageTable::new(level_4_table, phys_offset);
+    mapper.translate_addr(addr)
+}
+
 /// Map a page using the currently active CR3 (not the global PAGE_TABLE).
 ///
 /// Used by the Polymer loader when CR3 has been switched to a process's

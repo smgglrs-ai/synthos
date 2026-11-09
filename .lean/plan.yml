@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 4 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -10,19 +10,6 @@ items:
     status: in_progress
     priority: high
     effort: L
-
-  - id: "SYNTHOS-078"
-    title: "Intermittent stack-page demand fault kills user processes"
-    status: planned
-    priority: critical
-    effort: M
-    depends_on: ['SYNTHOS-070']
-
-  - id: "SYNTHOS-077"
-    title: "Stale shutdown signal: only_idle_remain races with in-flight spawns"
-    status: planned
-    priority: high
-    effort: M
 
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
