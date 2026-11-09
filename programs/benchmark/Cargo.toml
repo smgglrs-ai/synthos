@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 libsynthos = { path = "../../libsynthos" }
+catalyst-verified = { path = "../../catalyst-verified" }
 
 [profile.release]
 panic = "abort"
