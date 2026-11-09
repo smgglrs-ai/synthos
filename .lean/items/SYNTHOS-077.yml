@@ -1,0 +1,44 @@
+id: "SYNTHOS-077"
+title: "Stale shutdown signal: only_idle_remain races with in-flight spawns"
+status: planned
+priority: high
+effort: M
+component: kernel
+scope: ['catalyst/src/syscall/handler.rs', 'catalyst/src/interrupts.rs', 'catalyst/src/scheduler.rs']
+description: |
+  Found while building the MNIST test harness (SYNTHOS-076 slice D).
+
+  When a process exits, the kernel checks only_idle_remain() and,
+  if true, sends a shutdown signal (0xFF) to PID 1 (primer). The
+  check passes when every active non-init process is either dead
+  or has a registered service. THE RACE: processes that are
+  SPAWNED-HELD (awaiting PolicyServer approval) or still loading
+  have NO registered service and are NOT dead — but processes
+  spawned AFTER the check don't exist yet at all.
+
+  Concretely (lean MNIST image): net_driver exits early (no NIC),
+  the check runs while silicon (policy-held, unregistered) and
+  infer (not yet spawned) are coming up -> only_idle_remain() is
+  true -> 0xFF is QUEUED to the primer. The primer later drains
+  its message queue after finishing the disk-spawn wave and reads
+  the STALE signal, shutting the system down with live workloads
+  mid-run.
+
+  The decision is correct at check time but stale at read time.
+
+  Fix directions:
+  1. Primer-side revalidation: on receiving 0xFF, the primer asks
+     the kernel (new INFO_ subcommand) whether the system is still
+     idle; only exits on confirmation. Simple, keeps the kernel
+     signal fire-and-forget.
+  2. Kernel-side: only deliver 0xFF if only_idle_remain() still
+     holds at delivery time (requires the send to be re-checked —
+     awkward with the blocking IPC model).
+  3. Treat 'held' processes as non-idle in only_idle_remain() and
+     re-evaluate on every state transition out of held/dead (more
+     precise, more churn).
+
+  Preferred: (1) — the primer already owns the shutdown decision.
+
+  Workaround in place: the MNIST test image includes a NIC so
+  net_driver registers and never exits (no early shutdown).

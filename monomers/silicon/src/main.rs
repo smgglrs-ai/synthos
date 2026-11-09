@@ -374,6 +374,8 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
 // ---------------------------------------------------------------------------
 
 struct TensorRegion {
+    handle: u32,      // monotonic handle (slots are reused on free,
+                      // so lookup must match by handle, not index)
     rows: usize,
     cols: usize,
     pages: usize,
@@ -385,7 +387,7 @@ struct TensorRegion {
 
 impl TensorRegion {
     const fn empty() -> Self {
-        TensorRegion { rows: 0, cols: 0, pages: 0, phys_base: 0, vaddr: 0, cap_idx: 0, active: false }
+        TensorRegion { handle: 0, rows: 0, cols: 0, pages: 0, phys_base: 0, vaddr: 0, cap_idx: 0, active: false }
     }
 }
 
@@ -394,12 +396,14 @@ static mut NEXT_HANDLE: u32 = 1;
 static mut NEXT_VADDR: u64 = REGION_VADDR_BASE;
 
 fn region(handle: u32) -> Option<usize> {
-    if handle == 0 || handle as usize > MAX_REGIONS {
+    if handle == 0 {
         return None;
     }
-    let idx = (handle - 1) as usize;
+    // Match by stored handle: slots are reused after FREE, so the
+    // handle-to-slot mapping is NOT handle-1 in general (the
+    // region-tensor test frees its regions before MNIST allocates)
     unsafe {
-        if REGIONS[idx].active { Some(idx) } else { None }
+        REGIONS.iter().position(|r| r.active && r.handle == handle)
     }
 }
 
@@ -449,7 +453,7 @@ fn handle_tensor_alloc(client_pid: u64, rows: u16, cols: u16) -> [u8; 64] {
     };
     unsafe {
         REGIONS[slot] = TensorRegion {
-            rows, cols, pages,
+            handle, rows, cols, pages,
             phys_base, vaddr, cap_idx, active: true,
         };
     }
@@ -617,13 +621,17 @@ fn handle_linear_relu(h_w: u32, h_x: u32, h_b: u32, h_out: u32,
     let (m, k) = (m as usize, k as usize);
     let (iw, ix, ib, io) = match (region(h_w), region(h_x), region(h_b), region(h_out)) {
         (Some(w), Some(x), Some(b), Some(o)) => (w, x, b, o),
-        _ => { reply[0] = STATUS_BAD_PAYLOAD; return reply; }
+        _ => {
+            process::debug_print(b"[SILICON] linear-relu: bad handle\n").ok();
+            reply[0] = STATUS_BAD_PAYLOAD; return reply;
+        }
     };
     unsafe {
         let (rw, rx, rb, ro) = (&REGIONS[iw], &REGIONS[ix], &REGIONS[ib], &REGIONS[io]);
         if rw.rows != m || rw.cols != k || rx.rows != k || rx.cols != 1
             || rb.rows != m || rb.cols != 1 || ro.rows != m || ro.cols != 1
         {
+            process::debug_print(b"[SILICON] linear-relu: shape mismatch\n").ok();
             reply[0] = STATUS_BAD_PAYLOAD;
             return reply;
         }

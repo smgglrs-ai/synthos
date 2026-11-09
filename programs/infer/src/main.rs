@@ -42,6 +42,20 @@ const OP_RELU4: u8 = 3;
 const REGION_MAP_BASE: u64 = 0x6F00_0300_0000;
 const PAGE_SIZE: usize = 4096;
 
+/// Look up the silicon service with a bounded retry: silicon may
+/// be spawned in the same disk wave as this program and start
+/// later (plain programs have no service-graph ordering). Yield
+/// between attempts so the executor can get scheduled.
+fn silicon_pid() -> Option<ProcessId> {
+    for _ in 0..200 {
+        if let Ok(pid) = services::lookup(b"silicon") {
+            return Some(ProcessId::new(pid));
+        }
+        process::yield_now();
+    }
+    None
+}
+
 /// A mapped silicon region tensor (client side).
 struct MappedTensor {
     vaddr: u64,
@@ -61,7 +75,7 @@ impl MappedTensor {
 
 /// Allocate a region tensor from silicon and map it locally.
 fn tensor_alloc(rows: usize, cols: usize) -> Option<MappedTensor> {
-    let silicon = ProcessId::new(services::lookup(b"silicon").ok()?);
+    let silicon = silicon_pid()?;
     let mut msg = [0u8; 64];
     msg[0] = CMD_TENSOR_ALLOC;
     msg[2..4].copy_from_slice(&(rows as u16).to_le_bytes());
@@ -90,9 +104,9 @@ fn tensor_alloc(rows: usize, cols: usize) -> Option<MappedTensor> {
 }
 
 fn tensor_free(t: &MappedTensor) {
-    let silicon = match services::lookup(b"silicon") {
-        Ok(pid) => ProcessId::new(pid),
-        Err(_) => return,
+    let silicon = match silicon_pid() {
+        Some(pid) => pid,
+        None => return,
     };
     let mut msg = [0u8; 64];
     msg[0] = CMD_TENSOR_FREE;
@@ -103,9 +117,9 @@ fn tensor_free(t: &MappedTensor) {
 
 /// out = A·B via silicon's tiled region matmul.
 fn region_matmul(a: &MappedTensor, b: &MappedTensor, out: &MappedTensor) -> bool {
-    let silicon = match services::lookup(b"silicon") {
-        Ok(pid) => ProcessId::new(pid),
-        Err(_) => return false,
+    let silicon = match silicon_pid() {
+        Some(pid) => pid,
+        None => return false,
     };
     let mut msg = [0u8; 64];
     msg[0] = CMD_MATMUL;
@@ -116,20 +130,31 @@ fn region_matmul(a: &MappedTensor, b: &MappedTensor, out: &MappedTensor) -> bool
     msg[16..18].copy_from_slice(&(b.cols as u16).to_le_bytes());
     msg[18..20].copy_from_slice(&(a.cols as u16).to_le_bytes());
     if ipc::send(silicon, &msg).is_err() {
+        print_tag(b"[INFER] linear-relu: send failed\n");
         return false;
     }
     match ipc::receive() {
-        Ok(r) => r.data[0] == STATUS_OK,
-        Err(_) => false,
+        Ok(r) => {
+            if r.data[0] != STATUS_OK {
+                print_tag(b"[INFER] linear-relu: status=");
+                let mut c = [b'0' + r.data[0] % 10, b'\n'];
+                process::debug_print(&c).ok();
+            }
+            r.data[0] == STATUS_OK
+        }
+        Err(_) => {
+            print_tag(b"[INFER] linear-relu: receive failed\n");
+            false
+        }
     }
 }
 
 /// out = relu(W·x + b) via silicon's fused region op.
 fn region_linear_relu(w: &MappedTensor, x: &MappedTensor, b: &MappedTensor,
                       out: &MappedTensor) -> bool {
-    let silicon = match services::lookup(b"silicon") {
-        Ok(pid) => ProcessId::new(pid),
-        Err(_) => return false,
+    let silicon = match silicon_pid() {
+        Some(pid) => pid,
+        None => return false,
     };
     let mut msg = [0u8; 64];
     msg[0] = CMD_LINEAR_RELU;
@@ -269,14 +294,13 @@ const SLOTS_PER_MSG: usize = 15;
 /// Submit one task to silicon. vals = 15 f32 payload slots.
 /// Returns the result values (up to 15) on success.
 fn submit(op: u8, vals: &[f32; SLOTS_PER_MSG]) -> Option<[f32; 15]> {
-    let silicon = match services::lookup(b"silicon") {
-        Ok(pid) => pid,
-        Err(_) => {
+    let silicon = match silicon_pid() {
+        Some(pid) => pid,
+        None => {
             process::debug_print(b"[INFER] FAIL: silicon service not found\n").ok();
             return None;
         }
     };
-    let silicon = ProcessId::new(silicon);
 
     // One atomic task message
     let mut msg = [0u8; 64];
@@ -372,6 +396,19 @@ fn print_tag(tag: &[u8]) {
     process::debug_print(tag).ok();
 }
 
+fn print_num(n: u64) {
+    if n == 0 { print_tag(b"0"); return; }
+    let mut buf = [0u8; 20];
+    let mut i = 20usize;
+    let mut v = n;
+    while v > 0 {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    process::debug_print(&buf[i..]).ok();
+}
+
 fn print_f32(v: f32) {
     // Integer-valued results only (XOR MLP): print as integer part
     let i = v as i64;
@@ -396,6 +433,166 @@ fn print_f32(v: f32) {
         buf[pos] = b'-';
     }
     process::debug_print(&buf[pos..]).ok();
+}
+
+// ===========================================================================
+// MNIST — real trained model (SYNTHOS-076 slice D)
+//
+// A 784 -> 48 -> 10 relu MLP trained offline on MNIST (97.1% test
+// accuracy; training script and provenance: data/train.py). The
+// weights and 12 labeled test vectors are embedded via
+// include_bytes (data/mnist_blob.bin, 186 KiB) and inference runs
+// through silicon's region ops:
+//   layer 1: h    = relu(W1·x + b1)        CMD_LINEAR_RELU (48x784)
+//   layer 2: logits = W2a·haug             CMD_MATMUL (10x49 · 49x1)
+//            with the bias folded: haug = [h; 1], W2a = [W2 | b2]
+// Classification: argmax(logits).
+//
+// Blob layout (little-endian f32 unless noted):
+//   W1: 48*784, b1: 48, W2: 10*48, b2: 10, N: u32,
+//   then N x (784 pixels, label: u32)
+// ===========================================================================
+
+const MNIST_HIDDEN: usize = 48;
+const MNIST_BLOB: &[u8] = include_bytes!("../data/mnist_blob.bin");
+
+const MNIST_W1_OFF: usize = 0;
+const MNIST_B1_OFF: usize = MNIST_W1_OFF + MNIST_HIDDEN * 784 * 4;
+const MNIST_W2_OFF: usize = MNIST_B1_OFF + MNIST_HIDDEN * 4;
+const MNIST_B2_OFF: usize = MNIST_W2_OFF + 10 * MNIST_HIDDEN * 4;
+const MNIST_N_OFF: usize = MNIST_B2_OFF + 10 * 4;
+const MNIST_VEC_OFF: usize = MNIST_N_OFF + 4;
+
+fn blob_f32(off: usize) -> f32 {
+    f32::from_le_bytes([
+        MNIST_BLOB[off], MNIST_BLOB[off + 1],
+        MNIST_BLOB[off + 2], MNIST_BLOB[off + 3],
+    ])
+}
+
+fn blob_u32(off: usize) -> u32 {
+    u32::from_le_bytes([
+        MNIST_BLOB[off], MNIST_BLOB[off + 1],
+        MNIST_BLOB[off + 2], MNIST_BLOB[off + 3],
+    ])
+}
+
+fn mnist_test() -> bool {
+    print_tag(b"[INFER] MNIST 784x48x10 (trained offline, 97.1% test acc)\n");
+
+    let n_vec = blob_u32(MNIST_N_OFF) as usize;
+
+    // Region tensors
+    let w1 = match tensor_alloc(MNIST_HIDDEN, 784) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc W1\n"); return false; }
+    };
+    let b1r = match tensor_alloc(MNIST_HIDDEN, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc b1\n"); return false; }
+    };
+    let x = match tensor_alloc(784, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc x\n"); return false; }
+    };
+    let h = match tensor_alloc(MNIST_HIDDEN, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc h\n"); return false; }
+    };
+    // Layer 2 with folded bias: W2a = [W2 | b2] (10 x 49),
+    // haug = [h; 1] (49 x 1)
+    let w2a = match tensor_alloc(10, MNIST_HIDDEN + 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc W2a\n"); return false; }
+    };
+    let haug = match tensor_alloc(MNIST_HIDDEN + 1, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc haug\n"); return false; }
+    };
+    let logits = match tensor_alloc(10, 1) {
+        Some(t) => t,
+        None => { print_tag(b"[INFER] FAIL: alloc logits\n"); return false; }
+    };
+
+    // Load weights (one-time)
+    for r in 0..MNIST_HIDDEN {
+        for c in 0..784 {
+            w1.set(r, c, blob_f32(MNIST_W1_OFF + (r * 784 + c) * 4));
+        }
+        b1r.set(r, 0, blob_f32(MNIST_B1_OFF + r * 4));
+    }
+    for r in 0..10 {
+        for c in 0..MNIST_HIDDEN {
+            w2a.set(r, c, blob_f32(MNIST_W2_OFF + (r * MNIST_HIDDEN + c) * 4));
+        }
+        w2a.set(r, MNIST_HIDDEN, blob_f32(MNIST_B2_OFF + r * 4));
+    }
+
+    // Run the test vectors
+    let mut correct = 0usize;
+    for i in 0..n_vec {
+        let voff = MNIST_VEC_OFF + i * (784 * 4 + 4);
+        // Write the image into x
+        for p in 0..784 {
+            x.set(p, 0, blob_f32(voff + p * 4));
+        }
+        let label = blob_u32(voff + 784 * 4);
+
+        // Layer 1: h = relu(W1·x + b1)
+        if !region_linear_relu(&w1, &x, &b1r, &h) {
+            print_tag(b"[INFER] FAIL: layer 1\n");
+            return false;
+        }
+        // Augment h with the constant 1
+        for p in 0..MNIST_HIDDEN {
+            haug.set(p, 0, h.get(p, 0));
+        }
+        haug.set(MNIST_HIDDEN, 0, 1.0);
+        // Layer 2: logits = W2a · haug
+        if !region_matmul(&w2a, &haug, &logits) {
+            print_tag(b"[INFER] FAIL: layer 2\n");
+            return false;
+        }
+        // Argmax
+        let mut best = 0usize;
+        let mut best_v = f32::NEG_INFINITY;
+        for d in 0..10 {
+            let v = logits.get(d, 0);
+            if v > best_v {
+                best_v = v;
+                best = d;
+            }
+        }
+
+        print_tag(b"[INFER] MNIST ");
+        print_num(i as u64);
+        print_tag(b": pred ");
+        print_num(best as u64);
+        print_tag(b" label ");
+        print_num(label as u64);
+        if best as u32 == label {
+            print_tag(b"  PASS\n");
+            correct += 1;
+        } else {
+            print_tag(b"  FAIL\n");
+        }
+    }
+
+    print_tag(b"[INFER] MNIST result: ");
+    print_num(correct as u64);
+    print_tag(b"/");
+    print_num(n_vec as u64);
+    print_tag(b" correct\n");
+
+    tensor_free(&w1);
+    tensor_free(&b1r);
+    tensor_free(&x);
+    tensor_free(&h);
+    tensor_free(&w2a);
+    tensor_free(&haug);
+    tensor_free(&logits);
+
+    correct == n_vec
 }
 
 #[no_mangle]
@@ -447,8 +644,9 @@ pub extern "C" fn _start() -> ! {
     }
 
     let region_ok = region_tensor_test();
+    let mnist_ok = mnist_test();
 
-    if xor_ok && region_ok {
+    if xor_ok && region_ok && mnist_ok {
         print_tag(b"[INFER] ALL TESTS PASS\n");
         process::exit(0);
     } else {

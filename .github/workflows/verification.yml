@@ -221,6 +221,9 @@ jobs:
       - name: Run boot tests
         run: |
           ./scripts/test-catalyst-boot.sh --headless | tee boot-test.log
+
+      - name: Run MNIST inference test
+        run: ./scripts/test-mnist.sh --timeout 600
           if [ $? -ne 0 ]; then
             echo "❌ Boot test failed"
             exit 1
