@@ -1,0 +1,36 @@
+id: "SYNTHOS-078"
+title: "Intermittent stack-page demand fault kills user processes"
+status: planned
+priority: critical
+effort: M
+component: kernel
+scope: ['catalyst/src/interrupts.rs', 'catalyst/src/memory.rs', 'catalyst/src/scheduler.rs']
+depends_on: ['SYNTHOS-070']
+description: |
+  Found while validating MNIST output verification (SYNTHOS-076).
+
+  SYMPTOM: intermittently (~2/3 of boots in the lean MNIST image,
+  timing-dependent), a user process dies with:
+    Page fault: process 7 addr=0x00006ff8ffffffd0 rip=0x00000000
+  The fault address is a stack page 0x30 below a region boundary —
+  a normal downward stack growth access (push during a call) hitting
+  a NOT-YET-MAPPED stack page whose demand-page fault was not
+  resolved. The process is killed instead of the page being mapped.
+
+  Same rip/fault address across builds; passes cleanly on other
+  boots with identical binaries — a race, not a deterministic bug.
+  Suspects (SYNTHOS-070 territory — demand paging was recently
+  rerouted through the typed pool):
+  - demand_page() racing with another CPU's fault or with the
+    scheduler (lock ordering: paging lock + typed pool lock)
+  - the fault handler returning before the mapping is installed
+    (TLB flush ordering)
+  - the AP trampoline / timer interrupt interleaving with the
+    fault path on the second CPU
+
+  Repro: for i in 1 2 3; do ./scripts/test-mnist.sh --timeout 240;
+  done — roughly 1 in 3 boots kills infer (PID 7) at the same
+  fault address during early XOR-path execution.
+
+  This is the current blocker for making the MNIST CI job
+  reliable (it is flaky-pass today).

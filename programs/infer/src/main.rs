@@ -448,10 +448,26 @@ fn print_f32(v: f32) {
 //            with the bias folded: haug = [h; 1], W2a = [W2 | b2]
 // Classification: argmax(logits).
 //
-// Blob layout (little-endian f32 unless noted):
+// Blob layout v2 (little-endian f32 unless noted):
 //   W1: 48*784, b1: 48, W2: 10*48, b2: 10, N: u32,
-//   then N x (784 pixels, label: u32)
+//   then N x (784 pixels, label: u32, host_pred: u32,
+//             10 reference logits f32)
+//
+// OUTPUT VERIFICATION: the reference logits are the HOST-ORACLE
+// (numpy, full precision at train time). The OS-side logits must
+// match within LOGIT_TOLERANCE — the dual-pipeline reduction
+// applied at the system boundary: numpy is to silicon what the
+// verified CPU kernel is to the HAL. Argmax agreement alone is
+// weak evidence (models are noise-robust); logit equivalence is
+// the strong claim.
 // ===========================================================================
+
+/// Max |SynthOS logit - host reference logit|. Justification:
+/// f32 accumulation over 784 terms in different orders (numpy
+/// BLAS vs tiled kernels) deviates ~1e-4..1e-3; classification
+/// margins are 3.5-12. A gross bug (transposed/misparsed weights)
+// produces O(1)+ deviations — three orders above this bound.
+const LOGIT_TOLERANCE: f32 = 0.01;
 
 const MNIST_HIDDEN: usize = 48;
 const MNIST_BLOB: &[u8] = include_bytes!("../data/mnist_blob.bin");
@@ -528,15 +544,19 @@ fn mnist_test() -> bool {
         w2a.set(r, MNIST_HIDDEN, blob_f32(MNIST_B2_OFF + r * 4));
     }
 
-    // Run the test vectors
+    // Run the test vectors (v2: pixels, label, host_pred, 10 refs)
+    let vec_stride = 784 * 4 + 4 + 4 + 10 * 4;
     let mut correct = 0usize;
+    let mut max_dev: f32 = 0.0;
     for i in 0..n_vec {
-        let voff = MNIST_VEC_OFF + i * (784 * 4 + 4);
+        let voff = MNIST_VEC_OFF + i * vec_stride;
         // Write the image into x
         for p in 0..784 {
             x.set(p, 0, blob_f32(voff + p * 4));
         }
         let label = blob_u32(voff + 784 * 4);
+        let host_pred = blob_u32(voff + 784 * 4 + 4);
+        let ref_off = voff + 784 * 4 + 8;
 
         // Layer 1: h = relu(W1·x + b1)
         if !region_linear_relu(&w1, &x, &b1r, &h) {
@@ -564,17 +584,36 @@ fn mnist_test() -> bool {
             }
         }
 
+        // OUTPUT VERIFICATION: compare all 10 logits against the
+        // host reference (the strong check — argmax alone would
+        // pass a corrupted-but-noise-robust pipeline)
+        let mut dev_ok = true;
+        let mut vec_max: f32 = 0.0;
+        for d in 0..10 {
+            let diff = (logits.get(d, 0) - blob_f32(ref_off + d * 4)).abs();
+            if diff > vec_max { vec_max = diff; }
+            if diff > LOGIT_TOLERANCE { dev_ok = false; }
+        }
+        if vec_max > max_dev { max_dev = vec_max; }
+
         print_tag(b"[INFER] MNIST ");
         print_num(i as u64);
         print_tag(b": pred ");
         print_num(best as u64);
         print_tag(b" label ");
         print_num(label as u64);
-        if best as u32 == label {
+        print_tag(b" dev ");
+        print_num((vec_max * 100000.0) as u64);
+        print_tag(b"e-5");
+        if best as u32 == label && best as u32 == host_pred && dev_ok {
             print_tag(b"  PASS\n");
             correct += 1;
         } else {
-            print_tag(b"  FAIL\n");
+            if !dev_ok {
+                print_tag(b"  FAIL (logit deviation above tolerance)\n");
+            } else {
+                print_tag(b"  FAIL\n");
+            }
         }
     }
 
@@ -582,7 +621,11 @@ fn mnist_test() -> bool {
     print_num(correct as u64);
     print_tag(b"/");
     print_num(n_vec as u64);
-    print_tag(b" correct\n");
+    print_tag(b" correct, max logit deviation ");
+    print_num((max_dev * 100000.0) as u64);
+    print_tag(b"e-5 (tolerance ");
+    print_num((LOGIT_TOLERANCE * 100000.0) as u64);
+    print_tag(b"e-5)\n");
 
     tensor_free(&w1);
     tensor_free(&b1r);

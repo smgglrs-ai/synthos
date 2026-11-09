@@ -85,8 +85,15 @@ out += struct.pack('<I', len(chosen))
 for i in chosen:
     out += Xt[i].astype('<f4').tobytes()
     out += struct.pack('<I', int(yt[i]))
-    pred = int((np.maximum(Xt[i] @ W1.T + b1, 0) @ W2.T + b2).argmax())
-    print(f"  vector {i}: label {yt[i]} host-pred {pred}")
+    # Host reference: the argmax prediction AND the raw logits,
+    # so the OS-side execution can be verified against this
+    # oracle at the system boundary (not just argmax agreement)
+    lg = (np.maximum(Xt[i] @ W1.T + b1, 0) @ W2.T + b2).astype(np.float32)
+    out += struct.pack('<I', int(lg.argmax()))
+    out += lg.astype('<f4').tobytes()
+    srt = np.sort(lg)[::-1]
+    print(f"  vector {i}: label {yt[i]} host-pred {int(lg.argmax())} "
+          f"top={srt[0]:.3f} margin={srt[0]-srt[1]:.3f}")
 
 with open('mnist_blob.bin', 'wb') as f:
     f.write(out)
