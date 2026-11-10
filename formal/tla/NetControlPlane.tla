@@ -22,7 +22,19 @@
 \*   - AppliedPolicyWasRegistered  no mutation after policy exit
 \*   - AppliedFromMember        forwarding required live membership
 \*   - FibBounded / NaptBounded fixed-size tables never overflow
+\*   - VrfSliceBounded          each VRF's slice stays within the table bound
+\*   - FibPartitioned           the FIB is exactly the union of its VRF slices
 \*   - AuthorityKnown           membership is drawn from known clients
+\*
+\* Per-VRF model: the configured route constants are partitioned into
+\* `Routes0` and `Routes1`, one set per VRF, and the FIB is the disjoint
+\* union of its per-VRF slices. Route identity includes the VRF: the
+\* same destination prefix can appear once in each set, and deleting a
+\* route from one slice cannot remove a route from the other (the
+\* driver's Fib keys deletion by vrf/prefix too). The wire byte that
+\* carries the VRF is represented by set membership; its byte-level
+\* encoding is covered by Kani, not by this abstraction. The model has
+\* two VRFs (the smallest set that can exhibit cross-VRF isolation).
 
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -30,10 +42,11 @@ CONSTANTS
     Clients,        \* client process identifiers
     Policy,         \* the kernel-registered policy server
     Login,          \* the only principal allowed to create sessions
-    Routes,         \* route operations (opaque values)
-    BootRoute,      \* the boot default route
+    Routes0,        \* routes in VRF 0
+    Routes1,        \* routes in VRF 1
+    BootRoute,      \* the boot default route (a member of Routes0)
     NaptRules,      \* NAPT operations (opaque values)
-    MaxRoutes,      \* FIB capacity
+    MaxRoutes,      \* total FIB capacity
     MaxNapt,        \* NAPT table capacity
     MaxLog          \* bound on the observation log (keeps TLC finite)
 
@@ -47,6 +60,14 @@ VARIABLES
 
 vars == <<registered, authority, fib, napt, applied, denied>>
 
+VRFs == {0, 1}
+VrfRoutes == <<Routes0, Routes1>>
+Routes == Routes0 \cup Routes1
+
+VrfOf(r) == IF r \in Routes0 THEN 0 ELSE 1
+
+VrfSlice(v) == { r \in fib : r \in VrfRoutes[v + 1] }
+
 EntryType ==
     [client: Clients \cup {Login},
      sender: {Policy},
@@ -58,7 +79,9 @@ EntryType ==
 TypeOK ==
     /\ registered \in BOOLEAN
     /\ authority \subseteq Clients
-    /\ fib \subseteq Routes \cup {BootRoute}
+    /\ Routes0 \cap Routes1 = {}
+    /\ BootRoute \in Routes0
+    /\ fib \subseteq Routes
     /\ napt \subseteq NaptRules
     /\ applied \in Seq(EntryType)
     /\ denied \in 0..MaxLog
@@ -95,7 +118,8 @@ PolicyExit ==
 
 \* A session member asks the policy server for a route. The server
 \* authenticates the caller from its own table, then the driver
-\* authenticates the server and applies the operation.
+\* authenticates the server and applies the operation. A route is
+\* inserted into its own VRF slice, guarded by the shared table bound.
 ForwardRoute(c, r) ==
     /\ c \in authority
     /\ registered
@@ -190,6 +214,24 @@ FibBounded ==
 
 NaptBounded ==
     Cardinality(napt) <= MaxNapt
+
+\* Every installed route lives in a declared VRF — no route can be
+\* stranded in a domain that the control wire cannot name.
+FibVrfsKnown ==
+    \A r \in fib: r \in Routes
+
+\* The FIB is exactly the disjoint union of its VRF slices. This is the
+\* partition property: adding or removing a route in one VRF changes
+\* only that slice, never another's.
+FibPartitioned ==
+    /\ \A v \in VRFs: VrfSlice(v) \subseteq fib
+    /\ fib = UNION { VrfSlice(v) : v \in VRFs }
+
+\* Every VRF slice is bounded by the shared table capacity. The table
+\* has one global bound; this restates it per slice so a slice can never
+\* exceed the storage that physically exists for the FIB.
+VrfSliceBounded ==
+    \A v \in VRFs: Cardinality(VrfSlice(v)) <= MaxRoutes
 
 \* Session membership is always drawn from the known client set.
 AuthorityKnown ==

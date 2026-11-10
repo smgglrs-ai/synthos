@@ -76,4 +76,21 @@ notes: |
     available, the packet is dropped and counted (napt_exhausted)
     instead of being forwarded with an internal source address. ICMP
     errors remain IP-only translated. 8 new libdatapath harnesses (140
-    total). Remaining phase 2: per-VRF FIB, VLAN.
+    total). Remaining phase 2 after this slice: per-VRF FIB, VLAN.
+  - 2026-11-10: per-VRF FIB. Route identity is now
+    (vrf, network, prefix_len): Fib::lookup(ip, vrf) filters by domain,
+    remove_route is VRF-scoped, and add/lookup reject
+    vrf >= MAX_VRFS (16 production, 2 Kani). PacketMeta.vrf plus
+    Router::process_in_vrf select the partition; Router::process remains
+    VRF 0. Control-plane route payloads carry a trailing VRF byte
+    (11 bytes), decoded and bounds-checked in libdatapath::config and
+    mirrored by libsynthos::net RouteConfig. VRF isolation is structural:
+    the same prefix in two VRFs resolves to different next hops, and
+    deleting one does not touch the other. NAT/NAPT/ARP/conntrack remain
+    global (documented limitation for overlapping domains).
+    NetControlPlane.tla now models the FIB as the disjoint union of its
+    per-VRF slices with each slice bounded by the table capacity; TLC
+    passes 402,625 distinct states with 0 violations. 12 new libdatapath
+    harnesses (152 total) and 1 new libsynthos harness cover isolation,
+    same-prefix domains, delete isolation, VRF bounds, packet-path
+    selection, and wire encode/decode. Remaining phase 2: VLAN.

@@ -19,10 +19,11 @@ The stack has two layers with a strict boundary:
 - **`libdatapath`** — the verified dataplane. A `no_std`, allocation-free
   library whose entire state (FIB, ARP cache, conntrack flow table, NAT
   and NAPT rules, counters) is owned by a `Router` struct. It performs no I/O:
-  `Router::process(&mut frame)` rewrites the frame in place and returns a
-  `RouterAction` (`Transmit`, `Local`, `ArpRequest`, `ArpReply`,
-  `IcmpError`, `Drop`) telling the driver what to do. The verified core
-  decides, the unverified shell acts.
+  `Router::process(&mut frame)` (VRF 0) or
+  `Router::process_in_vrf(&mut frame, vrf)` rewrites the frame in place
+  and returns a `RouterAction` (`Transmit`, `Local`, `ArpRequest`,
+  `ArpReply`, `IcmpError`, `Drop`) telling the driver what to do. The
+  verified core decides, the unverified shell acts.
 - **`net-driver` monomer** — the shell. Owns the igb (Intel 82576) NIC,
   runs the smoltcp TCP stack for local connections, serves client rings
   over shared memory, and executes the actions the router returns.
@@ -86,6 +87,11 @@ Kani harnesses in `libdatapath` prove, among others:
   are learned into the cache.
 - Longest-prefix match prefers the most specific route; a /0 default
   route matches everything; invalid prefixes match nothing.
+- The FIB is partitioned by VRF: a lookup only sees routes in the
+  packet's VRF, so the same prefix may resolve differently (or be
+  absent) in each domain. Deleting a route in one VRF leaves the same
+  prefix in every other VRF intact, and out-of-range VRFs are empty
+  domains rather than aliases.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -94,7 +100,7 @@ Kani harnesses in `libdatapath` prove, among others:
 |---|---|
 | `graph` | wiring table + `NodeSet` dispatch, bounded execution |
 | `router` | the MVP router assembling everything |
-| `fib` | longest-prefix-match forwarding table |
+| `fib` | per-VRF longest-prefix-match forwarding table |
 | `ipv4` | parse, checksum, TTL forwarding rewrite |
 | `arp` | MAC/IP cache, frame parse, request/reply builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
@@ -143,8 +149,8 @@ is the opcode; the remaining bytes are the payload.
 
 | Opcode | Name | Payload | Length |
 |---|---|---|---|
-| `0x20` | `ROUTE_ADD` | `network:4, prefix_len:1, next_hop:4, port:1` | 10 |
-| `0x21` | `ROUTE_DEL` | same layout; `next_hop`/`port` ignored | 10 |
+| `0x20` | `ROUTE_ADD` | `network:4, prefix_len:1, next_hop:4, port:1, vrf:1` | 11 |
+| `0x21` | `ROUTE_DEL` | same layout; `next_hop`/`port` ignored | 11 |
 | `0x22` | `NAPT_ADD` | `internal_net:4, prefix_len:1, external_ip:4` | 9 |
 | `0x23` | `NAPT_DEL` | same layout | 9 |
 | `0x24` | `NAT_ADD` | `old_ip:4, new_ip:4, direction:1` | 9 |
@@ -153,7 +159,10 @@ is the opcode; the remaining bytes are the payload.
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
 zero. A non-canonical network is rejected instead of normalized, so a
-client cannot install a prefix that is invisible to deletion.
+client cannot install a prefix that is invisible to deletion. `vrf`
+selects the routing domain (`0..15`); it is part of route identity, so
+`ROUTE_DEL` removes only the matching prefix in that VRF. Values at or
+above the bound are rejected as malformed.
 
 The reply is one status byte. Codes `0`--`4` are produced by the
 driver; code `5` is added by the policy server on the mediated path so
@@ -182,24 +191,28 @@ policy server is registered, the router simply has no routes.
 ### Verification
 
 The payload decoder, the canonical-network check, the table mutations,
-and the status mapping are pure functions in `libdatapath::config` and
-`Router::apply_config`, covered by Kani harnesses (decode round-trips,
-malformed rejection, delete-match semantics, table-full reporting).
-The session table and the sender predicate are pure state in
-`libsynthos::policy` and are likewise Kani-checked. The protocol-level
-authority chain — policy-only application, live-membership forwarding,
-post-exit denial, and bounded tables — is model-checked in
+the VRF partition, and the status mapping are pure functions in
+`libdatapath::config` and `Router::apply_config`, covered by Kani
+harnesses (decode round-trips, malformed rejection, VRF bounds and
+isolation, delete-match semantics, table-full reporting). The session
+table and the sender predicate are pure state in `libsynthos::policy`
+and are likewise Kani-checked. The protocol-level authority chain —
+policy-only application, live-membership forwarding, post-exit denial,
+and bounded per-VRF slices — is model-checked in
 `formal/tla/NetControlPlane.tla`; the state/action mapping is documented
 in `formal/refinement/net-control-refinement.md`.
 
 ## Roadmap
 
-Phase 2's control plane is implemented: route/NAPT/NAT configuration
-over mediated IPC, boot policy owned by the policy server, and no
-compile-time default route in the driver. Still outstanding in phase 2
-are per-VRF FIBs and VLANs. NAPT itself is implemented: TCP/UDP port and
-ICMP echo identifier translation with conntrack-allocated ephemeral
-keys. ICMP error payloads remain IP-only translated, and fragments are
-dropped while NAPT rules are configured. Phase 3 targets IPv6, tunneling,
-and hardware checksum offload under bit-exactness equivalence proofs. See
+Phase 2's control plane and per-VRF FIB are implemented: route/NAPT/NAT
+configuration over mediated IPC, boot policy owned by the policy server,
+no compile-time default route in the driver, and route lookups
+partitioned by VRF. NAPT itself is implemented: TCP/UDP port and ICMP
+echo identifier translation with conntrack-allocated ephemeral keys.
+Still outstanding in phase 2 is VLAN handling. NAT/NAPT/ARP state is
+currently global rather than per-VRF (a documented limitation: overlapping
+addresses in different VRFs would share translation state). ICMP error
+payloads remain IP-only translated, and fragments are dropped while NAPT
+rules are configured. Phase 3 targets IPv6, tunneling, and hardware
+checksum offload under bit-exactness equivalence proofs. See
 `docs/grout-evaluation.md` for details.

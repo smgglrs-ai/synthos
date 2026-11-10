@@ -48,7 +48,7 @@ equivalence target is the *core forwarding architecture*:
 | Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
 | NAT | 1:1 static translation plus NAPT with conntrack-allocated ports/ICMP ids | ✅ implemented (TCP/UDP/ICMP echo) |
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
-| Per-VRF FIB | single FIB | ⬜ phase 2 |
+| Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
 | IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
@@ -146,6 +146,30 @@ NAT), and a router with NAPT rules drops IPv4 fragments (non-initial
 fragments have no usable L4 header) while counting them; IP-only static
 NAT remains fragment-safe.
 
+### Per-VRF FIB: the phase-2 routing partition
+
+The FIB is one array of `Route` records, but route identity is
+`(vrf, network, prefix_len)`: `Fib::lookup(ip, vrf)` only considers
+routes whose `vrf` matches, and `Fib::remove_route` only deletes the
+matching prefix in the named VRF. `Router::process_in_vrf(frame, vrf)`
+carries the domain in `PacketMeta.vrf` to `node_fib`; `Router::process`
+is exactly VRF 0. The control wire appends a VRF byte to route payloads,
+and both the decoder and `Fib::add_route` reject values outside
+`0..MAX_VRFS`, so a route cannot be stranded in a domain no packet can
+name.
+
+The partition is structural, not a convention: the Kani harnesses show
+that the same prefix in two VRFs resolves to different next hops,
+deleting one leaves the other untouched, and an out-of-range VRF is an
+empty domain. `NetControlPlane.tla` models the FIB as the disjoint union
+of its VRF slices, with each slice bounded by the shared table capacity.
+
+Deliberate limit: NAT/NAPT/ARP state (and the conntrack key) is still
+global. Overlapping internal address space in two VRFs would share
+translation state; making translation keys VRF-aware is the next step
+if overlapping domains are deployed. The driver itself still classifies
+all received frames into VRF 0 until an interface-to-VRF policy exists.
+
 ### Q3: Burst processing vs SynthOS IPC — rings or shared memory?
 
 **Per-frame for now, by choice, and it is not the bottleneck it seems.**
@@ -187,18 +211,20 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   mut`, no fn-pointer registries anywhere), graph + `NodeSet`, IPv4
   forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors, router
   wired into the net-driver monomer, full Kani coverage.
-- **Phase 2 — control plane and NAPT:** NAPT is implemented — TCP/UDP
-  source translation and ICMP echo identifier translation with
-  conntrack-allocated ephemeral keys, reverse-flow restoration,
-  incremental checksums, exhaustion drops, and a verified fragment
-  policy. The control plane is also implemented: route/NAPT/NAT commands
-  arrive over IPC, the policy server is the sole kernel-attested
-  configuration authority, ordinary clients are gated on live session
-  membership, and boot routing policy lives in the policy server rather
-  than in the driver. The payload decoder and table mutations are
-  Kani-checked, and the authority chain is model-checked in
-  `formal/tla/NetControlPlane.tla`. Still outstanding in phase 2 are
-  per-VRF FIB and VLAN.
+- **Phase 2 — control plane, NAPT, and per-VRF FIB:** NAPT is
+  implemented — TCP/UDP source translation and ICMP echo identifier
+  translation with conntrack-allocated ephemeral keys, reverse-flow
+  restoration, incremental checksums, exhaustion drops, and a verified
+  fragment policy. The control plane is also implemented: route/NAPT/NAT
+  commands arrive over IPC, the policy server is the sole
+  kernel-attested configuration authority, ordinary clients are gated on
+  live session membership, and boot routing policy lives in the policy
+  server rather than in the driver. Route lookups are partitioned per
+  VRF, with the VRF carried on the control wire and in packet metadata;
+  the payload decoder, table mutations, and VRF isolation are
+  Kani-checked, and the authority chain plus per-VRF FIB partition are
+  model-checked in `formal/tla/NetControlPlane.tla`. Still outstanding in
+  phase 2 is VLAN handling.
 - **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
   demands it, checksum offload with equivalence proofs, multi-queue,
   performance benchmark against grout's published numbers on identical

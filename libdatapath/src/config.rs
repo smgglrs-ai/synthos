@@ -11,14 +11,16 @@
 //! Layouts (all integers big-endian, matching the IP fields):
 //!
 //! ```text
-//! ROUTE_ADD/DEL  [network:4][prefix_len:1][next_hop:4][port:1]   (10 bytes)
-//! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]   (9 bytes)
-//! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]               (9 bytes)
+//! ROUTE_ADD/DEL  [network:4][prefix_len:1][next_hop:4][port:1][vrf:1]  (11 bytes)
+//! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]          (9 bytes)
+//! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]                     (9 bytes)
 //! ```
 //!
-//! `direction` is 0 for source NAT and 1 for destination NAT.
+//! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
+//! the routing domain (`0..MAX_VRFS`); it is part of route identity, so
+//! add and delete agree only when both the prefix and the VRF match.
 
-use crate::fib::Route;
+use crate::fib::{Route, MAX_VRFS};
 use crate::nat::{NatDirection, NatRule, NaptRule};
 
 /// Control-plane command opcodes. The user-space client mirrors these
@@ -41,7 +43,11 @@ pub const STATUS_MALFORMED: u8 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigOp {
     RouteAdd(Route),
-    RouteDel { network: [u8; 4], prefix_len: u8 },
+    RouteDel {
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    },
     NaptAdd(NaptRule),
     NaptDel(NaptRule),
     NatAdd(NatRule),
@@ -104,7 +110,7 @@ pub fn is_canonical_network(network: &[u8; 4], prefix_len: u8) -> bool {
 
 /// Decode a route add/delete payload.
 pub fn decode_route(data: &[u8]) -> Result<Route, ConfigError> {
-    if data.len() < 10 {
+    if data.len() < 11 {
         return Err(ConfigError::Malformed);
     }
 
@@ -113,11 +119,17 @@ pub fn decode_route(data: &[u8]) -> Result<Route, ConfigError> {
         return Err(ConfigError::Malformed);
     }
 
+    let vrf = data[10];
+    if vrf as usize >= MAX_VRFS {
+        return Err(ConfigError::Malformed);
+    }
+
     let route = Route {
         network: [data[0], data[1], data[2], data[3]],
         prefix_len,
         next_hop: [data[5], data[6], data[7], data[8]],
         port: data[9],
+        vrf,
     };
 
     if !is_canonical_network(&route.network, route.prefix_len) {
@@ -177,6 +189,7 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         CMD_ROUTE_DEL => decode_route(payload).map(|route| ConfigOp::RouteDel {
             network: route.network,
             prefix_len: route.prefix_len,
+            vrf: route.vrf,
         }),
         CMD_NAPT_ADD => decode_napt(payload).map(ConfigOp::NaptAdd),
         CMD_NAPT_DEL => decode_napt(payload).map(ConfigOp::NaptDel),
@@ -226,36 +239,50 @@ mod verification {
         kani::assume(is_canonical_network(&network, prefix_len));
         let next_hop: [u8; 4] = kani::any();
         let port: u8 = kani::any();
+        let vrf: u8 = kani::any();
+        kani::assume((vrf as usize) < MAX_VRFS);
 
-        let mut data = [0u8; 10];
+        let mut data = [0u8; 11];
         data[0..4].copy_from_slice(&network);
         data[4] = prefix_len;
         data[5..9].copy_from_slice(&next_hop);
         data[9] = port;
+        data[10] = vrf;
 
         let route = decode_route(&data).unwrap();
         assert!(route.network == network);
         assert!(route.prefix_len == prefix_len);
         assert!(route.next_hop == next_hop);
         assert!(route.port == port);
+        assert!(route.vrf == vrf);
     }
 
     #[kani::proof]
     fn verify_decode_route_rejects_short_or_bad_prefix() {
-        let short = [0u8; 9];
+        let short = [0u8; 10];
         assert!(decode_route(&short) == Err(ConfigError::Malformed));
 
-        let mut bad = [0u8; 10];
+        let mut bad = [0u8; 11];
         bad[4] = 33;
         assert!(decode_route(&bad) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]
     fn verify_decode_route_rejects_host_bits() {
-        let mut data = [0u8; 10];
+        let mut data = [0u8; 11];
         data[0] = 10;
         data[4] = 8;
         data[1] = 0x01; // first byte below a /8 prefix must be zero
+        assert!(decode_route(&data) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_route_rejects_vrf_out_of_range() {
+        let vrf: u8 = kani::any();
+        kani::assume((vrf as usize) >= MAX_VRFS);
+        let mut data = [0u8; 11];
+        data[4] = 0;
+        data[10] = vrf;
         assert!(decode_route(&data) == Err(ConfigError::Malformed));
     }
 
@@ -332,21 +359,50 @@ mod verification {
 
     #[kani::proof]
     fn verify_decode_route_del_ignores_next_hop() {
-        let mut add = [0u8; 10];
+        let mut add = [0u8; 11];
         add[0] = 10;
         add[4] = 8;
         add[9] = 1;
+        add[10] = 1;
 
         let mut del = add;
         del[5..9].copy_from_slice(&[1, 2, 3, 4]);
         del[9] = 9;
 
         match (decode(CMD_ROUTE_ADD, &add), decode(CMD_ROUTE_DEL, &del)) {
-            (Ok(ConfigOp::RouteAdd(a)), Ok(ConfigOp::RouteDel { network, prefix_len })) => {
+            (
+                Ok(ConfigOp::RouteAdd(a)),
+                Ok(ConfigOp::RouteDel {
+                    network,
+                    prefix_len,
+                    vrf,
+                }),
+            ) => {
                 assert!(a.network == network);
                 assert!(a.prefix_len == prefix_len);
+                // The VRF is part of identity, so delete must carry it.
+                assert!(a.vrf == vrf);
+                assert!(vrf == 1);
             }
             _ => panic!("decode failed"),
         }
+    }
+
+    /// The same prefix in two VRFs decodes to two distinct intents; a
+    /// delete in one VRF must not be accepted as a delete in the other.
+    #[kani::proof]
+    fn verify_decode_route_vrf_partitions_identity() {
+        let mut data = [0u8; 11];
+        data[0] = 10;
+        data[4] = 8;
+        data[10] = 0;
+        let zero = decode_route(&data).unwrap();
+
+        data[10] = 1;
+        let one = decode_route(&data).unwrap();
+
+        assert!(zero.network == one.network);
+        assert!(zero.prefix_len == one.prefix_len);
+        assert!(zero.vrf != one.vrf);
     }
 }

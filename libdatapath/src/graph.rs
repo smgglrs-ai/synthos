@@ -43,6 +43,9 @@ pub struct PacketMeta {
     pub flow_id: u32,
     /// Next-hop IP chosen by the forwarding lookup.
     pub next_hop: [u8; 4],
+    /// Virtual routing domain this packet is classified into. Route
+    /// lookup is restricted to this VRF; 0 is the default.
+    pub vrf: u8,
 }
 
 impl PacketMeta {
@@ -58,6 +61,7 @@ impl PacketMeta {
             error_code: 0,
             flow_id: 0,
             next_hop: [0; 4],
+            vrf: 0,
         }
     }
 }

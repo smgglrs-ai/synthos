@@ -25,17 +25,21 @@ Two independent checks protect the driver's mutating path:
 2. The driver admits a message only from the kernel-registered
    PolicyServer PID (`libsynthos::policy::is_server`).
 
-TLC explores 335,706 states (70,025 distinct) with no invariant
-violation. The code-level halves are covered by Kani:
+TLC explores 402,625 distinct states (1,901,842 generated) with no
+invariant violation. The model now partitions the FIB into one slice per
+VRF (`Routes0`, `Routes1`), so cross-VRF isolation and slice bounds
+are checked alongside the authority chain. The code-level halves are
+covered by Kani:
 
 - `libdatapath`: the control-plane slice added 20 harnesses (libdatapath
-  then 132, now 140 with the ICMP echo translation slice) for payload
-  decoding, canonical networks, deletion semantics, and table-capacity
-  reporting.
+  then 132, now 140 with the ICMP echo translation slice, plus the
+  per-VRF slice) for payload decoding, canonical networks, deletion
+  semantics, VRF bounds/isolation, and table-capacity reporting.
 - `libsynthos`: 12 new harnesses — 10 session/authority harnesses
   (including `verify_is_policy_sender_*` and `verify_non_member_*`) plus
   2 status-byte mapping harnesses that keep broker-side `Unavailable`
-  distinct from the driver's `TableFull`.
+  distinct from the driver's `TableFull`; the per-VRF slice adds
+  `verify_encode_route_layout_includes_vrf`.
 
 **Status:** complete for the modelled abstraction. Gaps are recorded in
 section 6.
@@ -48,7 +52,8 @@ section 6.
 |---|---|---|---|
 | `registered` | kernel holds a live policy PID | `Option<ProcessId>` from `INFO_GET_POLICY_SERVER_PID`; kernel `POLICY_SERVER_PID` | `catalyst/src/ipc.rs`, `libsynthos/src/policy.rs` |
 | `authority` | PIDs in a live session | `SessionTable.sessions` + `SessionTable.members`; `is_member` | `libsynthos/src/policy.rs` |
-| `fib` | installed routes | `Router.fib: Fib` | `libdatapath/src/fib.rs` |
+| `fib` | installed routes, partitioned by VRF | `Router.fib: Fib` (`Route.vrf`, `lookup(ip, vrf)`) | `libdatapath/src/fib.rs` |
+| `Routes0` / `Routes1` | configured route values per VRF | `Route.vrf == 0` / `== 1`; `MAX_VRFS` bounds the wire byte | `libdatapath/src/fib.rs`, `libdatapath/src/config.rs` |
 | `napt` | installed NAPT rules | `Router.napt: NaptTable` | `libdatapath/src/nat.rs` |
 | `applied` | observation log of applied ops | one status-byte reply per command; the log is a verification abstraction, not runtime state | `monomers/net-driver/src/main.rs` |
 | `denied` | rejected request count | `STATUS_DENIED` replies | same |
@@ -99,6 +104,8 @@ before the next is dequeued.
 | `AppliedFromMember` | `verify_set_member_requires_session_creator`, `verify_non_member_is_not_authorized`, `verify_terminate_revokes_all_members`, `verify_only_creator_can_terminate` |
 | `AuthorityKnown` | `verify_session_ids_are_unique`, `verify_member_capacity_bounded`, `verify_membership_is_not_shared_by_pid` |
 | `FibBounded` | `verify_apply_config_table_full_is_reported`, `verify_table_capacity` |
+| `VrfSliceBounded` | `verify_apply_config_route_vrf_isolation`, `verify_vrf_isolation`, `verify_same_prefix_two_vrfs_and_delete_isolation` |
+| `FibPartitioned` / `FibVrfsKnown` | `verify_vrf_isolation`, `verify_remove_route_requires_matching_vrf`, `verify_decode_route_rejects_vrf_out_of_range`, `verify_vrf_bounds_rejected` |
 | `NaptBounded` | `verify_napt_rule_capacity`, `verify_napt_remove_rule_stops_matching` |
 | `TypeOK` | `verify_decode_route_roundtrip`, `verify_decode_napt_roundtrip`, `verify_decode_nat_roundtrip_and_direction` |
 | `LogBounded` | modelling bound only (the runtime keeps no log); not a safety property of the implementation |
@@ -109,7 +116,16 @@ Additional code-level properties that strengthen the spec's abstraction:
   `verify_canonical_network_boundaries`: the network stored in `fib` is
   canonical, so delete-by-prefix is unambiguous.
 - `verify_decode_route_del_ignores_next_hop`: deletion is by
-  destination only, matching the spec's `op` abstraction.
+  destination (and VRF) only, matching the spec's `op` abstraction.
+- `verify_decode_route_vrf_partitions_identity`: the wire format carries
+  a distinct VRF byte, so the same prefix in two VRFs decodes to two
+  distinct intents rather than colliding.
+- `verify_process_in_vrf_selects_partition` /
+  `verify_process_defaults_to_vrf_zero`: forwarding selects the FIB
+  slice from packet metadata, and the legacy entry point is VRF 0.
+- `verify_out_of_range_vrf_has_no_routes` and
+  `verify_vrf_bounds_rejected`: an out-of-range VRF is an empty domain;
+  it can neither alias a live VRF nor install a stranded route.
 - `verify_apply_config_missing_delete_is_not_found`: a delete that does
   not match is reported, not silently applied.
 - `verify_nat_remove_rule_requires_full_match` /

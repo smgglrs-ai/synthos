@@ -151,8 +151,12 @@ impl Router {
                     Err(ConfigError::TableFull)
                 }
             }
-            ConfigOp::RouteDel { network, prefix_len } => {
-                if self.fib.remove_route(&network, prefix_len) {
+            ConfigOp::RouteDel {
+                network,
+                prefix_len,
+                vrf,
+            } => {
+                if self.fib.remove_route(&network, prefix_len, vrf) {
                     Ok(())
                 } else {
                     Err(ConfigError::NotFound)
@@ -215,13 +219,25 @@ impl Router {
         g
     }
 
-    /// Run one frame through the router graph.
+    /// Run one frame through the router graph in the default VRF (0).
     ///
     /// The frame may be rewritten in place (NAT, TTL, next-hop MAC);
     /// its length never changes. The returned action tells the driver
     /// what to do with the frame and with `out_buffer()`.
     pub fn process(&mut self, pkt: &mut [u8]) -> RouterAction {
+        self.process_in_vrf(pkt, 0)
+    }
+
+    /// Run one frame through the router graph in `vrf`.
+    ///
+    /// The VRF selects the FIB partition used for the forwarding
+    /// decision; NAT/NAPT/ARP state is still global (a documented
+    /// limitation of this slice). `vrf` should be below
+    /// [`crate::fib::MAX_VRFS`]; an out-of-range value has no routes and
+    /// therefore behaves as an empty routing domain.
+    pub fn process_in_vrf(&mut self, pkt: &mut [u8], vrf: u8) -> RouterAction {
         let mut meta = PacketMeta::new(pkt.len() as u16);
+        meta.vrf = vrf;
         self.action = RouterAction::Drop;
         let graph = Self::build_graph();
         graph.run(self, NODE_RX, pkt, &mut meta);
@@ -332,7 +348,7 @@ impl Router {
         // node_ip_input validated the frame, so the destination IP is
         // at a fixed offset.
         let dst_ip = [pkt[30], pkt[31], pkt[32], pkt[33]];
-        match self.fib.lookup(&dst_ip) {
+        match self.fib.lookup(&dst_ip, meta.vrf) {
             Some((next_hop, port)) => {
                 meta.next_hop = next_hop;
                 meta.output_port = port;
@@ -661,6 +677,7 @@ mod verification {
             prefix_len: 0,
             next_hop: GATEWAY,
             port: 0,
+            vrf: 0,
         });
         r.arp.learn(GATEWAY, GATEWAY_MAC);
         r
@@ -741,6 +758,7 @@ mod verification {
             prefix_len: 0,
             next_hop: GATEWAY,
             port: 0,
+            vrf: 0,
         });
         // No ARP entry for the gateway
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
@@ -921,6 +939,7 @@ mod verification {
             prefix_len: 24,
             next_hop: INT_HOST,
             port: 1,
+            vrf: 0,
         }));
         r.arp.learn(INT_HOST, INT_MAC);
         assert!(r.napt.add_rule(crate::nat::NaptRule {
@@ -1015,6 +1034,7 @@ mod verification {
             prefix_len: 24,
             next_hop: INT_HOST,
             port: 1,
+            vrf: 0,
         }));
         router.arp.learn(INT_HOST, INT_MAC);
         assert!(router.napt.add_rule(crate::nat::NaptRule {
@@ -1125,6 +1145,76 @@ mod verification {
         icmp_checksum(frame) == have
     }
 
+    const GATEWAY2: [u8; 4] = [10, 0, 3, 2];
+    const GATEWAY2_MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x77];
+
+    /// Default route in VRF 0 (port 0) plus an independent default
+    /// route in VRF 1 (port 1).
+    fn make_vrf_router() -> Router {
+        let mut r = make_router();
+        assert!(r.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY2,
+            port: 1,
+            vrf: 1,
+        }));
+        r.arp.learn(GATEWAY2, GATEWAY2_MAC);
+        r
+    }
+
+    /// The packet's VRF selects the FIB partition: the same destination
+    /// leaves through different ports with different next-hop MACs.
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_process_in_vrf_selects_partition() {
+        let mut router = make_vrf_router();
+
+        let mut frame0 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process_in_vrf(&mut frame0, 0) == RouterAction::Transmit { port: 0 });
+        assert!(frame0[0..6] == GATEWAY_MAC);
+
+        let mut frame1 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process_in_vrf(&mut frame1, 1) == RouterAction::Transmit { port: 1 });
+        assert!(frame1[0..6] == GATEWAY2_MAC);
+        // Forwarding itself is unchanged: TTL and checksum still valid.
+        assert!(frame1[22] == 63);
+        assert!(crate::ipv4::verify_checksum(&frame1));
+    }
+
+    /// `process` is exactly VRF 0: a route that exists only in another
+    /// VRF cannot forward default traffic.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_process_defaults_to_vrf_zero() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY2,
+            port: 1,
+            vrf: 1,
+        }));
+        router.arp.learn(GATEWAY2, GATEWAY2_MAC);
+
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process(&mut frame) == RouterAction::IcmpError { len: 70 });
+        assert!(router.counters.unreachable == 1);
+    }
+
+    /// A VRF outside the configured range is an empty routing domain,
+    /// not an aliasing bug: no route installed in a live VRF matches.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_out_of_range_vrf_has_no_routes() {
+        let mut router = make_router();
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(
+            router.process_in_vrf(&mut frame, crate::fib::MAX_VRFS as u8)
+                == RouterAction::IcmpError { len: 70 }
+        );
+    }
+
     #[kani::proof]
     #[kani::unwind(30)]
     fn verify_napt_icmp_roundtrip() {
@@ -1204,15 +1294,17 @@ mod verification {
             prefix_len: 0,
             next_hop: [10, 0, 2, 2],
             port: 0,
+            vrf: 0,
         };
         assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
-        assert!(router.fib.lookup(&[8, 8, 8, 8]).is_some());
+        assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_some());
 
         assert!(router.apply_config(ConfigOp::RouteDel {
             network: [0, 0, 0, 0],
             prefix_len: 0,
+            vrf: 0,
         }) == Ok(()));
-        assert!(router.fib.lookup(&[8, 8, 8, 8]).is_none());
+        assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_none());
     }
 
     #[kani::proof]
@@ -1222,6 +1314,7 @@ mod verification {
         assert!(router.apply_config(ConfigOp::RouteDel {
             network: [10, 0, 0, 0],
             prefix_len: 8,
+            vrf: 0,
         }) == Err(ConfigError::NotFound));
         assert!(router.fib.route_count() == 0);
     }
@@ -1237,6 +1330,7 @@ mod verification {
                 prefix_len: 24,
                 next_hop: [1, 1, 1, 1],
                 port: 0,
+                vrf: 0,
             };
             assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
             i += 1;
@@ -1246,6 +1340,41 @@ mod verification {
             prefix_len: 24,
             next_hop: [1, 1, 1, 1],
             port: 0,
+            vrf: 0,
         })) == Err(ConfigError::TableFull));
+    }
+
+    /// Config-driven routes are partitioned by VRF exactly like direct
+    /// table writes: same prefix, two domains, two next hops.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_route_vrf_isolation() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        })) == Ok(()));
+        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: [10, 0, 3, 2],
+            port: 1,
+            vrf: 1,
+        })) == Ok(()));
+        assert!(router.fib.route_count() == 2);
+
+        let hit = router.fib.lookup(&[8, 8, 8, 8], 1).unwrap();
+        assert!(hit.0 == [10, 0, 3, 2] && hit.1 == 1);
+        // Deleting the vrf-0 route leaves the vrf-1 route intact.
+        assert!(router.apply_config(ConfigOp::RouteDel {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            vrf: 0,
+        }) == Ok(()));
+        assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_none());
+        assert!(router.fib.lookup(&[8, 8, 8, 8], 1).is_some());
     }
 }

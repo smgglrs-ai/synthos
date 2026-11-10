@@ -77,6 +77,7 @@ fn install_boot_route() {
         prefix_len: 0,
         next_hop: BOOT_GATEWAY,
         port: 0,
+        vrf: 0,
     };
 
     match control.route_add(&route) {

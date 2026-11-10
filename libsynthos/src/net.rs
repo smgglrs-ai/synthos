@@ -270,6 +270,8 @@ pub struct RouteConfig {
     pub prefix_len: u8,
     pub next_hop: [u8; 4],
     pub port: u8,
+    /// Routing domain (`0..libdatapath::fib::MAX_VRFS`).
+    pub vrf: u8,
 }
 
 /// One NAPT rule: translate `internal_net/prefix_len` to `external_ip`.
@@ -324,13 +326,14 @@ fn status_to_result(status: u8) -> Result<(), ControlError> {
     }
 }
 
-fn encode_route(cmd: u8, route: &RouteConfig) -> [u8; 11] {
-    let mut buf = [0u8; 11];
+fn encode_route(cmd: u8, route: &RouteConfig) -> [u8; 12] {
+    let mut buf = [0u8; 12];
     buf[0] = cmd;
     buf[1..5].copy_from_slice(&route.network);
     buf[5] = route.prefix_len;
     buf[6..10].copy_from_slice(&route.next_hop);
     buf[10] = route.port;
+    buf[11] = route.vrf;
     buf
 }
 
@@ -382,12 +385,18 @@ impl NetControl {
         self.call(&encode_route(CMD_ROUTE_ADD, route))
     }
 
-    pub fn route_del(&self, network: [u8; 4], prefix_len: u8) -> Result<(), ControlError> {
+    pub fn route_del(
+        &self,
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
         let route = RouteConfig {
             network,
             prefix_len,
             next_hop: [0; 4],
             port: 0,
+            vrf,
         };
         self.call(&encode_route(CMD_ROUTE_DEL, &route))
     }
@@ -451,12 +460,18 @@ impl NetConfig {
         self.call(&encode_route(CMD_ROUTE_ADD, route))
     }
 
-    pub fn route_del(&self, network: [u8; 4], prefix_len: u8) -> Result<(), ControlError> {
+    pub fn route_del(
+        &self,
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
         let route = RouteConfig {
             network,
             prefix_len,
             next_hop: [0; 4],
             port: 0,
+            vrf,
         };
         self.call(&encode_route(CMD_ROUTE_DEL, &route))
     }
@@ -507,5 +522,26 @@ mod verification {
                 && status != STATUS_UNAVAILABLE,
         );
         assert!(status_to_result(status) == Err(ControlError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_encode_route_layout_includes_vrf() {
+        let route = RouteConfig {
+            network: [kani::any(), kani::any(), kani::any(), kani::any()],
+            prefix_len: kani::any(),
+            next_hop: [kani::any(), kani::any(), kani::any(), kani::any()],
+            port: kani::any(),
+            vrf: kani::any(),
+        };
+
+        let buf = encode_route(CMD_ROUTE_ADD, &route);
+        assert!(buf[0] == CMD_ROUTE_ADD);
+        assert!(buf[1..5] == route.network);
+        assert!(buf[5] == route.prefix_len);
+        assert!(buf[6..10] == route.next_hop);
+        assert!(buf[10] == route.port);
+        // The VRF is its own trailing byte: it cannot be confused with
+        // the output port, and both survive the encode independently.
+        assert!(buf[11] == route.vrf);
     }
 }

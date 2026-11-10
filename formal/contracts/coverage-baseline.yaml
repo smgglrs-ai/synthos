@@ -158,9 +158,9 @@ files:
   "./harness-stubs/verification_ValidPageFlags_stub.rs": {kani: 1, verus: 0}
   "./interfaces/src/boot_info.rs": {kani: 14, verus: 0}
   "./libdatapath/src/arp.rs": {kani: 9, verus: 0}
-  "./libdatapath/src/config.rs": {kani: 10, verus: 0}
+  "./libdatapath/src/config.rs": {kani: 12, verus: 0}
   "./libdatapath/src/conntrack.rs": {kani: 9, verus: 0}
-  "./libdatapath/src/fib.rs": {kani: 11, verus: 0}
+  "./libdatapath/src/fib.rs": {kani: 17, verus: 0}
   "./libdatapath/src/filter.rs": {kani: 9, verus: 0}
   "./libdatapath/src/graph.rs": {kani: 8, verus: 0}
   "./libdatapath/src/icmp_error.rs": {kani: 5, verus: 0}
@@ -169,9 +169,9 @@ files:
   "./libdatapath/src/nat.rs": {kani: 25, verus: 0}
   "./libdatapath/src/rate_limit.rs": {kani: 5, verus: 0}
   "./libdatapath/src/rewrite.rs": {kani: 8, verus: 0}
-  "./libdatapath/src/router.rs": {kani: 24, verus: 0}
+  "./libdatapath/src/router.rs": {kani: 28, verus: 0}
   "./libsynthos/src/ipc.rs": {kani: 5, verus: 0}
-  "./libsynthos/src/net.rs": {kani: 2, verus: 0}
+  "./libsynthos/src/net.rs": {kani: 3, verus: 0}
   "./libsynthos/src/policy.rs": {kani: 10, verus: 0}
   "./libsynthos/src/process.rs": {kani: 4, verus: 0}
   "./libsynthos/src/types.rs": {kani: 9, verus: 0}
