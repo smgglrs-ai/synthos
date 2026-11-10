@@ -2,13 +2,13 @@
 //!
 //! Functionally equivalent (not ported) to the core of DPDK grout's
 //! graph router: Ethernet classification, ARP, IPv4 forwarding with
-//! FIB lookup, TTL decrement and checksum refresh, conntrack + NAT on
-//! the transit path, and ICMP error generation — wired as a
+//! FIB lookup, TTL decrement and checksum refresh, conntrack + NAT/NAPT
+//! on the transit path, and ICMP error generation — wired as a
 //! [`Graph`](crate::graph::Graph) and dispatched through this struct's
 //! [`NodeSet`] implementation.
 //!
 //! Purity contract:
-//! - All state (FIB, ARP cache, conntrack, NAT rules) is owned by the
+//! - All state (FIB, ARP cache, conntrack, NAT/NAPT rules) is owned by the
 //!   `Router` struct. No globals, no `static mut`, no I/O.
 //! - [`Router::process`] returns a [`RouterAction`] describing what the
 //!   driver should do; the router never sends anything itself.
@@ -20,18 +20,19 @@
 //! ```text
 //!            ┌─ ARP ──► (learn / reply / local)
 //! RX ────────┤
-//!            └─ IP_INPUT ──► FIB ──► NAT ──► FWD ──► ARP_OUT ──► Transmit
-//!                 │           │                        │
-//!                 │           └─ miss ──► ERROR ◄──────┘ (TTL exceeded)
-//!                 └─ our IP ──► Local
+//!            └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► ARP_OUT ──► Transmit
+//!                               │           │       │
+//!                               │           │       └─ TTL <= 1 ──► ERROR
+//!                               │           └─ miss ─────────────► ERROR
+//!                               └─ dst = us ──► Local
 //! ```
 
 use crate::conntrack::{self, FlowTable};
 use crate::fib::Fib;
-use crate::graph::{EdgeId, Graph, NodeId, NodeSet, PacketMeta, EDGE_DROP, EDGE_PASS};
+use crate::graph::{EdgeId, Graph, NodeId, NodeSet, PacketMeta, EDGE_DROP};
 use crate::icmp_error::{build_icmp_error, DropCounters, IcmpError};
 use crate::arp::ArpCache;
-use crate::nat::NatTable;
+use crate::nat::{self, NatTable, NaptTable};
 use crate::ipv4;
 
 // --- Node ids (sequential; must match `build_graph` insertion order) ---
@@ -51,13 +52,16 @@ pub const NODE_ERROR: NodeId = NodeId(7);
 const EDGE_TO_ARP: EdgeId = EdgeId(1);
 const EDGE_TO_IP: EdgeId = EdgeId(2);
 // IP input
-const EDGE_TO_FIB: EdgeId = EdgeId(1);
-const EDGE_TO_ERROR: EdgeId = EdgeId(2);
+const EDGE_TO_NAT: EdgeId = EdgeId(1);
+// NAT: after translation the destination may have changed, so the FIB
+// lookup is deliberately placed *after* NAT.
+const EDGE_FIB_LOOKUP: EdgeId = EdgeId(1);
 // FIB lookup
 const EDGE_FIB_HIT: EdgeId = EdgeId(1);
 const EDGE_FIB_MISS: EdgeId = EdgeId(2);
 // Forwarding rewrite
 const EDGE_TO_ARP_OUT: EdgeId = EdgeId(1);
+const EDGE_TO_ERROR: EdgeId = EdgeId(2);
 
 // --- Error codes carried in PacketMeta ---
 
@@ -98,6 +102,7 @@ pub struct Router {
     pub arp: ArpCache,
     pub conntrack: FlowTable,
     pub nat: NatTable,
+    pub napt: NaptTable,
     pub our_mac: [u8; 6],
     pub our_ip: [u8; 4],
     pub counters: DropCounters,
@@ -112,6 +117,7 @@ impl Router {
             arp: ArpCache::new(),
             conntrack: FlowTable::new(),
             nat: NatTable::new(),
+            napt: NaptTable::new(),
             our_mac,
             our_ip,
             counters: DropCounters::new(),
@@ -146,11 +152,10 @@ impl Router {
 
         g.wire(rx, EDGE_TO_ARP, arp);
         g.wire(rx, EDGE_TO_IP, ip);
-        g.wire(ip, EDGE_TO_FIB, fib);
-        g.wire(ip, EDGE_TO_ERROR, NODE_ERROR);
-        g.wire(fib, EDGE_FIB_HIT, nat);
+        g.wire(ip, EDGE_TO_NAT, nat);
+        g.wire(nat, EDGE_FIB_LOOKUP, fib);
+        g.wire(fib, EDGE_FIB_HIT, fwd);
         g.wire(fib, EDGE_FIB_MISS, NODE_ERROR);
-        g.wire(nat, EDGE_PASS, fwd);
         g.wire(fwd, EDGE_TO_ARP_OUT, arp_out);
         g.wire(fwd, EDGE_TO_ERROR, NODE_ERROR);
         g
@@ -238,7 +243,12 @@ impl Router {
         }
     }
 
-    /// IPv4 input validation and local delivery decision.
+    /// IPv4 input validation.
+    ///
+    /// Local delivery is decided *after* NAT: a NAPT return packet is
+    /// addressed to the external (router) address, so it must be
+    /// translated back to the internal host before the destination is
+    /// compared with `our_ip`.
     fn node_ip_input(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
         let info = match ipv4::parse(pkt) {
             Some(i) => i,
@@ -250,23 +260,20 @@ impl Router {
         meta.protocol = info.protocol;
         meta.l4_offset = (ipv4::ETH_HDR_LEN + info.header_len) as u8;
 
-        // Addressed to us → local delivery (the local stack, smoltcp,
-        // validates the checksum itself).
-        if info.dst_ip == self.our_ip {
-            self.action = RouterAction::Local;
-            return EDGE_DROP;
-        }
-
-        // Transit traffic must have a valid header checksum.
+        // Every IPv4 packet must have a valid header checksum.
         if !ipv4::verify_checksum(pkt) {
             self.counters.increment(IcmpError::BadChecksum);
             return EDGE_DROP;
         }
 
-        EDGE_TO_FIB
+        EDGE_TO_NAT
     }
 
     /// Forwarding lookup: longest-prefix match in the FIB.
+    ///
+    /// Runs after NAT/NAPT, so for inbound return traffic the
+    /// destination here is the restored internal host, not the external
+    /// address the packet arrived with.
     fn node_fib(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
         // node_ip_input validated the frame, so the destination IP is
         // at a fixed offset.
@@ -284,28 +291,124 @@ impl Router {
         }
     }
 
-    /// Conntrack + NAT on the transit path.
+    /// Conntrack + NAT/NAPT, then the local-vs-forward decision.
+    ///
+    /// Order matters in both directions:
+    /// - Fragments never carry a usable L4 header, so a router with NAPT
+    ///   rules drops them rather than leaking unmapped addresses; a
+    ///   router with only IP-level rules forwards them.
+    /// - NAPT inbound translation restores the internal destination, and
+    ///   the local-delivery check runs *after* it: a return packet is
+    ///   addressed to the external (router) address but belongs to an
+    ///   internal host.
     fn node_nat(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
-        // Track the flow (5-tuple, TCP/UDP only)
-        if let Some(key) = conntrack::extract_flow_key(pkt) {
-            match self.conntrack.lookup(&key) {
-                Some((idx, _state)) => {
+        if ipv4::is_fragment(pkt) {
+            if self.napt.rule_count() > 0 {
+                self.counters.increment_fragmented();
+                return EDGE_DROP;
+            }
+            // Static 1:1 NAT is IP-only and fragment-safe.
+            let _ = self.nat.apply(pkt);
+            return self.deliver_or_forward(pkt);
+        }
+
+        let key = match conntrack::extract_flow_key(pkt) {
+            Some(k) => k,
+            None => {
+                // Non-TCP/UDP (e.g. ICMP): static IP-only translation.
+                let _ = self.nat.apply(pkt);
+                return self.deliver_or_forward(pkt);
+            }
+        };
+
+        // Established flow: re-apply the recorded translation.
+        if let Some((idx, _state)) = self.conntrack.lookup(&key) {
+            self.conntrack.count_packet(idx);
+            meta.flow_id = idx as u32;
+            if let Some((ip, port)) = self.conntrack.get_nat(idx) {
+                if port != 0 {
+                    let _ = nat::translate(pkt, nat::NaptDirection::Outbound, ip, port);
+                }
+            }
+            return self.deliver_or_forward(pkt);
+        }
+
+        // Return traffic for an established NAPT flow: restore the
+        // internal endpoint recorded in the original key.
+        if let Some((idx, original)) = self.conntrack.lookup_reverse(&key) {
+            if let Some((_ip, port)) = self.conntrack.get_nat(idx) {
+                if port != 0 {
                     self.conntrack.count_packet(idx);
                     meta.flow_id = idx as u32;
-                }
-                None => {
-                    let rev = conntrack::reverse_flow_key(&key);
-                    if let Some(idx) = self.conntrack.insert(key, rev) {
-                        meta.flow_id = idx as u32;
-                    }
+                    let _ = nat::translate(
+                        pkt,
+                        nat::NaptDirection::Inbound,
+                        original.src_ip,
+                        original.src_port,
+                    );
+                    return self.deliver_or_forward(pkt);
                 }
             }
         }
 
-        // Apply any matching NAT translation (in place + checksum)
+        // Local traffic is not tracked: conntrack and NAPT exist for
+        // transit flows, and the local stack owns its own connections.
+        // This check runs only after the reverse lookup, so NAPT return
+        // packets (whose original destination was the router) are
+        // restored first.
+        if self.is_local(pkt) {
+            self.action = RouterAction::Local;
+            return EDGE_DROP;
+        }
+
+        // New outbound flow under a NAPT rule: allocate a port, record
+        // both directions, then translate.
+        if let Some(rule) = self.napt.match_outbound(&key.src_ip) {
+            if let Some(port) = self.napt.allocate_port(&self.conntrack, rule.external_ip) {
+                let translated = conntrack::FlowKey {
+                    src_ip: rule.external_ip,
+                    src_port: port,
+                    ..key
+                };
+                let reverse = conntrack::reverse_flow_key(&translated);
+                if let Some(idx) = self.conntrack.insert(key, reverse) {
+                    self.conntrack.set_nat(idx, rule.external_ip, port);
+                    let _ = nat::translate(
+                        pkt,
+                        nat::NaptDirection::Outbound,
+                        rule.external_ip,
+                        port,
+                    );
+                    meta.flow_id = idx as u32;
+                    return self.deliver_or_forward(pkt);
+                }
+            }
+        }
+
+        // No NAPT match: plain tracking plus static 1:1 rules.
+        let rev = conntrack::reverse_flow_key(&key);
+        if let Some(idx) = self.conntrack.insert(key, rev) {
+            meta.flow_id = idx as u32;
+        }
         let _ = self.nat.apply(pkt);
 
-        EDGE_PASS
+        self.deliver_or_forward(pkt)
+    }
+
+    fn is_local(&self, pkt: &[u8]) -> bool {
+        pkt.len() >= 34 && [pkt[30], pkt[31], pkt[32], pkt[33]] == self.our_ip
+    }
+
+    /// After translation: deliver to the local stack or continue to the
+    /// FIB lookup. The destination is re-read because NAT may have
+    /// rewritten it.
+    fn deliver_or_forward(&mut self, pkt: &[u8]) -> EdgeId {
+        if self.is_local(pkt) {
+            self.action = RouterAction::Local;
+            EDGE_DROP
+        } else {
+            EDGE_FIB_LOOKUP
+        }
     }
 
     /// Forwarding rewrite: TTL decrement + checksum refresh.
@@ -583,5 +686,239 @@ mod verification {
         assert!(frame[26..30] == [203, 0, 113, 5]);
         assert!(frame[22] == 63);
         assert!(crate::ipv4::verify_checksum(&frame));
+    }
+
+    // --------------------- NAPT end-to-end harnesses ---------------------
+
+    const INT_NET: [u8; 4] = [192, 168, 99, 0];
+    const INT_HOST: [u8; 4] = [192, 168, 99, 10];
+    const INT_MAC: [u8; 6] = [0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x01];
+    const EXT_IP: [u8; 4] = [203, 0, 113, 5];
+
+    /// A forwarding-path TCP frame (20-byte L4 segment, no payload) with
+    /// valid IP and TCP checksums.
+    ///
+    /// Deliberately smaller than `make_ipv4_frame`: the harness helpers
+    /// run checksum loops over the whole segment, so a 54-byte frame
+    /// keeps symbolic execution tractable.
+    fn make_napt_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16) -> [u8; 54] {
+        let mut frame = [0u8; 54];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 40; // total length (20 IP + 20 TCP)
+        frame[22] = 64;
+        frame[23] = 6; // TCP
+        frame[26..30].copy_from_slice(&src);
+        frame[30..34].copy_from_slice(&dst);
+        frame[34] = (sport >> 8) as u8;
+        frame[35] = sport as u8;
+        frame[36] = (dport >> 8) as u8;
+        frame[37] = dport as u8;
+        frame[46] = 0x50; // data offset = 5 words
+        frame[47] = 0x02; // SYN
+        let ip = crate::ipv4::checksum(&frame[14..34]);
+        frame[24] = (ip >> 8) as u8;
+        frame[25] = ip as u8;
+        let c = tcp_checksum(&frame);
+        frame[50] = (c >> 8) as u8;
+        frame[51] = c as u8;
+        frame
+    }
+
+    fn tcp_checksum(frame: &[u8]) -> u16 {
+        let mut buf = [0u8; 12 + 20];
+        let mut i = 0;
+        while i < 4 {
+            buf[i] = frame[26 + i];
+            buf[4 + i] = frame[30 + i];
+            i += 1;
+        }
+        buf[8] = 0;
+        buf[9] = 6;
+        buf[10] = 0;
+        buf[11] = 20; // L4 length
+        i = 0;
+        while i < 20 {
+            buf[12 + i] = frame[34 + i];
+            i += 1;
+        }
+        // Zero the checksum field while computing it.
+        buf[12 + 16] = 0;
+        buf[12 + 17] = 0;
+        crate::ipv4::checksum(&buf)
+    }
+
+    fn tcp_checksum_valid(frame: &[u8]) -> bool {
+        let have = ((frame[50] as u16) << 8) | frame[51] as u16;
+        tcp_checksum(frame) == have
+    }
+
+    fn make_napt_router() -> Router {
+        let mut r = make_router();
+        // A connected route to the internal network, so a restored
+        // inbound packet is forwarded to the host rather than to the
+        // default gateway. This is what makes the FIB-after-NAT ordering
+        // observable.
+        assert!(r.fib.add_route(Route {
+            network: INT_NET,
+            prefix_len: 24,
+            next_hop: INT_HOST,
+            port: 1,
+        }));
+        r.arp.learn(INT_HOST, INT_MAC);
+        assert!(r.napt.add_rule(crate::nat::NaptRule {
+            internal_net: INT_NET,
+            prefix_len: 24,
+            external_ip: EXT_IP,
+        }));
+        r
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_outbound_is_translated_and_forwarded() {
+        let mut router = make_napt_router();
+        let mut frame = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        assert!(tcp_checksum_valid(&frame));
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Source address and port translated; destination untouched.
+        assert!(frame[26..30] == EXT_IP);
+        assert!(frame[34] == 0x80 && frame[35] == 0x00); // 32768
+        assert!(frame[36] == 0x00 && frame[37] == 80);
+        // Both checksums still valid after NAPT and TTL rewrite.
+        assert!(crate::ipv4::verify_checksum(&frame));
+        assert!(tcp_checksum_valid(&frame));
+        assert!(frame[22] == 63);
+        // The original flow records the reservation.
+        let key = crate::conntrack::FlowKey {
+            src_ip: INT_HOST,
+            dst_ip: [8, 8, 8, 8],
+            src_port: 40000,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let (idx, _) = router.conntrack.lookup(&key).unwrap();
+        assert!(router.conntrack.get_nat(idx) == Some((EXT_IP, 32768)));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_request_is_idempotent() {
+        let mut router = make_napt_router();
+        let mut frame = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
+        // A retransmission must reuse the same translation, not allocate.
+        let mut again = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        assert!(router.process(&mut again) == RouterAction::Transmit { port: 0 });
+        assert!(again[26..30] == EXT_IP);
+        assert!(again[34] == 0x80 && again[35] == 0x00);
+        assert!(tcp_checksum_valid(&again));
+        assert!(router.conntrack.lookup_reverse(&crate::conntrack::FlowKey {
+            src_ip: [8, 8, 8, 8],
+            dst_ip: EXT_IP,
+            src_port: 80,
+            dst_port: 32768,
+            protocol: 6,
+        }).is_some());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_return_traffic_is_restored() {
+        let mut router = make_napt_router();
+        let mut out = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        assert!(router.process(&mut out) == RouterAction::Transmit { port: 0 });
+
+        // Reply from the remote host to the translated tuple.
+        let mut reply = make_napt_frame([8, 8, 8, 8], EXT_IP, 80, 32768);
+        assert!(tcp_checksum_valid(&reply));
+        let action = router.process(&mut reply);
+        // The FIB lookup runs on the *restored* destination, so the
+        // packet leaves toward the internal host on its port, not toward
+        // whatever route covered the external address.
+        assert!(action == RouterAction::Transmit { port: 1 });
+        assert!(reply[0..6] == INT_MAC);
+        assert!(reply[30..34] == INT_HOST);
+        assert!(reply[36] == 0x9C && reply[37] == 0x40); // 40000
+        assert!(crate::ipv4::verify_checksum(&reply));
+        assert!(tcp_checksum_valid(&reply));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_return_to_router_address_is_forwarded() {
+        // Masquerade case: the external address *is* the router's own
+        // address, so the return packet is addressed to us. It must be
+        // restored and forwarded before the local-delivery decision;
+        // otherwise it would be handed to the local stack.
+        let mut router = make_router();
+        assert!(router.fib.add_route(Route {
+            network: INT_NET,
+            prefix_len: 24,
+            next_hop: INT_HOST,
+            port: 1,
+        }));
+        router.arp.learn(INT_HOST, INT_MAC);
+        assert!(router.napt.add_rule(crate::nat::NaptRule {
+            internal_net: INT_NET,
+            prefix_len: 24,
+            external_ip: OUR_IP,
+        }));
+
+        let mut out = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        assert!(router.process(&mut out) == RouterAction::Transmit { port: 0 });
+        assert!(out[26..30] == OUR_IP);
+        let allocated = ((out[34] as u16) << 8) | out[35] as u16;
+        assert!(allocated == 32768);
+
+        let mut reply = make_napt_frame([8, 8, 8, 8], OUR_IP, 80, allocated);
+        let action = router.process(&mut reply);
+        assert!(action == RouterAction::Transmit { port: 1 });
+        assert!(reply[0..6] == INT_MAC);
+        assert!(reply[30..34] == INT_HOST);
+        assert!(reply[36] == 0x9C && reply[37] == 0x40); // 40000
+        assert!(crate::ipv4::verify_checksum(&reply));
+        assert!(tcp_checksum_valid(&reply));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_flows_get_distinct_ports() {
+        let mut router = make_napt_router();
+        let mut a = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        let mut b = make_napt_frame([192, 168, 99, 11], [8, 8, 8, 8], 40000, 80);
+        assert!(router.process(&mut a) == RouterAction::Transmit { port: 0 });
+        assert!(router.process(&mut b) == RouterAction::Transmit { port: 0 });
+        let pa = ((a[34] as u16) << 8) | a[35] as u16;
+        let pb = ((b[34] as u16) << 8) | b[35] as u16;
+        assert!(pa != pb);
+        assert!(tcp_checksum_valid(&a));
+        assert!(tcp_checksum_valid(&b));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_drops_fragments() {
+        let mut router = make_napt_router();
+        let mut frame = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        frame[20] = 0x20; // MF
+        assert!(crate::ipv4::refresh_header_checksum(&mut frame));
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Drop);
+        assert!(router.counters.fragmented == 1);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_fragments_forward_without_napt() {
+        let mut router = make_router();
+        let mut frame = make_napt_frame(INT_HOST, [8, 8, 8, 8], 40000, 80);
+        frame[20] = 0x20; // MF
+        assert!(crate::ipv4::refresh_header_checksum(&mut frame));
+        assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
+        assert!(router.counters.fragmented == 0);
     }
 }

@@ -10,6 +10,7 @@ pub struct DropCounters {
     pub ttl_exceeded: u64,
     pub unreachable: u64,
     pub too_short: u64,
+    pub fragmented: u64,
     pub hook_dropped: u64,
 }
 
@@ -20,6 +21,7 @@ impl DropCounters {
             ttl_exceeded: 0,
             unreachable: 0,
             too_short: 0,
+            fragmented: 0,
             hook_dropped: 0,
         }
     }
@@ -34,6 +36,12 @@ impl DropCounters {
 
     pub fn increment_too_short(&mut self) {
         self.too_short += 1;
+    }
+
+    /// Dropped because a router with NAPT rules cannot port-translate
+    /// a fragment.
+    pub fn increment_fragmented(&mut self) {
+        self.fragmented += 1;
     }
 
     pub fn increment_hook_dropped(&mut self) {

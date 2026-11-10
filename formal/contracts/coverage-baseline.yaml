@@ -157,15 +157,18 @@ files:
   "./harness-stubs/verification_ValidOwners_stub.rs": {kani: 1, verus: 0}
   "./harness-stubs/verification_ValidPageFlags_stub.rs": {kani: 1, verus: 0}
   "./interfaces/src/boot_info.rs": {kani: 14, verus: 0}
-  "./libdatapath/src/conntrack.rs": {kani: 5, verus: 0}
-  "./libdatapath/src/filter.rs": {kani: 5, verus: 0}
-  "./libdatapath/src/graph.rs": {kani: 5, verus: 0}
+  "./libdatapath/src/arp.rs": {kani: 9, verus: 0}
+  "./libdatapath/src/conntrack.rs": {kani: 7, verus: 0}
+  "./libdatapath/src/fib.rs": {kani: 8, verus: 0}
+  "./libdatapath/src/filter.rs": {kani: 9, verus: 0}
+  "./libdatapath/src/graph.rs": {kani: 8, verus: 0}
   "./libdatapath/src/icmp_error.rs": {kani: 5, verus: 0}
-  "./libdatapath/src/lib.rs": {kani: 3, verus: 0}
-  "./libdatapath/src/mirror.rs": {kani: 4, verus: 0}
-  "./libdatapath/src/nat.rs": {kani: 5, verus: 0}
+  "./libdatapath/src/ipv4.rs": {kani: 12, verus: 0}
+  "./libdatapath/src/mirror.rs": {kani: 5, verus: 0}
+  "./libdatapath/src/nat.rs": {kani: 18, verus: 0}
   "./libdatapath/src/rate_limit.rs": {kani: 5, verus: 0}
-  "./libdatapath/src/rewrite.rs": {kani: 4, verus: 0}
+  "./libdatapath/src/rewrite.rs": {kani: 8, verus: 0}
+  "./libdatapath/src/router.rs": {kani: 18, verus: 0}
   "./libsynthos/src/ipc.rs": {kani: 5, verus: 0}
   "./libsynthos/src/process.rs": {kani: 4, verus: 0}
   "./libsynthos/src/types.rs": {kani: 9, verus: 0}

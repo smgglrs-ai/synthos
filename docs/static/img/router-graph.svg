@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 600" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" role="img">
-  <title>libdatapath router — MVP datapath graph</title>
-  <desc>RX classifies Ethernet frames into ARP, IPv4, or drop. IPv4 input delivers to the local stack or looks up the FIB; hits go through conntrack and NAT, forwarding rewrite decrements TTL and refreshes the checksum, then next-hop resolution rewrites the MAC and transmits. FIB misses and TTL expiry generate ICMP errors; unknown next hops generate ARP requests.</desc>
+  <title>libdatapath router — datapath graph</title>
+  <desc>RX classifies Ethernet frames into ARP, IPv4, or drop. IPv4 input validates; conntrack and NAT/NAPT run first (local delivery is decided after translation), then the FIB looks up the possibly-rewritten destination; hits go to the forwarding rewrite, which decrements TTL and refreshes the checksum, then next-hop resolution rewrites the MAC and transmits. FIB misses and TTL expiry generate ICMP errors; unknown next hops generate ARP requests.</desc>
 
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -20,7 +20,7 @@
   <rect x="0" y="0" width="1180" height="600" rx="16" fill="#0f172a" stroke="#1e293b"/>
 
   <!-- Title -->
-  <text x="30" y="42" font-size="21" font-weight="600" fill="#60a5fa">libdatapath router — MVP datapath graph</text>
+  <text x="30" y="42" font-size="21" font-weight="600" fill="#60a5fa">libdatapath router — datapath graph</text>
   <text x="30" y="66" font-size="12" fill="#94a3b8">wiring: libdatapath/src/router.rs :: build_graph&#160;&#160;&#183;&#160;&#160;behavior: Kani harnesses in the same module</text>
 
   <!-- ============================== Edges ============================== -->
@@ -45,22 +45,22 @@
   <text x="250" y="97" font-size="11" fill="#fbbf24" text-anchor="middle">request for us</text>
 
   <!-- IP_INPUT -> Local (destination is our address) -->
-  <path d="M 250 280 V 186" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <text x="260" y="238" font-size="11" fill="#94a3b8">dst = us</text>
+  <path d="M 575 280 V 220 H 295 V 186" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="420" y="214" font-size="11" fill="#94a3b8">dst = us (after NAT)</text>
 
-  <!-- IP_INPUT -> FIB (transit, valid checksum) -->
+  <!-- IP_INPUT -> NAT (transit, valid checksum) -->
   <line x1="310" y1="308" x2="370" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
   <text x="340" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">transit</text>
 
-  <!-- FIB -> NAT (hit) -->
+  <!-- NAT -> FIB (lookup the translated destination) -->
   <line x1="470" y1="308" x2="530" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <text x="500" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">hit</text>
+  <text x="500" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">lookup</text>
 
   <!-- FIB -> ERROR (miss) -->
-  <path d="M 400 336 V 460" fill="none" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
-  <text x="410" y="404" font-size="11" fill="#f87171">miss</text>
+  <path d="M 575 336 V 445 H 440 V 460" fill="none" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+  <text x="585" y="404" font-size="11" fill="#f87171">miss</text>
 
-  <!-- NAT -> FWD (unconditional) -->
+  <!-- FIB -> FWD (hit) -->
   <line x1="640" y1="308" x2="700" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
 
   <!-- FWD -> ARP_OUT (TTL decremented, checksum refreshed) -->
@@ -99,15 +99,15 @@
   <text x="250" y="305" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">IP_INPUT</text>
   <text x="250" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">validate</text>
 
-  <!-- FIB -->
+  <!-- NAT/NAPT -->
   <rect x="370" y="280" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
-  <text x="420" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">FIB</text>
-  <text x="420" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">longest prefix</text>
+  <text x="420" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">NAT/NAPT</text>
+  <text x="420" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">conntrack + ports</text>
 
-  <!-- NAT -->
+  <!-- FIB -->
   <rect x="530" y="280" width="110" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
-  <text x="585" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">NAT</text>
-  <text x="585" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">conntrack + NAT</text>
+  <text x="585" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">FIB</text>
+  <text x="585" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">longest prefix</text>
 
   <!-- FWD -->
   <rect x="700" y="280" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>

@@ -102,6 +102,37 @@ pub fn verify_checksum(frame: &[u8]) -> bool {
     checksum(&frame[ETH_HDR_LEN..end]) == 0
 }
 
+/// True if the frame is a non-initial or more-fragments IPv4 packet.
+///
+/// Fragments carry no usable L4 header (for non-initial fragments the
+/// bytes at the L4 offset are payload), so stages that inspect or
+/// rewrite ports must skip or drop them.
+pub fn is_fragment(frame: &[u8]) -> bool {
+    if frame.len() < IPV4_FRAME_MIN || ethertype(frame) != Some(ETHERTYPE_IPV4) {
+        return false;
+    }
+    let flags_fragment = ((frame[20] as u16) << 8) | frame[21] as u16;
+    flags_fragment & 0x3FFF != 0
+}
+
+/// Recompute the IPv4 header checksum in place.
+///
+/// Returns false if the frame is not a well-formed IPv4 frame. Used by
+/// stages that rewrite address fields (NAT/NAPT) and by the forwarding
+/// rewrite.
+pub fn refresh_header_checksum(frame: &mut [u8]) -> bool {
+    let info = match parse(frame) {
+        Some(i) => i,
+        None => return false,
+    };
+    let end = ETH_HDR_LEN + info.header_len;
+    if frame.len() < end {
+        return false;
+    }
+    refresh_checksum(frame, info.header_len);
+    true
+}
+
 /// Write a freshly computed checksum into the IPv4 header of `frame`.
 fn refresh_checksum(frame: &mut [u8], header_len: usize) {
     let end = ETH_HDR_LEN + header_len;
@@ -253,5 +284,36 @@ mod verification {
         let mut frame = make_ipv4_frame(64, [10, 0, 0, 1], [10, 0, 0, 2]);
         frame[13] = 0x06;
         assert!(forward_rewrite(&mut frame) == Err(ForwardError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_is_fragment() {
+        let mut frame = make_ipv4_frame(64, [10, 0, 0, 1], [10, 0, 0, 2]);
+        assert!(!is_fragment(&frame));
+        frame[20] = 0x20; // MF
+        assert!(is_fragment(&frame));
+        frame[20] = 0x00;
+        frame[21] = 0x01; // offset 1
+        assert!(is_fragment(&frame));
+        frame[13] = 0x06; // not IPv4
+        assert!(!is_fragment(&frame));
+    }
+
+    #[kani::proof]
+    fn verify_refresh_header_checksum_repairs() {
+        let mut frame = make_ipv4_frame(64, [10, 0, 0, 1], [10, 0, 0, 2]);
+        frame[24] ^= 0xFF;
+        assert!(!verify_checksum(&frame));
+        assert!(refresh_header_checksum(&mut frame));
+        assert!(verify_checksum(&frame));
+    }
+
+    #[kani::proof]
+    fn verify_refresh_header_checksum_rejects_short() {
+        let mut frame = [0u8; 18];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        assert!(!refresh_header_checksum(&mut frame));
     }
 }

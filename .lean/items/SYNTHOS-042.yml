@@ -42,5 +42,13 @@ notes: |
     fn-pointer slot registries), graph-as-data + NodeSet enum dispatch,
     IPv4 forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors,
     wired into the net-driver monomer, Kani-proven end to end. Evaluation
-    doc: docs/grout-evaluation.md. Phase 2 (control plane over IPC, NAPT,
-    VRFs) and phase 3 (IPv6, tunnels, offload equivalence) remain.
+    doc: docs/grout-evaluation.md.
+  - 2026-11-10: phase 2 NAPT slice complete: NaptTable (prefix rules +
+    rotating ephemeral-port allocator over 32768..=60998), conntrack
+    reservations and reverse lookup, TCP/UDP forward/reverse translation
+    with RFC 1624 incremental checksums, zero-UDP-checksum preservation,
+    and a verified fragment policy (drop under NAPT, forward under IP-only
+    static NAT). 22 new Kani harnesses; libdatapath now 112. Remaining
+    phase 2: capability-mediated control plane over IPC, per-VRF FIB,
+    VLAN, ICMP identifier translation. Phase 3 (IPv6, tunnels, offload
+    equivalence) unchanged.

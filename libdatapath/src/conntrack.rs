@@ -69,6 +69,36 @@ impl FlowTable {
         None
     }
 
+    /// Look up a flow by its reverse (return-direction) key.
+    ///
+    /// Returns the entry index and the original outbound key, which is
+    /// what a NAPT inbound translation must restore.
+    pub fn lookup_reverse(&self, key: &FlowKey) -> Option<(usize, FlowKey)> {
+        let mut i = 0;
+        while i < MAX_FLOWS {
+            if self.entries[i].state != FlowState::Empty
+                && flow_key_eq(&self.entries[i].reverse_key, key)
+            {
+                return Some((i, self.entries[i].key));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// True if `(ip, port)` is already reserved as a NAPT translation.
+    pub fn translated_port_in_use(&self, ip: [u8; 4], port: u16) -> bool {
+        let mut i = 0;
+        while i < MAX_FLOWS {
+            let e = &self.entries[i];
+            if e.state != FlowState::Empty && e.nat_port == port && e.nat_ip == ip {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
     pub fn insert(&mut self, key: FlowKey, reverse: FlowKey) -> Option<usize> {
         let mut i = 0;
         while i < MAX_FLOWS {
@@ -303,5 +333,53 @@ mod verification {
 
         // New -> Empty: invalid
         assert!(!table.update_state(idx2, FlowState::Empty));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_reverse_lookup_returns_original() {
+        let mut table = FlowTable::new();
+        let key = FlowKey {
+            src_ip: [192, 168, 99, 10],
+            dst_ip: [8, 8, 8, 8],
+            src_port: 40000,
+            dst_port: 80,
+            protocol: 6,
+        };
+        // The translated tuple the remote host sees.
+        let translated = FlowKey {
+            src_ip: [203, 0, 113, 5],
+            src_port: 49152,
+            ..key
+        };
+        let reverse = reverse_flow_key(&translated);
+        let idx = table.insert(key, reverse).unwrap();
+
+        let (found, original) = table.lookup_reverse(&reverse).unwrap();
+        assert!(found == idx);
+        assert!(original == key);
+        // The forward key is not a reverse key.
+        assert!(table.lookup_reverse(&key).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_translated_port_tracking() {
+        let mut table = FlowTable::new();
+        let key = FlowKey {
+            src_ip: [192, 168, 99, 10],
+            dst_ip: [8, 8, 8, 8],
+            src_port: 40000,
+            dst_port: 80,
+            protocol: 6,
+        };
+        let idx = table.insert(key, reverse_flow_key(&key)).unwrap();
+        assert!(!table.translated_port_in_use([203, 0, 113, 5], 49152));
+        table.set_nat(idx, [203, 0, 113, 5], 49152);
+        assert!(table.translated_port_in_use([203, 0, 113, 5], 49152));
+        assert!(!table.translated_port_in_use([203, 0, 113, 6], 49152));
+        assert!(!table.translated_port_in_use([203, 0, 113, 5], 49153));
+        table.remove(idx);
+        assert!(!table.translated_port_in_use([203, 0, 113, 5], 49152));
     }
 }

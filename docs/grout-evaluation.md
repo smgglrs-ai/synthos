@@ -17,8 +17,8 @@ it** — it should build a functionally equivalent dataplane on `libdatapath`,
 following SynthOS pure principles. The differentiator is the thesis of the
 project: grout's correctness argument is "it has been tested hard"; ours is
 "it is machine-checked." This document records the evaluation, the design
-decisions, the MVP that is now implemented and Kani-proven, and the phased
-path to functional parity.
+decisions, the MVP and its NAPT dataplane slice that are now implemented
+and Kani-proven, and the phased path to functional parity.
 
 ## Why not port grout
 
@@ -46,10 +46,10 @@ equivalence target is the *core forwarding architecture*:
 | IPv4 forwarding (FIB, TTL, checksum) | `fib` (longest-prefix match), `ipv4` (rewrite) | ✅ implemented |
 | ARP input/output | `arp` (cache, parse, builders) | ✅ implemented |
 | Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
-| NAT | 1:1 static translation on the transit path | ✅ MVP; NAPT below |
+| NAT | 1:1 static translation plus NAPT with conntrack-allocated ports | ✅ implemented (TCP/UDP) |
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
 | Per-VRF FIB | single FIB | ⬜ phase 2 |
-| NAPT (port translation) | — | ⬜ phase 2 |
+| NAPT (port translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP ids deferred) |
 | IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ⬜ phase 2 |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
@@ -77,21 +77,24 @@ forwarding is a service, not kernel code.
 
 ### Q2: What is the minimum viable verified router?
 
-**IPv4 forward + NAT + ARP** — exactly what the ticket proposed, and what is
-now implemented in `libdatapath/src/router.rs`:
+**IPv4 forward + NAT + ARP**, extended with NAPT in phase 2 — exactly what
+the ticket proposed, and what is now implemented in
+`libdatapath/src/router.rs`:
 
 ```text
            ┌─ ARP ──► (learn / reply / local)
 RX ────────┤
-           └─ IP_INPUT ──► FIB ──► NAT ──► FWD ──► ARP_OUT ──► Transmit
-                │           │                        │
-                └─ our IP ──► Local      ERROR ◄─────┘ (TTL / unreachable)
+           └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► ARP_OUT ──► Transmit
+                              │           │       │
+                              │           │       └─ TTL <= 1 ──► ERROR
+                              │           └─ miss ─────────────► ERROR
+                              └─ dst = us ──► Local
 ```
 
 Purity contract (the part that makes it verifiable):
 
-- All state — FIB, ARP cache, conntrack, NAT rules, counters — is owned by
-  the `Router` struct. The old `static mut` slot registries
+- All state — FIB, ARP cache, conntrack, NAT/NAPT rules, counters — is
+  owned by the `Router` struct. The old `static mut` slot registries
   (`CHAIN_SLOTS`, `NAT_SLOTS`, hook statics, …) are gone; every processing
   element in libdatapath is now an explicit-state struct.
 - The router performs **no I/O**. `Router::process` returns a
@@ -106,6 +109,37 @@ untouched, TTL=1 produces a checksum-valid ICMP time exceeded, FIB misses
 produce destination unreachable, unknown next hops produce ARP requests,
 corrupted transit packets are dropped and counted, and ARP requests/replies
 are learned and answered (see `router.rs` verification module).
+
+### NAPT: the phase-2 dataplane slice
+
+NAPT reuses the same explicit-state discipline rather than adding a second
+pipeline. `nat::NaptTable` holds the rules (internal prefix → external IP)
+and a rotating cursor over the ephemeral range `32768..=60998`. A new
+outbound TCP/UDP flow is matched against the rules first-fit, a free
+`(external IP, port)` pair is allocated by scanning the conntrack
+reservations, the flow is recorded in both directions, and the frame is
+translated. Return traffic is matched by the translated five-tuple and
+restored from the original key stored in the flow table.
+
+Three properties are worth calling out:
+
+- **Translation before lookup.** NAT/NAPT runs before the FIB, and local
+  delivery is decided after it. An inbound return packet is addressed to
+  the external (router) address; only after restoring the internal
+  destination can the FIB pick the correct next hop, or the packet be
+  recognised as local.
+- **O(1) checksums.** Address and port rewrites update the IPv4 and L4
+  checksums incrementally (RFC 1624), so cost does not scale with payload
+  size. A zero UDP checksum is preserved as "not computed".
+- **Finite, collision-free allocation.** The allocator skips reserved
+  ports and wraps once; an exhausted range refuses the flow instead of
+  reusing a live translation. Kani checks uniqueness and exhaustion on the
+  bounded (Kani-sized) port range.
+
+Known limits, all deliberate: ICMP identifiers are not translated yet
+(ICMP keeps IP-only static NAT), and a router with NAPT rules drops IPv4
+fragments (non-initial fragments have no usable L4 header) while counting
+them; IP-only static NAT remains fragment-safe.
 
 ### Q3: Burst processing vs SynthOS IPC — rings or shared memory?
 
@@ -148,12 +182,14 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   mut`, no fn-pointer registries anywhere), graph + `NodeSet`, IPv4
   forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors, router
   wired into the net-driver monomer, full Kani coverage.
-- **Phase 2 — control plane and NAPT:** capability-mediated route/ARP/NAT
-  configuration commands on the net-driver IPC interface (replacing the
-  compile-time default route); NAPT with conntrack-allocated ephemeral
-  ports; per-VRF FIB; VLAN; TLA+ spec for the control-plane/router
-  configuration protocol (it crosses IPC, so it is a protocol-level change
-  under the verification policy).
+- **Phase 2 — control plane and NAPT:** NAPT is implemented — TCP/UDP
+  source translation with conntrack-allocated ephemeral ports, reverse-flow
+  restoration, incremental checksums, and a verified fragment policy. What
+  remains in phase 2 is a capability-mediated route/ARP/NAT configuration
+  control plane on the net-driver IPC interface (replacing the compile-time
+  default route), per-VRF FIB, VLAN, ICMP identifier translation, and a
+  TLA+ spec for the control-plane/router configuration protocol (it crosses
+  IPC, so it is a protocol-level change under the verification policy).
 - **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
   demands it, checksum offload with equivalence proofs, multi-queue,
   performance benchmark against grout's published numbers on identical

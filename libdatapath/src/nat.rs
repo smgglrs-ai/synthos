@@ -1,13 +1,39 @@
-//! Network address translation — 1:1 static IP mapping on the forwarding path.
+//! Network address translation — static 1:1 IP mapping and NAPT.
 //!
-//! Purified from the original slot-registry design: the rule table is
-//! explicit state owned by the router. MVP semantics are static 1:1
-//! translation (grout's full NAPT with port translation and conntrack-
-//! allocated ephemeral ports is a documented next phase — the conntrack
-//! table already tracks flows alongside this table).
+//! Two mechanisms share this module:
+//!
+//! - **Static NAT**: a fixed `old_ip -> new_ip` rewrite applied to every
+//!   matching frame. IP-only, so it is safe for fragments.
+//! - **NAPT**: source translation to a shared external address with a
+//!   conntrack-allocated port. Outbound flows are translated once and
+//!   recorded in the flow table; return traffic is matched by the
+//!   translated 5-tuple and restored. Both checksums are maintained
+//!   incrementally (RFC 1624), so translation is O(1) regardless of
+//!   payload size.
+//!
+//! Everything here is explicit state owned by the router: no slot
+//! registries, no globals. ICMP identifier translation is not part of
+//! this phase (documented limitation — ICMP is IP-only translated).
 
+use crate::conntrack::FlowTable;
+use crate::fib::prefix_matches;
 use crate::ipv4;
 use crate::Verdict;
+
+const PROTO_TCP: u8 = 6;
+const PROTO_UDP: u8 = 17;
+
+/// First port of the NAPT ephemeral range. The range is deliberately
+/// the IANA dynamic range, so it never collides with service ports.
+pub const EPHEMERAL_BASE: u16 = 32768;
+/// Number of allocatable ephemeral ports (32768..=60998).
+///
+/// Kani uses a tiny range so the allocator search is exhaustively
+/// checkable; the production range is 28231 ports.
+#[cfg(not(kani))]
+pub const EPHEMERAL_PORTS: u16 = 28231;
+#[cfg(kani)]
+pub const EPHEMERAL_PORTS: u16 = 4;
 
 #[cfg(not(kani))]
 const MAX_RULES: usize = 8;
@@ -122,6 +148,215 @@ pub fn apply_rule(rule: NatRule, pkt: &mut [u8]) -> bool {
     pkt[24] = (cksum >> 8) as u8;
     pkt[25] = (cksum & 0xFF) as u8;
     true
+}
+
+// ----------------------------- NAPT -----------------------------
+
+#[cfg(not(kani))]
+const MAX_NAPT_RULES: usize = 8;
+#[cfg(kani)]
+const MAX_NAPT_RULES: usize = 2;
+
+/// A NAPT rule: translate sources inside `internal_net/prefix_len` to
+/// `external_ip` with a port allocated from the ephemeral range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NaptRule {
+    pub internal_net: [u8; 4],
+    pub prefix_len: u8,
+    pub external_ip: [u8; 4],
+}
+
+/// NAPT configuration and the rotating port allocator.
+///
+/// Rules are matched first-fit, in insertion order. The allocator is a
+/// monotone cursor over the ephemeral range with wrap-around: the
+/// common case is O(1), and an exhausted range makes the flow fail to
+/// establish rather than collide.
+pub struct NaptTable {
+    rules: [Option<NaptRule>; MAX_NAPT_RULES],
+    next_port: u16,
+}
+
+impl NaptTable {
+    pub const fn new() -> Self {
+        NaptTable {
+            rules: [None; MAX_NAPT_RULES],
+            next_port: 0,
+        }
+    }
+
+    /// Add a rule. Fails when the table is full.
+    pub fn add_rule(&mut self, rule: NaptRule) -> bool {
+        let mut i = 0;
+        while i < MAX_NAPT_RULES {
+            if self.rules[i].is_none() {
+                self.rules[i] = Some(rule);
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    pub fn rule_count(&self) -> usize {
+        let mut n = 0;
+        let mut i = 0;
+        while i < MAX_NAPT_RULES {
+            if self.rules[i].is_some() {
+                n += 1;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    /// First rule whose internal prefix contains `src_ip`.
+    pub fn match_outbound(&self, src_ip: &[u8; 4]) -> Option<NaptRule> {
+        let mut i = 0;
+        while i < MAX_NAPT_RULES {
+            if let Some(rule) = self.rules[i] {
+                if prefix_matches(&rule.internal_net, src_ip, rule.prefix_len) {
+                    return Some(rule);
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Allocate an unused `(external_ip, port)` pair.
+    ///
+    /// Ports already reserved by a live flow are skipped; when the
+    /// range is exhausted this returns None and the flow is not
+    /// translated.
+    pub fn allocate_port(&mut self, flows: &FlowTable, external_ip: [u8; 4]) -> Option<u16> {
+        let mut i: u16 = 0;
+        while i < EPHEMERAL_PORTS {
+            let offset =
+                ((self.next_port as u32 + i as u32) % EPHEMERAL_PORTS as u32) as u16;
+            let port = EPHEMERAL_BASE + offset;
+            if !flows.translated_port_in_use(external_ip, port) {
+                self.next_port = (offset + 1) % EPHEMERAL_PORTS;
+                return Some(port);
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
+/// Which endpoint a NAPT translation rewrites.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NaptDirection {
+    /// Outbound: replace the source address and source port.
+    Outbound,
+    /// Inbound: replace the destination address and destination port.
+    Inbound,
+}
+
+/// Rewrite one endpoint of a TCP/UDP frame and both checksums.
+///
+/// Returns false for non-TCP/UDP, fragments, truncated headers, and
+/// frames whose total length disagrees with the buffer. On success the
+/// IPv4 header and L4 checksums are consistent with the new fields.
+pub fn translate(
+    pkt: &mut [u8],
+    direction: NaptDirection,
+    new_ip: [u8; 4],
+    new_port: u16,
+) -> bool {
+    let (l4, l4_len, protocol) = match l4_segment(pkt) {
+        Some(v) => v,
+        None => return false,
+    };
+    if protocol != PROTO_TCP && protocol != PROTO_UDP {
+        return false;
+    }
+    let min_header = if protocol == PROTO_TCP { 20 } else { 8 };
+    if l4_len < min_header {
+        return false;
+    }
+
+    let (ip_off, port_off) = match direction {
+        NaptDirection::Outbound => (26usize, l4),
+        NaptDirection::Inbound => (30usize, l4 + 2),
+    };
+    let csum_off = if protocol == PROTO_TCP {
+        l4 + 16
+    } else {
+        l4 + 6
+    };
+    if csum_off + 2 > l4 + l4_len || pkt.len() < csum_off + 2 {
+        return false;
+    }
+
+    let old_ip = [pkt[ip_off], pkt[ip_off + 1], pkt[ip_off + 2], pkt[ip_off + 3]];
+    let old_port = ((pkt[port_off] as u16) << 8) | pkt[port_off + 1] as u16;
+
+    // Update the L4 checksum before rewriting the fields it covers.
+    // A zero UDP checksum means "not computed" and must stay zero.
+    let csum = ((pkt[csum_off] as u16) << 8) | pkt[csum_off + 1] as u16;
+    if !(protocol == PROTO_UDP && csum == 0) {
+        let mut updated = update_checksum(csum, word(&old_ip, 0), word(&new_ip, 0));
+        updated = update_checksum(updated, word(&old_ip, 1), word(&new_ip, 1));
+        updated = update_checksum(updated, old_port, new_port);
+        // A computed zero is transmitted as all-ones (RFC 768/793).
+        if updated == 0 {
+            updated = 0xFFFF;
+        }
+        pkt[csum_off] = (updated >> 8) as u8;
+        pkt[csum_off + 1] = updated as u8;
+    }
+
+    // Rewrite the translated endpoint (byte-wise for CBMC tractability).
+    pkt[ip_off] = new_ip[0];
+    pkt[ip_off + 1] = new_ip[1];
+    pkt[ip_off + 2] = new_ip[2];
+    pkt[ip_off + 3] = new_ip[3];
+    pkt[port_off] = (new_port >> 8) as u8;
+    pkt[port_off + 1] = new_port as u8;
+
+    ipv4::refresh_header_checksum(pkt)
+}
+
+/// L4 offset, length, and protocol of a non-fragmented IPv4 frame.
+///
+/// The length comes from the IPv4 total-length field, not the buffer
+/// length, so trailing Ethernet padding is excluded from checksums.
+fn l4_segment(pkt: &[u8]) -> Option<(usize, usize, u8)> {
+    let info = ipv4::parse(pkt)?;
+    if ipv4::is_fragment(pkt) {
+        return None;
+    }
+    let total_len = ((pkt[16] as usize) << 8) | pkt[17] as usize;
+    if total_len < info.header_len {
+        return None;
+    }
+    let l4_len = total_len - info.header_len;
+    let l4 = ipv4::ETH_HDR_LEN + info.header_len;
+    if l4_len < 4 || pkt.len() < l4 + l4_len {
+        return None;
+    }
+    Some((l4, l4_len, info.protocol))
+}
+
+fn word(ip: &[u8; 4], i: usize) -> u16 {
+    ((ip[i * 2] as u16) << 8) | ip[i * 2 + 1] as u16
+}
+
+fn fold16(mut sum: u32) -> u16 {
+    let mut i = 0;
+    while i < 8 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+        i += 1;
+    }
+    sum as u16
+}
+
+/// RFC 1624 incremental checksum update: replace `old` with `new` in a
+/// one's-complement sum without re-reading the segment.
+pub fn update_checksum(csum: u16, old: u16, new: u16) -> u16 {
+    !fold16(((!csum) as u32) + ((!old) as u32) + (new as u32))
 }
 
 #[cfg(kani)]
@@ -292,5 +527,286 @@ mod verification {
             direction: NatDirection::Src,
         }));
         assert!(table.rule_count() == MAX_RULES);
+    }
+
+    // ------------------------- NAPT harnesses -------------------------
+
+    use crate::conntrack::{reverse_flow_key, FlowKey};
+
+    const INT_IP: [u8; 4] = [192, 168, 99, 10];
+    const EXT_IP: [u8; 4] = [203, 0, 113, 5];
+    const REMOTE_IP: [u8; 4] = [8, 8, 8, 8];
+
+    /// TCP frame (20-byte header, no payload) with valid IP and TCP
+    /// checksums.
+    fn make_tcp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16) -> [u8; 54] {
+        let mut frame = [0u8; 54];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 40; // total length (20 IP + 20 TCP)
+        frame[22] = 64;
+        frame[23] = PROTO_TCP;
+        frame[26] = src[0];
+        frame[27] = src[1];
+        frame[28] = src[2];
+        frame[29] = src[3];
+        frame[30] = dst[0];
+        frame[31] = dst[1];
+        frame[32] = dst[2];
+        frame[33] = dst[3];
+        frame[34] = (sport >> 8) as u8;
+        frame[35] = sport as u8;
+        frame[36] = (dport >> 8) as u8;
+        frame[37] = dport as u8;
+        frame[46] = 0x50; // data offset = 5 words
+        frame[47] = 0x02; // SYN
+        let c = ipv4::checksum(&frame[14..34]);
+        frame[24] = (c >> 8) as u8;
+        frame[25] = c as u8;
+        let t = tcp_checksum(&frame);
+        frame[50] = (t >> 8) as u8;
+        frame[51] = t as u8;
+        frame
+    }
+
+    /// UDP frame (8-byte header, no payload).
+    fn make_udp_frame(src: [u8; 4], dst: [u8; 4], sport: u16, dport: u16) -> [u8; 42] {
+        let mut frame = [0u8; 42];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28; // total length (20 IP + 8 UDP)
+        frame[22] = 64;
+        frame[23] = PROTO_UDP;
+        frame[26] = src[0];
+        frame[27] = src[1];
+        frame[28] = src[2];
+        frame[29] = src[3];
+        frame[30] = dst[0];
+        frame[31] = dst[1];
+        frame[32] = dst[2];
+        frame[33] = dst[3];
+        frame[34] = (sport >> 8) as u8;
+        frame[35] = sport as u8;
+        frame[36] = (dport >> 8) as u8;
+        frame[37] = dport as u8;
+        frame[39] = 8; // UDP length
+        let c = ipv4::checksum(&frame[14..34]);
+        frame[24] = (c >> 8) as u8;
+        frame[25] = c as u8;
+        let u = udp_checksum(&frame);
+        frame[40] = (u >> 8) as u8;
+        frame[41] = u as u8;
+        frame
+    }
+
+    /// Check the TCP checksum with a pseudo-header over the 20-byte
+    /// TCP header (this harness frame carries no payload).
+    fn tcp_checksum(frame: &[u8]) -> u16 {
+        let mut buf = [0u8; 12 + 20];
+        let mut i = 0;
+        while i < 4 {
+            buf[i] = frame[26 + i];
+            buf[4 + i] = frame[30 + i];
+            i += 1;
+        }
+        buf[8] = 0;
+        buf[9] = PROTO_TCP;
+        buf[10] = 0;
+        buf[11] = 20;
+        i = 0;
+        while i < 20 {
+            buf[12 + i] = frame[34 + i];
+            i += 1;
+        }
+        // Zero the checksum field while computing it.
+        buf[12 + 16] = 0;
+        buf[12 + 17] = 0;
+        ipv4::checksum(&buf)
+    }
+
+    fn tcp_checksum_valid(frame: &[u8]) -> bool {
+        let want = tcp_checksum(frame);
+        let have = ((frame[50] as u16) << 8) | frame[51] as u16;
+        want == have
+    }
+
+    fn udp_checksum(frame: &[u8]) -> u16 {
+        let mut buf = [0u8; 12 + 8];
+        let mut i = 0;
+        while i < 4 {
+            buf[i] = frame[26 + i];
+            buf[4 + i] = frame[30 + i];
+            i += 1;
+        }
+        buf[8] = 0;
+        buf[9] = PROTO_UDP;
+        buf[10] = 0;
+        buf[11] = 8;
+        i = 0;
+        while i < 8 {
+            buf[12 + i] = frame[34 + i];
+            i += 1;
+        }
+        buf[12 + 6] = 0;
+        buf[12 + 7] = 0;
+        ipv4::checksum(&buf)
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_outbound_translates() {
+        let mut frame = make_tcp_frame(INT_IP, REMOTE_IP, 40000, 80);
+        assert!(tcp_checksum_valid(&frame));
+        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(frame[26..30] == EXT_IP);
+        // 49152 = 0xC000
+        assert!(frame[34] == 0xC0 && frame[35] == 0x00);
+        // Destination port unchanged
+        assert!(frame[36] == 0x00 && frame[37] == 80);
+        assert!(ipv4::verify_checksum(&frame));
+        assert!(tcp_checksum_valid(&frame));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_inbound_restores() {
+        // Reply from the remote host to the translated tuple.
+        let mut frame = make_tcp_frame(REMOTE_IP, EXT_IP, 80, 49152);
+        assert!(tcp_checksum_valid(&frame));
+        assert!(translate(&mut frame, NaptDirection::Inbound, INT_IP, 40000));
+        assert!(frame[30..34] == INT_IP);
+        // 40000 = 0x9C40
+        assert!(frame[36] == 0x9C && frame[37] == 0x40);
+        assert!(ipv4::verify_checksum(&frame));
+        assert!(tcp_checksum_valid(&frame));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_udp_translates() {
+        let mut frame = make_udp_frame(INT_IP, REMOTE_IP, 40000, 53);
+        let before = udp_checksum(&frame);
+        assert!(before == ((frame[40] as u16) << 8 | frame[41] as u16));
+        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(frame[26..30] == EXT_IP);
+        assert!(frame[34] == 0xC0 && frame[35] == 0x00);
+        assert!(ipv4::verify_checksum(&frame));
+        let after = udp_checksum(&frame);
+        assert!(after == ((frame[40] as u16) << 8 | frame[41] as u16));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_udp_zero_checksum_preserved() {
+        let mut frame = make_udp_frame(INT_IP, REMOTE_IP, 40000, 53);
+        frame[40] = 0;
+        frame[41] = 0;
+        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        // "No checksum" stays "no checksum".
+        assert!(frame[40] == 0 && frame[41] == 0);
+        assert!(ipv4::verify_checksum(&frame));
+    }
+
+    #[kani::proof]
+    fn verify_napt_skips_fragments() {
+        let mut frame = make_tcp_frame(INT_IP, REMOTE_IP, 40000, 80);
+        frame[20] = 0x20; // MF set
+        let saved = frame;
+        assert!(!translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(frame == saved);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_napt_rule_prefix_match() {
+        let mut table = NaptTable::new();
+        assert!(table.add_rule(NaptRule {
+            internal_net: [192, 168, 99, 0],
+            prefix_len: 24,
+            external_ip: EXT_IP,
+        }));
+        assert!(table.match_outbound(&INT_IP).is_some());
+        assert!(table.match_outbound(&[192, 168, 100, 10]).is_none());
+        assert!(table.match_outbound(&[10, 0, 2, 15]).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn verify_napt_rule_capacity() {
+        let mut table = NaptTable::new();
+        let mut i = 0;
+        while i < MAX_NAPT_RULES {
+            assert!(table.add_rule(NaptRule {
+                internal_net: [192, 168, i as u8, 0],
+                prefix_len: 24,
+                external_ip: EXT_IP,
+            }));
+            i += 1;
+        }
+        assert!(!table.add_rule(NaptRule {
+            internal_net: [10, 0, 0, 0],
+            prefix_len: 8,
+            external_ip: EXT_IP,
+        }));
+        assert!(table.rule_count() == MAX_NAPT_RULES);
+    }
+
+    fn flow(src_port: u16) -> FlowKey {
+        FlowKey {
+            src_ip: INT_IP,
+            dst_ip: REMOTE_IP,
+            src_port,
+            dst_port: 80,
+            protocol: PROTO_TCP,
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_napt_ports_are_unique() {
+        let mut table = NaptTable::new();
+        let mut flows = FlowTable::new();
+        let p1 = table.allocate_port(&flows, EXT_IP).unwrap();
+        let idx = flows.insert(flow(1), reverse_flow_key(&flow(1))).unwrap();
+        flows.set_nat(idx, EXT_IP, p1);
+        let p2 = table.allocate_port(&flows, EXT_IP).unwrap();
+        assert!(p1 != p2);
+        assert!(p1 >= EPHEMERAL_BASE);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_napt_exhaustion() {
+        let mut table = NaptTable::new();
+        let mut flows = FlowTable::new();
+        let mut i: u16 = 0;
+        while i < EPHEMERAL_PORTS {
+            let p = table.allocate_port(&flows, EXT_IP).unwrap();
+            let key = flow(i);
+            let idx = flows.insert(key, reverse_flow_key(&key)).unwrap();
+            flows.set_nat(idx, EXT_IP, p);
+            i += 1;
+        }
+        assert!(table.allocate_port(&flows, EXT_IP).is_none());
+    }
+
+    /// One's-complement has two zeros; normalize for comparison.
+    fn norm(c: u16) -> u16 {
+        if c == 0xFFFF { 0 } else { c }
+    }
+
+    #[kani::proof]
+    fn verify_update_checksum_matches_full_recompute() {
+        let mut data: [u8; 8] = kani::any();
+        let old = ((data[2] as u16) << 8) | data[3] as u16;
+        let new: u16 = kani::any();
+        let incremental = update_checksum(ipv4::checksum(&data), old, new);
+        data[2] = (new >> 8) as u8;
+        data[3] = new as u8;
+        assert!(norm(incremental) == norm(ipv4::checksum(&data)));
     }
 }

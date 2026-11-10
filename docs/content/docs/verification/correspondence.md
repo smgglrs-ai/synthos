@@ -102,6 +102,6 @@ The refinement mapping process has already found real bugs. The scheduler-IPC re
 
 ## Verification in CI
 
-All 893 Kani harnesses and 105 TLA+ properties are checked on every commit via the `verification.yml` GitHub Actions workflow. A failure in any harness or property blocks the merge.
+All 1057 Kani harnesses and 105 TLA+ properties are checked on every commit via the `verification.yml` GitHub Actions workflow. A failure in any harness or property blocks the merge.
 
 The correspondence itself is verified by checking that `harness-mapping-intelligent-v2.yaml` reports 100% coverage -- no TLA+ property may lack a corresponding Kani harness.
