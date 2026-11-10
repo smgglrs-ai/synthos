@@ -40,6 +40,8 @@ const NET_CMD_NAPT_ADD: u8 = dp_config::CMD_NAPT_ADD;
 const NET_CMD_NAPT_DEL: u8 = dp_config::CMD_NAPT_DEL;
 const NET_CMD_NAT_ADD: u8 = dp_config::CMD_NAT_ADD;
 const NET_CMD_NAT_DEL: u8 = dp_config::CMD_NAT_DEL;
+const NET_CMD_VLAN_ADD: u8 = dp_config::CMD_VLAN_ADD;
+const NET_CMD_VLAN_DEL: u8 = dp_config::CMD_VLAN_DEL;
 
 /// Asynchronous "net0 is ready for configuration" notification sent to
 /// the policy server after service registration.
@@ -127,20 +129,23 @@ fn process_rx_frame(
     pending_rx_len: &mut usize,
     tcp_stack: &mut tcp::TcpStack,
 ) {
-    let action = router.process(&mut frame[..frame_len]);
+    // Pass the whole receive buffer so egress can insert a VLAN tag;
+    // `frame_len` stays the logical length of the received frame.
+    let action = router.process_frame_in_vrf(frame, frame_len as u16, 0, 0);
+    // Ingress untagging may have shortened the frame; everything below
+    // works on the router's logical view of it.
+    let frame_len = router.frame_len() as usize;
 
     match action {
         RouterAction::Drop => return,
         RouterAction::Transmit { .. } => {
-            // Frame was rewritten for forwarding (TTL, NAT, next-hop MAC)
+            // Frame was rewritten for forwarding (TTL, NAT, next-hop MAC,
+            // egress VLAN tag)
             nic.send(&frame[..frame_len]).ok();
             return;
         }
-        RouterAction::ArpRequest { target } => {
-            let mut req = [0u8; 64];
-            if let Some(len) = dp_arp::build_request(nic.mac(), &OUR_IP, &target, &mut req) {
-                nic.send(&req[..len]).ok();
-            }
+        RouterAction::ArpRequest { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
             return;
         }
         RouterAction::ArpReply { len } => {
@@ -401,27 +406,22 @@ pub extern "C" fn _start() -> ! {
                     } else if let Some(pkt_len) = nic.recv(&mut rx_buf) {
                         // Run the frame through the verified router
                         // (ARP handling, forwarding) before delivery
-                        let action = router.process(&mut rx_buf[..pkt_len]);
+                        let action =
+                            router.process_frame_in_vrf(&mut rx_buf, pkt_len as u16, 0, 0);
+                        let out_len = router.frame_len() as usize;
                         match action {
                             RouterAction::Drop => {}
                             RouterAction::Transmit { .. } => {
-                                nic.send(&rx_buf[..pkt_len]).ok();
+                                nic.send(&rx_buf[..out_len]).ok();
                             }
-                            RouterAction::ArpRequest { target } => {
-                                let mut req = [0u8; 64];
-                                if let Some(len) = dp_arp::build_request(
-                                    nic.mac(), &OUR_IP, &target, &mut req,
-                                ) {
-                                    nic.send(&req[..len]).ok();
-                                }
-                            }
-                            RouterAction::ArpReply { len }
+                            RouterAction::ArpRequest { len }
+                            | RouterAction::ArpReply { len }
                             | RouterAction::IcmpError { len } => {
                                 nic.send(&router.out_buffer()[..len as usize]).ok();
                             }
                             RouterAction::Local => {}
                         }
-                        client.write_rx_data(&rx_buf[..pkt_len]);
+                        client.write_rx_data(&rx_buf[..out_len]);
                         ipc::reply(caller, &[0]).ok();
                     } else {
                         ipc::reply(caller, &[1]).ok();
@@ -653,7 +653,8 @@ pub extern "C" fn _start() -> ! {
             }
             NET_CMD_ROUTE_ADD | NET_CMD_ROUTE_DEL
             | NET_CMD_NAPT_ADD | NET_CMD_NAPT_DEL
-            | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL => {
+            | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL
+            | NET_CMD_VLAN_ADD | NET_CMD_VLAN_DEL => {
                 let status = if !is_control_authority(msg.from) {
                     dp_config::STATUS_DENIED
                 } else if msg.len < 2 {

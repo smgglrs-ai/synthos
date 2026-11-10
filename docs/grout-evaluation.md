@@ -83,23 +83,28 @@ the ticket proposed, and what is now implemented in
 
 ```text
            ┌─ ARP ──► (learn / reply / local)
-RX ────────┤
-           └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► ARP_OUT ──► Transmit
-                              │           │       │
-                              │           │       └─ TTL <= 1 ──► ERROR
-                              │           └─ miss ─────────────► ERROR
-                              └─ dst = us ──► Local
+RX ──► VLAN_IN ─┤
+                └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► VLAN_OUT ──► ARP_OUT ──► Transmit
+                                   │           │       │
+                                   │           │       └─ TTL <= 1 ──► ERROR
+                                   │           └─ miss ─────────────► ERROR
+                                   └─ dst = us ──► Local
 ```
+
+`VLAN_IN` strips and validates an 802.1Q tag before any L3 node runs, and
+`VLAN_OUT` re-inserts it after all L3 rewrites, so the rest of the graph
+always sees the L3 header at the usual offset.
 
 Purity contract (the part that makes it verifiable):
 
-- All state — FIB, ARP cache, conntrack, NAT/NAPT rules, counters — is
-  owned by the `Router` struct. The old `static mut` slot registries
-  (`CHAIN_SLOTS`, `NAT_SLOTS`, hook statics, …) are gone; every processing
-  element in libdatapath is now an explicit-state struct.
-- The router performs **no I/O**. `Router::process` returns a
-  `RouterAction` (`Transmit`, `Local`, `ArpRequest`, `ArpReply`, `IcmpError`,
-  `Drop`); the driver executes it. The verified core decides, the unverified
+- All state — FIB, VLAN membership, ARP cache, conntrack, NAT/NAPT
+  rules, counters — is owned by the `Router` struct. The old `static mut`
+  slot registries (`CHAIN_SLOTS`, `NAT_SLOTS`, hook statics, …) are gone;
+  every processing element in libdatapath is now an explicit-state struct.
+- The router performs **no I/O**. `Router::process` (or
+  `Router::process_frame_in_vrf` when the frame may carry a VLAN tag)
+  returns a `RouterAction` (`Transmit`, `Local`, `ArpRequest`, `ArpReply`,
+  `IcmpError`, `Drop`); the driver executes it. The verified core decides, the unverified
   shell acts — the same separation `catalyst-verified` uses against the
   kernel.
 
@@ -196,7 +201,7 @@ For the MVP: none. IPv4 forwarding needs only RX/TX descriptors, which igb
 | Feature | igb status | Impact |
 |---|---|---|
 | RX/TX checksum offload | 82576 supports it; driver doesn't use it | CPU only — the verified software checksum stays authoritative |
-| VLAN offload | supported by hardware, unexposed | phase 2 L2 work |
+| VLAN offload | supported by hardware, unexposed | software 802.1Q handling done; offload is a future optimization |
 | Multiqueue / RSS | 82576 has queues; single queue used | phase 3 scaling |
 | SR-IOV / VFIO-style passthrough | N/A on 82576 in our setup | phase 3+, likely a different NIC |
 
@@ -211,20 +216,23 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   mut`, no fn-pointer registries anywhere), graph + `NodeSet`, IPv4
   forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors, router
   wired into the net-driver monomer, full Kani coverage.
-- **Phase 2 — control plane, NAPT, and per-VRF FIB:** NAPT is
-  implemented — TCP/UDP source translation and ICMP echo identifier
+- **Phase 2 — control plane, NAPT, per-VRF FIB, and VLAN (done):** NAPT
+  is implemented — TCP/UDP source translation and ICMP echo identifier
   translation with conntrack-allocated ephemeral keys, reverse-flow
   restoration, incremental checksums, exhaustion drops, and a verified
-  fragment policy. The control plane is also implemented: route/NAPT/NAT
-  commands arrive over IPC, the policy server is the sole
+  fragment policy. The control plane is also implemented: route/NAPT/NAT/
+  VLAN commands arrive over IPC, the policy server is the sole
   kernel-attested configuration authority, ordinary clients are gated on
   live session membership, and boot routing policy lives in the policy
   server rather than in the driver. Route lookups are partitioned per
-  VRF, with the VRF carried on the control wire and in packet metadata;
-  the payload decoder, table mutations, and VRF isolation are
-  Kani-checked, and the authority chain plus per-VRF FIB partition are
-  model-checked in `formal/tla/NetControlPlane.tla`. Still outstanding in
-  phase 2 is VLAN handling.
+  VRF, with the VRF carried on the control wire and in packet metadata.
+  802.1Q access/trunk membership brackets the L3 pipeline: ingress
+  classifies and strips the tag, egress re-inserts it after all L3 work,
+  and unconfigured routers keep the pre-VLAN untagged passthrough. The
+  payload decoder, table mutations, VRF isolation, and VLAN table are
+  Kani-checked, and the authority chain, per-VRF FIB partition, and
+  bounded VLAN table are model-checked in
+  `formal/tla/NetControlPlane.tla`.
 - **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
   demands it, checksum offload with equivalence proofs, multi-queue,
   performance benchmark against grout's published numbers on identical

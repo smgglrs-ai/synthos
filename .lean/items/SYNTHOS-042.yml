@@ -94,3 +94,23 @@ notes: |
     harnesses (152 total) and 1 new libsynthos harness cover isolation,
     same-prefix domains, delete isolation, VRF bounds, packet-path
     selection, and wire encode/decode. Remaining phase 2: VLAN.
+  - 2026-11-10: phase 2 VLAN complete, so phase 2 is done. A pure
+    libdatapath::vlan module owns a fixed (port, vid, mode) membership
+    table: access ports carry one untagged VLAN, trunk ports carry
+    tagged VLANs, VIDs are 1..=4094 (0/4095 rejected), and PCP/DEI are
+    always zero. The graph gains VLAN_IN (classify + strip) before ARP/IP
+    and VLAN_OUT (re-insert) after all L3 work, so downstream nodes still
+    see L3 at offset 14 and local delivery is untagged. Untagged traffic
+    passes through when no rules exist; tagged traffic without a matching
+    trunk rule, or egress with no output-port membership, is dropped and
+    counted (vlan_dropped) rather than leaked. Generated ARP replies and
+    ICMP errors are tagged for the ingress port, ARP requests for the
+    next hop's output port. Router::process_frame_in_vrf(buf,
+    len, input_port, vrf) uses spare buffer capacity for tag insertion
+    while Router::frame_len() reports the logical length; net-driver
+    passes its full 2048-byte RX buffer. Control wire grows VLAN_ADD/DEL
+    (0x26/0x27, [port:1][vid:2][mode:1]) with VLAN_DEL ignoring mode;
+    the policy server forwards 0x20..=0x27. 31 new libdatapath harnesses
+    (17 vlan.rs + 11 router + 3 decoder, 183 total) and 2 new libsynthos
+    wire harnesses. NetControlPlane.tla adds a bounded VLAN table; TLC
+    passes 773,525 distinct states with 0 violations.

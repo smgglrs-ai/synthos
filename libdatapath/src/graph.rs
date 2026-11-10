@@ -46,6 +46,9 @@ pub struct PacketMeta {
     /// Virtual routing domain this packet is classified into. Route
     /// lookup is restricted to this VRF; 0 is the default.
     pub vrf: u8,
+    /// 802.1Q VLAN the frame belongs to; 0 means the untagged domain
+    /// (an unconfigured router, or a port with no access VLAN).
+    pub vlan: u16,
 }
 
 impl PacketMeta {
@@ -62,6 +65,7 @@ impl PacketMeta {
             flow_id: 0,
             next_hop: [0; 4],
             vrf: 0,
+            vlan: 0,
         }
     }
 }

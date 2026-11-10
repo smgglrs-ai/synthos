@@ -249,6 +249,8 @@ const CMD_NAPT_ADD: u8 = 0x22;
 const CMD_NAPT_DEL: u8 = 0x23;
 const CMD_NAT_ADD: u8 = 0x24;
 const CMD_NAT_DEL: u8 = 0x25;
+const CMD_VLAN_ADD: u8 = 0x26;
+const CMD_VLAN_DEL: u8 = 0x27;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -295,6 +297,23 @@ pub struct NatConfig {
     pub old_ip: [u8; 4],
     pub new_ip: [u8; 4],
     pub direction: NatDirection,
+}
+
+/// How a port carries a VLAN.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VlanMode {
+    /// Untagged: frames cross the port without a tag.
+    Access,
+    /// Tagged: frames cross the port with an 802.1Q tag.
+    Trunk,
+}
+
+/// One `(port, vid)` VLAN membership rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VlanConfig {
+    pub port: u8,
+    pub vid: u16,
+    pub mode: VlanMode,
 }
 
 /// Outcome of a configuration request.
@@ -358,6 +377,21 @@ fn encode_nat(cmd: u8, rule: &NatConfig) -> [u8; 10] {
     buf
 }
 
+/// VLAN wire layout: `[port:1][vid:2][mode:1]`. Delete carries the same
+/// layout; the driver ignores the mode because identity is `(port, vid)`.
+fn encode_vlan(cmd: u8, rule: &VlanConfig) -> [u8; 5] {
+    let mut buf = [0u8; 5];
+    buf[0] = cmd;
+    buf[1] = rule.port;
+    buf[2] = (rule.vid >> 8) as u8;
+    buf[3] = rule.vid as u8;
+    buf[4] = match rule.mode {
+        VlanMode::Access => 0,
+        VlanMode::Trunk => 1,
+    };
+    buf
+}
+
 /// Direct control client for the `net0` driver.
 ///
 /// The driver accepts these commands only from the kernel-registered
@@ -415,6 +449,21 @@ impl NetControl {
 
     pub fn nat_del(&self, rule: &NatConfig) -> Result<(), ControlError> {
         self.call(&encode_nat(CMD_NAT_DEL, rule))
+    }
+
+    pub fn vlan_add(&self, rule: &VlanConfig) -> Result<(), ControlError> {
+        self.call(&encode_vlan(CMD_VLAN_ADD, rule))
+    }
+
+    pub fn vlan_del(&self, port: u8, vid: u16) -> Result<(), ControlError> {
+        self.call(&encode_vlan(
+            CMD_VLAN_DEL,
+            &VlanConfig {
+                port,
+                vid,
+                mode: VlanMode::Access,
+            },
+        ))
     }
 }
 
@@ -491,6 +540,21 @@ impl NetConfig {
     pub fn nat_del(&self, rule: &NatConfig) -> Result<(), ControlError> {
         self.call(&encode_nat(CMD_NAT_DEL, rule))
     }
+
+    pub fn vlan_add(&self, rule: &VlanConfig) -> Result<(), ControlError> {
+        self.call(&encode_vlan(CMD_VLAN_ADD, rule))
+    }
+
+    pub fn vlan_del(&self, port: u8, vid: u16) -> Result<(), ControlError> {
+        self.call(&encode_vlan(
+            CMD_VLAN_DEL,
+            &VlanConfig {
+                port,
+                vid,
+                mode: VlanMode::Access,
+            },
+        ))
+    }
 }
 
 #[cfg(kani)]
@@ -543,5 +607,57 @@ mod verification {
         // The VRF is its own trailing byte: it cannot be confused with
         // the output port, and both survive the encode independently.
         assert!(buf[11] == route.vrf);
+    }
+
+    #[kani::proof]
+    fn verify_encode_vlan_layout() {
+        let port: u8 = kani::any();
+        let vid: u16 = kani::any();
+        let mode = if kani::any() {
+            VlanMode::Access
+        } else {
+            VlanMode::Trunk
+        };
+        let rule = VlanConfig { port, vid, mode };
+
+        let buf = encode_vlan(CMD_VLAN_ADD, &rule);
+        assert!(buf[0] == CMD_VLAN_ADD);
+        assert!(buf[1] == port);
+        assert!(buf[2] == (vid >> 8) as u8);
+        assert!(buf[3] == vid as u8);
+        let expected = match mode {
+            VlanMode::Access => 0,
+            VlanMode::Trunk => 1,
+        };
+        assert!(buf[4] == expected);
+    }
+
+    /// Delete uses the same encoder, so the `(port, vid)` identity is
+    /// byte-identical between add and delete regardless of the mode the
+    /// delete was constructed with.
+    #[kani::proof]
+    fn verify_encode_vlan_del_identity_ignores_mode() {
+        let port: u8 = kani::any();
+        let vid: u16 = kani::any();
+        let add = encode_vlan(
+            CMD_VLAN_ADD,
+            &VlanConfig {
+                port,
+                vid,
+                mode: VlanMode::Trunk,
+            },
+        );
+        let del = encode_vlan(
+            CMD_VLAN_DEL,
+            &VlanConfig {
+                port,
+                vid,
+                mode: VlanMode::Access,
+            },
+        );
+        assert!(add[0] == CMD_VLAN_ADD && del[0] == CMD_VLAN_DEL);
+        assert!(add[1] == del[1]);
+        assert!(add[2] == del[2]);
+        assert!(add[3] == del[3]);
     }
 }

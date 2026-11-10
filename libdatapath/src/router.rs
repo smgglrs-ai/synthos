@@ -1,30 +1,31 @@
 //! The SynthOS verified router — MVP graph datapath.
 //!
 //! Functionally equivalent (not ported) to the core of DPDK grout's
-//! graph router: Ethernet classification, ARP, IPv4 forwarding with
-//! FIB lookup, TTL decrement and checksum refresh, conntrack + NAT/NAPT
-//! on the transit path, and ICMP error generation — wired as a
-//! [`Graph`](crate::graph::Graph) and dispatched through this struct's
-//! [`NodeSet`] implementation.
+//! graph router: Ethernet classification, 802.1Q VLAN ingress/egress,
+//! ARP, IPv4 forwarding with FIB lookup, TTL decrement and checksum
+//! refresh, conntrack + NAT/NAPT on the transit path, and ICMP error
+//! generation — wired as a [`Graph`](crate::graph::Graph) and dispatched
+//! through this struct's [`NodeSet`] implementation.
 //!
 //! Purity contract:
-//! - All state (FIB, ARP cache, conntrack, NAT/NAPT rules) is owned by the
-//!   `Router` struct. No globals, no `static mut`, no I/O.
+//! - All state (FIB, VLAN membership, ARP cache, conntrack, NAT/NAPT
+//!   rules) is owned by the `Router` struct. No globals, no `static mut`,
+//!   no I/O.
 //! - [`Router::process`] returns a [`RouterAction`] describing what the
 //!   driver should do; the router never sends anything itself.
-//! - The frame is only ever rewritten in place; its length never
-//!   changes on the MVP path (no encapsulation).
+//! - The frame is rewritten in place. Only a VLAN tag changes its
+//!   length, and only at the L2 boundary: ingress strips the tag and
+//!   egress re-inserts it after all L3 work is done.
 //!
 //! Graph topology (edges not shown stop processing):
 //!
 //! ```text
-//!            ┌─ ARP ──► (learn / reply / local)
-//! RX ────────┤
-//!            └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► ARP_OUT ──► Transmit
-//!                               │           │       │
-//!                               │           │       └─ TTL <= 1 ──► ERROR
-//!                               │           └─ miss ─────────────► ERROR
-//!                               └─ dst = us ──► Local
+//! RX ──► VLAN_IN ─┬─ ARP ──► (learn / reply / local)
+//!                 └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► VLAN_OUT ──► ARP_OUT ──► Transmit
+//!                                   │           │       │
+//!                                   │           │       └─ TTL <= 1 ──► ERROR
+//!                                   │           └─ miss ─────────────► ERROR
+//!                                   └─ dst = us ──► Local
 //! ```
 
 use crate::conntrack::{self, FlowTable};
@@ -35,21 +36,26 @@ use crate::icmp_error::{build_icmp_error, DropCounters, IcmpError};
 use crate::arp::ArpCache;
 use crate::nat::{self, NatTable, NaptTable};
 use crate::ipv4;
+use crate::vlan::{self, VlanTable};
 
 // --- Node ids (sequential; must match `build_graph` insertion order) ---
 
 pub const NODE_RX: NodeId = NodeId(0);
-pub const NODE_ARP: NodeId = NodeId(1);
-pub const NODE_IP_INPUT: NodeId = NodeId(2);
-pub const NODE_FIB: NodeId = NodeId(3);
-pub const NODE_NAT: NodeId = NodeId(4);
-pub const NODE_FWD: NodeId = NodeId(5);
-pub const NODE_ARP_OUT: NodeId = NodeId(6);
-pub const NODE_ERROR: NodeId = NodeId(7);
+pub const NODE_VLAN_IN: NodeId = NodeId(1);
+pub const NODE_ARP: NodeId = NodeId(2);
+pub const NODE_IP_INPUT: NodeId = NodeId(3);
+pub const NODE_FIB: NodeId = NodeId(4);
+pub const NODE_NAT: NodeId = NodeId(5);
+pub const NODE_FWD: NodeId = NodeId(6);
+pub const NODE_VLAN_OUT: NodeId = NodeId(7);
+pub const NODE_ARP_OUT: NodeId = NodeId(8);
+pub const NODE_ERROR: NodeId = NodeId(9);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
 // RX
+const EDGE_TO_VLAN: EdgeId = EdgeId(1);
+// VLAN ingress: classify the (now untagged) inner frame
 const EDGE_TO_ARP: EdgeId = EdgeId(1);
 const EDGE_TO_IP: EdgeId = EdgeId(2);
 // IP input
@@ -61,8 +67,10 @@ const EDGE_FIB_LOOKUP: EdgeId = EdgeId(1);
 const EDGE_FIB_HIT: EdgeId = EdgeId(1);
 const EDGE_FIB_MISS: EdgeId = EdgeId(2);
 // Forwarding rewrite
-const EDGE_TO_ARP_OUT: EdgeId = EdgeId(1);
+const EDGE_TO_VLAN_OUT: EdgeId = EdgeId(1);
 const EDGE_TO_ERROR: EdgeId = EdgeId(2);
+// VLAN egress
+const EDGE_TO_ARP_OUT: EdgeId = EdgeId(1);
 
 // --- Error codes carried in PacketMeta ---
 
@@ -83,10 +91,11 @@ pub enum RouterAction {
     Local,
     /// The frame has been rewritten for forwarding; send it out `port`.
     Transmit { port: u8 },
-    /// The next hop's MAC is unknown; the driver should send an ARP
-    /// request for `target` (the original packet is dropped — a full
-    /// implementation would queue it; documented limitation).
-    ArpRequest { target: [u8; 4] },
+    /// The next hop's MAC is unknown; `out_buffer()[..len]` holds a
+    /// ready-to-send ARP request for the next hop (the original packet
+    /// is dropped — a full implementation would queue it; documented
+    /// limitation).
+    ArpRequest { len: u16 },
     /// An ARP request for our IP was received; `out_buffer()[..len]`
     /// holds a ready-to-send reply.
     ArpReply { len: u16 },
@@ -100,6 +109,7 @@ const OUT_BUF_LEN: usize = 128;
 
 pub struct Router {
     pub fib: Fib,
+    pub vlan: VlanTable,
     pub arp: ArpCache,
     pub conntrack: FlowTable,
     pub nat: NatTable,
@@ -108,6 +118,10 @@ pub struct Router {
     pub our_ip: [u8; 4],
     pub counters: DropCounters,
     action: RouterAction,
+    /// Logical frame length after tagging/untagging. The driver uses
+    /// this for `Transmit`/`Local`; generated frames carry their own
+    /// length in the action.
+    frame_len: u16,
     out_buf: [u8; OUT_BUF_LEN],
 }
 
@@ -115,6 +129,7 @@ impl Router {
     pub fn new(our_mac: [u8; 6], our_ip: [u8; 4]) -> Self {
         Router {
             fib: Fib::new(),
+            vlan: VlanTable::new(),
             arp: ArpCache::new(),
             conntrack: FlowTable::new(),
             nat: NatTable::new(),
@@ -123,17 +138,27 @@ impl Router {
             our_ip,
             counters: DropCounters::new(),
             action: RouterAction::Drop,
+            frame_len: 0,
             out_buf: [0; OUT_BUF_LEN],
         }
     }
 
-    /// Buffer holding the frame referenced by `ArpReply`/`IcmpError`.
+    /// Buffer holding the frame referenced by
+    /// `ArpRequest`/`ArpReply`/`IcmpError`.
     pub fn out_buffer(&self) -> &[u8] {
         &self.out_buf
     }
 
     pub fn action(&self) -> RouterAction {
         self.action
+    }
+
+    /// Logical frame length after processing. For `Transmit` and `Local`
+    /// this is the number of valid bytes in the caller's buffer: a
+    /// tagged frame is four bytes shorter after ingress untagging and
+    /// may be four bytes longer again when egress re-tags it.
+    pub fn frame_len(&self) -> u16 {
+        self.frame_len
     }
 
     /// Apply one validated control-plane configuration intent.
@@ -190,6 +215,20 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::VlanAdd(rule) => {
+                if self.vlan.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::VlanDel { port, vid } => {
+                if self.vlan.remove_rule(port, vid) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -200,48 +239,126 @@ impl Router {
     pub fn build_graph() -> Graph {
         let mut g = Graph::new();
         let rx = g.add_node();
+        let vlan_in = g.add_node();
         let arp = g.add_node();
         let ip = g.add_node();
         let fib = g.add_node();
         let nat = g.add_node();
         let fwd = g.add_node();
+        let vlan_out = g.add_node();
         let arp_out = g.add_node();
         let _err = g.add_node();
 
-        g.wire(rx, EDGE_TO_ARP, arp);
-        g.wire(rx, EDGE_TO_IP, ip);
+        g.wire(rx, EDGE_TO_VLAN, vlan_in);
+        g.wire(vlan_in, EDGE_TO_ARP, arp);
+        g.wire(vlan_in, EDGE_TO_IP, ip);
         g.wire(ip, EDGE_TO_NAT, nat);
         g.wire(nat, EDGE_FIB_LOOKUP, fib);
         g.wire(fib, EDGE_FIB_HIT, fwd);
         g.wire(fib, EDGE_FIB_MISS, NODE_ERROR);
-        g.wire(fwd, EDGE_TO_ARP_OUT, arp_out);
+        g.wire(fwd, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(fwd, EDGE_TO_ERROR, NODE_ERROR);
+        g.wire(vlan_out, EDGE_TO_ARP_OUT, arp_out);
         g
     }
 
-    /// Run one frame through the router graph in the default VRF (0).
-    ///
-    /// The frame may be rewritten in place (NAT, TTL, next-hop MAC);
-    /// its length never changes. The returned action tells the driver
-    /// what to do with the frame and with `out_buffer()`.
+    /// Run one frame through the router graph in the default VRF (0) on
+    /// port 0. The slice must be exactly one frame; see
+    /// [`Router::process_frame_in_vrf`] when egress may need to insert a
+    /// VLAN tag.
     pub fn process(&mut self, pkt: &mut [u8]) -> RouterAction {
-        self.process_in_vrf(pkt, 0)
+        let len = pkt.len() as u16;
+        self.process_frame_in_vrf(pkt, len, 0, 0)
     }
 
-    /// Run one frame through the router graph in `vrf`.
-    ///
-    /// The VRF selects the FIB partition used for the forwarding
-    /// decision; NAT/NAPT/ARP state is still global (a documented
-    /// limitation of this slice). `vrf` should be below
-    /// [`crate::fib::MAX_VRFS`]; an out-of-range value has no routes and
-    /// therefore behaves as an empty routing domain.
+    /// Run one frame through the router graph in `vrf` on port 0.
     pub fn process_in_vrf(&mut self, pkt: &mut [u8], vrf: u8) -> RouterAction {
-        let mut meta = PacketMeta::new(pkt.len() as u16);
+        let len = pkt.len() as u16;
+        self.process_frame_in_vrf(pkt, len, 0, vrf)
+    }
+
+    /// Run one frame through the router graph.
+    ///
+    /// `buf` is the whole receive buffer and `len` its logical frame
+    /// length; the extra capacity is what lets egress insert a VLAN tag.
+    /// `input_port` selects the ingress VLAN membership and `vrf` the FIB
+    /// partition. The frame may be rewritten in place (VLAN tag, NAT, TTL,
+    /// next-hop MAC); [`Router::frame_len`] reports the resulting logical
+    /// length for `Transmit`/`Local`. Generated frames (ARP, ICMP) carry
+    /// their length in the action and live in [`Router::out_buffer`].
+    ///
+    /// NAT/NAPT/ARP state is global rather than per-VRF (a documented
+    /// limitation). `vrf` should be below [`crate::fib::MAX_VRFS`]; an
+    /// out-of-range value has no routes and therefore behaves as an empty
+    /// routing domain.
+    pub fn process_frame_in_vrf(
+        &mut self,
+        buf: &mut [u8],
+        len: u16,
+        input_port: u8,
+        vrf: u8,
+    ) -> RouterAction {
+        let len = len.min(buf.len() as u16);
+        let mut meta = PacketMeta::new(len);
+        meta.input_port = input_port;
         meta.vrf = vrf;
         self.action = RouterAction::Drop;
+        self.frame_len = len;
         let graph = Self::build_graph();
-        graph.run(self, NODE_RX, pkt, &mut meta);
+        graph.run(self, NODE_RX, buf, &mut meta);
+        self.finish_generated(&meta);
+        self.commit_frame_len(&meta);
         self.action
+    }
+
+    /// Finish an action whose payload lives in `out_buf`: apply egress
+    /// VLAN tagging to the generated frame. Replies and ICMP errors go
+    /// back out the port the triggering frame arrived on; an ARP request
+    /// is sent toward the next hop, on the forwarding lookup's output
+    /// port.
+    fn finish_generated(&mut self, meta: &PacketMeta) {
+        let (len, port) = match self.action {
+            RouterAction::ArpRequest { len } => (len as usize, meta.output_port),
+            RouterAction::ArpReply { len } => (len as usize, meta.input_port),
+            RouterAction::IcmpError { len } => (len as usize, meta.input_port),
+            _ => return,
+        };
+
+        // The core only builds small generated frames (ARP = 42 bytes,
+        // largest ICMP error = 70 bytes). Reject anything larger instead
+        // of letting a corrupt length drive an unbounded tag shift.
+        const GENERATED_FRAME_MAX: usize = 96;
+        if len > GENERATED_FRAME_MAX || len > self.out_buf.len() {
+            self.action = RouterAction::Drop;
+            return;
+        }
+
+        let tagged = match self.vlan.egress(port, meta.vlan) {
+            Some(tagged) => tagged,
+            None => {
+                self.counters.increment_vlan_dropped();
+                self.action = RouterAction::Drop;
+                return;
+            }
+        };
+        if !tagged {
+            return;
+        }
+
+        let new_len = match vlan::push_tag(&mut self.out_buf, len, meta.vlan) {
+            Some(new_len) => new_len as u16,
+            None => {
+                self.counters.increment_vlan_dropped();
+                self.action = RouterAction::Drop;
+                return;
+            }
+        };
+        self.action = match self.action {
+            RouterAction::ArpRequest { .. } => RouterAction::ArpRequest { len: new_len },
+            RouterAction::ArpReply { .. } => RouterAction::ArpReply { len: new_len },
+            RouterAction::IcmpError { .. } => RouterAction::IcmpError { len: new_len },
+            other => other,
+        };
     }
 }
 
@@ -249,11 +366,13 @@ impl NodeSet for Router {
     fn dispatch(&mut self, node: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
         match node {
             NODE_RX => self.node_rx(pkt),
-            NODE_ARP => self.node_arp(pkt),
+            NODE_VLAN_IN => self.node_vlan_in(pkt, meta),
+            NODE_ARP => self.node_arp(pkt, meta),
             NODE_IP_INPUT => self.node_ip_input(pkt, meta),
             NODE_FIB => self.node_fib(pkt, meta),
             NODE_NAT => self.node_nat(pkt, meta),
             NODE_FWD => self.node_fwd(pkt, meta),
+            NODE_VLAN_OUT => self.node_vlan_out(pkt, meta),
             NODE_ARP_OUT => self.node_arp_out(pkt, meta),
             NODE_ERROR => self.node_error(pkt, meta),
             _ => EDGE_DROP,
@@ -262,10 +381,46 @@ impl NodeSet for Router {
 }
 
 impl Router {
-    /// Ethernet classification: ARP and IPv4 continue, everything else
-    /// (including runts) is dropped.
-    fn node_rx(&mut self, pkt: &[u8]) -> EdgeId {
-        match ipv4::ethertype(pkt) {
+    /// Entry node: hand the raw frame to VLAN ingress classification.
+    fn node_rx(&mut self, _pkt: &[u8]) -> EdgeId {
+        EDGE_TO_VLAN
+    }
+
+    /// VLAN ingress.
+    ///
+    /// Classify the tag (if any), validate membership for the input port,
+    /// strip a valid tag, and remember the VLAN in the packet metadata.
+    /// Then classify the now-untagged inner frame. Frames the port does
+    /// not carry are dropped and counted rather than leaked into another
+    /// VLAN.
+    fn node_vlan_in(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+
+        let tag = vlan::classify(&pkt[..len]);
+        let vid = match self.vlan.ingress(meta.input_port, tag) {
+            Some(vid) => vid,
+            None => {
+                self.counters.increment_vlan_dropped();
+                return EDGE_DROP;
+            }
+        };
+
+        if let vlan::VlanTag::Tagged(_) = tag {
+            match vlan::strip_tag(pkt, len) {
+                Some((_tagged_vid, new_len)) => meta.len = new_len as u16,
+                None => {
+                    self.counters.increment_vlan_dropped();
+                    return EDGE_DROP;
+                }
+            }
+        }
+        meta.vlan = vid;
+
+        match ipv4::ethertype(&pkt[..meta.len as usize]) {
             Some(ipv4::ETHERTYPE_ARP) => EDGE_TO_ARP,
             Some(ipv4::ETHERTYPE_IPV4) => EDGE_TO_IP,
             _ => {
@@ -277,8 +432,13 @@ impl Router {
 
     /// ARP local processing: learn the sender mapping, answer requests
     /// for our IP, hand replies to the local stack.
-    fn node_arp(&mut self, pkt: &[u8]) -> EdgeId {
-        let parsed = match crate::arp::parse(pkt) {
+    fn node_arp(&mut self, pkt: &[u8], meta: &PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let parsed = match crate::arp::parse(&pkt[..len]) {
             Some(p) => p,
             None => {
                 self.counters.increment_too_short();
@@ -320,6 +480,12 @@ impl Router {
     /// translated back to the internal host before the destination is
     /// compared with `our_ip`.
     fn node_ip_input(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let pkt = &pkt[..len];
         let info = match ipv4::parse(pkt) {
             Some(i) => i,
             None => {
@@ -372,6 +538,12 @@ impl Router {
     ///   addressed to the external (router) address but belongs to an
     ///   internal host.
     fn node_nat(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let pkt = &mut pkt[..len];
         if ipv4::is_fragment(pkt) {
             if self.napt.rule_count() > 0 {
                 self.counters.increment_fragmented();
@@ -585,14 +757,51 @@ impl Router {
     /// Forwarding rewrite: TTL decrement + checksum refresh.
     /// Error counting happens once, in the error node.
     fn node_fwd(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
-        match ipv4::forward_rewrite(pkt) {
-            Ok(()) => EDGE_TO_ARP_OUT,
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        match ipv4::forward_rewrite(&mut pkt[..len]) {
+            Ok(()) => EDGE_TO_VLAN_OUT,
             Err(ipv4::ForwardError::TimeExceeded) => {
                 meta.error_code = ERROR_TTL_EXCEEDED;
                 EDGE_TO_ERROR
             }
             Err(ipv4::ForwardError::Malformed) => {
                 self.counters.increment_too_short();
+                EDGE_DROP
+            }
+        }
+    }
+
+    /// VLAN egress.
+    ///
+    /// Re-insert the tag the frame arrived with when the output port
+    /// carries that VLAN tagged; send it untagged on an access port. A
+    /// VID the output port does not carry is dropped rather than leaked
+    /// untagged. This runs after all L3 work, so the tag is the last
+    /// thing added to the frame.
+    fn node_vlan_out(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        match self.vlan.egress(meta.output_port, meta.vlan) {
+            Some(false) => EDGE_TO_ARP_OUT,
+            Some(true) => match vlan::push_tag(pkt, len, meta.vlan) {
+                Some(new_len) => {
+                    meta.len = new_len as u16;
+                    EDGE_TO_ARP_OUT
+                }
+                None => {
+                    self.counters.increment_vlan_dropped();
+                    EDGE_DROP
+                }
+            },
+            None => {
+                self.counters.increment_vlan_dropped();
                 EDGE_DROP
             }
         }
@@ -610,9 +819,19 @@ impl Router {
                 EDGE_DROP
             }
             None => {
-                self.action = RouterAction::ArpRequest {
-                    target: meta.next_hop,
-                };
+                // Build the request in the verified core so egress VLAN
+                // tagging applies to it exactly like any other frame.
+                match crate::arp::build_request(
+                    &self.our_mac,
+                    &self.our_ip,
+                    &meta.next_hop,
+                    &mut self.out_buf,
+                ) {
+                    Some(len) => {
+                        self.action = RouterAction::ArpRequest { len: len as u16 };
+                    }
+                    None => self.action = RouterAction::Drop,
+                }
                 EDGE_DROP
             }
         }
@@ -620,19 +839,30 @@ impl Router {
 
     /// ICMP error generation into the out buffer.
     fn node_error(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
         let error = match meta.error_code {
             ERROR_UNREACHABLE => IcmpError::DestUnreachable(0),
             ERROR_TTL_EXCEEDED => IcmpError::TimeExceeded,
             _ => return EDGE_DROP,
         };
         self.counters.increment(error);
-        match build_icmp_error(pkt, error, &self.our_ip, &mut self.out_buf) {
+        match build_icmp_error(&pkt[..len], error, &self.our_ip, &mut self.out_buf) {
             Some(len) => {
                 self.action = RouterAction::IcmpError { len: len as u16 };
             }
             None => self.action = RouterAction::Drop,
         }
         EDGE_DROP
+    }
+
+    /// Record the logical length the graph ended with so the driver can
+    /// send the right byte range for `Transmit`/`Local`.
+    fn commit_frame_len(&mut self, meta: &PacketMeta) {
+        self.frame_len = meta.len;
     }
 }
 
@@ -641,6 +871,7 @@ mod verification {
     use super::*;
     use crate::fib::Route;
     use crate::nat::{NatDirection, NatRule};
+    use crate::vlan::{VlanMode, VlanRule};
 
     const OUR_MAC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
     const OUR_IP: [u8; 4] = [10, 0, 2, 15];
@@ -763,7 +994,15 @@ mod verification {
         // No ARP entry for the gateway
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let action = router.process(&mut frame);
-        assert!(action == RouterAction::ArpRequest { target: GATEWAY });
+        let len = match action {
+            RouterAction::ArpRequest { len } => len as usize,
+            _ => panic!("expected ARP request"),
+        };
+        let request = crate::arp::parse(&router.out_buffer()[..len]).unwrap();
+        assert!(request.opcode == crate::arp::ARP_OPCODE_REQUEST);
+        assert!(request.sender_mac == OUR_MAC);
+        assert!(request.sender_ip == OUR_IP);
+        assert!(request.target_ip == GATEWAY);
         // Packet was still rewritten (TTL) but not transmitted
         assert!(frame[22] == 63);
     }
@@ -1376,5 +1615,284 @@ mod verification {
         }) == Ok(()));
         assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_none());
         assert!(router.fib.lookup(&[8, 8, 8, 8], 1).is_some());
+    }
+
+    // --------------------------- VLAN harnesses ---------------------------
+
+    fn make_vlan_router() -> Router {
+        let mut r = Router::new(OUR_MAC, OUR_IP);
+        assert!(r.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 1,
+            vrf: 0,
+        }));
+        r.arp.learn(GATEWAY, GATEWAY_MAC);
+        r
+    }
+
+    fn vlan_rule(port: u8, vid: u16, mode: VlanMode) -> VlanRule {
+        VlanRule { port, vid, mode }
+    }
+
+    /// Copy a 70-byte frame into a buffer with room for a tag.
+    fn with_headroom(frame: &[u8; 70]) -> [u8; 80] {
+        let mut buf = [0u8; 80];
+        buf[..70].copy_from_slice(frame);
+        buf
+    }
+
+    fn make_arp_request_frame() -> [u8; 42] {
+        // A peer asks who has OUR_IP.
+        let mut f = [0u8; 42];
+        f[0..6].copy_from_slice(&[0xFF; 6]);
+        f[6..12].copy_from_slice(&GATEWAY_MAC);
+        f[12] = 0x08;
+        f[13] = 0x06;
+        f[14] = 0x00;
+        f[15] = 0x01;
+        f[16] = 0x08;
+        f[17] = 0x00;
+        f[18] = 6;
+        f[19] = 4;
+        f[20] = 0x00;
+        f[21] = 0x01; // request
+        f[22..28].copy_from_slice(&GATEWAY_MAC);
+        f[28..32].copy_from_slice(&GATEWAY);
+        f[38..42].copy_from_slice(&OUR_IP);
+        f
+    }
+
+    /// Untagged ingress on an access port is assigned its VLAN and the
+    /// frame is re-tagged on a trunk output port, after all L3 rewrites.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_access_to_trunk_retags() {
+        let mut router = make_vlan_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
+        assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        let action = router.process_frame_in_vrf(&mut buf, 70, 0, 0);
+
+        assert!(action == RouterAction::Transmit { port: 1 });
+        assert!(router.frame_len() == 74);
+        assert!(buf[0..6] == GATEWAY_MAC);
+        assert!(buf[12] == 0x81 && buf[13] == 0x00);
+        assert!(buf[14] == 0x00 && buf[15] == 10);
+        assert!(buf[16] == 0x08 && buf[17] == 0x00);
+        // The IP header moved right by four; TTL is still decremented.
+        assert!(buf[26] == 63);
+        assert!(buf[30] == 192 && buf[31] == 168 && buf[32] == 1 && buf[33] == 10);
+        assert!(buf[34] == 8 && buf[35] == 8 && buf[36] == 8 && buf[37] == 8);
+    }
+
+    /// Tagged ingress on a trunk port is stripped before L3 processing;
+    /// the access output port sends it untagged.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_trunk_to_access_strips() {
+        let mut router = make_vlan_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+        assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Access)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+
+        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+
+        assert!(action == RouterAction::Transmit { port: 1 });
+        assert!(router.frame_len() == 70);
+        assert!(buf[0..6] == GATEWAY_MAC);
+        assert!(buf[12] == 0x08 && buf[13] == 0x00);
+        assert!(buf[22] == 63);
+        assert!(crate::ipv4::verify_checksum(&buf[..70]));
+    }
+
+    /// A tag the ingress port does not carry is dropped, not stripped.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_unknown_ingress_tag_is_dropped() {
+        let mut router = make_vlan_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 70, 20) == Some(74));
+
+        assert!(router.process_frame_in_vrf(&mut buf, 74, 0, 0) == RouterAction::Drop);
+        assert!(router.counters.vlan_dropped == 1);
+    }
+
+    /// An untagged frame on a trunk-only port has no access VLAN and is
+    /// dropped once VLAN filtering is configured.
+    #[kani::proof]
+    #[kani::unwind(30)]
+    fn verify_vlan_untagged_on_trunk_is_dropped() {
+        let mut router = make_vlan_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.vlan_dropped == 1);
+    }
+
+    /// The output port must carry the frame's VLAN; otherwise the frame
+    /// is dropped rather than leaked untagged.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn verify_vlan_missing_egress_membership_is_dropped() {
+        let mut router = make_vlan_router();
+        // Access on ingress only; output port 1 has no VLAN 10.
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
+
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.vlan_dropped == 1);
+    }
+
+    /// A tagged frame with no VLAN configuration is rejected: the router
+    /// has no membership to validate it against.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_tagged_without_config_is_dropped() {
+        let mut router = make_router();
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+
+        assert!(router.process_frame_in_vrf(&mut buf, 74, 0, 0) == RouterAction::Drop);
+        assert!(router.counters.vlan_dropped == 1);
+    }
+
+    /// A tagged ARP request gets a tagged reply on the same trunk port.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_arp_reply_is_tagged() {
+        let mut router = make_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+
+        let base = make_arp_request_frame();
+        let mut buf = [0u8; 64];
+        buf[..42].copy_from_slice(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 10) == Some(46));
+
+        let action = router.process_frame_in_vrf(&mut buf, 46, 0, 0);
+        assert!(action == RouterAction::ArpReply { len: 46 });
+
+        let reply = &router.out_buffer()[..46];
+        assert!(reply[12] == 0x81 && reply[13] == 0x00);
+        assert!(reply[14] == 0x00 && reply[15] == 10);
+        assert!(reply[16] == 0x08 && reply[17] == 0x06);
+        // ARP sender IP (payload offset 14) moved right by four.
+        assert!(reply[32..36] == OUR_IP);
+    }
+
+    /// Local delivery sees the stripped frame: the local stack never has
+    /// to understand 802.1Q.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_local_delivery_is_untagged() {
+        let mut router = make_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], OUR_IP);
+        let mut buf = with_headroom(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+
+        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+        assert!(action == RouterAction::Local);
+        assert!(router.frame_len() == 70);
+        assert!(buf[12] == 0x08 && buf[13] == 0x00);
+        assert!(buf[30..34] == OUR_IP);
+    }
+
+    /// An ICMP error generated for a tagged frame is tagged on the way
+    /// back out the same port.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_icmp_error_is_tagged() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+
+        // No FIB route: destination unreachable.
+        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+        assert!(action == RouterAction::IcmpError { len: 74 });
+        let error = &router.out_buffer()[..74];
+        assert!(error[12] == 0x81 && error[13] == 0x00);
+        assert!(error[14] == 0x00 && error[15] == 10);
+        assert!(error[16] == 0x08 && error[17] == 0x00);
+    }
+
+    /// An ARP request for the next hop is tagged according to the output
+    /// port the forwarding lookup chose, not the ingress port: the
+    /// request must leave on the link that can reach that next hop.
+    #[kani::proof]
+    #[kani::unwind(90)]
+    fn verify_vlan_arp_request_uses_output_port() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 1,
+            vrf: 0,
+        }));
+        // Ingress port 0 carries VLAN 10 untagged; output port 1 carries
+        // it tagged. No ARP entry for the gateway, so a request is built.
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
+        assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
+
+        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom(&base);
+        let action = router.process_frame_in_vrf(&mut buf, 70, 0, 0);
+        let len = match action {
+            RouterAction::ArpRequest { len } => len as usize,
+            _ => panic!("expected ARP request"),
+        };
+        assert!(len == 46);
+        let request = &router.out_buffer()[..len];
+        assert!(request[12] == 0x81 && request[13] == 0x00);
+        assert!(request[14] == 0x00 && request[15] == 10);
+        assert!(request[16] == 0x08 && request[17] == 0x06);
+    }
+
+    /// Control-plane VLAN add/delete follows the same table semantics as
+    /// the dataplane view.
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_apply_config_vlan_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
+            0,
+            10,
+            VlanMode::Trunk
+        ))) == Ok(()));
+        assert!(router.vlan.ingress(0, crate::vlan::VlanTag::Tagged(10)).is_some());
+
+        // Re-adding the identical rule is idempotent; conflicting mode is
+        // reported as a full/refused insert.
+        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
+            0,
+            10,
+            VlanMode::Trunk
+        ))) == Ok(()));
+        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
+            0,
+            10,
+            VlanMode::Access
+        ))) == Err(ConfigError::TableFull));
+
+        assert!(router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 }) == Ok(()));
+        assert!(router.vlan.is_empty());
+        assert!(router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 })
+            == Err(ConfigError::NotFound));
     }
 }

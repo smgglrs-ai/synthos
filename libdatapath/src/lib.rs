@@ -30,6 +30,7 @@ pub mod nat;
 pub mod rate_limit;
 pub mod rewrite;
 pub mod router;
+pub mod vlan;
 
 /// Result of running one packet through a processing element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

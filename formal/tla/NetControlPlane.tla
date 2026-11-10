@@ -21,7 +21,7 @@
 \*   - AppliedOnlyByPolicy      no principal other than policy mutates
 \*   - AppliedPolicyWasRegistered  no mutation after policy exit
 \*   - AppliedFromMember        forwarding required live membership
-\*   - FibBounded / NaptBounded fixed-size tables never overflow
+\*   - FibBounded / NaptBounded / VlanBounded  fixed-size tables never overflow
 \*   - VrfSliceBounded          each VRF's slice stays within the table bound
 \*   - FibPartitioned           the FIB is exactly the union of its VRF slices
 \*   - AuthorityKnown           membership is drawn from known clients
@@ -35,6 +35,15 @@
 \* carries the VRF is represented by set membership; its byte-level
 \* encoding is covered by Kani, not by this abstraction. The model has
 \* two VRFs (the smallest set that can exhibit cross-VRF isolation).
+\*
+\* VLAN model: `VlanRules` is the set of `(port, vid)` membership
+\* operations the control plane may install, and `vlan` is the installed
+\* subset. Like NAPT, membership is a single global bounded table and
+\* goes through the same authority chain as every other mutating
+\* command. The table's fixed capacity is `MaxVlan`; the dataplane's
+\* ingress/egress decisions are pure functions of this table and are
+\* covered by Kani, so this specification only checks that VLAN state
+\* can never exceed its bound or be mutated by an unauthorized sender.
 
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -46,8 +55,10 @@ CONSTANTS
     Routes1,        \* routes in VRF 1
     BootRoute,      \* the boot default route (a member of Routes0)
     NaptRules,      \* NAPT operations (opaque values)
+    VlanRules,      \* VLAN membership operations (opaque values)
     MaxRoutes,      \* total FIB capacity
     MaxNapt,        \* NAPT table capacity
+    MaxVlan,        \* VLAN membership table capacity
     MaxLog          \* bound on the observation log (keeps TLC finite)
 
 VARIABLES
@@ -55,10 +66,11 @@ VARIABLES
     authority,      \* set of PIDs that belong to a live session
     fib,            \* set of installed routes
     napt,           \* set of installed NAPT rules
+    vlan,           \* set of installed VLAN membership rules
     applied,        \* sequence of applied operations and their provenance
     denied          \* number of rejected requests
 
-vars == <<registered, authority, fib, napt, applied, denied>>
+vars == <<registered, authority, fib, napt, vlan, applied, denied>>
 
 VRFs == {0, 1}
 VrfRoutes == <<Routes0, Routes1>>
@@ -74,7 +86,7 @@ EntryType ==
      policyUp: BOOLEAN,
      wasMember: BOOLEAN,
      origin: {"forward", "boot"},
-     op: Routes \cup {BootRoute} \cup NaptRules]
+     op: Routes \cup {BootRoute} \cup NaptRules \cup VlanRules]
 
 TypeOK ==
     /\ registered \in BOOLEAN
@@ -83,6 +95,7 @@ TypeOK ==
     /\ BootRoute \in Routes0
     /\ fib \subseteq Routes
     /\ napt \subseteq NaptRules
+    /\ vlan \subseteq VlanRules
     /\ applied \in Seq(EntryType)
     /\ denied \in 0..MaxLog
 
@@ -91,6 +104,7 @@ Init ==
     /\ authority = {}
     /\ fib = {}
     /\ napt = {}
+    /\ vlan = {}
     /\ applied = <<>>
     /\ denied = 0
 
@@ -99,7 +113,7 @@ Authenticate(c) ==
     /\ c \in Clients
     /\ registered
     /\ authority' = authority \cup {c}
-    /\ UNCHANGED <<registered, fib, napt, applied, denied>>
+    /\ UNCHANGED <<registered, fib, napt, vlan, applied, denied>>
 
 \* The session owner (acting through the policy server) ends the
 \* session. Every member of that session loses configuration authority.
@@ -107,14 +121,14 @@ Terminate(c) ==
     /\ c \in authority
     /\ registered
     /\ authority' = authority \ {c}
-    /\ UNCHANGED <<registered, fib, napt, applied, denied>>
+    /\ UNCHANGED <<registered, fib, napt, vlan, applied, denied>>
 
 \* Policy server exits. The kernel clears the registered PID.
 PolicyExit ==
     /\ registered
     /\ registered' = FALSE
     /\ authority' = {}
-    /\ UNCHANGED <<fib, napt, applied, denied>>
+    /\ UNCHANGED <<fib, napt, vlan, applied, denied>>
 
 \* A session member asks the policy server for a route. The server
 \* authenticates the caller from its own table, then the driver
@@ -133,7 +147,7 @@ ForwardRoute(c, r) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r])
-    /\ UNCHANGED <<registered, authority, napt, denied>>
+    /\ UNCHANGED <<registered, authority, napt, vlan, denied>>
 
 \* Same authority chain for NAPT additions.
 ForwardNapt(c, n) ==
@@ -149,7 +163,23 @@ ForwardNapt(c, n) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> n])
-    /\ UNCHANGED <<registered, authority, fib, denied>>
+    /\ UNCHANGED <<registered, authority, fib, vlan, denied>>
+
+\* Same authority chain for VLAN membership changes.
+ForwardVlan(c, w) ==
+    /\ c \in authority
+    /\ registered
+    /\ w \in VlanRules
+    /\ Len(applied) < MaxLog
+    /\ \/ /\ w \notin vlan
+          /\ Cardinality(vlan) < MaxVlan
+          /\ vlan' = vlan \cup {w}
+       \/ /\ w \in vlan
+          /\ vlan' = vlan
+    /\ applied' = Append(applied,
+         [client |-> c, sender |-> Policy, policyUp |-> registered,
+          wasMember |-> c \in authority, origin |-> "forward", op |-> w])
+    /\ UNCHANGED <<registered, authority, fib, napt, denied>>
 
 \* The policy server installs deployment boot policy when net0
 \* announces readiness. This is still a policy-originated command.
@@ -164,7 +194,7 @@ BootInstall ==
     /\ applied' = Append(applied,
          [client |-> Login, sender |-> Policy, policyUp |-> registered,
           wasMember |-> FALSE, origin |-> "boot", op |-> BootRoute])
-    /\ UNCHANGED <<registered, authority, napt, denied>>
+    /\ UNCHANGED <<registered, authority, napt, vlan, denied>>
 
 \* A client that does not hold session authority tries to configure
 \* the router directly. The driver's kernel-attested check rejects it.
@@ -174,7 +204,7 @@ DenyDirect(c) ==
     /\ Len(applied) < MaxLog
     /\ denied < MaxLog
     /\ denied' = denied + 1
-    /\ UNCHANGED <<registered, authority, fib, napt, applied>>
+    /\ UNCHANGED <<registered, authority, fib, napt, vlan, applied>>
 
 \* Modelling stutter: the system can always idle, so a terminal
 \* configuration is not a deadlock.
@@ -187,6 +217,7 @@ Next ==
     \/ PolicyExit
     \/ \E c \in Clients, r \in Routes: ForwardRoute(c, r)
     \/ \E c \in Clients, n \in NaptRules: ForwardNapt(c, n)
+    \/ \E c \in Clients, w \in VlanRules: ForwardVlan(c, w)
     \/ BootInstall
     \/ \E c \in Clients: DenyDirect(c)
 
@@ -214,6 +245,10 @@ FibBounded ==
 
 NaptBounded ==
     Cardinality(napt) <= MaxNapt
+
+\* The VLAN membership table is fixed-size and never overflows.
+VlanBounded ==
+    Cardinality(vlan) <= MaxVlan
 
 \* Every installed route lives in a declared VRF — no route can be
 \* stranded in a domain that the control wire cannot name.

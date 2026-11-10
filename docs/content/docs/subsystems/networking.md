@@ -17,13 +17,15 @@ rationale is in `docs/grout-evaluation.md` (SYNTHOS-042).
 The stack has two layers with a strict boundary:
 
 - **`libdatapath`** — the verified dataplane. A `no_std`, allocation-free
-  library whose entire state (FIB, ARP cache, conntrack flow table, NAT
-  and NAPT rules, counters) is owned by a `Router` struct. It performs no I/O:
-  `Router::process(&mut frame)` (VRF 0) or
-  `Router::process_in_vrf(&mut frame, vrf)` rewrites the frame in place
-  and returns a `RouterAction` (`Transmit`, `Local`, `ArpRequest`,
-  `ArpReply`, `IcmpError`, `Drop`) telling the driver what to do. The
-  verified core decides, the unverified shell acts.
+  library whose entire state (FIB, VLAN membership, ARP cache, conntrack
+  flow table, NAT and NAPT rules, counters) is owned by a `Router` struct.
+  It performs no I/O: `Router::process(&mut frame)` (VRF 0) or
+  `Router::process_frame_in_vrf(&mut buf, len, input_port, vrf)` rewrites
+  the frame in place and returns a `RouterAction` (`Transmit`, `Local`,
+  `ArpRequest`, `ArpReply`, `IcmpError`, `Drop`) telling the driver what
+  to do. `Router::frame_len()` reports the logical length after a VLAN
+  tag was added or removed. The verified core decides, the unverified
+  shell acts.
 - **`net-driver` monomer** — the shell. Owns the igb (Intel 82576) NIC,
   runs the smoltcp TCP stack for local connections, serves client rings
   over shared memory, and executes the actions the router returns.
@@ -36,7 +38,7 @@ path through the graph is ordinary control flow that Kani can check,
 and execution is structurally bounded to 16 hops, so a mis-wired cycle
 can never hang the router.
 
-![Router datapath graph — RX through ARP or IPv4 input, NAT/NAPT, FIB lookup, forwarding rewrite, next-hop resolution, transmit; with local delivery and ICMP error paths](/img/router-graph.svg)
+![Router datapath graph — RX through VLAN ingress (tag strip + membership check) to ARP or IPv4 input, NAT/NAPT, FIB lookup, forwarding rewrite, VLAN egress (tag insert), next-hop resolution, transmit; with local delivery and ICMP error paths](/img/router-graph.svg)
 
 *(Source of truth: `libdatapath/src/router.rs :: build_graph`. The
 ASCII version lives in the same file's doc comment; the behaviors are
@@ -49,6 +51,52 @@ use the external address and pick the wrong next hop. Local delivery is
 likewise decided only after translation, so return traffic addressed to
 the router's external address is forwarded to the internal host instead
 of being handed to the local stack.
+
+VLAN handling is the one place where the Ethernet frame changes length,
+so it brackets the L3 pipeline: `VLAN_IN` classifies and strips the tag
+before ARP/IP look at the frame, and `VLAN_OUT` re-inserts it after all
+L3 rewrites. Every downstream node therefore still sees a plain frame
+with its L3 header at offset 14, and the local stack never has to
+understand 802.1Q.
+
+## VLAN handling
+
+Membership is a fixed table of `(port, vid, mode)` rules:
+
+- **Access** — the port carries that VLAN untagged. It may have at most
+  one access VLAN, and untagged ingress is assigned to it.
+- **Trunk** — the port carries that VLAN tagged; tagged ingress is
+  accepted only for a trunk rule, and the tag is re-inserted on egress.
+
+VIDs `1..=4094` are valid; `0` (priority tag) and `4095` (reserved) are
+rejected by the decoder and by `VlanTable::add_rule`. A tagged frame is
+stripped on ingress and its VID travels in the packet metadata; untagged
+ingress on a port with an access rule is assigned that VID. On egress the
+tag is inserted only when the output port carries the VLAN as a trunk,
+sent untagged on an access port, and **dropped** when the output port has
+no membership — a misconfigured port never leaks traffic into the
+untagged domain. Generated frames obey the same rule for the port they
+leave by: ARP replies and ICMP errors go back out the ingress port, while
+an ARP request goes out the forwarding lookup's output port, so the
+request is tagged for the link that can actually reach the next hop.
+
+With no rules at all the router is not VLAN-configured: untagged frames
+pass through exactly as before, and tagged frames are dropped because
+there is no membership to validate them against. Adding a rule turns
+filtering on. Priority code points are not modelled; tags are written
+with PCP and DEI zero. `vlan_dropped` counts every L2 membership drop.
+
+The dataplane API is `Router::process_frame_in_vrf(&mut buf, len,
+input_port, vrf)`: `buf` is the whole receive buffer, `len` its logical
+length, and the spare capacity is what allows egress to insert a tag.
+`Router::process` and `process_in_vrf` remain the exact-length
+convenience wrappers for traffic that is never tagged.
+
+Locally originated frames built directly by the driver (`NET_CMD_IP_SEND`,
+the smoltcp TCP path, and the ICMP echo reply) do not pass through the
+router and are sent untagged; VLAN policy currently applies to
+received/forwarded frames and to frames the verified core generates
+(ARP, ICMP errors).
 
 ## Verified behaviors
 
@@ -92,6 +140,14 @@ Kani harnesses in `libdatapath` prove, among others:
   absent) in each domain. Deleting a route in one VRF leaves the same
   prefix in every other VRF intact, and out-of-range VRFs are empty
   domains rather than aliases.
+- A VLAN tag round-trips exactly: stripping moves the payload left four
+  bytes and restores the inner ethertype; inserting moves it right and
+  writes the VID. Access and trunk rules are port-scoped, untagged
+  ingress takes the port's access VLAN, tagged ingress needs a trunk
+  rule, and an output port without membership drops instead of leaking.
+  Generated ARP replies and ICMP errors are tagged for the ingress port,
+  ARP requests for the next hop's output port. Priority/DEI bits are
+  always zero.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -101,6 +157,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `graph` | wiring table + `NodeSet` dispatch, bounded execution |
 | `router` | the MVP router assembling everything |
 | `fib` | per-VRF longest-prefix-match forwarding table |
+| `vlan` | 802.1Q membership table, tag classify/strip/push |
 | `ipv4` | parse, checksum, TTL forwarding rewrite |
 | `arp` | MAC/IP cache, frame parse, request/reply builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
@@ -112,11 +169,11 @@ Kani harnesses in `libdatapath` prove, among others:
 ## Control plane
 
 The router has no compile-time routing policy. Routes, static NAT rules,
-and NAPT rules are installed at runtime through a capability-mediated
-IPC path:
+NAPT rules, and VLAN membership are installed at runtime through a
+capability-mediated IPC path:
 
 ```
-session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT──► net0
+session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT/VLAN──► net0
        ▲                            │                            │
        │                     SessionTable.is_member()            │
        │                            │                            ▼
@@ -155,6 +212,8 @@ is the opcode; the remaining bytes are the payload.
 | `0x23` | `NAPT_DEL` | same layout | 9 |
 | `0x24` | `NAT_ADD` | `old_ip:4, new_ip:4, direction:1` | 9 |
 | `0x25` | `NAT_DEL` | same layout | 9 |
+| `0x26` | `VLAN_ADD` | `port:1, vid:2, mode:1` | 4 |
+| `0x27` | `VLAN_DEL` | same layout; `mode` ignored | 4 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
@@ -162,7 +221,10 @@ zero. A non-canonical network is rejected instead of normalized, so a
 client cannot install a prefix that is invisible to deletion. `vrf`
 selects the routing domain (`0..15`); it is part of route identity, so
 `ROUTE_DEL` removes only the matching prefix in that VRF. Values at or
-above the bound are rejected as malformed.
+above the bound are rejected as malformed. For VLAN rules, `mode` is `0`
+for access (untagged) and `1` for trunk (tagged); identity is
+`(port, vid)`, so `VLAN_DEL` ignores `mode`. VIDs `1..=4094` are
+accepted, and reserved or unknown values are rejected as malformed.
 
 The reply is one status byte. Codes `0`--`4` are produced by the
 driver; code `5` is added by the policy server on the mediated path so
@@ -177,8 +239,9 @@ a broker-side failure is never mistaken for a full table.
 | `4` | malformed payload (short, bad prefix, non-canonical network, bad direction) |
 | `5` | unavailable (policy server could not reach `net0`) |
 
-The policy server forwards only the six configuration opcodes above;
-it is a configuration broker, not a general proxy for `net0`.
+The policy server forwards only the configuration opcodes above
+(`0x20`--`0x27`); it is a configuration broker, not a general proxy for
+`net0`.
 
 ### Boot policy
 
@@ -191,27 +254,28 @@ policy server is registered, the router simply has no routes.
 ### Verification
 
 The payload decoder, the canonical-network check, the table mutations,
-the VRF partition, and the status mapping are pure functions in
-`libdatapath::config` and `Router::apply_config`, covered by Kani
-harnesses (decode round-trips, malformed rejection, VRF bounds and
-isolation, delete-match semantics, table-full reporting). The session
-table and the sender predicate are pure state in `libsynthos::policy`
-and are likewise Kani-checked. The protocol-level authority chain —
+the VRF partition, the VLAN table semantics, and the status mapping are
+pure functions in `libdatapath::config`, `libdatapath::vlan`, and
+`Router::apply_config`, covered by Kani harnesses (decode round-trips,
+malformed rejection, VRF bounds and isolation, delete-match semantics,
+table-full reporting, tag round-trip, one-access-VLAN-per-port, and
+ingress/egress membership). The session table and the sender predicate
+are pure state in `libsynthos::policy` and are likewise Kani-checked. The protocol-level authority chain —
 policy-only application, live-membership forwarding, post-exit denial,
-and bounded per-VRF slices — is model-checked in
+bounded per-VRF slices, and a bounded VLAN table — is model-checked in
 `formal/tla/NetControlPlane.tla`; the state/action mapping is documented
 in `formal/refinement/net-control-refinement.md`.
 
 ## Roadmap
 
-Phase 2's control plane and per-VRF FIB are implemented: route/NAPT/NAT
-configuration over mediated IPC, boot policy owned by the policy server,
-no compile-time default route in the driver, and route lookups
-partitioned by VRF. NAPT itself is implemented: TCP/UDP port and ICMP
-echo identifier translation with conntrack-allocated ephemeral keys.
-Still outstanding in phase 2 is VLAN handling. NAT/NAPT/ARP state is
-currently global rather than per-VRF (a documented limitation: overlapping
-addresses in different VRFs would share translation state). ICMP error
+Phase 2 is complete: route/NAPT/NAT/VLAN configuration over mediated
+IPC, boot policy owned by the policy server, no compile-time default
+route in the driver, route lookups partitioned by VRF, 802.1Q access and
+trunk handling at the L2 boundary, and NAPT with TCP/UDP port and ICMP
+echo identifier translation from conntrack-allocated ephemeral keys.
+NAT/NAPT/ARP state is currently global rather than per-VRF (a documented
+limitation: overlapping addresses in different VRFs would share
+translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured. Phase 3 targets IPv6, tunneling, and hardware
 checksum offload under bit-exactness equivalence proofs. See

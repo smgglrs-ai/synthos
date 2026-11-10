@@ -14,14 +14,18 @@
 //! ROUTE_ADD/DEL  [network:4][prefix_len:1][next_hop:4][port:1][vrf:1]  (11 bytes)
 //! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]          (9 bytes)
 //! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]                     (9 bytes)
+//! VLAN_ADD/DEL   [port:1][vid:2][mode:1]                               (4 bytes)
 //! ```
 //!
 //! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
 //! the routing domain (`0..MAX_VRFS`); it is part of route identity, so
 //! add and delete agree only when both the prefix and the VRF match.
+//! VLAN `mode` is 0 for an untagged access port and 1 for a tagged trunk
+//! port; identity is `(port, vid)`, so delete ignores the mode.
 
 use crate::fib::{Route, MAX_VRFS};
 use crate::nat::{NatDirection, NatRule, NaptRule};
+use crate::vlan::{VlanMode, VlanRule};
 
 /// Control-plane command opcodes. The user-space client mirrors these
 /// in `libsynthos::net`; keep the two definitions in sync.
@@ -31,6 +35,8 @@ pub const CMD_NAPT_ADD: u8 = 0x22;
 pub const CMD_NAPT_DEL: u8 = 0x23;
 pub const CMD_NAT_ADD: u8 = 0x24;
 pub const CMD_NAT_DEL: u8 = 0x25;
+pub const CMD_VLAN_ADD: u8 = 0x26;
+pub const CMD_VLAN_DEL: u8 = 0x27;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -52,6 +58,10 @@ pub enum ConfigOp {
     NaptDel(NaptRule),
     NatAdd(NatRule),
     NatDel(NatRule),
+    VlanAdd(VlanRule),
+    /// Identity is `(port, vid)`; the mode of the removed rule is
+    /// irrelevant to the delete.
+    VlanDel { port: u8, vid: u16 },
 }
 
 /// Why a configuration request could not be applied.
@@ -182,6 +192,33 @@ pub fn decode_nat(data: &[u8]) -> Result<NatRule, ConfigError> {
     })
 }
 
+/// Decode a VLAN add/delete payload.
+///
+/// Layout: `[port:1][vid:2][mode:1]` (4 bytes). `mode` is 0 for an
+/// access port and 1 for a trunk port; reserved VIDs and unknown modes
+/// are rejected rather than stored.
+pub fn decode_vlan(data: &[u8]) -> Result<VlanRule, ConfigError> {
+    if data.len() < 4 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let vid = ((data[1] as u16) << 8) | data[2] as u16;
+    if !crate::vlan::valid_vid(vid) {
+        return Err(ConfigError::Malformed);
+    }
+
+    let mode = match VlanMode::from_u8(data[3]) {
+        Some(mode) => mode,
+        None => return Err(ConfigError::Malformed),
+    };
+
+    Ok(VlanRule {
+        port: data[0],
+        vid,
+        mode,
+    })
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -195,6 +232,11 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         CMD_NAPT_DEL => decode_napt(payload).map(ConfigOp::NaptDel),
         CMD_NAT_ADD => decode_nat(payload).map(ConfigOp::NatAdd),
         CMD_NAT_DEL => decode_nat(payload).map(ConfigOp::NatDel),
+        CMD_VLAN_ADD => decode_vlan(payload).map(ConfigOp::VlanAdd),
+        CMD_VLAN_DEL => decode_vlan(payload).map(|rule| ConfigOp::VlanDel {
+            port: rule.port,
+            vid: rule.vid,
+        }),
         _ => Err(ConfigError::Malformed),
     }
 }
@@ -351,7 +393,9 @@ mod verification {
                 && cmd != CMD_NAPT_ADD
                 && cmd != CMD_NAPT_DEL
                 && cmd != CMD_NAT_ADD
-                && cmd != CMD_NAT_DEL,
+                && cmd != CMD_NAT_DEL
+                && cmd != CMD_VLAN_ADD
+                && cmd != CMD_VLAN_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -404,5 +448,53 @@ mod verification {
         assert!(zero.network == one.network);
         assert!(zero.prefix_len == one.prefix_len);
         assert!(zero.vrf != one.vrf);
+    }
+
+    #[kani::proof]
+    fn verify_decode_vlan_roundtrip() {
+        let vid: u16 = kani::any();
+        kani::assume(crate::vlan::valid_vid(vid));
+        let port: u8 = kani::any();
+        let mode: u8 = kani::any();
+        kani::assume(mode <= 1);
+
+        let data = [port, (vid >> 8) as u8, vid as u8, mode];
+        let rule = decode_vlan(&data).unwrap();
+        assert!(rule.port == port);
+        assert!(rule.vid == vid);
+        assert!(rule.mode.as_u8() == mode);
+    }
+
+    #[kani::proof]
+    fn verify_decode_vlan_rejects_bad_vid_or_mode() {
+        let short = [0u8; 3];
+        assert!(decode_vlan(&short) == Err(ConfigError::Malformed));
+
+        // VID 0 and 4095 are reserved.
+        assert!(decode_vlan(&[0, 0, 0, 1]) == Err(ConfigError::Malformed));
+        assert!(decode_vlan(&[0, 0x0F, 0xFF, 1]) == Err(ConfigError::Malformed));
+
+        // Unknown mode.
+        assert!(decode_vlan(&[0, 0, 10, 2]) == Err(ConfigError::Malformed));
+
+        // Valid boundary values.
+        assert!(decode_vlan(&[0, 0, 1, 1]).is_ok());
+        assert!(decode_vlan(&[0, 0x0F, 0xFE, 0]).is_ok());
+    }
+
+    /// Add and delete decode the same `(port, vid)` identity even when
+    /// the delete names a different mode.
+    #[kani::proof]
+    fn verify_decode_vlan_del_identity_ignores_mode() {
+        let add = [2u8, 0, 42, 1];
+        let del = [2u8, 0, 42, 0];
+        match (decode(CMD_VLAN_ADD, &add), decode(CMD_VLAN_DEL, &del)) {
+            (Ok(ConfigOp::VlanAdd(a)), Ok(ConfigOp::VlanDel { port, vid })) => {
+                assert!(a.port == port);
+                assert!(a.vid == vid);
+                assert!(a.vid == 42);
+            }
+            _ => panic!("decode failed"),
+        }
     }
 }

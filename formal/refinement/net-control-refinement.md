@@ -15,7 +15,7 @@ model, and that each spec invariant has a code-level harness.
 The specification models the SYNTHOS-042 phase-2 configuration path:
 
 ```text
-session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT──► net0
+session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT/VLAN──► net0
 ```
 
 Two independent checks protect the driver's mutating path:
@@ -25,21 +25,22 @@ Two independent checks protect the driver's mutating path:
 2. The driver admits a message only from the kernel-registered
    PolicyServer PID (`libsynthos::policy::is_server`).
 
-TLC explores 402,625 distinct states (1,901,842 generated) with no
-invariant violation. The model now partitions the FIB into one slice per
+TLC explores 773,525 distinct states (3,639,126 generated) with no
+invariant violation. The model partitions the FIB into one slice per
 VRF (`Routes0`, `Routes1`), so cross-VRF isolation and slice bounds
-are checked alongside the authority chain. The code-level halves are
+are checked alongside the authority chain, and it carries the VLAN
+membership table as a second bounded set. The code-level halves are
 covered by Kani:
 
-- `libdatapath`: the control-plane slice added 20 harnesses (libdatapath
-  then 132, now 140 with the ICMP echo translation slice, plus the
-  per-VRF slice) for payload decoding, canonical networks, deletion
-  semantics, VRF bounds/isolation, and table-capacity reporting.
-- `libsynthos`: 12 new harnesses — 10 session/authority harnesses
-  (including `verify_is_policy_sender_*` and `verify_non_member_*`) plus
-  2 status-byte mapping harnesses that keep broker-side `Unavailable`
-  distinct from the driver's `TableFull`; the per-VRF slice adds
-  `verify_encode_route_layout_includes_vrf`.
+- `libdatapath`: 183 harnesses in total. The control plane and VRF
+  slices cover payload decoding, canonical networks, deletion semantics,
+  VRF bounds/isolation, and table-capacity reporting; the VLAN slice adds
+  17 in `vlan.rs`, 11 on the packet path, and 3 decoder harnesses.
+- `libsynthos`: 12 session/authority harnesses (including
+  `verify_is_policy_sender_*` and `verify_non_member_*`), 2 status-byte
+  mapping harnesses that keep broker-side `Unavailable` distinct from the
+  driver's `TableFull`, `verify_encode_route_layout_includes_vrf` for the
+  VRF byte, and 2 VLAN wire-layout harnesses.
 
 **Status:** complete for the modelled abstraction. Gaps are recorded in
 section 6.
@@ -55,6 +56,7 @@ section 6.
 | `fib` | installed routes, partitioned by VRF | `Router.fib: Fib` (`Route.vrf`, `lookup(ip, vrf)`) | `libdatapath/src/fib.rs` |
 | `Routes0` / `Routes1` | configured route values per VRF | `Route.vrf == 0` / `== 1`; `MAX_VRFS` bounds the wire byte | `libdatapath/src/fib.rs`, `libdatapath/src/config.rs` |
 | `napt` | installed NAPT rules | `Router.napt: NaptTable` | `libdatapath/src/nat.rs` |
+| `vlan` | installed VLAN membership rules | `Router.vlan: VlanTable` | `libdatapath/src/vlan.rs` |
 | `applied` | observation log of applied ops | one status-byte reply per command; the log is a verification abstraction, not runtime state | `monomers/net-driver/src/main.rs` |
 | `denied` | rejected request count | `STATUS_DENIED` replies | same |
 
@@ -65,6 +67,7 @@ section 6.
 α(session_table)      = { pid | table.is_member(pid) }
 α(router.fib)         = { route | route ∈ fib.routes, route ≠ None }
 α(router.napt)        = { rule | rule ∈ napt.rules, rule ≠ None }
+α(router.vlan)        = { rule | rule ∈ vlan.rules, rule ≠ None }
 α(reply status)       = append [client, sender, policyUp, wasMember, op]
                         to `applied` iff status = STATUS_OK
 ```
@@ -85,6 +88,7 @@ harnesses observe directly.
 | `PolicyExit` | policy process exit → kernel clears the registered PID → `server_pid() == None` |
 | `ForwardRoute(c, r)` | `NetConfig::route_add` → `CMD_NET_CONFIG` → `handle_net_config` → `ipc::call(net0)` → `config::decode` → `Router::apply_config` |
 | `ForwardNapt(c, n)` | `NetConfig::napt_add` → same path with `CMD_NAPT_ADD` |
+| `ForwardVlan(c, w)` | `NetConfig::vlan_add` → same path with `CMD_VLAN_ADD` |
 | `BootInstall` | net-driver sends `NET_EVENT_READY` after registering `net0` → `install_boot_route()` → `NetControl::route_add` |
 | `DenyDirect(c)` | driver's `is_control_authority(msg.from)` is false → `STATUS_DENIED`, no table mutation |
 | `Idle` | the driver/policy loops block in `ipc::receive`; no state change |
@@ -107,6 +111,7 @@ before the next is dequeued.
 | `VrfSliceBounded` | `verify_apply_config_route_vrf_isolation`, `verify_vrf_isolation`, `verify_same_prefix_two_vrfs_and_delete_isolation` |
 | `FibPartitioned` / `FibVrfsKnown` | `verify_vrf_isolation`, `verify_remove_route_requires_matching_vrf`, `verify_decode_route_rejects_vrf_out_of_range`, `verify_vrf_bounds_rejected` |
 | `NaptBounded` | `verify_napt_rule_capacity`, `verify_napt_remove_rule_stops_matching` |
+| `VlanBounded` | `verify_rule_capacity`, `verify_apply_config_vlan_add_then_delete` |
 | `TypeOK` | `verify_decode_route_roundtrip`, `verify_decode_napt_roundtrip`, `verify_decode_nat_roundtrip_and_direction` |
 | `LogBounded` | modelling bound only (the runtime keeps no log); not a safety property of the implementation |
 
@@ -131,6 +136,23 @@ Additional code-level properties that strengthen the spec's abstraction:
 - `verify_nat_remove_rule_requires_full_match` /
   `verify_napt_remove_rule_requires_full_match`: rules are removed only
   on an exact match, so a spec-level op identifies at most one entry.
+- `verify_ingress_access_and_trunk`, `verify_egress_is_port_scoped`,
+  `verify_identical_rule_is_idempotent`, and
+  `verify_one_access_vlan_per_port`: VLAN membership is keyed by
+  `(port, vid)`, an identical re-add is idempotent, and a port has at
+  most one access VLAN — matching the spec's set-of-ops abstraction.
+- `verify_vlan_access_to_trunk_retags`, `verify_vlan_trunk_to_access_strips`,
+  and `verify_vlan_missing_egress_membership_is_dropped`: tag handling
+  is a pure function of the membership table at both boundaries.
+- `verify_vlan_arp_request_uses_output_port`,
+  `verify_vlan_arp_reply_is_tagged`, and
+  `verify_vlan_icmp_error_is_tagged`: a generated frame is tagged for the
+  port it actually leaves by — the output port for an ARP request, the
+  ingress port for a reply or ICMP error.
+- `verify_vlan_unknown_ingress_tag_is_dropped`,
+  `verify_vlan_untagged_on_trunk_is_dropped`, and
+  `verify_vlan_tagged_without_config_is_dropped`: frames the port does
+  not carry are dropped instead of leaking across the L2 boundary.
 
 ---
 
@@ -154,7 +176,7 @@ step to one TLA+ action by the table in section 3. For every step:
 3. **Bounded mutation.** A table insert succeeds only when a free slot
    exists; otherwise the driver returns `STATUS_TABLE_FULL` and the
    table is unchanged. This is exactly the guarded union in
-   `ForwardRoute`/`ForwardNapt`.
+   `ForwardRoute`/`ForwardNapt`/`ForwardVlan`.
 4. **Stutter.** A denied or malformed request leaves the tables
    unchanged, matching `DenyDirect` and the spec's `UNCHANGED` clauses.
 
@@ -179,11 +201,11 @@ accepted by `Spec`, and every invariant in section 4 is preserved.
 - **Multiple policy servers.** The kernel permits exactly one registered
   policy server. The spec assumes `Policy` is unique; the kernel's
   `register_policy_server` returns an error on a second registration.
-- **Duplicate adds.** The spec treats `fib`/`napt` as sets, so re-adding
-  the same op is a no-op. The implementation appends a second entry when
-  there is a free slot. Forwarding and NAT are semantically idempotent
-  for the duplicate (first match wins), and the capacity bound still
-  holds, but a repeated add consumes a slot and deletion removes only
-  one matching entry.
+- **Duplicate adds.** The spec treats `fib`/`napt`/`vlan` as sets, so
+  re-adding the same op is a no-op. Route and NAPT tables append a second
+  entry when there is a free slot (forwarding and NAT are semantically
+  idempotent, first match wins). VLAN membership treats an identical
+  `(port, vid, mode)` as idempotent and reports a conflicting mode as
+  `TableFull`; the spec abstracts both to set union.
 - **Denial count.** `denied` is bounded only to keep TLC finite; it has
   no counterpart in the implementation.

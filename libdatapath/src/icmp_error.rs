@@ -12,6 +12,7 @@ pub struct DropCounters {
     pub too_short: u64,
     pub fragmented: u64,
     pub napt_exhausted: u64,
+    pub vlan_dropped: u64,
     pub hook_dropped: u64,
 }
 
@@ -24,6 +25,7 @@ impl DropCounters {
             too_short: 0,
             fragmented: 0,
             napt_exhausted: 0,
+            vlan_dropped: 0,
             hook_dropped: 0,
         }
     }
@@ -52,6 +54,14 @@ impl DropCounters {
     /// dropped instead.
     pub fn increment_napt_exhausted(&mut self) {
         self.napt_exhausted += 1;
+    }
+
+    /// Dropped at the L2 boundary: the frame carried a VLAN the ingress
+    /// port does not carry, or the output port does not carry the frame's
+    /// VLAN. Dropping (rather than stripping) keeps a misconfigured port
+    /// from leaking traffic into the untagged domain.
+    pub fn increment_vlan_dropped(&mut self) {
+        self.vlan_dropped += 1;
     }
 
     pub fn increment_hook_dropped(&mut self) {
