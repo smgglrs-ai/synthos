@@ -35,13 +35,11 @@ path through the graph is ordinary control flow that Kani can check,
 and execution is structurally bounded to 16 hops, so a mis-wired cycle
 can never hang the router.
 
-```plain
-           ┌─ ARP ──► (learn / reply / local)
-RX ────────┤
-           └─ IP_INPUT ──► FIB ──► NAT ──► FWD ──► ARP_OUT ──► Transmit
-                │           │                        │
-                └─ our IP ──► Local      ERROR ◄─────┘ (TTL / unreachable)
-```
+![Router datapath graph — RX through ARP or IPv4 input, FIB lookup, NAT, forwarding rewrite, next-hop resolution, transmit; with local delivery and ICMP error paths](/img/router-graph.svg)
+
+*(Source of truth: `libdatapath/src/router.rs :: build_graph`. The
+ASCII version lives in the same file's doc comment; the behaviors are
+pinned by the Kani harnesses below.)*
 
 ## Verified behaviors
 

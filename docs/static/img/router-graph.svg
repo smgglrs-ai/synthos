@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 600" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" role="img">
+  <title>libdatapath router — MVP datapath graph</title>
+  <desc>RX classifies Ethernet frames into ARP, IPv4, or drop. IPv4 input delivers to the local stack or looks up the FIB; hits go through conntrack and NAT, forwarding rewrite decrements TTL and refreshes the checksum, then next-hop resolution rewrites the MAC and transmits. FIB misses and TTL expiry generate ICMP errors; unknown next hops generate ARP requests.</desc>
+
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#f87171"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#4ade80"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1180" height="600" rx="16" fill="#0f172a" stroke="#1e293b"/>
+
+  <!-- Title -->
+  <text x="30" y="42" font-size="21" font-weight="600" fill="#60a5fa">libdatapath router — MVP datapath graph</text>
+  <text x="30" y="66" font-size="12" fill="#94a3b8">wiring: libdatapath/src/router.rs :: build_graph&#160;&#160;&#183;&#160;&#160;behavior: Kani harnesses in the same module</text>
+
+  <!-- ============================== Edges ============================== -->
+  <!-- RX -> ARP (up) -->
+  <path d="M 75 280 V 186" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="86" y="236" font-size="11" fill="#94a3b8">ARP</text>
+
+  <!-- RX -> IP_INPUT -->
+  <line x1="120" y1="308" x2="190" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="155" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">IPv4</text>
+
+  <!-- RX -> Drop (other ethertypes) -->
+  <path d="M 75 336 V 460" fill="none" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow)"/>
+  <text x="86" y="404" font-size="11" fill="#64748b">other</text>
+
+  <!-- ARP -> Local (replies go to the local stack) -->
+  <line x1="120" y1="158" x2="190" y2="158" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="155" y="150" font-size="10" fill="#94a3b8" text-anchor="middle">reply</text>
+
+  <!-- ARP -> ArpReply (request addressed to us) -->
+  <path d="M 75 130 V 105 H 420 V 130" fill="none" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
+  <text x="250" y="97" font-size="11" fill="#fbbf24" text-anchor="middle">request for us</text>
+
+  <!-- IP_INPUT -> Local (destination is our address) -->
+  <path d="M 250 280 V 186" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="260" y="238" font-size="11" fill="#94a3b8">dst = us</text>
+
+  <!-- IP_INPUT -> FIB (transit, valid checksum) -->
+  <line x1="310" y1="308" x2="370" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="340" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">transit</text>
+
+  <!-- FIB -> NAT (hit) -->
+  <line x1="470" y1="308" x2="530" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="500" y="300" font-size="11" fill="#94a3b8" text-anchor="middle">hit</text>
+
+  <!-- FIB -> ERROR (miss) -->
+  <path d="M 400 336 V 460" fill="none" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+  <text x="410" y="404" font-size="11" fill="#f87171">miss</text>
+
+  <!-- NAT -> FWD (unconditional) -->
+  <line x1="640" y1="308" x2="700" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- FWD -> ARP_OUT (TTL decremented, checksum refreshed) -->
+  <line x1="800" y1="308" x2="855" y2="308" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="827" y="300" font-size="10" fill="#94a3b8" text-anchor="middle">TTL&#8722;1</text>
+
+  <!-- FWD -> ERROR (TTL expired) -->
+  <path d="M 750 336 V 430 H 450 V 460" fill="none" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+  <text x="758" y="390" font-size="11" fill="#f87171">TTL &#8804; 1</text>
+
+  <!-- ARP_OUT -> Transmit (next-hop MAC resolved) -->
+  <line x1="975" y1="308" x2="1030" y2="308" stroke="#4ade80" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="1002" y="300" font-size="10" fill="#94a3b8" text-anchor="middle">MAC ok</text>
+
+  <!-- ARP_OUT -> ArpRequest (no cache entry) -->
+  <path d="M 915 336 V 460" fill="none" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
+  <text x="926" y="404" font-size="11" fill="#fbbf24">miss</text>
+
+  <!-- ERROR -> IcmpError (build the error frame) -->
+  <path d="M 470 488 H 530" fill="none" stroke="#f87171" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-red)"/>
+  <text x="500" y="480" font-size="10" fill="#f87171" text-anchor="middle">build</text>
+
+  <!-- ============================== Nodes ============================== -->
+  <!-- RX -->
+  <rect x="30" y="280" width="90" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="75" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">RX</text>
+  <text x="75" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">classify</text>
+
+  <!-- ARP -->
+  <rect x="30" y="130" width="90" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="75" y="155" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">ARP</text>
+  <text x="75" y="172" font-size="10" fill="#94a3b8" text-anchor="middle">learn</text>
+
+  <!-- IP_INPUT -->
+  <rect x="190" y="280" width="120" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="250" y="305" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">IP_INPUT</text>
+  <text x="250" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">validate</text>
+
+  <!-- FIB -->
+  <rect x="370" y="280" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="420" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">FIB</text>
+  <text x="420" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">longest prefix</text>
+
+  <!-- NAT -->
+  <rect x="530" y="280" width="110" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="585" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">NAT</text>
+  <text x="585" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">conntrack + NAT</text>
+
+  <!-- FWD -->
+  <rect x="700" y="280" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="750" y="305" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">FWD</text>
+  <text x="750" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">TTL + checksum</text>
+
+  <!-- ARP_OUT -->
+  <rect x="855" y="280" width="120" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="915" y="305" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">ARP_OUT</text>
+  <text x="915" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">next-hop MAC</text>
+
+  <!-- ERROR -->
+  <rect x="370" y="460" width="100" height="56" rx="10" fill="#1e293b" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="420" y="485" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">ERROR</text>
+  <text x="420" y="502" font-size="10" fill="#f87171" text-anchor="middle">ICMP error</text>
+
+  <!-- ============================ Outcomes ============================ -->
+  <!-- Local -->
+  <rect x="190" y="130" width="120" height="56" rx="28" fill="#0b1220" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="250" y="155" font-size="13" font-weight="600" fill="#fbbf24" text-anchor="middle">Local</text>
+  <text x="250" y="172" font-size="10" fill="#94a3b8" text-anchor="middle">local stack</text>
+
+  <!-- ArpReply -->
+  <rect x="360" y="130" width="120" height="56" rx="28" fill="#0b1220" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="420" y="155" font-size="12" font-weight="600" fill="#fbbf24" text-anchor="middle">ArpReply</text>
+  <text x="420" y="172" font-size="10" fill="#94a3b8" text-anchor="middle">request for us</text>
+
+  <!-- Drop -->
+  <rect x="30" y="460" width="90" height="56" rx="28" fill="#0b1220" stroke="#64748b" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="75" y="485" font-size="13" font-weight="600" fill="#cbd5e1" text-anchor="middle">Drop</text>
+  <text x="75" y="502" font-size="10" fill="#94a3b8" text-anchor="middle">discard</text>
+
+  <!-- IcmpError -->
+  <rect x="530" y="460" width="130" height="56" rx="28" fill="#0b1220" stroke="#ef4444" stroke-width="1.5"/>
+  <text x="595" y="485" font-size="12" font-weight="600" fill="#f87171" text-anchor="middle">IcmpError</text>
+  <text x="595" y="502" font-size="10" fill="#94a3b8" text-anchor="middle">generated frame</text>
+
+  <!-- ArpRequest -->
+  <rect x="855" y="460" width="120" height="56" rx="28" fill="#0b1220" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <text x="915" y="485" font-size="12" font-weight="600" fill="#fbbf24" text-anchor="middle">ArpRequest</text>
+  <text x="915" y="502" font-size="10" fill="#94a3b8" text-anchor="middle">resolve next hop</text>
+
+  <!-- Transmit -->
+  <rect x="1030" y="280" width="120" height="56" rx="28" fill="#0b1220" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="1090" y="305" font-size="13" font-weight="600" fill="#4ade80" text-anchor="middle">Transmit</text>
+  <text x="1090" y="322" font-size="10" fill="#94a3b8" text-anchor="middle">egress port</text>
+
+  <!-- ============================== Legend ============================== -->
+  <rect x="30" y="550" width="14" height="14" rx="3" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="52" y="562" font-size="11" fill="#94a3b8">graph node</text>
+
+  <rect x="160" y="550" width="14" height="14" rx="7" fill="#0b1220" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 2"/>
+  <text x="182" y="562" font-size="11" fill="#94a3b8">RouterAction</text>
+
+  <line x1="300" y1="557" x2="336" y2="557" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="344" y="562" font-size="11" fill="#94a3b8">packet path</text>
+
+  <line x1="452" y1="557" x2="488" y2="557" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+  <text x="496" y="562" font-size="11" fill="#94a3b8">drop / ICMP error</text>
+
+  <line x1="632" y1="557" x2="668" y2="557" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow-amber)"/>
+  <text x="676" y="562" font-size="11" fill="#94a3b8">frame generated</text>
+
+  <line x1="800" y1="557" x2="836" y2="557" stroke="#4ade80" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+  <text x="844" y="562" font-size="11" fill="#94a3b8">transmit</text>
+</svg>
