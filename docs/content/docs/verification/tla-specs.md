@@ -5,7 +5,7 @@ weight = 10
 
 SynthOS uses [TLA+](https://lamport.azurewebsites.net/tla/tla.html) for protocol-level model checking. Each specification models a kernel subsystem as a state machine and defines invariants (safety properties) and liveness properties that TLC exhaustively checks across all reachable states.
 
-There are 40 TLA+ specification files defining 115+ properties across 17 verified specifications.
+There are over 50 TLA+ specification files defining 115+ properties across the verified subsystems.
 
 ## Specifications by Subsystem
 
@@ -54,6 +54,7 @@ There are 40 TLA+ specification files defining 115+ properties across 17 verifie
 | `PolicyServer.tla` | PolicyConsistency, DecisionDeterminism | User-space policy server for dynamic access control decisions |
 | `SessionLifecycle.tla` | SessionIsolation, LoginLogoutCorrectness | Capability-based session lifecycle (no UNIX uid/gid) |
 | `ServiceRegistry.tla` | RegistrationUniqueness, LookupCorrectness | Named service registration and lookup for IPC endpoint discovery |
+| `NetControlPlane.tla` | AppliedOnlyByPolicy, AppliedPolicyWasRegistered, AppliedFromMember, FibBounded, NaptBounded | Router configuration authority: kernel-attested policy PID, session-gated forwarding, post-exit denial |
 
 ### Boot and Initialization
 

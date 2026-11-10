@@ -1,0 +1,171 @@
+# Router Control Plane Refinement Mapping
+
+**Date:** 2026-11-10
+**Spec:** `formal/tla/NetControlPlane.tla`
+**Implementation:** `monomers/policy-server`, `monomers/net-driver`,
+`libsynthos/src/policy.rs`, `libsynthos/src/net.rs`,
+`libdatapath/src/config.rs`
+**Goal:** Show that the Rust control plane refines the TLA+ authority
+model, and that each spec invariant has a code-level harness.
+
+---
+
+## 1. Executive summary
+
+The specification models the SYNTHOS-042 phase-2 configuration path:
+
+```text
+session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT──► net0
+```
+
+Two independent checks protect the driver's mutating path:
+
+1. The policy server admits a client only while that PID is a member of
+   a live session (`SessionTable::is_member`).
+2. The driver admits a message only from the kernel-registered
+   PolicyServer PID (`libsynthos::policy::is_server`).
+
+TLC explores 335,706 states (70,025 distinct) with no invariant
+violation. The code-level halves are covered by Kani:
+
+- `libdatapath`: 20 new harnesses (132 total) for payload decoding,
+  canonical networks, deletion semantics, and table-capacity reporting.
+- `libsynthos`: 12 new harnesses — 10 session/authority harnesses
+  (including `verify_is_policy_sender_*` and `verify_non_member_*`) plus
+  2 status-byte mapping harnesses that keep broker-side `Unavailable`
+  distinct from the driver's `TableFull`.
+
+**Status:** complete for the modelled abstraction. Gaps are recorded in
+section 6.
+
+---
+
+## 2. State correspondence
+
+| TLA+ variable | Meaning | Rust equivalent | Location |
+|---|---|---|---|
+| `registered` | kernel holds a live policy PID | `Option<ProcessId>` from `INFO_GET_POLICY_SERVER_PID`; kernel `POLICY_SERVER_PID` | `catalyst/src/ipc.rs`, `libsynthos/src/policy.rs` |
+| `authority` | PIDs in a live session | `SessionTable.sessions` + `SessionTable.members`; `is_member` | `libsynthos/src/policy.rs` |
+| `fib` | installed routes | `Router.fib: Fib` | `libdatapath/src/fib.rs` |
+| `napt` | installed NAPT rules | `Router.napt: NaptTable` | `libdatapath/src/nat.rs` |
+| `applied` | observation log of applied ops | one status-byte reply per command; the log is a verification abstraction, not runtime state | `monomers/net-driver/src/main.rs` |
+| `denied` | rejected request count | `STATUS_DENIED` replies | same |
+
+### Abstraction function
+
+```
+α(registered_kernel)  = (get_policy_server_pid() ≠ None)
+α(session_table)      = { pid | table.is_member(pid) }
+α(router.fib)         = { route | route ∈ fib.routes, route ≠ None }
+α(router.napt)        = { rule | rule ∈ napt.rules, rule ≠ None }
+α(reply status)       = append [client, sender, policyUp, wasMember, op]
+                        to `applied` iff status = STATUS_OK
+```
+
+`applied` is intentionally not a runtime structure. It records the
+history a TLA+ invariant needs; the implementation records the same
+facts in the status byte and the actual table mutation, which the Kani
+harnesses observe directly.
+
+---
+
+## 3. Action correspondence
+
+| TLA+ action | Rust path |
+|---|---|
+| `Authenticate(c)` | `CMD_CREATE_SESSION` → `is_service(b"login", from)` → `SessionTable::create(from)` |
+| `Terminate(c)` | `CMD_TERMINATE_SESSION` → `SessionTable::terminate(from, id)` |
+| `PolicyExit` | policy process exit → kernel clears the registered PID → `server_pid() == None` |
+| `ForwardRoute(c, r)` | `NetConfig::route_add` → `CMD_NET_CONFIG` → `handle_net_config` → `ipc::call(net0)` → `config::decode` → `Router::apply_config` |
+| `ForwardNapt(c, n)` | `NetConfig::napt_add` → same path with `CMD_NAPT_ADD` |
+| `BootInstall` | net-driver sends `NET_EVENT_READY` after registering `net0` → `install_boot_route()` → `NetControl::route_add` |
+| `DenyDirect(c)` | driver's `is_control_authority(msg.from)` is false → `STATUS_DENIED`, no table mutation |
+| `Idle` | the driver/policy loops block in `ipc::receive`; no state change |
+
+Both loops are single-threaded message loops, which is why the TLA+
+actions are atomic: one delivered message is processed to completion
+before the next is dequeued.
+
+---
+
+## 4. Invariant coverage
+
+| TLA+ invariant | Code-level proof |
+|---|---|
+| `AppliedOnlyByPolicy` | `verify_is_policy_sender_is_exact` (only the registered PID matches), `verify_is_policy_sender_requires_registration` (no registration ⇒ deny); driver calls `is_control_authority` before decoding |
+| `AppliedPolicyWasRegistered` | `verify_is_policy_sender_requires_registration`; kernel clears the PID on policy exit |
+| `AppliedFromMember` | `verify_set_member_requires_session_creator`, `verify_non_member_is_not_authorized`, `verify_terminate_revokes_all_members`, `verify_only_creator_can_terminate` |
+| `AuthorityKnown` | `verify_session_ids_are_unique`, `verify_member_capacity_bounded`, `verify_membership_is_not_shared_by_pid` |
+| `FibBounded` | `verify_apply_config_table_full_is_reported`, `verify_table_capacity` |
+| `NaptBounded` | `verify_napt_rule_capacity`, `verify_napt_remove_rule_stops_matching` |
+| `TypeOK` | `verify_decode_route_roundtrip`, `verify_decode_napt_roundtrip`, `verify_decode_nat_roundtrip_and_direction` |
+| `LogBounded` | modelling bound only (the runtime keeps no log); not a safety property of the implementation |
+
+Additional code-level properties that strengthen the spec's abstraction:
+
+- `verify_decode_route_rejects_host_bits` and
+  `verify_canonical_network_boundaries`: the network stored in `fib` is
+  canonical, so delete-by-prefix is unambiguous.
+- `verify_decode_route_del_ignores_next_hop`: deletion is by
+  destination only, matching the spec's `op` abstraction.
+- `verify_apply_config_missing_delete_is_not_found`: a delete that does
+  not match is reported, not silently applied.
+- `verify_nat_remove_rule_requires_full_match` /
+  `verify_napt_remove_rule_requires_full_match`: rules are removed only
+  on an exact match, so a spec-level op identifies at most one entry.
+
+---
+
+## 5. Refinement argument
+
+Assume the TLA+ behavior is generated by `Next`. Map each Rust execution
+step to one TLA+ action by the table in section 3. For every step:
+
+1. **Sender authentication.** A driver control step exists only when
+   `is_control_authority` returned true, which by
+   `verify_is_policy_sender_is_exact` means the sender equals the
+   kernel-registered PID (or the step is `DenyDirect` and leaves the
+   tables unchanged). This establishes `sender = Policy` and
+   `policyUp = TRUE` for every applied entry.
+2. **Membership authentication.** A forwarding step exists only when
+   `handle_net_config` observed `sessions.is_member(from)`. By
+   `verify_non_member_is_not_authorized` and
+   `verify_terminate_revokes_all_members`, that predicate implies the
+   sender is attached to a session that has not been terminated, i.e. it
+   is in `authority`. This establishes `wasMember = TRUE`.
+3. **Bounded mutation.** A table insert succeeds only when a free slot
+   exists; otherwise the driver returns `STATUS_TABLE_FULL` and the
+   table is unchanged. This is exactly the guarded union in
+   `ForwardRoute`/`ForwardNapt`.
+4. **Stutter.** A denied or malformed request leaves the tables
+   unchanged, matching `DenyDirect` and the spec's `UNCHANGED` clauses.
+
+Therefore every implementation behavior projects onto a behavior
+accepted by `Spec`, and every invariant in section 4 is preserved.
+
+---
+
+## 6. Gaps and non-goals
+
+- **Session structure.** The spec collapses sessions to a flat
+  `authority` set. The implementation keeps `(id, creator)` records plus
+  member-to-session links. The extra structure is covered by the
+  `SessionTable` harnesses (`verify_only_creator_can_terminate`,
+  `verify_reassociation_moves_membership`) but is not modelled in TLA+.
+- **Wire layout.** TLA+ treats operations as opaque model values. Byte
+  layouts, endianness, and malformed-input rejection are code-level
+  properties in `libdatapath::config`, not protocol-state properties.
+- **Concurrency.** Both servers are single-threaded loops, so message
+  processing is atomic. A future multi-threaded control plane would need
+  the spec to model interleaved table updates.
+- **Multiple policy servers.** The kernel permits exactly one registered
+  policy server. The spec assumes `Policy` is unique; the kernel's
+  `register_policy_server` returns an error on a second registration.
+- **Duplicate adds.** The spec treats `fib`/`napt` as sets, so re-adding
+  the same op is a no-op. The implementation appends a second entry when
+  there is a free slot. Forwarding and NAT are semantically idempotent
+  for the duplicate (first match wins), and the capacity bound still
+  holds, but a repeated add consumes a slot and deletion removes only
+  one matching entry.
+- **Denial count.** `denied` is bounded only to keep TLC finite; it has
+  no counterpart in the implementation.

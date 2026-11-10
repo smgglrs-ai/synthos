@@ -7,9 +7,9 @@
 //! separately verified optimization behind the same interface.
 
 #[cfg(not(kani))]
-const MAX_ROUTES: usize = 16;
+pub(crate) const MAX_ROUTES: usize = 16;
 #[cfg(kani)]
-const MAX_ROUTES: usize = 4;
+pub(crate) const MAX_ROUTES: usize = 4;
 
 /// One forwarding route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +74,29 @@ impl Fib {
             if self.routes[i].is_none() {
                 self.routes[i] = Some(route);
                 return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Remove the first route with exactly this destination prefix.
+    ///
+    /// Deletion is by `network`/`prefix_len` (the control-plane
+    /// convention: `ip route del DEST/PREFIX`); the next hop and port
+    /// of the removed entry are irrelevant to the match. Returns false
+    /// when no such route is present.
+    pub fn remove_route(&mut self, network: &[u8; 4], prefix_len: u8) -> bool {
+        let mut i = 0;
+        while i < MAX_ROUTES {
+            match self.routes[i] {
+                Some(route)
+                    if route.network == *network && route.prefix_len == prefix_len =>
+                {
+                    self.routes[i] = None;
+                    return true;
+                }
+                _ => {}
             }
             i += 1;
         }
@@ -215,6 +238,61 @@ mod verification {
             port: 0,
         }));
         assert!(fib.route_count() == MAX_ROUTES);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_remove_route_deletes_exact_prefix() {
+        let mut fib = Fib::new();
+        assert!(fib.add_route(Route {
+            network: [10, 0, 0, 0],
+            prefix_len: 8,
+            next_hop: [1, 1, 1, 1],
+            port: 1,
+        }));
+        assert!(fib.add_route(Route {
+            network: [10, 1, 0, 0],
+            prefix_len: 16,
+            next_hop: [2, 2, 2, 2],
+            port: 2,
+        }));
+
+        assert!(fib.remove_route(&[10, 0, 0, 0], 8));
+        assert!(fib.route_count() == 1);
+        // The /16 route survives and still wins for 10.1.x.x.
+        let hit = fib.lookup(&[10, 1, 5, 5]).unwrap();
+        assert!(hit.0 == [2, 2, 2, 2] && hit.1 == 2);
+        // The removed /8 no longer covers 10.2.x.x.
+        assert!(fib.lookup(&[10, 2, 5, 5]).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_remove_route_requires_prefix_match() {
+        let mut fib = Fib::new();
+        assert!(fib.add_route(Route {
+            network: [10, 0, 0, 0],
+            prefix_len: 8,
+            next_hop: [1, 1, 1, 1],
+            port: 1,
+        }));
+        // Same network, different prefix length: no deletion.
+        assert!(!fib.remove_route(&[10, 0, 0, 0], 16));
+        // Different network, same prefix length: no deletion.
+        assert!(!fib.remove_route(&[10, 1, 0, 0], 8));
+        assert!(fib.route_count() == 1);
+        assert!(fib.lookup(&[10, 2, 3, 4]).is_some());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_remove_missing_route_is_noop() {
+        let mut fib = Fib::new();
+        let network: [u8; 4] = kani::any();
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 32);
+        assert!(!fib.remove_route(&network, prefix_len));
+        assert!(fib.route_count() == 0);
     }
 
     #[kani::proof]

@@ -5,7 +5,7 @@ weight = 30
 
 Having TLA+ specifications and Kani harnesses is necessary but not sufficient for verified correctness. Specifications can be accurate models of the wrong system, and code-level proofs can verify properties that do not match the protocol-level invariants. Correspondence bridges this gap: it establishes that every TLA+ property has a corresponding Kani harness verifying the same property in Rust, and that the Rust implementation refines the TLA+ specification.
 
-SynthOS achieves 100% correspondence: all 105 TLA+ properties map to Kani verification harnesses, with 480 harnesses covering the 105 properties (many properties map to multiple harnesses that verify different aspects of the same invariant).
+SynthOS achieves 100% correspondence: every TLA+ property has a Kani verification harness verifying the same property in Rust (many properties map to several harnesses that verify different aspects of the same invariant). The current inventory is in `formal/refinement/harness-mapping-intelligent-v2.yaml`; the newest protocol mapping is `formal/refinement/net-control-refinement.md`.
 
 ## The Correspondence System
 
@@ -82,6 +82,7 @@ The `formal/refinement/` directory contains detailed refinement mapping document
 | `paging-refinement.md` | `Memory_Paging_Safety.tla` | `catalyst/src/paging.rs` | Page table isolation properties |
 | `syscall-refinement.md` | `SyscallSemantics.tla` | `catalyst/src/syscall/handler.rs` | Syscall dispatch and register preservation |
 | `ram-filesystem-refinement.md` | `RAMFilesystem.tla` | `catalyst/src/ramfs.rs` | File descriptor lifecycle |
+| `net-control-refinement.md` | `NetControlPlane.tla` | `monomers/policy-server`, `monomers/net-driver`, `libsynthos/src/policy.rs`, `libdatapath/src/config.rs` | Router configuration authority: kernel-attested policy PID, session-gated forwarding, bounded table mutation |
 
 Each refinement mapping document follows a standard structure:
 

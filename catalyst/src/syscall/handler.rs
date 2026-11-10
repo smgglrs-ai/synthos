@@ -822,6 +822,16 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             }
             if crate::scheduler::only_idle_remain() { 1 } else { 0 }
         }
+        INFO_GET_POLICY_SERVER_PID => {
+            // Read-only, unprivileged: lets a service authenticate the
+            // kernel-registered policy principal without trusting a
+            // service-registry name (which is first-come). PID 0 means
+            // no policy server is registered.
+            match crate::ipc::get_policy_server_pid() {
+                Some(policy_pid) => policy_pid.as_u64(),
+                None => 0,
+            }
+        }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64
         }

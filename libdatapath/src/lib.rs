@@ -19,6 +19,7 @@
 
 pub mod arp;
 pub mod conntrack;
+pub mod config;
 pub mod fib;
 pub mod filter;
 pub mod graph;

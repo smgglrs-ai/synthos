@@ -1,0 +1,352 @@
+//! Bounded decoding of control-plane configuration commands.
+//!
+//! The control plane sends small fixed-layout payloads over IPC. This
+//! module is the pure, allocation-free parser between those bytes and
+//! the dataplane's configuration vocabulary. Keeping it in libdatapath
+//! means the wire format, the canonical-address check, and the table
+//! mutations are all covered by the same Kani harnesses as the router
+//! itself; the net-driver only authenticates the sender and copies the
+//! status byte back.
+//!
+//! Layouts (all integers big-endian, matching the IP fields):
+//!
+//! ```text
+//! ROUTE_ADD/DEL  [network:4][prefix_len:1][next_hop:4][port:1]   (10 bytes)
+//! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]   (9 bytes)
+//! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]               (9 bytes)
+//! ```
+//!
+//! `direction` is 0 for source NAT and 1 for destination NAT.
+
+use crate::fib::Route;
+use crate::nat::{NatDirection, NatRule, NaptRule};
+
+/// Control-plane command opcodes. The user-space client mirrors these
+/// in `libsynthos::net`; keep the two definitions in sync.
+pub const CMD_ROUTE_ADD: u8 = 0x20;
+pub const CMD_ROUTE_DEL: u8 = 0x21;
+pub const CMD_NAPT_ADD: u8 = 0x22;
+pub const CMD_NAPT_DEL: u8 = 0x23;
+pub const CMD_NAT_ADD: u8 = 0x24;
+pub const CMD_NAT_DEL: u8 = 0x25;
+
+/// Reply status bytes.
+pub const STATUS_OK: u8 = 0;
+pub const STATUS_DENIED: u8 = 1;
+pub const STATUS_TABLE_FULL: u8 = 2;
+pub const STATUS_NOT_FOUND: u8 = 3;
+pub const STATUS_MALFORMED: u8 = 4;
+
+/// A validated configuration intent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigOp {
+    RouteAdd(Route),
+    RouteDel { network: [u8; 4], prefix_len: u8 },
+    NaptAdd(NaptRule),
+    NaptDel(NaptRule),
+    NatAdd(NatRule),
+    NatDel(NatRule),
+}
+
+/// Why a configuration request could not be applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigError {
+    /// Payload too short, prefix out of range, non-canonical network,
+    /// unknown direction, or unknown opcode.
+    Malformed,
+    /// The target table has no free slot.
+    TableFull,
+    /// The rule to delete is not present.
+    NotFound,
+}
+
+impl ConfigError {
+    /// Map to the status byte returned over IPC.
+    pub const fn status(self) -> u8 {
+        match self {
+            ConfigError::Malformed => STATUS_MALFORMED,
+            ConfigError::TableFull => STATUS_TABLE_FULL,
+            ConfigError::NotFound => STATUS_NOT_FOUND,
+        }
+    }
+}
+
+/// True when every bit below `prefix_len` is zero.
+///
+/// A route whose network has host bits set is ambiguous: two spellings
+/// (`10.0.0.1/8` and `10.0.0.0/8`) would address the same prefix but
+/// compare unequal. The control plane therefore rejects them instead of
+/// silently normalizing, so a client cannot install a rule that is
+/// invisible to deletion.
+pub fn is_canonical_network(network: &[u8; 4], prefix_len: u8) -> bool {
+    if prefix_len > 32 {
+        return false;
+    }
+
+    let mut i = 0;
+    while i < 4 {
+        let bit_base = (i as u8) * 8;
+        if prefix_len < bit_base + 8 {
+            let host_bits = if prefix_len <= bit_base {
+                8
+            } else {
+                bit_base + 8 - prefix_len
+            };
+            let mask = (1u16 << host_bits) - 1;
+            if (network[i] as u16) & mask != 0 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Decode a route add/delete payload.
+pub fn decode_route(data: &[u8]) -> Result<Route, ConfigError> {
+    if data.len() < 10 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let prefix_len = data[4];
+    if prefix_len > 32 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let route = Route {
+        network: [data[0], data[1], data[2], data[3]],
+        prefix_len,
+        next_hop: [data[5], data[6], data[7], data[8]],
+        port: data[9],
+    };
+
+    if !is_canonical_network(&route.network, route.prefix_len) {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(route)
+}
+
+/// Decode a NAPT add/delete payload.
+pub fn decode_napt(data: &[u8]) -> Result<NaptRule, ConfigError> {
+    if data.len() < 9 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let prefix_len = data[4];
+    if prefix_len > 32 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let rule = NaptRule {
+        internal_net: [data[0], data[1], data[2], data[3]],
+        prefix_len,
+        external_ip: [data[5], data[6], data[7], data[8]],
+    };
+
+    if !is_canonical_network(&rule.internal_net, rule.prefix_len) {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(rule)
+}
+
+/// Decode a static NAT add/delete payload.
+pub fn decode_nat(data: &[u8]) -> Result<NatRule, ConfigError> {
+    if data.len() < 9 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let direction = match data[8] {
+        0 => NatDirection::Src,
+        1 => NatDirection::Dst,
+        _ => return Err(ConfigError::Malformed),
+    };
+
+    Ok(NatRule {
+        old_ip: [data[0], data[1], data[2], data[3]],
+        new_ip: [data[4], data[5], data[6], data[7]],
+        direction,
+    })
+}
+
+/// Decode a complete control command from its opcode and payload.
+pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
+    match cmd {
+        CMD_ROUTE_ADD => decode_route(payload).map(ConfigOp::RouteAdd),
+        CMD_ROUTE_DEL => decode_route(payload).map(|route| ConfigOp::RouteDel {
+            network: route.network,
+            prefix_len: route.prefix_len,
+        }),
+        CMD_NAPT_ADD => decode_napt(payload).map(ConfigOp::NaptAdd),
+        CMD_NAPT_DEL => decode_napt(payload).map(ConfigOp::NaptDel),
+        CMD_NAT_ADD => decode_nat(payload).map(ConfigOp::NatAdd),
+        CMD_NAT_DEL => decode_nat(payload).map(ConfigOp::NatDel),
+        _ => Err(ConfigError::Malformed),
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_canonical_network_boundaries() {
+        // /32 has no host bits: any address is canonical.
+        let ip: [u8; 4] = kani::any();
+        assert!(is_canonical_network(&ip, 32));
+        // /0 has all 32 bits as host bits: only 0.0.0.0 is canonical.
+        assert!(is_canonical_network(&[0, 0, 0, 0], 0));
+        assert!(!is_canonical_network(&[0, 0, 0, 1], 0));
+        // /8: first byte free, remaining three must be zero.
+        assert!(is_canonical_network(&[10, 0, 0, 0], 8));
+        assert!(!is_canonical_network(&[10, 0, 0, 1], 8));
+        // /33 is out of range.
+        assert!(!is_canonical_network(&[0, 0, 0, 0], 33));
+    }
+
+    #[kani::proof]
+    fn verify_canonical_network_is_bit_exact() {
+        let network: [u8; 4] = kani::any();
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 32);
+
+        if is_canonical_network(&network, prefix_len) && prefix_len < 32 {
+            // Tightening the prefix removes host bits, so the address
+            // remains canonical for every longer prefix.
+            assert!(is_canonical_network(&network, prefix_len + 1));
+        }
+    }
+
+    #[kani::proof]
+    fn verify_decode_route_roundtrip() {
+        let network: [u8; 4] = kani::any();
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 32);
+        kani::assume(is_canonical_network(&network, prefix_len));
+        let next_hop: [u8; 4] = kani::any();
+        let port: u8 = kani::any();
+
+        let mut data = [0u8; 10];
+        data[0..4].copy_from_slice(&network);
+        data[4] = prefix_len;
+        data[5..9].copy_from_slice(&next_hop);
+        data[9] = port;
+
+        let route = decode_route(&data).unwrap();
+        assert!(route.network == network);
+        assert!(route.prefix_len == prefix_len);
+        assert!(route.next_hop == next_hop);
+        assert!(route.port == port);
+    }
+
+    #[kani::proof]
+    fn verify_decode_route_rejects_short_or_bad_prefix() {
+        let short = [0u8; 9];
+        assert!(decode_route(&short) == Err(ConfigError::Malformed));
+
+        let mut bad = [0u8; 10];
+        bad[4] = 33;
+        assert!(decode_route(&bad) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_route_rejects_host_bits() {
+        let mut data = [0u8; 10];
+        data[0] = 10;
+        data[4] = 8;
+        data[1] = 0x01; // first byte below a /8 prefix must be zero
+        assert!(decode_route(&data) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_napt_roundtrip() {
+        let internal_net: [u8; 4] = kani::any();
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 32);
+        kani::assume(is_canonical_network(&internal_net, prefix_len));
+        let external_ip: [u8; 4] = kani::any();
+
+        let mut data = [0u8; 9];
+        data[0..4].copy_from_slice(&internal_net);
+        data[4] = prefix_len;
+        data[5..9].copy_from_slice(&external_ip);
+
+        let rule = decode_napt(&data).unwrap();
+        assert!(rule.internal_net == internal_net);
+        assert!(rule.prefix_len == prefix_len);
+        assert!(rule.external_ip == external_ip);
+    }
+
+    #[kani::proof]
+    fn verify_decode_nat_roundtrip_and_direction() {
+        let old_ip: [u8; 4] = kani::any();
+        let new_ip: [u8; 4] = kani::any();
+        let direction_byte: u8 = kani::any();
+        kani::assume(direction_byte <= 1);
+
+        let mut data = [0u8; 9];
+        data[0..4].copy_from_slice(&old_ip);
+        data[4..8].copy_from_slice(&new_ip);
+        data[8] = direction_byte;
+
+        let rule = decode_nat(&data).unwrap();
+        assert!(rule.old_ip == old_ip);
+        assert!(rule.new_ip == new_ip);
+        let expected = if direction_byte == 0 {
+            NatDirection::Src
+        } else {
+            NatDirection::Dst
+        };
+        assert!(rule.direction == expected);
+
+        data[8] = 2;
+        assert!(decode_nat(&data) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_error_status_mapping() {
+        // The status byte is part of the IPC contract; pin each variant.
+        assert!(ConfigError::Malformed.status() == STATUS_MALFORMED);
+        assert!(ConfigError::TableFull.status() == STATUS_TABLE_FULL);
+        assert!(ConfigError::NotFound.status() == STATUS_NOT_FOUND);
+        assert!(STATUS_OK != STATUS_MALFORMED);
+        assert!(STATUS_MALFORMED != STATUS_TABLE_FULL);
+        assert!(STATUS_TABLE_FULL != STATUS_NOT_FOUND);
+    }
+
+    #[kani::proof]
+    fn verify_decode_rejects_unknown_opcode() {
+        let cmd: u8 = kani::any();
+        kani::assume(
+            cmd != CMD_ROUTE_ADD
+                && cmd != CMD_ROUTE_DEL
+                && cmd != CMD_NAPT_ADD
+                && cmd != CMD_NAPT_DEL
+                && cmd != CMD_NAT_ADD
+                && cmd != CMD_NAT_DEL,
+        );
+        let payload = [0u8; 16];
+        assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_route_del_ignores_next_hop() {
+        let mut add = [0u8; 10];
+        add[0] = 10;
+        add[4] = 8;
+        add[9] = 1;
+
+        let mut del = add;
+        del[5..9].copy_from_slice(&[1, 2, 3, 4]);
+        del[9] = 9;
+
+        match (decode(CMD_ROUTE_ADD, &add), decode(CMD_ROUTE_DEL, &del)) {
+            (Ok(ConfigOp::RouteAdd(a)), Ok(ConfigOp::RouteDel { network, prefix_len })) => {
+                assert!(a.network == network);
+                assert!(a.prefix_len == prefix_len);
+            }
+            _ => panic!("decode failed"),
+        }
+    }
+}

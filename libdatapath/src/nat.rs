@@ -89,6 +89,27 @@ impl NatTable {
         n
     }
 
+    /// Remove the first rule with exactly this mapping. Returns false
+    /// when no such rule is present.
+    pub fn remove_rule(&mut self, rule: &NatRule) -> bool {
+        let mut i = 0;
+        while i < MAX_RULES {
+            match self.rules[i] {
+                Some(existing)
+                    if existing.old_ip == rule.old_ip
+                        && existing.new_ip == rule.new_ip
+                        && existing.direction == rule.direction =>
+                {
+                    self.rules[i] = None;
+                    return true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
+    }
+
     /// Apply every matching rule in order (pipeline semantics), fixing
     /// the IPv4 header checksum after each rewrite. Non-IPv4 frames and
     /// frames too short for an IPv4 header pass through untouched.
@@ -208,6 +229,28 @@ impl NaptTable {
             i += 1;
         }
         n
+    }
+
+    /// Remove the first rule with exactly this prefix and external
+    /// address. Existing translated flows are left in the conntrack
+    /// table (they expire normally); the rule only governs new flows.
+    pub fn remove_rule(&mut self, rule: &NaptRule) -> bool {
+        let mut i = 0;
+        while i < MAX_NAPT_RULES {
+            match self.rules[i] {
+                Some(existing)
+                    if existing.internal_net == rule.internal_net
+                        && existing.prefix_len == rule.prefix_len
+                        && existing.external_ip == rule.external_ip =>
+                {
+                    self.rules[i] = None;
+                    return true;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     /// First rule whose internal prefix contains `src_ip`.
@@ -529,6 +572,46 @@ mod verification {
         assert!(table.rule_count() == MAX_RULES);
     }
 
+    #[kani::proof]
+    fn verify_nat_remove_rule_stops_translation() {
+        let mut frame = make_ipv4_frame([10, 0, 0, 1], [10, 0, 0, 2]);
+        let saved = frame;
+        let mut table = NatTable::new();
+        let rule = NatRule {
+            old_ip: [10, 0, 0, 1],
+            new_ip: [192, 168, 1, 1],
+            direction: NatDirection::Src,
+        };
+        assert!(table.add_rule(rule));
+        assert!(table.remove_rule(&rule));
+        assert!(table.rule_count() == 0);
+        assert!(table.apply(&mut frame) == Verdict::Pass);
+        assert!(frame == saved);
+    }
+
+    #[kani::proof]
+    fn verify_nat_remove_rule_requires_full_match() {
+        let mut table = NatTable::new();
+        let rule = NatRule {
+            old_ip: [10, 0, 0, 1],
+            new_ip: [192, 168, 1, 1],
+            direction: NatDirection::Src,
+        };
+        assert!(table.add_rule(rule));
+
+        // Wrong direction, new IP, or old IP must not delete the rule.
+        let mut wrong = rule;
+        wrong.direction = NatDirection::Dst;
+        assert!(!table.remove_rule(&wrong));
+        wrong = rule;
+        wrong.new_ip = [192, 168, 1, 2];
+        assert!(!table.remove_rule(&wrong));
+        wrong = rule;
+        wrong.old_ip = [10, 0, 0, 2];
+        assert!(!table.remove_rule(&wrong));
+        assert!(table.rule_count() == 1);
+    }
+
     // ------------------------- NAPT harnesses -------------------------
 
     use crate::conntrack::{reverse_flow_key, FlowKey};
@@ -753,6 +836,45 @@ mod verification {
             external_ip: EXT_IP,
         }));
         assert!(table.rule_count() == MAX_NAPT_RULES);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_napt_remove_rule_stops_matching() {
+        let mut table = NaptTable::new();
+        let rule = NaptRule {
+            internal_net: [192, 168, 99, 0],
+            prefix_len: 24,
+            external_ip: EXT_IP,
+        };
+        assert!(table.add_rule(rule));
+        assert!(table.match_outbound(&INT_IP).is_some());
+        assert!(table.remove_rule(&rule));
+        assert!(table.rule_count() == 0);
+        assert!(table.match_outbound(&INT_IP).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn verify_napt_remove_rule_requires_full_match() {
+        let mut table = NaptTable::new();
+        let rule = NaptRule {
+            internal_net: [192, 168, 99, 0],
+            prefix_len: 24,
+            external_ip: EXT_IP,
+        };
+        assert!(table.add_rule(rule));
+
+        let mut wrong = rule;
+        wrong.prefix_len = 16;
+        assert!(!table.remove_rule(&wrong));
+        wrong = rule;
+        wrong.external_ip = [203, 0, 113, 6];
+        assert!(!table.remove_rule(&wrong));
+        wrong = rule;
+        wrong.internal_net = [192, 168, 100, 0];
+        assert!(!table.remove_rule(&wrong));
+        assert!(table.rule_count() == 1);
     }
 
     fn flow(src_port: u16) -> FlowKey {

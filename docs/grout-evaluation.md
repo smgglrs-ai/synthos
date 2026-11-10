@@ -51,7 +51,7 @@ equivalence target is the *core forwarding architecture*:
 | Per-VRF FIB | single FIB | ⬜ phase 2 |
 | NAPT (port translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP ids deferred) |
 | IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
-| Control plane (Unix socket/FRR) | capability-mediated IPC commands | ⬜ phase 2 |
+| Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
 | Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
 
@@ -184,12 +184,15 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   wired into the net-driver monomer, full Kani coverage.
 - **Phase 2 — control plane and NAPT:** NAPT is implemented — TCP/UDP
   source translation with conntrack-allocated ephemeral ports, reverse-flow
-  restoration, incremental checksums, and a verified fragment policy. What
-  remains in phase 2 is a capability-mediated route/ARP/NAT configuration
-  control plane on the net-driver IPC interface (replacing the compile-time
-  default route), per-VRF FIB, VLAN, ICMP identifier translation, and a
-  TLA+ spec for the control-plane/router configuration protocol (it crosses
-  IPC, so it is a protocol-level change under the verification policy).
+  restoration, incremental checksums, and a verified fragment policy. The
+  control plane is also implemented: route/NAPT/NAT commands arrive over
+  IPC, the policy server is the sole kernel-attested configuration
+  authority, ordinary clients are gated on live session membership, and
+  boot routing policy lives in the policy server rather than in the
+  driver. The payload decoder and table mutations are Kani-checked, and
+  the authority chain is model-checked in
+  `formal/tla/NetControlPlane.tla`. Still outstanding in phase 2 are
+  per-VRF FIB, VLAN, and ICMP identifier translation.
 - **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
   demands it, checksum offload with equivalence proofs, multi-queue,
   performance benchmark against grout's published numbers on identical

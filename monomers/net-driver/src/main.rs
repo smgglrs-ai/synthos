@@ -16,7 +16,7 @@ use libsynthos::{process, ipc, memory, services, pci, print, irq};
 use libsynthos::wait_events::{EventSource, WaitMode};
 use ring::ClientRing;
 use libdatapath::arp as dp_arp;
-use libdatapath::fib::Route;
+use libdatapath::config as dp_config;
 use libdatapath::router::{Router, RouterAction};
 
 
@@ -32,6 +32,18 @@ const NET_CMD_RX_POLL: u8 = 6;
 const NET_CMD_IP_SEND: u8 = 7;
 const NET_CMD_ARP_TABLE: u8 = 8;
 const NET_CMD_UNREGISTER: u8 = 9;
+
+// Control-plane commands (accepted only from the kernel PolicyServer).
+const NET_CMD_ROUTE_ADD: u8 = dp_config::CMD_ROUTE_ADD;
+const NET_CMD_ROUTE_DEL: u8 = dp_config::CMD_ROUTE_DEL;
+const NET_CMD_NAPT_ADD: u8 = dp_config::CMD_NAPT_ADD;
+const NET_CMD_NAPT_DEL: u8 = dp_config::CMD_NAPT_DEL;
+const NET_CMD_NAT_ADD: u8 = dp_config::CMD_NAT_ADD;
+const NET_CMD_NAT_DEL: u8 = dp_config::CMD_NAT_DEL;
+
+/// Asynchronous "net0 is ready for configuration" notification sent to
+/// the policy server after service registration.
+const NET_EVENT_READY: u8 = 0xA1;
 
 // TCP commands (routed to smoltcp)
 const NET_CMD_TCP_LISTEN: u8 = 0x10;
@@ -87,6 +99,16 @@ fn find_client(clients: &[ClientRing; MAX_CLIENTS], pid: u64) -> Option<usize> {
 
 fn allocate_client(clients: &[ClientRing; MAX_CLIENTS]) -> Option<usize> {
     clients.iter().position(|c| !c.active)
+}
+
+/// True only for the kernel-registered PolicyServer.
+///
+/// The identity is read from the kernel (`INFO_GET_POLICY_SERVER_PID`),
+/// not from the service registry: registration is first-come, while the
+/// kernel value is set by a privileged syscall and cleared on exit. A
+/// missing policy server denies every control command.
+fn is_control_authority(pid: u64) -> bool {
+    libsynthos::policy::is_server(libsynthos::ProcessId::new(pid))
 }
 
 /// Process a received frame through the verified router, then handle
@@ -222,14 +244,10 @@ pub extern "C" fn _start() -> ! {
     let mut nic = igb::IgbNic::init(regs, dev_idx);
 
     // The verified router (libdatapath): owns FIB, ARP cache,
-    // conntrack, and NAT state. Default route via the host gateway.
+    // conntrack, and NAT/NAPT state. The FIB starts empty; the policy
+    // server installs the boot route over the control-plane IPC path
+    // once net0 registers, so routing policy lives outside the driver.
     let mut router = Router::new(*nic.mac(), OUR_IP);
-    router.fib.add_route(Route {
-        network: [0, 0, 0, 0],
-        prefix_len: 0,
-        next_hop: [10, 0, 2, 2],
-        port: 0,
-    });
 
     self_test(&mut nic, &mut router);
 
@@ -244,6 +262,13 @@ pub extern "C" fn _start() -> ! {
         print::str(b"[NET] FAIL: register service\n");
         process::exit(1);
     });
+
+    // Tell the policy server that the dataplane is ready for its boot
+    // configuration. If no policy server is registered, the FIB stays
+    // empty (a router with no routes) until one appears.
+    if let Some(policy_pid) = libsynthos::policy::server_pid() {
+        ipc::send(policy_pid, &[NET_EVENT_READY]).ok();
+    }
 
     // Initialize TCP stack (smoltcp)
     let mut tcp_stack = tcp::TcpStack::new(nic.mac(), OUR_IP);
@@ -626,6 +651,26 @@ pub extern "C" fn _start() -> ! {
                     };
                 }
             }
+            NET_CMD_ROUTE_ADD | NET_CMD_ROUTE_DEL
+            | NET_CMD_NAPT_ADD | NET_CMD_NAPT_DEL
+            | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL => {
+                let status = if !is_control_authority(msg.from) {
+                    dp_config::STATUS_DENIED
+                } else if msg.len < 2 {
+                    dp_config::STATUS_MALFORMED
+                } else {
+                    let payload = &msg.data[1..msg.len.min(64) as usize];
+                    match dp_config::decode(cmd, payload) {
+                        Ok(op) => match router.apply_config(op) {
+                            Ok(()) => dp_config::STATUS_OK,
+                            Err(err) => err.status(),
+                        },
+                        Err(err) => err.status(),
+                    }
+                };
+                ipc::reply(caller, &[status]).ok();
+            }
+
             _ => {
                 ipc::reply(caller, &[0xFF]).ok();
             }

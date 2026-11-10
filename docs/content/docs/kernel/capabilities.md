@@ -78,8 +78,15 @@ All syscalls are dispatched through `syscall_dispatcher` in `catalyst/src/syscal
 | `0xF1` | `get_time` | Read the current system tick count |
 | `0xF2` | `get_info` | System information and service management |
 
-`get_info` accepts subcommands: `register_service`, `lookup_service`, and
-`request_io_ports`.
+`get_info` accepts subcommands: `register_service`, `lookup_service`,
+`request_io_ports`, and the unprivileged read-only
+`INFO_GET_POLICY_SERVER_PID` (`0x38`). The last returns the PID of the
+kernel-registered PolicyServer, or `0` when none is registered. It is how
+a service authenticates the system's policy authority: the value is set
+only by the privileged `register_policy_server` syscall and cleared on
+policy-server exit, so it cannot be squatted the way a first-come service
+name can. The net-driver uses it to accept router configuration only from
+the policy server.
 
 ## Capability model
 

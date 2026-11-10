@@ -29,6 +29,7 @@
 
 use crate::conntrack::{self, FlowTable};
 use crate::fib::Fib;
+use crate::config::{ConfigError, ConfigOp};
 use crate::graph::{EdgeId, Graph, NodeId, NodeSet, PacketMeta, EDGE_DROP};
 use crate::icmp_error::{build_icmp_error, DropCounters, IcmpError};
 use crate::arp::ArpCache;
@@ -133,6 +134,59 @@ impl Router {
 
     pub fn action(&self) -> RouterAction {
         self.action
+    }
+
+    /// Apply one validated control-plane configuration intent.
+    ///
+    /// This is the only mutation path exposed to the control plane. It
+    /// never touches packet state: adds append when a slot is free,
+    /// deletes match a single existing entry, and a missing entry is
+    /// reported rather than silently accepted.
+    pub fn apply_config(&mut self, op: ConfigOp) -> Result<(), ConfigError> {
+        match op {
+            ConfigOp::RouteAdd(route) => {
+                if self.fib.add_route(route) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::RouteDel { network, prefix_len } => {
+                if self.fib.remove_route(&network, prefix_len) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
+            ConfigOp::NaptAdd(rule) => {
+                if self.napt.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::NaptDel(rule) => {
+                if self.napt.remove_rule(&rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
+            ConfigOp::NatAdd(rule) => {
+                if self.nat.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::NatDel(rule) => {
+                if self.nat.remove_rule(&rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
+        }
     }
 
     /// The router's wiring. Node behavior lives in the `NodeSet` impl;
@@ -920,5 +974,59 @@ mod verification {
         assert!(crate::ipv4::refresh_header_checksum(&mut frame));
         assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
         assert!(router.counters.fragmented == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_route_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let route = Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: [10, 0, 2, 2],
+            port: 0,
+        };
+        assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
+        assert!(router.fib.lookup(&[8, 8, 8, 8]).is_some());
+
+        assert!(router.apply_config(ConfigOp::RouteDel {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+        }) == Ok(()));
+        assert!(router.fib.lookup(&[8, 8, 8, 8]).is_none());
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_missing_delete_is_not_found() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        assert!(router.apply_config(ConfigOp::RouteDel {
+            network: [10, 0, 0, 0],
+            prefix_len: 8,
+        }) == Err(ConfigError::NotFound));
+        assert!(router.fib.route_count() == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_table_full_is_reported() {
+        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut i = 0;
+        while i < crate::fib::MAX_ROUTES {
+            let route = Route {
+                network: [10, 0, i as u8, 0],
+                prefix_len: 24,
+                next_hop: [1, 1, 1, 1],
+                port: 0,
+            };
+            assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
+            i += 1;
+        }
+        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
+            network: [10, 9, 9, 0],
+            prefix_len: 24,
+            next_hop: [1, 1, 1, 1],
+            port: 0,
+        })) == Err(ConfigError::TableFull));
     }
 }

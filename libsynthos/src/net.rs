@@ -1,6 +1,13 @@
 //! Network client API — send/receive Ethernet frames via the net0 service
 //!
 //! Uses a shared-memory packet ring for zero-copy frame transfer.
+//!
+//! Data-plane operations ([`NetClient`]) are available to any process
+//! the kernel's manifest check permits to reach `net0`. Configuration
+//! is capability-mediated: [`NetControl`] talks to the driver directly
+//! and is only accepted from the kernel-registered PolicyServer, while
+//! [`NetConfig`] is the mediated path ordinary session members use
+//! (the policy server authenticates the caller and forwards).
 
 use crate::ipc;
 use crate::memory;
@@ -228,5 +235,277 @@ impl NetClient {
             ip.copy_from_slice(&reply.data[8..12]);
         }
         Ok(NetInfo { mac, link_up, ip })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Control plane
+// ---------------------------------------------------------------------------
+
+/// Configuration opcodes (must match `libdatapath::config`).
+const CMD_ROUTE_ADD: u8 = 0x20;
+const CMD_ROUTE_DEL: u8 = 0x21;
+const CMD_NAPT_ADD: u8 = 0x22;
+const CMD_NAPT_DEL: u8 = 0x23;
+const CMD_NAT_ADD: u8 = 0x24;
+const CMD_NAT_DEL: u8 = 0x25;
+
+/// Policy-server forwarding command (policy endpoint, not net0).
+const POLICY_CMD_NET_CONFIG: u8 = 0x30;
+
+const STATUS_OK: u8 = 0;
+const STATUS_DENIED: u8 = 1;
+const STATUS_TABLE_FULL: u8 = 2;
+const STATUS_NOT_FOUND: u8 = 3;
+const STATUS_MALFORMED: u8 = 4;
+/// Broker-local failure (policy server could not reach `net0`). Distinct
+/// from the driver's status codes so a transport failure is never
+/// reported as a full table.
+const STATUS_UNAVAILABLE: u8 = 5;
+
+/// One forwarding route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteConfig {
+    pub network: [u8; 4],
+    pub prefix_len: u8,
+    pub next_hop: [u8; 4],
+    pub port: u8,
+}
+
+/// One NAPT rule: translate `internal_net/prefix_len` to `external_ip`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NaptConfig {
+    pub internal_net: [u8; 4],
+    pub prefix_len: u8,
+    pub external_ip: [u8; 4],
+}
+
+/// Direction of a static 1:1 NAT rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NatDirection {
+    Src,
+    Dst,
+}
+
+/// One static NAT rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NatConfig {
+    pub old_ip: [u8; 4],
+    pub new_ip: [u8; 4],
+    pub direction: NatDirection,
+}
+
+/// Outcome of a configuration request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ControlError {
+    /// Caller is not allowed to configure the router.
+    Denied,
+    /// The destination table has no free slot.
+    TableFull,
+    /// The rule to delete was not present.
+    NotFound,
+    /// Payload was rejected by the driver (bad prefix, non-canonical
+    /// network, unknown direction, ...).
+    Malformed,
+    /// Service lookup or IPC failed.
+    Unavailable,
+    Syscall(SyscallError),
+}
+
+fn status_to_result(status: u8) -> Result<(), ControlError> {
+    match status {
+        STATUS_OK => Ok(()),
+        STATUS_DENIED => Err(ControlError::Denied),
+        STATUS_TABLE_FULL => Err(ControlError::TableFull),
+        STATUS_NOT_FOUND => Err(ControlError::NotFound),
+        STATUS_UNAVAILABLE => Err(ControlError::Unavailable),
+        STATUS_MALFORMED => Err(ControlError::Malformed),
+        _ => Err(ControlError::Malformed),
+    }
+}
+
+fn encode_route(cmd: u8, route: &RouteConfig) -> [u8; 11] {
+    let mut buf = [0u8; 11];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&route.network);
+    buf[5] = route.prefix_len;
+    buf[6..10].copy_from_slice(&route.next_hop);
+    buf[10] = route.port;
+    buf
+}
+
+fn encode_napt(cmd: u8, rule: &NaptConfig) -> [u8; 10] {
+    let mut buf = [0u8; 10];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&rule.internal_net);
+    buf[5] = rule.prefix_len;
+    buf[6..10].copy_from_slice(&rule.external_ip);
+    buf
+}
+
+fn encode_nat(cmd: u8, rule: &NatConfig) -> [u8; 10] {
+    let mut buf = [0u8; 10];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&rule.old_ip);
+    buf[5..9].copy_from_slice(&rule.new_ip);
+    buf[9] = match rule.direction {
+        NatDirection::Src => 0,
+        NatDirection::Dst => 1,
+    };
+    buf
+}
+
+/// Direct control client for the `net0` driver.
+///
+/// The driver accepts these commands only from the kernel-registered
+/// PolicyServer. Ordinary clients should use [`NetConfig`], which the
+/// policy server authenticates and forwards.
+pub struct NetControl {
+    server_pid: ProcessId,
+}
+
+impl NetControl {
+    pub fn connect() -> Result<Self, ControlError> {
+        let pid = services::lookup(b"net0").map_err(|_| ControlError::Unavailable)?;
+        Ok(NetControl { server_pid: ProcessId::new(pid) })
+    }
+
+    fn call(&self, request: &[u8]) -> Result<(), ControlError> {
+        let reply = ipc::call(self.server_pid, request).map_err(ControlError::Syscall)?;
+        if reply.len == 0 {
+            return Err(ControlError::Malformed);
+        }
+        status_to_result(reply.data[0])
+    }
+
+    pub fn route_add(&self, route: &RouteConfig) -> Result<(), ControlError> {
+        self.call(&encode_route(CMD_ROUTE_ADD, route))
+    }
+
+    pub fn route_del(&self, network: [u8; 4], prefix_len: u8) -> Result<(), ControlError> {
+        let route = RouteConfig {
+            network,
+            prefix_len,
+            next_hop: [0; 4],
+            port: 0,
+        };
+        self.call(&encode_route(CMD_ROUTE_DEL, &route))
+    }
+
+    pub fn napt_add(&self, rule: &NaptConfig) -> Result<(), ControlError> {
+        self.call(&encode_napt(CMD_NAPT_ADD, rule))
+    }
+
+    pub fn napt_del(&self, rule: &NaptConfig) -> Result<(), ControlError> {
+        self.call(&encode_napt(CMD_NAPT_DEL, rule))
+    }
+
+    pub fn nat_add(&self, rule: &NatConfig) -> Result<(), ControlError> {
+        self.call(&encode_nat(CMD_NAT_ADD, rule))
+    }
+
+    pub fn nat_del(&self, rule: &NatConfig) -> Result<(), ControlError> {
+        self.call(&encode_nat(CMD_NAT_DEL, rule))
+    }
+}
+
+/// Mediated control client.
+///
+/// Sends configuration requests to the policy server, which checks that
+/// the caller belongs to an authenticated session and forwards to the
+/// driver. This is the only path available to ordinary processes.
+pub struct NetConfig {
+    policy_pid: ProcessId,
+}
+
+impl NetConfig {
+    pub fn connect() -> Result<Self, ControlError> {
+        // Prefer the kernel-attested policy PID. The service name is
+        // first-come and could be squatted; the kernel value is set by a
+        // privileged registration and cleared on policy exit.
+        match crate::policy::server_pid() {
+            Some(pid) => Ok(NetConfig { policy_pid: pid }),
+            None => {
+                let pid = services::lookup(b"policy").map_err(|_| ControlError::Unavailable)?;
+                Ok(NetConfig { policy_pid: ProcessId::new(pid) })
+            }
+        }
+    }
+
+    fn call(&self, request: &[u8]) -> Result<(), ControlError> {
+        if request.len() > 63 {
+            return Err(ControlError::Malformed);
+        }
+        let mut buf = [0u8; 64];
+        buf[0] = POLICY_CMD_NET_CONFIG;
+        buf[1..1 + request.len()].copy_from_slice(request);
+        let reply = ipc::call(self.policy_pid, &buf[..1 + request.len()])
+            .map_err(ControlError::Syscall)?;
+        if reply.len == 0 {
+            return Err(ControlError::Malformed);
+        }
+        status_to_result(reply.data[0])
+    }
+
+    pub fn route_add(&self, route: &RouteConfig) -> Result<(), ControlError> {
+        self.call(&encode_route(CMD_ROUTE_ADD, route))
+    }
+
+    pub fn route_del(&self, network: [u8; 4], prefix_len: u8) -> Result<(), ControlError> {
+        let route = RouteConfig {
+            network,
+            prefix_len,
+            next_hop: [0; 4],
+            port: 0,
+        };
+        self.call(&encode_route(CMD_ROUTE_DEL, &route))
+    }
+
+    pub fn napt_add(&self, rule: &NaptConfig) -> Result<(), ControlError> {
+        self.call(&encode_napt(CMD_NAPT_ADD, rule))
+    }
+
+    pub fn napt_del(&self, rule: &NaptConfig) -> Result<(), ControlError> {
+        self.call(&encode_napt(CMD_NAPT_DEL, rule))
+    }
+
+    pub fn nat_add(&self, rule: &NatConfig) -> Result<(), ControlError> {
+        self.call(&encode_nat(CMD_NAT_ADD, rule))
+    }
+
+    pub fn nat_del(&self, rule: &NatConfig) -> Result<(), ControlError> {
+        self.call(&encode_nat(CMD_NAT_DEL, rule))
+    }
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[kani::proof]
+    fn verify_status_to_result_maps_every_code() {
+        assert!(status_to_result(STATUS_OK) == Ok(()));
+        assert!(status_to_result(STATUS_DENIED) == Err(ControlError::Denied));
+        assert!(status_to_result(STATUS_TABLE_FULL) == Err(ControlError::TableFull));
+        assert!(status_to_result(STATUS_NOT_FOUND) == Err(ControlError::NotFound));
+        assert!(status_to_result(STATUS_MALFORMED) == Err(ControlError::Malformed));
+        // Broker-side transport failure must not be reported as a
+        // table-full condition.
+        assert!(status_to_result(STATUS_UNAVAILABLE) == Err(ControlError::Unavailable));
+        assert!(STATUS_UNAVAILABLE != STATUS_TABLE_FULL);
+    }
+
+    #[kani::proof]
+    fn verify_unknown_status_is_malformed() {
+        let status: u8 = kani::any();
+        kani::assume(
+            status != STATUS_OK
+                && status != STATUS_DENIED
+                && status != STATUS_TABLE_FULL
+                && status != STATUS_NOT_FOUND
+                && status != STATUS_MALFORMED
+                && status != STATUS_UNAVAILABLE,
+        );
+        assert!(status_to_result(status) == Err(ControlError::Malformed));
     }
 }

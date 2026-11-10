@@ -94,14 +94,105 @@ Kani harnesses in `libdatapath` prove, among others:
 | `arp` | MAC/IP cache, frame parse, request/reply builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports |
+| `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `filter`, `rewrite`, `mirror`, `rate_limit` | general-purpose verified stages, explicit-state |
 
+## Control plane
+
+The router has no compile-time routing policy. Routes, static NAT rules,
+and NAPT rules are installed at runtime through a capability-mediated
+IPC path:
+
+```
+session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT──► net0
+       ▲                            │                            │
+       │                     SessionTable.is_member()            │
+       │                            │                            ▼
+       └──────── status byte ───────┴──────────────────── Router::apply_config
+                                                                 │
+                                          kernel-attested policy PID (0x38)
+```
+
+The authority chain has two independent checks:
+
+1. **The policy server authenticates the client.** Only processes that
+   are members of a live session may configure the router. Sessions are
+   minted only for the `login` service; only the session creator may
+   attach processes or terminate it; termination revokes every member.
+2. **The driver authenticates the policy server.** `net0` asks the
+   kernel for the registered PolicyServer PID
+   (`INFO_GET_POLICY_SERVER_PID`, `0x38`) on every control message and
+   denies anything else. The value is set by a privileged registration
+   syscall and cleared when the policy server exits, so it cannot be
+   squatted the way a first-come service name can.
+
+The driver exposes `NetControl` (direct, policy-only) for the boot path
+and `NetConfig` (mediated, session-gated) for ordinary clients. Both
+live in `libsynthos::net`; neither is ambient authority.
+
+### Command format
+
+All integers are big-endian (matching the IPv4 fields). The first byte
+is the opcode; the remaining bytes are the payload.
+
+| Opcode | Name | Payload | Length |
+|---|---|---|---|
+| `0x20` | `ROUTE_ADD` | `network:4, prefix_len:1, next_hop:4, port:1` | 10 |
+| `0x21` | `ROUTE_DEL` | same layout; `next_hop`/`port` ignored | 10 |
+| `0x22` | `NAPT_ADD` | `internal_net:4, prefix_len:1, external_ip:4` | 9 |
+| `0x23` | `NAPT_DEL` | same layout | 9 |
+| `0x24` | `NAT_ADD` | `old_ip:4, new_ip:4, direction:1` | 9 |
+| `0x25` | `NAT_DEL` | same layout | 9 |
+
+`direction` is `0` for source NAT and `1` for destination NAT. Route
+and NAPT networks must be canonical: every bit below `prefix_len` is
+zero. A non-canonical network is rejected instead of normalized, so a
+client cannot install a prefix that is invisible to deletion.
+
+The reply is one status byte. Codes `0`--`4` are produced by the
+driver; code `5` is added by the policy server on the mediated path so
+a broker-side failure is never mistaken for a full table.
+
+| Status | Meaning |
+|---|---|
+| `0` | applied |
+| `1` | denied (not the policy server, or not a session member) |
+| `2` | table full |
+| `3` | rule to delete not found |
+| `4` | malformed payload (short, bad prefix, non-canonical network, bad direction) |
+| `5` | unavailable (policy server could not reach `net0`) |
+
+The policy server forwards only the six configuration opcodes above;
+it is a configuration broker, not a general proxy for `net0`.
+
+### Boot policy
+
+`net-driver` starts with an empty FIB. After registering `net0` it sends
+`NET_EVENT_READY` (`0xA1`) to the kernel-registered policy server, which
+installs the deployment default route. The gateway (`10.0.2.2` in the
+development image) is policy-server state, not a driver constant. If no
+policy server is registered, the router simply has no routes.
+
+### Verification
+
+The payload decoder, the canonical-network check, the table mutations,
+and the status mapping are pure functions in `libdatapath::config` and
+`Router::apply_config`, covered by Kani harnesses (decode round-trips,
+malformed rejection, delete-match semantics, table-full reporting).
+The session table and the sender predicate are pure state in
+`libsynthos::policy` and are likewise Kani-checked. The protocol-level
+authority chain — policy-only application, live-membership forwarding,
+post-exit denial, and bounded tables — is model-checked in
+`formal/tla/NetControlPlane.tla`; the state/action mapping is documented
+in `formal/refinement/net-control-refinement.md`.
+
 ## Roadmap
 
-Phase 2 adds a capability-mediated control plane (route/ARP/NAT/NAPT
-configuration over IPC, replacing the compile-time default route),
-per-VRF FIBs, and VLANs. NAPT itself is implemented: TCP/UDP port
+Phase 2's control plane is implemented: route/NAPT/NAT configuration
+over mediated IPC, boot policy owned by the policy server, and no
+compile-time default route in the driver. Still outstanding in phase 2
+are per-VRF FIBs and VLANs. NAPT itself is implemented: TCP/UDP port
 translation with conntrack-allocated ephemeral ports. ICMP identifier
 translation is a documented limitation (ICMP is IP-only translated
 today), as is fragment handling under NAPT (fragments are dropped while

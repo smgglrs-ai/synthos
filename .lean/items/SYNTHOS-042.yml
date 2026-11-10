@@ -48,7 +48,21 @@ notes: |
     reservations and reverse lookup, TCP/UDP forward/reverse translation
     with RFC 1624 incremental checksums, zero-UDP-checksum preservation,
     and a verified fragment policy (drop under NAPT, forward under IP-only
-    static NAT). 22 new Kani harnesses; libdatapath now 112. Remaining
-    phase 2: capability-mediated control plane over IPC, per-VRF FIB,
-    VLAN, ICMP identifier translation. Phase 3 (IPv6, tunnels, offload
-    equivalence) unchanged.
+    static NAT). 22 new Kani harnesses; libdatapath then 112. Remaining
+    phase 2 at that point: capability-mediated control plane over IPC,
+    per-VRF FIB, VLAN, ICMP identifier translation. Phase 3 (IPv6,
+    tunnels, offload equivalence) unchanged.
+  - 2026-11-10: phase 2 control plane complete. The kernel-registered
+    PolicyServer is the sole configuration authority: net-driver asks the
+    kernel for that PID (INFO_GET_POLICY_SERVER_PID, 0x38) per control
+    message; ordinary clients go through session-gated NetConfig and the
+    policy server forwards. The driver's hardcoded default route is gone;
+    the policy server installs boot policy after net0 announces readiness.
+    Payload decoding/canonical-network checks/table deletes live in
+    libdatapath::config + Router::apply_config, with libsynthos::policy
+    SessionTable and is_policy_sender as pure Kani-checked state. The
+    authority protocol is model-checked in formal/tla/NetControlPlane.tla
+    (335k states) with a refinement mapping in
+    formal/refinement/net-control-refinement.md. 20 new libdatapath
+    harnesses (132 total) and 12 new libsynthos harnesses. Remaining
+    phase 2: per-VRF FIB, VLAN, ICMP identifier translation.
