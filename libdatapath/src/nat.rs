@@ -12,8 +12,9 @@
 //!   payload size.
 //!
 //! Everything here is explicit state owned by the router: no slot
-//! registries, no globals. ICMP identifier translation is not part of
-//! this phase (documented limitation — ICMP is IP-only translated).
+//! registries, no globals. NAPT translates TCP/UDP ports and ICMP echo
+//! identifiers; ICMP error payloads are IP-only translated (they embed
+//! another packet, so their identifiers are not rewritten).
 
 use crate::conntrack::FlowTable;
 use crate::fib::prefix_matches;
@@ -22,6 +23,8 @@ use crate::Verdict;
 
 const PROTO_TCP: u8 = 6;
 const PROTO_UDP: u8 = 17;
+/// ICMP protocol number, used by the echo-identifier translation path.
+pub const PROTO_ICMP: u8 = 1;
 
 /// First port of the NAPT ephemeral range. The range is deliberately
 /// the IANA dynamic range, so it never collides with service ports.
@@ -269,9 +272,11 @@ impl NaptTable {
 
     /// Allocate an unused `(external_ip, port)` pair.
     ///
-    /// Ports already reserved by a live flow are skipped; when the
-    /// range is exhausted this returns None and the flow is not
-    /// translated.
+    /// The same range and reservation table serve ICMP echo identifiers:
+    /// an ICMP identifier is a 16-bit demultiplexing key with the same
+    /// uniqueness requirements as a port. Ports/identifiers already
+    /// reserved by a live flow are skipped; when the range is exhausted
+    /// this returns None and the flow is not translated.
     pub fn allocate_port(&mut self, flows: &FlowTable, external_ip: [u8; 4]) -> Option<u16> {
         let mut i: u16 = 0;
         while i < EPHEMERAL_PORTS {
@@ -358,6 +363,62 @@ pub fn translate(
     pkt[ip_off + 3] = new_ip[3];
     pkt[port_off] = (new_port >> 8) as u8;
     pkt[port_off + 1] = new_port as u8;
+
+    ipv4::refresh_header_checksum(pkt)
+}
+
+/// Rewrite the IP address and echo identifier of an ICMP echo frame.
+///
+/// The ICMP checksum covers only the ICMP message, so only the
+/// identifier changes in it; the IPv4 header checksum is refreshed
+/// separately. Returns false for non-ICMP, non-echo, fragmented,
+/// truncated, or inconsistent frames, leaving the buffer untouched.
+pub fn translate_icmp(
+    pkt: &mut [u8],
+    direction: NaptDirection,
+    new_ip: [u8; 4],
+    new_id: u16,
+) -> bool {
+    let (l4, l4_len, protocol) = match l4_segment(pkt) {
+        Some(v) => v,
+        None => return false,
+    };
+    if protocol != PROTO_ICMP || l4_len < 8 {
+        return false;
+    }
+    let icmp_type = pkt[l4];
+    let code = pkt[l4 + 1];
+    if code != 0 || (icmp_type != 8 && icmp_type != 0) {
+        return false;
+    }
+
+    let ip_off = match direction {
+        NaptDirection::Outbound => 26usize,
+        NaptDirection::Inbound => 30usize,
+    };
+    let id_off = l4 + 4;
+    let csum_off = l4 + 2;
+    if pkt.len() < csum_off + 2 {
+        return false;
+    }
+
+    let old_id = ((pkt[id_off] as u16) << 8) | pkt[id_off + 1] as u16;
+    let csum = ((pkt[csum_off] as u16) << 8) | pkt[csum_off + 1] as u16;
+
+    let mut updated = update_checksum(csum, old_id, new_id);
+    // A computed zero is transmitted as all-ones (RFC 792).
+    if updated == 0 {
+        updated = 0xFFFF;
+    }
+    pkt[csum_off] = (updated >> 8) as u8;
+    pkt[csum_off + 1] = updated as u8;
+
+    pkt[ip_off] = new_ip[0];
+    pkt[ip_off + 1] = new_ip[1];
+    pkt[ip_off + 2] = new_ip[2];
+    pkt[ip_off + 3] = new_ip[3];
+    pkt[id_off] = (new_id >> 8) as u8;
+    pkt[id_off + 1] = new_id as u8;
 
     ipv4::refresh_header_checksum(pkt)
 }
@@ -792,6 +853,94 @@ mod verification {
         // "No checksum" stays "no checksum".
         assert!(frame[40] == 0 && frame[41] == 0);
         assert!(ipv4::verify_checksum(&frame));
+    }
+
+    /// ICMP echo frame: 20-byte IP header plus an 8-byte echo header.
+    fn make_icmp_echo_frame(
+        src: [u8; 4],
+        dst: [u8; 4],
+        icmp_type: u8,
+        id: u16,
+        seq: u16,
+    ) -> [u8; 42] {
+        let mut frame = [0u8; 42];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28; // total length (20 IP + 8 ICMP)
+        frame[22] = 64;
+        frame[23] = PROTO_ICMP;
+        frame[26..30].copy_from_slice(&src);
+        frame[30..34].copy_from_slice(&dst);
+        frame[34] = icmp_type;
+        frame[35] = 0; // code
+        frame[38] = (id >> 8) as u8;
+        frame[39] = id as u8;
+        frame[40] = (seq >> 8) as u8;
+        frame[41] = seq as u8;
+        let c = ipv4::checksum(&frame[14..34]);
+        frame[24] = (c >> 8) as u8;
+        frame[25] = c as u8;
+        let i = icmp_checksum(&frame);
+        frame[36] = (i >> 8) as u8;
+        frame[37] = i as u8;
+        frame
+    }
+
+    fn icmp_checksum(frame: &[u8]) -> u16 {
+        let mut buf = [0u8; 8];
+        let mut i = 0;
+        while i < 8 {
+            buf[i] = frame[34 + i];
+            i += 1;
+        }
+        buf[2] = 0;
+        buf[3] = 0;
+        ipv4::checksum(&buf)
+    }
+
+    fn icmp_checksum_valid(frame: &[u8]) -> bool {
+        let have = ((frame[36] as u16) << 8) | frame[37] as u16;
+        icmp_checksum(frame) == have
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_icmp_outbound_translates() {
+        let mut frame = make_icmp_echo_frame(INT_IP, REMOTE_IP, 8, 0x1234, 7);
+        assert!(icmp_checksum_valid(&frame));
+        assert!(translate_icmp(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(frame[26..30] == EXT_IP);
+        // Identifier 49152 = 0xC000; type/code/sequence unchanged.
+        assert!(frame[38] == 0xC0 && frame[39] == 0x00);
+        assert!(frame[34] == 8 && frame[35] == 0);
+        assert!(frame[40] == 0x00 && frame[41] == 7);
+        assert!(ipv4::verify_checksum(&frame));
+        assert!(icmp_checksum_valid(&frame));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_icmp_inbound_restores() {
+        // Reply from the remote host to the translated identifier.
+        let mut frame = make_icmp_echo_frame(REMOTE_IP, EXT_IP, 0, 49152, 7);
+        assert!(icmp_checksum_valid(&frame));
+        assert!(translate_icmp(&mut frame, NaptDirection::Inbound, INT_IP, 0x1234));
+        assert!(frame[30..34] == INT_IP);
+        assert!(frame[38] == 0x12 && frame[39] == 0x34);
+        assert!(frame[34] == 0 && frame[35] == 0);
+        assert!(ipv4::verify_checksum(&frame));
+        assert!(icmp_checksum_valid(&frame));
+    }
+
+    #[kani::proof]
+    fn verify_napt_icmp_rejects_non_echo() {
+        let mut frame = make_icmp_echo_frame(INT_IP, REMOTE_IP, 8, 0x1234, 7);
+        frame[34] = 3; // destination unreachable
+        let saved = frame;
+        assert!(!translate_icmp(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(frame == saved);
     }
 
     #[kani::proof]

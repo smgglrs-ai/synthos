@@ -369,7 +369,13 @@ impl Router {
         let key = match conntrack::extract_flow_key(pkt) {
             Some(k) => k,
             None => {
-                // Non-TCP/UDP (e.g. ICMP): static IP-only translation.
+                // ICMP echo: translate the identifier with NAPT, or fall
+                // back to IP-only translation.
+                if let Some(key) = conntrack::extract_icmp_echo_key(pkt) {
+                    return self.node_nat_icmp(pkt, meta, key);
+                }
+                // Other non-TCP/UDP (e.g. ICMP errors): static IP-only
+                // translation.
                 let _ = self.nat.apply(pkt);
                 return self.deliver_or_forward(pkt);
             }
@@ -380,8 +386,10 @@ impl Router {
             self.conntrack.count_packet(idx);
             meta.flow_id = idx as u32;
             if let Some((ip, port)) = self.conntrack.get_nat(idx) {
-                if port != 0 {
-                    let _ = nat::translate(pkt, nat::NaptDirection::Outbound, ip, port);
+                if port != 0
+                    && !nat::translate(pkt, nat::NaptDirection::Outbound, ip, port)
+                {
+                    return EDGE_DROP;
                 }
             }
             return self.deliver_or_forward(pkt);
@@ -394,12 +402,14 @@ impl Router {
                 if port != 0 {
                     self.conntrack.count_packet(idx);
                     meta.flow_id = idx as u32;
-                    let _ = nat::translate(
+                    if !nat::translate(
                         pkt,
                         nat::NaptDirection::Inbound,
                         original.src_ip,
                         original.src_port,
-                    );
+                    ) {
+                        return EDGE_DROP;
+                    }
                     return self.deliver_or_forward(pkt);
                 }
             }
@@ -416,7 +426,9 @@ impl Router {
         }
 
         // New outbound flow under a NAPT rule: allocate a port, record
-        // both directions, then translate.
+        // both directions, then translate. If the rule matches but the
+        // ephemeral range or conntrack table is full, forwarding the
+        // original packet would leak the internal address, so drop it.
         if let Some(rule) = self.napt.match_outbound(&key.src_ip) {
             if let Some(port) = self.napt.allocate_port(&self.conntrack, rule.external_ip) {
                 let translated = conntrack::FlowKey {
@@ -427,16 +439,20 @@ impl Router {
                 let reverse = conntrack::reverse_flow_key(&translated);
                 if let Some(idx) = self.conntrack.insert(key, reverse) {
                     self.conntrack.set_nat(idx, rule.external_ip, port);
-                    let _ = nat::translate(
+                    if !nat::translate(
                         pkt,
                         nat::NaptDirection::Outbound,
                         rule.external_ip,
                         port,
-                    );
+                    ) {
+                        return EDGE_DROP;
+                    }
                     meta.flow_id = idx as u32;
                     return self.deliver_or_forward(pkt);
                 }
             }
+            self.counters.increment_napt_exhausted();
+            return EDGE_DROP;
         }
 
         // No NAPT match: plain tracking plus static 1:1 rules.
@@ -446,6 +462,91 @@ impl Router {
         }
         let _ = self.nat.apply(pkt);
 
+        self.deliver_or_forward(pkt)
+    }
+
+    /// ICMP echo under NAPT: translate the address and the echo
+    /// identifier, using the same flow table and ephemeral allocator as
+    /// TCP/UDP.
+    ///
+    /// The reverse entry is explicit: the reply carries the translated
+    /// identifier and is addressed to the external address, so the
+    /// ordinary port-swapping reverse key would not match it.
+    fn node_nat_icmp(
+        &mut self,
+        pkt: &mut [u8],
+        meta: &mut PacketMeta,
+        key: conntrack::FlowKey,
+    ) -> EdgeId {
+        // Retransmitted request: re-apply the recorded translation.
+        if let Some((idx, _state)) = self.conntrack.lookup(&key) {
+            self.conntrack.count_packet(idx);
+            meta.flow_id = idx as u32;
+            if let Some((ip, id)) = self.conntrack.get_nat(idx) {
+                if id != 0
+                    && !nat::translate_icmp(pkt, nat::NaptDirection::Outbound, ip, id)
+                {
+                    return EDGE_DROP;
+                }
+            }
+            return self.deliver_or_forward(pkt);
+        }
+
+        // Echo reply for an established flow: restore the internal
+        // address and the original identifier.
+        if let Some((idx, original)) = self.conntrack.lookup_reverse(&key) {
+            if let Some((_ip, id)) = self.conntrack.get_nat(idx) {
+                if id != 0 {
+                    self.conntrack.count_packet(idx);
+                    meta.flow_id = idx as u32;
+                    if !nat::translate_icmp(
+                        pkt,
+                        nat::NaptDirection::Inbound,
+                        original.src_ip,
+                        original.src_port,
+                    ) {
+                        return EDGE_DROP;
+                    }
+                    return self.deliver_or_forward(pkt);
+                }
+            }
+        }
+
+        // Local echo traffic is not translated.
+        if self.is_local(pkt) {
+            self.action = RouterAction::Local;
+            return EDGE_DROP;
+        }
+
+        if let Some(rule) = self.napt.match_outbound(&key.src_ip) {
+            if let Some(id) = self.napt.allocate_port(&self.conntrack, rule.external_ip) {
+                let reverse = conntrack::FlowKey {
+                    src_ip: key.dst_ip,
+                    dst_ip: rule.external_ip,
+                    src_port: id,
+                    dst_port: 0,
+                    protocol: nat::PROTO_ICMP,
+                };
+                if let Some(idx) = self.conntrack.insert(key, reverse) {
+                    self.conntrack.set_nat(idx, rule.external_ip, id);
+                    if !nat::translate_icmp(
+                        pkt,
+                        nat::NaptDirection::Outbound,
+                        rule.external_ip,
+                        id,
+                    ) {
+                        return EDGE_DROP;
+                    }
+                    meta.flow_id = idx as u32;
+                    return self.deliver_or_forward(pkt);
+                }
+            }
+            self.counters.increment_napt_exhausted();
+            return EDGE_DROP;
+        }
+
+        // No NAPT match: static 1:1 IP translation only.
+        let _ = self.nat.apply(pkt);
         self.deliver_or_forward(pkt)
     }
 
@@ -974,6 +1075,124 @@ mod verification {
         assert!(crate::ipv4::refresh_header_checksum(&mut frame));
         assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
         assert!(router.counters.fragmented == 0);
+    }
+
+    fn make_icmp_frame(
+        src: [u8; 4],
+        dst: [u8; 4],
+        icmp_type: u8,
+        id: u16,
+        seq: u16,
+    ) -> [u8; 42] {
+        let mut frame = [0u8; 42];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28; // 20 IP + 8 ICMP
+        frame[22] = 64;
+        frame[23] = crate::nat::PROTO_ICMP;
+        frame[26..30].copy_from_slice(&src);
+        frame[30..34].copy_from_slice(&dst);
+        frame[34] = icmp_type;
+        frame[38] = (id >> 8) as u8;
+        frame[39] = id as u8;
+        frame[40] = (seq >> 8) as u8;
+        frame[41] = seq as u8;
+        let ip = crate::ipv4::checksum(&frame[14..34]);
+        frame[24] = (ip >> 8) as u8;
+        frame[25] = ip as u8;
+        let icmp = icmp_checksum(&frame);
+        frame[36] = (icmp >> 8) as u8;
+        frame[37] = icmp as u8;
+        frame
+    }
+
+    fn icmp_checksum(frame: &[u8]) -> u16 {
+        let mut buf = [0u8; 8];
+        let mut i = 0;
+        while i < 8 {
+            buf[i] = frame[34 + i];
+            i += 1;
+        }
+        buf[2] = 0;
+        buf[3] = 0;
+        crate::ipv4::checksum(&buf)
+    }
+
+    fn icmp_checksum_valid(frame: &[u8]) -> bool {
+        let have = ((frame[36] as u16) << 8) | frame[37] as u16;
+        icmp_checksum(frame) == have
+    }
+
+    #[kani::proof]
+    #[kani::unwind(30)]
+    fn verify_napt_icmp_roundtrip() {
+        let mut router = make_napt_router();
+        let mut out = make_icmp_frame(INT_HOST, [8, 8, 8, 8], 8, 0x1234, 7);
+        assert!(icmp_checksum_valid(&out));
+        assert!(router.process(&mut out) == RouterAction::Transmit { port: 0 });
+        // Source address and identifier translated; the sequence number
+        // is not part of the mapping.
+        assert!(out[26..30] == EXT_IP);
+        assert!(out[38] == 0x80 && out[39] == 0x00); // 32768
+        assert!(out[40] == 0x00 && out[41] == 7);
+        assert!(crate::ipv4::verify_checksum(&out));
+        assert!(icmp_checksum_valid(&out));
+
+        // Echo reply addressed to the translated identifier is restored
+        // to the internal host and original identifier.
+        let mut reply = make_icmp_frame([8, 8, 8, 8], EXT_IP, 0, 0x8000, 7);
+        assert!(icmp_checksum_valid(&reply));
+        assert!(router.process(&mut reply) == RouterAction::Transmit { port: 1 });
+        assert!(reply[30..34] == INT_HOST);
+        assert!(reply[38] == 0x12 && reply[39] == 0x34);
+        assert!(crate::ipv4::verify_checksum(&reply));
+        assert!(icmp_checksum_valid(&reply));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(30)]
+    fn verify_napt_icmp_identifiers_are_distinct() {
+        let mut router = make_napt_router();
+        // Two internal hosts use the same identifier; the external
+        // identifier must still disambiguate them.
+        let mut a = make_icmp_frame(INT_HOST, [8, 8, 8, 8], 8, 0x1234, 1);
+        let mut b = make_icmp_frame([192, 168, 99, 11], [8, 8, 8, 8], 8, 0x1234, 1);
+        assert!(router.process(&mut a) == RouterAction::Transmit { port: 0 });
+        assert!(router.process(&mut b) == RouterAction::Transmit { port: 0 });
+        let id_a = ((a[38] as u16) << 8) | a[39] as u16;
+        let id_b = ((b[38] as u16) << 8) | b[39] as u16;
+        assert!(id_a != id_b);
+        assert!(icmp_checksum_valid(&a));
+        assert!(icmp_checksum_valid(&b));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_napt_exhaustion_drops_instead_of_leaking() {
+        let mut router = make_napt_router();
+        // Fill conntrack with unrelated TCP entries.
+        let mut i = 0;
+        while i < crate::conntrack::MAX_FLOWS {
+            let key = crate::conntrack::FlowKey {
+                src_ip: [172, 16, 0, 1],
+                dst_ip: [8, 8, 4, 4],
+                src_port: 1000 + i as u16,
+                dst_port: 80,
+                protocol: 6,
+            };
+            let rev = crate::conntrack::reverse_flow_key(&key);
+            assert!(router.conntrack.insert(key, rev).is_some());
+            i += 1;
+        }
+
+        let mut frame = make_icmp_frame(INT_HOST, [8, 8, 8, 8], 8, 0x1234, 1);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.napt_exhausted == 1);
+        // The internal address was not forwarded untranslated.
+        assert!(frame[26..30] == INT_HOST);
+        assert!(frame[38] == 0x12 && frame[39] == 0x34);
     }
 
     #[kani::proof]

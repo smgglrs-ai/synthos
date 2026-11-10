@@ -70,8 +70,13 @@ Kani harnesses in `libdatapath` prove, among others:
   five-tuple, restored to the original endpoint, and then routed by the
   FIB using that restored destination. Port allocation is
   first-fit with a rotating cursor; two concurrent flows never share a
-  `(external IP, port)` pair, and an exhausted range refuses the flow
-  rather than colliding.
+  `(external IP, port)` pair, and an exhausted range drops the packet
+  (counted as `napt_exhausted`) rather than colliding or forwarding an
+  internal address untranslated.
+- ICMP echo uses the same mechanism: the 16-bit echo identifier is
+  treated as the NAPT demultiplexing key, translated outbound, and
+  restored inbound along with the address. The ICMP checksum is updated
+  incrementally. ICMP errors are still IP-only translated.
 - NAPT checksum updates are incremental (RFC 1624), so translation is
   O(1) in payload size; a zero UDP checksum ("not computed") stays zero.
 - A router configured with NAPT rules drops IPv4 fragments (their L4
@@ -93,7 +98,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `ipv4` | parse, checksum, TTL forwarding rewrite |
 | `arp` | MAC/IP cache, frame parse, request/reply builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
-| `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports |
+| `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `filter`, `rewrite`, `mirror`, `rate_limit` | general-purpose verified stages, explicit-state |
@@ -192,10 +197,9 @@ in `formal/refinement/net-control-refinement.md`.
 Phase 2's control plane is implemented: route/NAPT/NAT configuration
 over mediated IPC, boot policy owned by the policy server, and no
 compile-time default route in the driver. Still outstanding in phase 2
-are per-VRF FIBs and VLANs. NAPT itself is implemented: TCP/UDP port
-translation with conntrack-allocated ephemeral ports. ICMP identifier
-translation is a documented limitation (ICMP is IP-only translated
-today), as is fragment handling under NAPT (fragments are dropped while
-NAPT rules are configured). Phase 3 targets IPv6, tunneling, and hardware
-checksum offload under bit-exactness equivalence proofs. See
+are per-VRF FIBs and VLANs. NAPT itself is implemented: TCP/UDP port and
+ICMP echo identifier translation with conntrack-allocated ephemeral
+keys. ICMP error payloads remain IP-only translated, and fragments are
+dropped while NAPT rules are configured. Phase 3 targets IPv6, tunneling,
+and hardware checksum offload under bit-exactness equivalence proofs. See
 `docs/grout-evaluation.md` for details.

@@ -46,10 +46,10 @@ equivalence target is the *core forwarding architecture*:
 | IPv4 forwarding (FIB, TTL, checksum) | `fib` (longest-prefix match), `ipv4` (rewrite) | ✅ implemented |
 | ARP input/output | `arp` (cache, parse, builders) | ✅ implemented |
 | Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
-| NAT | 1:1 static translation plus NAPT with conntrack-allocated ports | ✅ implemented (TCP/UDP) |
+| NAT | 1:1 static translation plus NAPT with conntrack-allocated ports/ICMP ids | ✅ implemented (TCP/UDP/ICMP echo) |
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
 | Per-VRF FIB | single FIB | ⬜ phase 2 |
-| NAPT (port translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP ids deferred) |
+| NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
 | IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
@@ -119,7 +119,10 @@ outbound TCP/UDP flow is matched against the rules first-fit, a free
 `(external IP, port)` pair is allocated by scanning the conntrack
 reservations, the flow is recorded in both directions, and the frame is
 translated. Return traffic is matched by the translated five-tuple and
-restored from the original key stored in the flow table.
+restored from the original key stored in the flow table. ICMP echo uses
+the same allocator and table: the 16-bit echo identifier is the
+demultiplexing key, and the reverse entry is explicit because the reply
+carries the translated identifier rather than a swapped port.
 
 Three properties are worth calling out:
 
@@ -128,18 +131,20 @@ Three properties are worth calling out:
   the external (router) address; only after restoring the internal
   destination can the FIB pick the correct next hop, or the packet be
   recognised as local.
-- **O(1) checksums.** Address and port rewrites update the IPv4 and L4
-  checksums incrementally (RFC 1624), so cost does not scale with payload
-  size. A zero UDP checksum is preserved as "not computed".
+- **O(1) checksums.** Address and port/identifier rewrites update the IPv4
+  and L4 checksums incrementally (RFC 1624), so cost does not scale with
+  payload size. A zero UDP checksum is preserved as "not computed".
 - **Finite, collision-free allocation.** The allocator skips reserved
-  ports and wraps once; an exhausted range refuses the flow instead of
-  reusing a live translation. Kani checks uniqueness and exhaustion on the
-  bounded (Kani-sized) port range.
+  keys and wraps once; an exhausted range drops the packet (counted as
+  `napt_exhausted`) instead of reusing a live translation or forwarding an
+  internal address untranslated. Kani checks uniqueness, exhaustion, and
+  the drop path on the bounded (Kani-sized) range.
 
-Known limits, all deliberate: ICMP identifiers are not translated yet
-(ICMP keeps IP-only static NAT), and a router with NAPT rules drops IPv4
-fragments (non-initial fragments have no usable L4 header) while counting
-them; IP-only static NAT remains fragment-safe.
+Known limits, all deliberate: ICMP error payloads are not
+identifier-translated (they embed another packet and keep IP-only static
+NAT), and a router with NAPT rules drops IPv4 fragments (non-initial
+fragments have no usable L4 header) while counting them; IP-only static
+NAT remains fragment-safe.
 
 ### Q3: Burst processing vs SynthOS IPC — rings or shared memory?
 
@@ -183,16 +188,17 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors, router
   wired into the net-driver monomer, full Kani coverage.
 - **Phase 2 — control plane and NAPT:** NAPT is implemented — TCP/UDP
-  source translation with conntrack-allocated ephemeral ports, reverse-flow
-  restoration, incremental checksums, and a verified fragment policy. The
-  control plane is also implemented: route/NAPT/NAT commands arrive over
-  IPC, the policy server is the sole kernel-attested configuration
-  authority, ordinary clients are gated on live session membership, and
-  boot routing policy lives in the policy server rather than in the
-  driver. The payload decoder and table mutations are Kani-checked, and
-  the authority chain is model-checked in
+  source translation and ICMP echo identifier translation with
+  conntrack-allocated ephemeral keys, reverse-flow restoration,
+  incremental checksums, exhaustion drops, and a verified fragment
+  policy. The control plane is also implemented: route/NAPT/NAT commands
+  arrive over IPC, the policy server is the sole kernel-attested
+  configuration authority, ordinary clients are gated on live session
+  membership, and boot routing policy lives in the policy server rather
+  than in the driver. The payload decoder and table mutations are
+  Kani-checked, and the authority chain is model-checked in
   `formal/tla/NetControlPlane.tla`. Still outstanding in phase 2 are
-  per-VRF FIB, VLAN, and ICMP identifier translation.
+  per-VRF FIB and VLAN.
 - **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
   demands it, checksum offload with equivalence proofs, multi-queue,
   performance benchmark against grout's published numbers on identical

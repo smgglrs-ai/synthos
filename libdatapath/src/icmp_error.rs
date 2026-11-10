@@ -11,6 +11,7 @@ pub struct DropCounters {
     pub unreachable: u64,
     pub too_short: u64,
     pub fragmented: u64,
+    pub napt_exhausted: u64,
     pub hook_dropped: u64,
 }
 
@@ -22,6 +23,7 @@ impl DropCounters {
             unreachable: 0,
             too_short: 0,
             fragmented: 0,
+            napt_exhausted: 0,
             hook_dropped: 0,
         }
     }
@@ -42,6 +44,14 @@ impl DropCounters {
     /// a fragment.
     pub fn increment_fragmented(&mut self) {
         self.fragmented += 1;
+    }
+
+    /// Dropped because a NAPT rule matched but no ephemeral
+    /// port/identifier or conntrack entry was available. Forwarding
+    /// untranslated would leak the internal address, so the packet is
+    /// dropped instead.
+    pub fn increment_napt_exhausted(&mut self) {
+        self.napt_exhausted += 1;
     }
 
     pub fn increment_hook_dropped(&mut self) {

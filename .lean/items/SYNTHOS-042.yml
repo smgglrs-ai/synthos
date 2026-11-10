@@ -66,3 +66,14 @@ notes: |
     formal/refinement/net-control-refinement.md. 20 new libdatapath
     harnesses (132 total) and 12 new libsynthos harnesses. Remaining
     phase 2: per-VRF FIB, VLAN, ICMP identifier translation.
+  - 2026-11-10: NAPT ICMP echo identifier translation. ICMP echo
+    request/reply now uses the same conntrack flow table and rotating
+    ephemeral allocator as TCP/UDP: the 16-bit identifier is translated
+    outbound and restored inbound, with an explicit reverse key because
+    the reply carries the translated identifier. Incremental ICMP
+    checksum updates (RFC 792/1624). Also hardened NAPT exhaustion:
+    when a rule matches but no ephemeral key or conntrack entry is
+    available, the packet is dropped and counted (napt_exhausted)
+    instead of being forwarded with an internal source address. ICMP
+    errors remain IP-only translated. 8 new libdatapath harnesses (140
+    total). Remaining phase 2: per-VRF FIB, VLAN.

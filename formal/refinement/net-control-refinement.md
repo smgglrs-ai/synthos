@@ -28,8 +28,10 @@ Two independent checks protect the driver's mutating path:
 TLC explores 335,706 states (70,025 distinct) with no invariant
 violation. The code-level halves are covered by Kani:
 
-- `libdatapath`: 20 new harnesses (132 total) for payload decoding,
-  canonical networks, deletion semantics, and table-capacity reporting.
+- `libdatapath`: the control-plane slice added 20 harnesses (libdatapath
+  then 132, now 140 with the ICMP echo translation slice) for payload
+  decoding, canonical networks, deletion semantics, and table-capacity
+  reporting.
 - `libsynthos`: 12 new harnesses — 10 session/authority harnesses
   (including `verify_is_policy_sender_*` and `verify_non_member_*`) plus
   2 status-byte mapping harnesses that keep broker-side `Unavailable`

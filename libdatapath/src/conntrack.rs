@@ -1,7 +1,7 @@
 #[cfg(not(kani))]
-const MAX_FLOWS: usize = 64;
+pub(crate) const MAX_FLOWS: usize = 64;
 #[cfg(kani)]
-const MAX_FLOWS: usize = 4;
+pub(crate) const MAX_FLOWS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FlowKey {
@@ -193,6 +193,49 @@ pub fn extract_flow_key(frame: &[u8]) -> Option<FlowKey> {
     })
 }
 
+/// Extract a flow key for an ICMP echo request or reply.
+///
+/// ICMP has no ports, so the echo identifier is stored in `src_port`
+/// and `dst_port` stays zero. The reverse entry is *not*
+/// [`reverse_flow_key`] of this key: the reply carries the translated
+/// identifier and is addressed to the external address, so the caller
+/// records an explicit reverse key.
+pub fn extract_icmp_echo_key(frame: &[u8]) -> Option<FlowKey> {
+    if frame.len() < 42 {
+        return None;
+    }
+    let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
+    if ethertype != 0x0800 || frame[14] >> 4 != 4 || frame[23] != 1 {
+        return None;
+    }
+    if crate::ipv4::is_fragment(frame) {
+        return None;
+    }
+    let header_len = ((frame[14] & 0x0F) as usize) * 4;
+    if header_len < 20 {
+        return None;
+    }
+    let l4 = crate::ipv4::ETH_HDR_LEN + header_len;
+    if frame.len() < l4 + 8 {
+        return None;
+    }
+    let icmp_type = frame[l4];
+    let code = frame[l4 + 1];
+    // Echo request (8) and echo reply (0) only; errors carry an
+    // embedded packet and are not identifier-translated.
+    if code != 0 || (icmp_type != 8 && icmp_type != 0) {
+        return None;
+    }
+    let id = ((frame[l4 + 4] as u16) << 8) | frame[l4 + 5] as u16;
+    Some(FlowKey {
+        src_ip: [frame[26], frame[27], frame[28], frame[29]],
+        dst_ip: [frame[30], frame[31], frame[32], frame[33]],
+        src_port: id,
+        dst_port: 0,
+        protocol: 1,
+    })
+}
+
 pub fn reverse_flow_key(key: &FlowKey) -> FlowKey {
     FlowKey {
         src_ip: key.dst_ip,
@@ -381,5 +424,54 @@ mod verification {
         assert!(!table.translated_port_in_use([203, 0, 113, 5], 49153));
         table.remove(idx);
         assert!(!table.translated_port_in_use([203, 0, 113, 5], 49152));
+    }
+
+    fn icmp_frame(icmp_type: u8, id: u16) -> [u8; 42] {
+        let mut frame = [0u8; 42];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28;
+        frame[23] = 1;
+        frame[26..30].copy_from_slice(&[192, 168, 99, 10]);
+        frame[30..34].copy_from_slice(&[8, 8, 8, 8]);
+        frame[34] = icmp_type;
+        frame[38] = (id >> 8) as u8;
+        frame[39] = id as u8;
+        frame
+    }
+
+    #[kani::proof]
+    fn verify_icmp_echo_key_extraction() {
+        let id: u16 = kani::any();
+        let request = icmp_frame(8, id);
+        let key = extract_icmp_echo_key(&request).unwrap();
+        assert!(key.src_ip == [192, 168, 99, 10]);
+        assert!(key.dst_ip == [8, 8, 8, 8]);
+        assert!(key.src_port == id);
+        assert!(key.dst_port == 0);
+        assert!(key.protocol == 1);
+
+        // Replies are keyed the same way: the identifier field does not
+        // move between request and reply.
+        let reply = icmp_frame(0, id);
+        let reply_key = extract_icmp_echo_key(&reply).unwrap();
+        assert!(reply_key.src_port == id);
+        assert!(reply_key.dst_port == 0);
+    }
+
+    #[kani::proof]
+    fn verify_icmp_echo_key_rejects_non_echo() {
+        // ICMP error (destination unreachable) is not identifier-keyed.
+        assert!(extract_icmp_echo_key(&icmp_frame(3, 0x1234)).is_none());
+        // TCP is not an echo packet.
+        let mut tcp = icmp_frame(8, 0x1234);
+        tcp[23] = 6;
+        assert!(extract_icmp_echo_key(&tcp).is_none());
+        // Fragments have no usable echo header.
+        let mut frag = icmp_frame(8, 0x1234);
+        frag[20] = 0x20;
+        assert!(extract_icmp_echo_key(&frag).is_none());
     }
 }
