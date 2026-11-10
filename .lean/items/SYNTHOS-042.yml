@@ -1,6 +1,6 @@
 id: "SYNTHOS-042"
-title: "Evaluate DPDK grout as SynthOS application target"
-status: backlog
+title: "Verified graph router on libdatapath (grout-equivalent)"
+status: in_progress
 priority: low
 effort: L
 scope: ['docs/']
@@ -36,3 +36,11 @@ notes: |
   - Reference: https://github.com/DPDK/grout
   - grout is C-based, Apache-2.0 licensed
   - Study their graph node registration pattern for the Node trait design in SYNTHOS-041
+  - 2026-11-10: reframed from "evaluate" to "build the equivalent" — not a
+    port, a functionally equivalent pure-Rust dataplane on libdatapath.
+    Phase 1 (MVP) complete: libdatapath fully purified (no static mut, no
+    fn-pointer slot registries), graph-as-data + NodeSet enum dispatch,
+    IPv4 forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors,
+    wired into the net-driver monomer, Kani-proven end to end. Evaluation
+    doc: docs/grout-evaluation.md. Phase 2 (control plane over IPC, NAPT,
+    VRFs) and phase 3 (IPv6, tunnels, offload equivalence) remain.

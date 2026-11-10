@@ -23,3 +23,6 @@ This section documents the major subsystems:
   filesystem with B-tree metadata and hardware-accelerated operations
 - [Drivers](@/docs/subsystems/drivers.md) -- user-space driver framework using
   I/O port capabilities and IRQ forwarding
+- [Networking](@/docs/subsystems/networking.md) -- verified graph router
+  (libdatapath) behind the net-driver monomer: IPv4 forwarding, ARP,
+  conntrack, NAT, and ICMP errors, all Kani-proven

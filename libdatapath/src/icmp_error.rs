@@ -42,16 +42,7 @@ impl DropCounters {
 }
 
 fn ip_checksum(data: &[u8]) -> u16 {
-    let mut sum: u32 = 0;
-    let mut i = 0;
-    while i + 1 < data.len() {
-        sum += ((data[i] as u32) << 8) | data[i + 1] as u32;
-        i += 2;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xFFFF) + (sum >> 16);
-    }
-    !(sum as u16)
+    crate::ipv4::checksum(data)
 }
 
 /// Build an ICMP error response from the offending packet.

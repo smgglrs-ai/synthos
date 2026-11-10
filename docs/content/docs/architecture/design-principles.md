@@ -15,7 +15,7 @@ The axioms descend from a precursor project called **Axiom OS** (September 2025)
 Testing can show the presence of bugs but never their absence. SynthOS requires machine-checked mathematical proofs for its most critical components, using a tiered verification approach:
 
 - **TLA+** specifies system-level properties: scheduler fairness, IPC message ordering, capability monotonicity. There are currently 105 TLA+ properties across 14 specifications, covering invariants and liveness conditions.
-- **Kani** (bounded model checking) verifies the Rust implementation against those specifications. There are currently 507 Kani harnesses across all crates, with 100% correspondence between TLA+ properties and Kani harnesses.
+- **Kani** (bounded model checking) verifies the Rust implementation against those specifications. There are currently 893 Kani harnesses across all crates, with 100% correspondence between TLA+ properties and Kani harnesses.
 - **Refinement mappings** connect the two layers, ensuring that the implementation preserves the properties proven at the specification level. Three refinement mappings are in place: IPC-Memory, Scheduler-IPC, and a complete TLA+→Kani semantic mapping.
 
 All proofs run automatically in CI on every commit. Verification takes seconds (approximately 3 seconds for Kani, under 1 second for TLA+), making it practical to verify continuously rather than as a periodic audit.

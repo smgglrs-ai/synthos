@@ -9,14 +9,15 @@
 
 mod igb;
 mod ring;
-mod arp;
 mod ip;
-mod hook;
 mod tcp;
 
 use libsynthos::{process, ipc, memory, services, pci, print, irq};
 use libsynthos::wait_events::{EventSource, WaitMode};
 use ring::ClientRing;
+use libdatapath::arp as dp_arp;
+use libdatapath::fib::Route;
+use libdatapath::router::{Router, RouterAction};
 
 
 const INTEL_VENDOR: u16 = 0x8086;
@@ -50,13 +51,13 @@ const MAX_CLIENTS: usize = 4;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
 
-fn self_test(nic: &mut igb::IgbNic, arp_table: &mut arp::ArpTable) {
+fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
     print::str(b"[NET] Self-test: ARP for 10.0.2.2\n");
 
     let mac = *nic.mac();
     let mut frame = [0u8; 64];
     let gw_ip = [10, 0, 2, 2];
-    let len = arp::ArpTable::build_request(&mac, &OUR_IP, &gw_ip, &mut frame);
+    let len = dp_arp::build_request(&mac, &OUR_IP, &gw_ip, &mut frame).unwrap_or(0);
 
     match nic.send(&frame[..len]) {
         Ok(()) => {}
@@ -67,17 +68,12 @@ fn self_test(nic: &mut igb::IgbNic, arp_table: &mut arp::ArpTable) {
     let mut reply_buf = [0u8; 128];
     for _ in 0..500 {
         if let Some(pkt_len) = nic.recv(&mut reply_buf) {
-            let mut arp_reply = [0u8; 64];
-            if let Some(_) = arp_table.process_frame(
-                &reply_buf[..pkt_len], &mac, &OUR_IP, &mut arp_reply,
-            ) {
-                // We wouldn't get a reply to our own request
-            }
-            if pkt_len >= 42 && reply_buf[12] == 0x08 && reply_buf[13] == 0x06
-                && reply_buf[20] == 0x00 && reply_buf[21] == 0x02
-            {
-                print::str(b"[NET] Self-test PASSED\n");
-                return;
+            if let Some(arp) = dp_arp::parse(&reply_buf[..pkt_len]) {
+                router.arp.learn(arp.sender_ip, arp.sender_mac);
+                if arp.opcode == dp_arp::ARP_OPCODE_REPLY && arp.sender_ip == gw_ip {
+                    print::str(b"[NET] Self-test PASSED\n");
+                    return;
+                }
             }
         }
         process::yield_now();
@@ -93,51 +89,69 @@ fn allocate_client(clients: &[ClientRing; MAX_CLIENTS]) -> Option<usize> {
     clients.iter().position(|c| !c.active)
 }
 
-/// Process a received frame: run RX hook, handle ARP/ICMP internally,
-/// deliver other frames to clients.
+/// Process a received frame through the verified router, then handle
+/// local delivery (TCP stack, ICMP echo, clients).
+///
+/// The router (libdatapath) owns forwarding: ARP, FIB lookup, TTL,
+/// NAT, next-hop rewrite, ICMP errors. It returns a RouterAction; this
+/// driver executes the I/O the verified core decided on.
 fn process_rx_frame(
     frame: &mut [u8],
     frame_len: usize,
     nic: &mut igb::IgbNic,
-    arp_table: &mut arp::ArpTable,
+    router: &mut Router,
     clients: &[ClientRing; MAX_CLIENTS],
     pending_rx: &mut [u8],
     pending_rx_len: &mut usize,
     tcp_stack: &mut tcp::TcpStack,
 ) {
-    // Run RX hook
-    let verdict = hook::run_rx_hook(&mut frame[..frame_len]);
-    let final_len = match verdict {
-        hook::Verdict::Drop => return,
-        hook::Verdict::Modified(n) => n as usize,
-        hook::Verdict::Pass => frame_len,
-    };
+    let action = router.process(&mut frame[..frame_len]);
 
-    if final_len < 14 { return; }
+    match action {
+        RouterAction::Drop => return,
+        RouterAction::Transmit { .. } => {
+            // Frame was rewritten for forwarding (TTL, NAT, next-hop MAC)
+            nic.send(&frame[..frame_len]).ok();
+            return;
+        }
+        RouterAction::ArpRequest { target } => {
+            let mut req = [0u8; 64];
+            if let Some(len) = dp_arp::build_request(nic.mac(), &OUR_IP, &target, &mut req) {
+                nic.send(&req[..len]).ok();
+            }
+            return;
+        }
+        RouterAction::ArpReply { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
+            // Fall through to local delivery so the TCP stack and
+            // clients still see the original request frame
+        }
+        RouterAction::IcmpError { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
+            return;
+        }
+        RouterAction::Local => {}
+    }
+
+    if frame_len < 14 { return; }
 
     let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
 
     match ethertype {
         0x0806 => {
-            // ARP — process locally AND feed to smoltcp (for TCP connections)
-            let mut reply = [0u8; 64];
-            if let Some(reply_len) = arp_table.process_frame(
-                &frame[..final_len], nic.mac(), &OUR_IP, &mut reply,
-            ) {
-                nic.send(&reply[..reply_len]).ok();
-            }
-            tcp_stack.rx_frame(&frame[..final_len]);
+            // ARP — feed to smoltcp (for TCP connections) and clients
+            tcp_stack.rx_frame(&frame[..frame_len]);
             if let Some(tx_frame) = tcp_stack.poll(0) {
                 nic.send(tx_frame).ok();
             }
-            deliver_to_client(&frame[..final_len], clients, pending_rx, pending_rx_len);
+            deliver_to_client(&frame[..frame_len], clients, pending_rx, pending_rx_len);
         }
         0x0800 => {
-            // IPv4
-            if let Some((_, dst_ip, proto, payload_off, _)) = ip::parse_ipv4(&frame[..final_len]) {
+            // IPv4 addressed to us (router classified it Local)
+            if let Some((_, dst_ip, proto, payload_off, _)) = ip::parse_ipv4(&frame[..frame_len]) {
                 if dst_ip == OUR_IP && proto == 6 {
                     // TCP → route to smoltcp
-                    tcp_stack.rx_frame(&frame[..final_len]);
+                    tcp_stack.rx_frame(&frame[..frame_len]);
                     for _ in 0..8 {
                         match tcp_stack.poll(0) {
                             Some(tx_frame) => { nic.send(tx_frame).ok(); }
@@ -148,8 +162,8 @@ fn process_rx_frame(
                 }
                 if dst_ip == OUR_IP && proto == 1 && ip::is_icmp_echo_request(frame, payload_off) {
                     let mut reply = [0u8; 2048];
-                    reply[..final_len].copy_from_slice(&frame[..final_len]);
-                    let reply_len = ip::build_icmp_echo_reply(&mut reply, final_len);
+                    reply[..frame_len].copy_from_slice(&frame[..frame_len]);
+                    let reply_len = ip::build_icmp_echo_reply(&mut reply, frame_len);
                     if reply_len > 0 {
                         print::str(b"[NET] ICMP echo reply\n");
                         nic.send(&reply[..reply_len]).ok();
@@ -157,11 +171,10 @@ fn process_rx_frame(
                     return;
                 }
             }
-            // Other IPv4 — deliver to client
-            deliver_to_client(&frame[..final_len], clients, pending_rx, pending_rx_len);
+            deliver_to_client(&frame[..frame_len], clients, pending_rx, pending_rx_len);
         }
         _ => {
-            deliver_to_client(&frame[..final_len], clients, pending_rx, pending_rx_len);
+            deliver_to_client(&frame[..frame_len], clients, pending_rx, pending_rx_len);
         }
     }
 }
@@ -207,9 +220,18 @@ pub extern "C" fn _start() -> ! {
     };
 
     let mut nic = igb::IgbNic::init(regs, dev_idx);
-    let mut arp_table = arp::ArpTable::new();
 
-    self_test(&mut nic, &mut arp_table);
+    // The verified router (libdatapath): owns FIB, ARP cache,
+    // conntrack, and NAT state. Default route via the host gateway.
+    let mut router = Router::new(*nic.mac(), OUR_IP);
+    router.fib.add_route(Route {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        next_hop: [10, 0, 2, 2],
+        port: 0,
+    });
+
+    self_test(&mut nic, &mut router);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
@@ -254,7 +276,7 @@ pub extern "C" fn _start() -> ! {
         if event.is_irq() {
             while let Some(pkt_len) = nic.recv(&mut rx_buf) {
                 process_rx_frame(
-                    &mut rx_buf, pkt_len, &mut nic, &mut arp_table,
+                    &mut rx_buf, pkt_len, &mut nic, &mut router,
                     &clients, &mut pending_rx, &mut pending_rx_len,
                     &mut tcp_stack,
                 );
@@ -331,25 +353,10 @@ pub extern "C" fn _start() -> ! {
                     client.set_tx_ready(0);
 
                     if len > 0 {
-                        // Run TX hook
-                        let verdict = hook::run_tx_hook(&mut frame_buf[..len]);
-                        match verdict {
-                            hook::Verdict::Drop => {
-                                ipc::reply(caller, &[0]).ok();
-                            }
-                            hook::Verdict::Pass => {
-                                match nic.send(&frame_buf[..len]) {
-                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
-                                    Err(()) => ipc::reply(caller, &[1]).ok(),
-                                };
-                            }
-                            hook::Verdict::Modified(new_len) => {
-                                match nic.send(&frame_buf[..new_len as usize]) {
-                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
-                                    Err(()) => ipc::reply(caller, &[1]).ok(),
-                                };
-                            }
-                        }
+                        match nic.send(&frame_buf[..len]) {
+                            Ok(()) => ipc::reply(caller, &[0]).ok(),
+                            Err(()) => ipc::reply(caller, &[1]).ok(),
+                        };
                     } else {
                         ipc::reply(caller, &[1]).ok();
                     }
@@ -367,14 +374,27 @@ pub extern "C" fn _start() -> ! {
                         pending_rx_len = 0;
                         ipc::reply(caller, &[0]).ok();
                     } else if let Some(pkt_len) = nic.recv(&mut rx_buf) {
-                        let ethertype = ((rx_buf[12] as u16) << 8) | rx_buf[13] as u16;
-                        if ethertype == 0x0806 {
-                            let mut arp_reply = [0u8; 64];
-                            if let Some(reply_len) = arp_table.process_frame(
-                                &rx_buf[..pkt_len], nic.mac(), &OUR_IP, &mut arp_reply,
-                            ) {
-                                nic.send(&arp_reply[..reply_len]).ok();
+                        // Run the frame through the verified router
+                        // (ARP handling, forwarding) before delivery
+                        let action = router.process(&mut rx_buf[..pkt_len]);
+                        match action {
+                            RouterAction::Drop => {}
+                            RouterAction::Transmit { .. } => {
+                                nic.send(&rx_buf[..pkt_len]).ok();
                             }
+                            RouterAction::ArpRequest { target } => {
+                                let mut req = [0u8; 64];
+                                if let Some(len) = dp_arp::build_request(
+                                    nic.mac(), &OUR_IP, &target, &mut req,
+                                ) {
+                                    nic.send(&req[..len]).ok();
+                                }
+                            }
+                            RouterAction::ArpReply { len }
+                            | RouterAction::IcmpError { len } => {
+                                nic.send(&router.out_buffer()[..len as usize]).ok();
+                            }
+                            RouterAction::Local => {}
                         }
                         client.write_rx_data(&rx_buf[..pkt_len]);
                         ipc::reply(caller, &[0]).ok();
@@ -403,15 +423,16 @@ pub extern "C" fn _start() -> ! {
                         let dst_mac = if dst_ip == [255, 255, 255, 255] {
                             [0xFF; 6]
                         } else {
-                            match arp_table.lookup(&dst_ip) {
+                            match router.arp.lookup(&dst_ip) {
                                 Some(mac) => mac,
                                 None => {
                                     let mac = *nic.mac();
                                     let mut arp_frame = [0u8; 64];
-                                    let arp_len = arp::ArpTable::build_request(
+                                    if let Some(arp_len) = dp_arp::build_request(
                                         &mac, &OUR_IP, &dst_ip, &mut arp_frame,
-                                    );
-                                    nic.send(&arp_frame[..arp_len]).ok();
+                                    ) {
+                                        nic.send(&arp_frame[..arp_len]).ok();
+                                    }
                                     ipc::reply(caller, &[3]).ok();
                                     continue;
                                 }
@@ -435,25 +456,10 @@ pub extern "C" fn _start() -> ! {
                         // Payload
                         frame[34..34 + payload_len].copy_from_slice(payload);
 
-                        // TX hook
-                        let verdict = hook::run_tx_hook(&mut frame[..frame_len]);
-                        match verdict {
-                            hook::Verdict::Drop => {
-                                ipc::reply(caller, &[0]).ok();
-                            }
-                            hook::Verdict::Pass => {
-                                match nic.send(&frame[..frame_len]) {
-                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
-                                    Err(()) => ipc::reply(caller, &[2]).ok(),
-                                };
-                            }
-                            hook::Verdict::Modified(new_len) => {
-                                match nic.send(&frame[..new_len as usize]) {
-                                    Ok(()) => ipc::reply(caller, &[0]).ok(),
-                                    Err(()) => ipc::reply(caller, &[2]).ok(),
-                                };
-                            }
-                        }
+                        match nic.send(&frame[..frame_len]) {
+                            Ok(()) => ipc::reply(caller, &[0]).ok(),
+                            Err(()) => ipc::reply(caller, &[2]).ok(),
+                        };
                     }
                 } else {
                     ipc::reply(caller, &[2]).ok();
@@ -463,14 +469,12 @@ pub extern "C" fn _start() -> ! {
                 // Return ARP table entries: each entry = [valid(1), ip(4), mac(6)] = 11 bytes
                 let mut reply = [0u8; 64];
                 let mut off = 0;
-                for entry in arp_table.entries() {
+                for (ip, mac) in router.arp.entries() {
                     if off + 11 > 64 { break; }
-                    if entry.valid {
-                        reply[off] = 1;
-                        reply[off + 1..off + 5].copy_from_slice(&entry.ip);
-                        reply[off + 5..off + 11].copy_from_slice(&entry.mac);
-                        off += 11;
-                    }
+                    reply[off] = 1;
+                    reply[off + 1..off + 5].copy_from_slice(&ip);
+                    reply[off + 5..off + 11].copy_from_slice(&mac);
+                    off += 11;
                 }
                 if off == 0 {
                     ipc::reply(caller, &[0]).ok();
@@ -502,7 +506,7 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_TCP_STATUS => {
                 while let Some(pkt_len) = nic.recv(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut arp_table,
+                        &mut rx_buf, pkt_len, &mut nic, &mut router,
                         &clients, &mut pending_rx, &mut pending_rx_len,
                         &mut tcp_stack,
                     );
@@ -521,7 +525,7 @@ pub extern "C" fn _start() -> ! {
                 // Drain NIC + flush all smoltcp output
                 while let Some(pkt_len) = nic.recv(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut arp_table,
+                        &mut rx_buf, pkt_len, &mut nic, &mut router,
                         &clients, &mut pending_rx, &mut pending_rx_len,
                         &mut tcp_stack,
                     );

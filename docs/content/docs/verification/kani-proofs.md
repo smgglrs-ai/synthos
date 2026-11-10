@@ -7,13 +7,14 @@ SynthOS uses [Kani](https://model-checking.github.io/kani/) for bounded model ch
 
 ## Harness Overview
 
-The project contains 507 Kani harnesses distributed across three crate groups:
+The project contains 893 Kani harnesses distributed across the verified packages:
 
 | Crate | Harnesses | What is Verified |
 |---|---|---|
-| `catalyst-verified` | 116 | Pure safe Rust algorithms: typed pool allocator, compartment lifecycle, capability types, memory region properties, size-class allocator |
-| `catalyst` | 360 | Kernel implementation: boot memory setup, scheduler state, IPC message queues, paging operations, syscall dispatch, process management, VMA tracking |
-| `bootloader-uefi` | 31 | UEFI bootloader: Polymer binary parsing, page table construction, memory map handling, boot parameter validation |
+| `catalyst-verified` | 304 | Pure safe Rust algorithms: typed pool allocator, compartment lifecycle, capability types, memory region properties, size-class allocator |
+| `catalyst` | 483 | Kernel implementation: boot memory setup, scheduler state, IPC message queues, paging operations, syscall dispatch, process management, VMA tracking |
+| `bootloader-uefi-verify` | 10 | UEFI bootloader: Polymer binary parsing, page table construction, memory map handling, boot parameter validation |
+| `libdatapath` | 90 | Verified packet dataplane: graph router termination and dispatch, IPv4 forwarding (TTL, checksum), longest-prefix FIB, ARP, conntrack, NAT, ICMP errors, and end-to-end router behaviors |
 
 ### Verified Packages
 

@@ -11,6 +11,12 @@ items:
     priority: high
     effort: L
 
+  - id: "SYNTHOS-042"
+    title: "Verified graph router on libdatapath (grout-equivalent)"
+    status: in_progress
+    priority: low
+    effort: L
+
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned
@@ -22,10 +28,4 @@ items:
     title: "POSIX compatibility layer"
     status: backlog
     priority: low
-
-  - id: "SYNTHOS-042"
-    title: "Evaluate DPDK grout as SynthOS application target"
-    status: backlog
-    priority: low
-    effort: L
 

@@ -1,42 +1,87 @@
+//! Byte-rewrite operations — in-place patching of packet regions.
+//!
+//! Purified from the original slot-registry design: a `Rewriter` owns a
+//! fixed list of rewrite operations applied in order. All writes are
+//! bounds-checked against the packet length before any mutation.
+
 use crate::Verdict;
 
-const MAX_REWRITE_SLOTS: usize = 8;
-const MAX_REWRITE_LEN: usize = 16;
+const MAX_OPS: usize = 8;
+const MAX_DATA_LEN: usize = 16;
 
-struct RewriteSlot {
-    offset: usize,
-    data: [u8; MAX_REWRITE_LEN],
-    data_len: usize,
+#[derive(Clone, Copy)]
+pub struct RewriteOp {
+    pub offset: usize,
+    pub data: [u8; MAX_DATA_LEN],
+    pub data_len: usize,
 }
 
-impl RewriteSlot {
-    const fn empty() -> Self {
-        RewriteSlot {
-            offset: 0,
-            data: [0u8; MAX_REWRITE_LEN],
-            data_len: 0,
+/// A sequenced set of rewrite operations.
+pub struct Rewriter {
+    ops: [Option<RewriteOp>; MAX_OPS],
+}
+
+impl Rewriter {
+    pub const fn new() -> Self {
+        Rewriter {
+            ops: [None; MAX_OPS],
+        }
+    }
+
+    /// Queue a rewrite. Fails when the rewriter is full or the data is
+    /// too long; nothing is queued in that case.
+    pub fn add(&mut self, offset: usize, new_bytes: &[u8]) -> bool {
+        if new_bytes.len() > MAX_DATA_LEN {
+            return false;
+        }
+        let mut data = [0u8; MAX_DATA_LEN];
+        let mut i = 0;
+        while i < new_bytes.len() {
+            data[i] = new_bytes[i];
+            i += 1;
+        }
+        let mut slot = 0;
+        while slot < MAX_OPS {
+            if self.ops[slot].is_none() {
+                self.ops[slot] = Some(RewriteOp {
+                    offset,
+                    data,
+                    data_len: new_bytes.len(),
+                });
+                return true;
+            }
+            slot += 1;
+        }
+        false
+    }
+
+    /// Apply all queued operations in order.
+    pub fn apply(&self, pkt: &mut [u8]) -> Verdict {
+        let mut modified = false;
+        let mut i = 0;
+        while i < MAX_OPS {
+            if let Some(op) = self.ops[i] {
+                match apply_op(op.offset, &op.data[..op.data_len], pkt) {
+                    Verdict::Drop => return Verdict::Drop,
+                    Verdict::Modified(_) => modified = true,
+                    Verdict::Pass => {}
+                }
+            }
+            i += 1;
+        }
+        if modified {
+            Verdict::Modified(pkt.len() as u16)
+        } else {
+            Verdict::Pass
         }
     }
 }
 
-static mut REWRITE_SLOTS: [RewriteSlot; MAX_REWRITE_SLOTS] = [
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-    RewriteSlot::empty(),
-];
-static mut REWRITE_NEXT: usize = 0;
-
-fn run_rewrite(idx: usize, pkt: &mut [u8]) -> Verdict {
-    let slot = unsafe { &REWRITE_SLOTS[idx] };
-    rewrite_check(slot.offset, &slot.data[..slot.data_len], pkt)
-}
-
-fn rewrite_check(offset: usize, new_bytes: &[u8], pkt: &mut [u8]) -> Verdict {
+/// Apply a single rewrite in place. Bounds are checked before any byte
+/// is written: if `offset + data` does not fit inside the packet, the
+/// packet is left untouched and `Drop` is returned (a rewrite that
+/// cannot be applied is a configuration error, not a pass).
+pub fn apply_op(offset: usize, new_bytes: &[u8], pkt: &mut [u8]) -> Verdict {
     let end = match offset.checked_add(new_bytes.len()) {
         Some(e) => e,
         None => return Verdict::Drop,
@@ -49,42 +94,16 @@ fn rewrite_check(offset: usize, new_bytes: &[u8], pkt: &mut [u8]) -> Verdict {
         pkt[offset + i] = new_bytes[i];
         i += 1;
     }
-    Verdict::Modified(pkt.len() as u16)
-}
-
-const REWRITE_RUNNERS: [crate::DatapathFn; MAX_REWRITE_SLOTS] = [
-    |pkt| run_rewrite(0, pkt),
-    |pkt| run_rewrite(1, pkt),
-    |pkt| run_rewrite(2, pkt),
-    |pkt| run_rewrite(3, pkt),
-    |pkt| run_rewrite(4, pkt),
-    |pkt| run_rewrite(5, pkt),
-    |pkt| run_rewrite(6, pkt),
-    |pkt| run_rewrite(7, pkt),
-];
-
-pub fn rewrite_bytes(offset: usize, new_bytes: &[u8]) -> crate::DatapathFn {
-    unsafe {
-        if REWRITE_NEXT >= MAX_REWRITE_SLOTS || new_bytes.len() > MAX_REWRITE_LEN {
-            return |_pkt| Verdict::Drop;
-        }
-        let idx = REWRITE_NEXT;
-        REWRITE_SLOTS[idx].offset = offset;
-        let mut i = 0;
-        while i < new_bytes.len() {
-            REWRITE_SLOTS[idx].data[i] = new_bytes[i];
-            i += 1;
-        }
-        REWRITE_SLOTS[idx].data_len = new_bytes.len();
-        REWRITE_NEXT += 1;
-        REWRITE_RUNNERS[idx]
+    if new_bytes.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Modified(pkt.len() as u16)
     }
 }
 
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::Verdict;
 
     #[kani::proof]
     #[kani::unwind(10)]
@@ -93,7 +112,7 @@ mod verification {
         kani::assume(offset <= 8);
         let data_len: usize = kani::any();
         kani::assume(data_len <= 4);
-        let mut new_bytes = [0u8; MAX_REWRITE_LEN];
+        let mut new_bytes = [0u8; MAX_DATA_LEN];
         let mut i = 0;
         while i < data_len {
             new_bytes[i] = kani::any();
@@ -103,7 +122,7 @@ mod verification {
         kani::assume(pkt_len <= 8);
         kani::assume(offset + data_len > pkt_len);
         let mut pkt = [0u8; 8];
-        let result = rewrite_check(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
+        let result = apply_op(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
         assert!(result == Verdict::Drop);
     }
 
@@ -125,13 +144,13 @@ mod verification {
         let offset: usize = kani::any();
         kani::assume(offset <= pkt_len);
         kani::assume(offset + data_len <= pkt_len);
-        let mut new_bytes = [0u8; MAX_REWRITE_LEN];
+        let mut new_bytes = [0u8; MAX_DATA_LEN];
         i = 0;
         while i < data_len {
             new_bytes[i] = kani::any();
             i += 1;
         }
-        rewrite_check(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
+        apply_op(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
         i = 0;
         while i < pkt_len {
             if i < offset || i >= offset + data_len {
@@ -152,25 +171,66 @@ mod verification {
         let offset: usize = kani::any();
         kani::assume(offset <= pkt_len);
         kani::assume(offset + data_len <= pkt_len);
-        let mut new_bytes = [0u8; MAX_REWRITE_LEN];
+        let mut new_bytes = [0u8; MAX_DATA_LEN];
         let mut i = 0;
         while i < data_len {
             new_bytes[i] = kani::any();
             i += 1;
         }
-        let result = rewrite_check(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
+        let result = apply_op(offset, &new_bytes[..data_len], &mut pkt[..pkt_len]);
         assert!(result == Verdict::Modified(pkt_len as u16));
     }
 
     #[kani::proof]
-    #[kani::unwind(10)]
     fn verify_rewrite_zero_len() {
         let pkt_len: usize = kani::any();
         kani::assume(pkt_len > 0 && pkt_len <= 8);
         let mut pkt = [0u8; 8];
         let offset: usize = kani::any();
         kani::assume(offset <= pkt_len);
-        let result = rewrite_check(offset, &[], &mut pkt[..pkt_len]);
-        assert!(result == Verdict::Modified(pkt_len as u16));
+        let result = apply_op(offset, &[], &mut pkt[..pkt_len]);
+        assert!(result == Verdict::Pass);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_rewriter_sequences_ops() {
+        let mut rewriter = Rewriter::new();
+        assert!(rewriter.add(0, &[0xAA]));
+        assert!(rewriter.add(2, &[0xBB, 0xCC]));
+        let mut pkt = [0u8; 4];
+        assert!(rewriter.apply(&mut pkt) == Verdict::Modified(4));
+        assert!(pkt == [0xAA, 0, 0xBB, 0xCC]);
+    }
+
+    #[kani::proof]
+    fn verify_rewriter_rejects_oversized_data() {
+        let mut rewriter = Rewriter::new();
+        let data = [0u8; MAX_DATA_LEN + 1];
+        assert!(!rewriter.add(0, &data));
+    }
+
+    #[kani::proof]
+    fn verify_rewriter_drop_short_circuits() {
+        let mut rewriter = Rewriter::new();
+        // Second op does not fit in a 2-byte packet
+        assert!(rewriter.add(0, &[0xAA]));
+        assert!(rewriter.add(1, &[0xBB, 0xCC]));
+        let mut pkt = [0u8; 2];
+        assert!(rewriter.apply(&mut pkt) == Verdict::Drop);
+        // First op was applied before the drop
+        assert!(pkt[0] == 0xAA);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn verify_rewriter_capacity() {
+        let mut rewriter = Rewriter::new();
+        let mut i = 0;
+        while i < MAX_OPS {
+            assert!(rewriter.add(i, &[0]));
+            i += 1;
+        }
+        assert!(!rewriter.add(0, &[0]));
     }
 }

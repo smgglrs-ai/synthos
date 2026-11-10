@@ -87,6 +87,7 @@ When adding or modifying code in `catalyst-verified/`:
 - **Bootloader-uefi** — UEFI bootloader: loads .poly kernel + user programs, sets up page tables
 - **Interfaces** — shared types (BootInfo, MemoryRegion)
 - **Libsynthos** — user-space syscall wrapper library
+- **Libdatapath** — verified packet dataplane (no_std): graph router with IPv4 forwarding, ARP, conntrack, NAT, ICMP errors; pure explicit-state design, Kani-proven; used by the net-driver monomer
 - **Monomers** — user-space servers (compositor, gpu-driver, console-server, input-router, policy-server, etc.)
 
 ### Boot Chain

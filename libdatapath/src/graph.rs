@@ -1,23 +1,48 @@
-use crate::Verdict;
+//! Packet-processing graph — SynthOS pure equivalent of rte_graph.
+//!
+//! Grout (DPDK) models a router as nodes connected by typed edges, with
+//! burst processing dispatched through registered C callbacks. The pure
+//! SynthOS model keeps the *graph as data* but replaces callback
+//! registration with the [`NodeSet`] trait: node behavior is a `match` in
+//! the implementing struct, so dispatch is a plain enum-style branch that
+//! Kani can reason about, with no function pointers and no global state.
+//!
+//! Termination is structural: `run` executes at most `MAX_NODES` hops,
+//! so even a mis-wired cyclic graph returns.
 
+/// Identifies one outgoing edge of a node. Edge 0 is reserved as the
+/// drop/stop edge; nodes pick their own edge numbering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdgeId(pub u8);
 
+/// The drop/stop edge. A node returning this ends packet processing.
 pub const EDGE_DROP: EdgeId = EdgeId(0);
-pub const EDGE_FORWARD: EdgeId = EdgeId(1);
-pub const EDGE_LOCAL: EdgeId = EdgeId(2);
-pub const EDGE_ERROR: EdgeId = EdgeId(3);
 
+/// Generic "continue" edge shared by single-exit nodes.
+pub const EDGE_PASS: EdgeId = EdgeId(1);
+
+/// Identifies a node within a graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeId(pub u8);
+
+/// Per-packet metadata flowing alongside the frame through the graph.
+///
+/// Nodes read and enrich this instead of re-parsing the frame at every
+/// step (the packet-processing analogue of grout's `rte_mbuf` fields).
 #[derive(Debug, Clone, Copy)]
 pub struct PacketMeta {
     pub len: u16,
     pub input_port: u8,
+    /// Output port chosen by the forwarding lookup.
+    pub output_port: u8,
     pub l3_offset: u8,
     pub l4_offset: u8,
     pub protocol: u8,
     pub flags: u8,
     pub error_code: u8,
     pub flow_id: u32,
+    /// Next-hop IP chosen by the forwarding lookup.
+    pub next_hop: [u8; 4],
 }
 
 impl PacketMeta {
@@ -25,106 +50,95 @@ impl PacketMeta {
         PacketMeta {
             len,
             input_port: 0,
+            output_port: 0,
             l3_offset: 14,
             l4_offset: 34,
             protocol: 0,
             flags: 0,
             error_code: 0,
             flow_id: 0,
+            next_hop: [0; 4],
         }
     }
 }
 
-pub type NodeFn = fn(pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeId(pub u8);
+/// A collection of node behaviors, dispatched by node id.
+///
+/// Implementations are expected to be a `match` over the node id —
+/// this is the pure, verifiable replacement for grout's node
+/// registration callbacks.
+pub trait NodeSet {
+    fn dispatch(&mut self, node: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId;
+}
 
 const MAX_NODES: usize = 16;
 const MAX_EDGES_PER_NODE: usize = 8;
 
-#[derive(Clone, Copy)]
-struct GraphNode {
-    process: NodeFn,
-    edges: [Option<NodeId>; MAX_EDGES_PER_NODE],
-    name: [u8; 16],
-}
-
-impl GraphNode {
-    const fn empty() -> Self {
-        fn noop(_: &mut [u8], _: &mut PacketMeta) -> EdgeId { EDGE_DROP }
-        GraphNode {
-            process: noop,
-            edges: [None; MAX_EDGES_PER_NODE],
-            name: [0; 16],
-        }
-    }
-}
-
+/// The wiring table: which node follows which edge of which node.
+///
+/// The graph owns no behavior — behavior lives in the [`NodeSet`]. This
+/// separation mirrors the SynthOS principle that *policy is data,
+/// mechanism is code*: wiring is configuration, checked and applied
+/// before the datapath runs.
 pub struct Graph {
-    nodes: [Option<GraphNode>; MAX_NODES],
+    edges: [[Option<NodeId>; MAX_EDGES_PER_NODE]; MAX_NODES],
     node_count: u8,
 }
 
 impl Graph {
     pub const fn new() -> Self {
         Graph {
-            nodes: [None; MAX_NODES],
+            edges: [[None; MAX_EDGES_PER_NODE]; MAX_NODES],
             node_count: 0,
         }
     }
 
-    pub fn add_node(&mut self, name: &[u8], process: NodeFn) -> Option<NodeId> {
-        if self.node_count as usize >= MAX_NODES {
-            return None;
-        }
+    /// Reserve a node id. Ids are handed out sequentially from 0.
+    pub fn add_node(&mut self) -> NodeId {
         let id = self.node_count;
-        let mut node = GraphNode::empty();
-        node.process = process;
-        let copy_len = name.len().min(16);
-        let mut i = 0;
-        while i < copy_len {
-            node.name[i] = name[i];
-            i += 1;
+        if (id as usize) < MAX_NODES {
+            self.node_count += 1;
         }
-        self.nodes[id as usize] = Some(node);
-        self.node_count += 1;
-        Some(NodeId(id))
+        NodeId(id)
     }
 
+    pub fn node_count(&self) -> u8 {
+        self.node_count
+    }
+
+    /// Wire `edge` of node `from` to node `to`. Fails (returns false) on
+    /// out-of-range ids or wiring to a node that was never added.
     pub fn wire(&mut self, from: NodeId, edge: EdgeId, to: NodeId) -> bool {
         let from_idx = from.0 as usize;
         let edge_idx = edge.0 as usize;
-        if from_idx >= MAX_NODES || edge_idx >= MAX_EDGES_PER_NODE {
+        if from_idx >= MAX_NODES
+            || edge_idx >= MAX_EDGES_PER_NODE
+            || to.0 as usize >= self.node_count as usize
+        {
             return false;
         }
-        if to.0 as usize >= self.node_count as usize {
-            return false;
+        match &mut self.edges[from_idx] {
+            row => row[edge_idx] = Some(to),
         }
-        match &mut self.nodes[from_idx] {
-            Some(node) => {
-                node.edges[edge_idx] = Some(to);
-                true
-            }
-            None => false,
-        }
+        true
     }
 
-    pub fn run(&self, entry: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) {
+    /// Run a packet through the graph starting at `entry`.
+    ///
+    /// Terminates after at most `MAX_NODES` hops regardless of wiring,
+    /// including cycles. Processing also stops when a node returns
+    /// [`EDGE_DROP`] or selects an unwired edge — the caller observes
+    /// the effect through `meta` and the node set's own state.
+    pub fn run<N: NodeSet>(&self, ns: &mut N, entry: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) {
         let mut current = entry;
         let mut hops = 0u8;
 
         while hops < MAX_NODES as u8 {
-            let idx = current.0 as usize;
-            if idx >= MAX_NODES {
+            if current.0 >= self.node_count {
                 return;
             }
-            let node = match &self.nodes[idx] {
-                Some(n) => n,
-                None => return,
-            };
 
-            let edge = (node.process)(pkt, meta);
+            let edge = ns.dispatch(current, pkt, meta);
 
             if edge == EDGE_DROP {
                 return;
@@ -135,7 +149,7 @@ impl Graph {
                 return;
             }
 
-            match node.edges[edge_idx] {
+            match self.edges[current.0 as usize][edge_idx] {
                 Some(next) => current = next,
                 None => return,
             }
@@ -143,128 +157,135 @@ impl Graph {
             hops += 1;
         }
     }
-
-    pub fn to_hook(&'static self, entry: NodeId) -> fn(&mut [u8]) -> Verdict {
-        unsafe { GRAPH_BRIDGE_SLOTS.install(self, entry) }
-    }
 }
-
-struct GraphBridgeSlots {
-    slots: [Option<(&'static Graph, NodeId)>; 4],
-    next: usize,
-}
-
-impl GraphBridgeSlots {
-    const fn new() -> Self {
-        GraphBridgeSlots {
-            slots: [None; 4],
-            next: 0,
-        }
-    }
-
-    fn install(&mut self, graph: &'static Graph, entry: NodeId) -> fn(&mut [u8]) -> Verdict {
-        if self.next >= 4 {
-            return |_| Verdict::Pass;
-        }
-        let idx = self.next;
-        self.slots[idx] = Some((graph, entry));
-        self.next += 1;
-        BRIDGE_RUNNERS[idx]
-    }
-}
-
-static mut GRAPH_BRIDGE_SLOTS: GraphBridgeSlots = GraphBridgeSlots::new();
-
-fn run_bridge(idx: usize, pkt: &mut [u8]) -> Verdict {
-    let (graph, entry) = unsafe {
-        match GRAPH_BRIDGE_SLOTS.slots[idx] {
-            Some((g, e)) => (g, e),
-            None => return Verdict::Pass,
-        }
-    };
-    let mut meta = PacketMeta::new(pkt.len() as u16);
-    graph.run(entry, pkt, &mut meta);
-    if meta.len as usize != pkt.len() {
-        Verdict::Modified(meta.len)
-    } else {
-        Verdict::Pass
-    }
-}
-
-const BRIDGE_RUNNERS: [fn(&mut [u8]) -> Verdict; 4] = [
-    |pkt| run_bridge(0, pkt),
-    |pkt| run_bridge(1, pkt),
-    |pkt| run_bridge(2, pkt),
-    |pkt| run_bridge(3, pkt),
-];
 
 #[cfg(kani)]
 mod verification {
     use super::*;
 
-    fn drop_node(_pkt: &mut [u8], _meta: &mut PacketMeta) -> EdgeId { EDGE_DROP }
-    fn forward_node(_pkt: &mut [u8], _meta: &mut PacketMeta) -> EdgeId { EDGE_FORWARD }
-    fn local_node(_pkt: &mut [u8], _meta: &mut PacketMeta) -> EdgeId { EDGE_LOCAL }
+    /// A node set whose behavior is selected by a mode field — this is
+    /// exactly how the router dispatches (match on node id).
+    struct TestSet {
+        mode: u8,
+        dispatches: u8,
+    }
+
+    impl NodeSet for TestSet {
+        fn dispatch(&mut self, node: NodeId, _pkt: &mut [u8], _meta: &mut PacketMeta) -> EdgeId {
+            self.dispatches += 1;
+            match self.mode {
+                0 => EDGE_DROP,
+                1 => EDGE_PASS,
+                2 => EdgeId(7), // out-of-range edge
+                _ => EdgeId(2), // in range but unwired
+            }
+        }
+    }
+
+    fn wire_three(g: &mut Graph) -> (NodeId, NodeId, NodeId) {
+        let a = g.add_node();
+        let b = g.add_node();
+        let c = g.add_node();
+        g.wire(a, EDGE_PASS, b);
+        g.wire(b, EDGE_PASS, c);
+        (a, b, c)
+    }
 
     #[kani::proof]
     fn verify_graph_terminates() {
         let mut g = Graph::new();
-        let a = g.add_node(b"a", forward_node).unwrap();
-        let b = g.add_node(b"b", forward_node).unwrap();
-        let c = g.add_node(b"c", drop_node).unwrap();
-        g.wire(a, EDGE_FORWARD, b);
-        g.wire(b, EDGE_FORWARD, c);
+        let (a, _b, _c) = wire_three(&mut g);
+        let mut ns = TestSet { mode: 1, dispatches: 0 };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
-        g.run(a, &mut pkt, &mut meta);
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        assert!(ns.dispatches == 3);
     }
 
     #[kani::proof]
     fn verify_drop_edge_stops() {
         let mut g = Graph::new();
-        let a = g.add_node(b"a", drop_node).unwrap();
-        let b = g.add_node(b"b", forward_node).unwrap();
-        g.wire(a, EDGE_FORWARD, b);
+        let (a, b, _c) = wire_three(&mut g);
+        let mut ns = TestSet { mode: 0, dispatches: 0 };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
-        g.run(a, &mut pkt, &mut meta);
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        assert!(ns.dispatches == 1);
+        // b was never dispatched even though wired
+        assert!(b.0 == 1);
     }
 
     #[kani::proof]
     fn verify_unwired_edge_stops() {
         let mut g = Graph::new();
-        let a = g.add_node(b"a", local_node).unwrap();
-        // EDGE_LOCAL is not wired — should stop
+        let a = g.add_node();
+        // Edge 2 is in range but not wired — should stop after one dispatch
+        let mut ns = TestSet { mode: 3, dispatches: 0 };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
-        g.run(a, &mut pkt, &mut meta);
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        assert!(ns.dispatches == 1);
     }
 
     #[kani::proof]
-    fn verify_meta_preserved_on_drop() {
+    fn verify_out_of_range_edge_stops() {
         let mut g = Graph::new();
-        let a = g.add_node(b"a", drop_node).unwrap();
+        let a = g.add_node();
+        let mut ns = TestSet { mode: 2, dispatches: 0 };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
-        meta.input_port = 7;
-        meta.protocol = 6;
-        g.run(a, &mut pkt, &mut meta);
-        assert!(meta.input_port == 7);
-        assert!(meta.protocol == 6);
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        assert!(ns.dispatches == 1);
     }
 
     #[kani::proof]
     #[kani::unwind(18)]
     fn verify_cycle_terminates() {
         let mut g = Graph::new();
-        let a = g.add_node(b"a", forward_node).unwrap();
-        let b = g.add_node(b"b", forward_node).unwrap();
+        let a = g.add_node();
+        let b = g.add_node();
         // Create a cycle: a→b→a
-        g.wire(a, EDGE_FORWARD, b);
-        g.wire(b, EDGE_FORWARD, a);
+        g.wire(a, EDGE_PASS, b);
+        g.wire(b, EDGE_PASS, a);
+        let mut ns = TestSet { mode: 1, dispatches: 0 };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
-        g.run(a, &mut pkt, &mut meta);
-        // Should terminate due to max hops, not loop forever
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        // Should terminate due to max hops (16), not loop forever
+        assert!(ns.dispatches == 16);
+    }
+
+    #[kani::proof]
+    fn verify_wire_rejects_unknown_target() {
+        let mut g = Graph::new();
+        let a = g.add_node();
+        // Node 5 was never added
+        assert!(!g.wire(a, EDGE_PASS, NodeId(5)));
+        assert!(g.wire(a, EDGE_PASS, NodeId(0)));
+    }
+
+    #[kani::proof]
+    fn verify_entry_beyond_count_stops() {
+        let mut g = Graph::new();
+        let _a = g.add_node();
+        let mut ns = TestSet { mode: 1, dispatches: 0 };
+        let mut pkt = [0u8; 32];
+        let mut meta = PacketMeta::new(32);
+        g.run(&mut ns, NodeId(9), &mut pkt, &mut meta);
+        assert!(ns.dispatches == 0);
+    }
+
+    #[kani::proof]
+    fn verify_meta_preserved_on_drop() {
+        let mut g = Graph::new();
+        let a = g.add_node();
+        let mut ns = TestSet { mode: 0, dispatches: 0 };
+        let mut pkt = [0u8; 32];
+        let mut meta = PacketMeta::new(32);
+        meta.input_port = 7;
+        meta.protocol = 6;
+        g.run(&mut ns, a, &mut pkt, &mut meta);
+        assert!(meta.input_port == 7);
+        assert!(meta.protocol == 6);
     }
 }

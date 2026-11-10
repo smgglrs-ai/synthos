@@ -1,37 +1,57 @@
+//! Packet mirroring — capture copies of packets for observability.
+//!
+//! Purified from the original design (which stashed the last packet in
+//! a global buffer): the capture buffer is explicit state owned by
+//! whoever needs mirroring. The observed packet is never modified.
+
 use crate::Verdict;
 
-const MIRROR_BUF_SIZE: usize = 2048;
+#[cfg(not(kani))]
+const CAPACITY: usize = 2048;
+#[cfg(kani)]
+const CAPACITY: usize = 64;
 
-static mut MIRROR_BUF: [u8; MIRROR_BUF_SIZE] = [0; MIRROR_BUF_SIZE];
-static mut MIRROR_LEN: usize = 0;
-static mut MIRROR_COUNT: u64 = 0;
-
-pub fn mirror() -> fn(&mut [u8]) -> Verdict {
-    do_mirror
+pub struct Mirror {
+    buf: [u8; CAPACITY],
+    len: usize,
+    count: u64,
 }
 
-fn do_mirror(pkt: &mut [u8]) -> Verdict {
-    let copy_len = pkt.len().min(MIRROR_BUF_SIZE);
-    unsafe {
-        core::ptr::copy_nonoverlapping(pkt.as_ptr(), MIRROR_BUF.as_mut_ptr(), copy_len);
-        MIRROR_LEN = copy_len;
-        MIRROR_COUNT = MIRROR_COUNT.saturating_add(1);
-    }
-    Verdict::Pass
-}
-
-pub fn mirror_last() -> Option<(&'static [u8], usize)> {
-    unsafe {
-        if MIRROR_COUNT == 0 {
-            None
-        } else {
-            Some((&MIRROR_BUF[..MIRROR_LEN], MIRROR_LEN))
+impl Mirror {
+    pub const fn new() -> Self {
+        Mirror {
+            buf: [0; CAPACITY],
+            len: 0,
+            count: 0,
         }
     }
-}
 
-pub fn mirror_count() -> u64 {
-    unsafe { MIRROR_COUNT }
+    /// Capture a copy of the packet (truncated to the buffer capacity).
+    /// The packet itself is untouched; mirroring never fails.
+    pub fn capture(&mut self, pkt: &[u8]) -> Verdict {
+        let copy_len = pkt.len().min(CAPACITY);
+        let mut i = 0;
+        while i < copy_len {
+            self.buf[i] = pkt[i];
+            i += 1;
+        }
+        self.len = copy_len;
+        self.count = self.count.saturating_add(1);
+        Verdict::Pass
+    }
+
+    /// The most recently captured packet, if any.
+    pub fn last(&self) -> Option<&[u8]> {
+        if self.count == 0 {
+            None
+        } else {
+            Some(&self.buf[..self.len])
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
 }
 
 #[cfg(kani)]
@@ -39,38 +59,49 @@ mod verification {
     use super::*;
 
     #[kani::proof]
-    fn verify_mirror_returns_pass() {
-        let mut pkt = [0u8; 4];
-        let f = mirror();
-        let result = f(&mut pkt);
-        assert!(matches!(result, Verdict::Pass));
-    }
-
-    #[kani::proof]
-    fn verify_mirror_preserves_packet() {
+    fn verify_mirror_returns_pass_and_preserves_packet() {
         let mut pkt: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
         let original = pkt;
-        let f = mirror();
-        f(&mut pkt);
+        let mut mirror = Mirror::new();
+        assert!(mirror.capture(&pkt) == Verdict::Pass);
         assert!(pkt == original);
     }
 
     #[kani::proof]
-    fn verify_mirror_copy_len_bounded() {
-        let pkt = [0u8; 4];
-        let copy_len = pkt.len().min(MIRROR_BUF_SIZE);
-        assert!(copy_len <= MIRROR_BUF_SIZE);
-        assert!(copy_len <= pkt.len());
+    fn verify_mirror_captures_content() {
+        let mut mirror = Mirror::new();
+        let pkt = [9u8; 8];
+        mirror.capture(&pkt);
+        let last = mirror.last().unwrap();
+        assert!(last.len() == 8);
+        let mut i = 0;
+        while i < 8 {
+            assert!(last[i] == 9);
+            i += 1;
+        }
+        assert!(mirror.count() == 1);
+    }
+
+    #[kani::proof]
+    fn verify_mirror_truncates_to_capacity() {
+        let mut mirror = Mirror::new();
+        let pkt = [0u8; CAPACITY + 16];
+        mirror.capture(&pkt);
+        assert!(mirror.last().unwrap().len() == CAPACITY);
+    }
+
+    #[kani::proof]
+    fn verify_mirror_last_before_capture_is_none() {
+        let mirror = Mirror::new();
+        assert!(mirror.last().is_none());
+        assert!(mirror.count() == 0);
     }
 
     #[kani::proof]
     fn verify_mirror_count_saturates() {
-        unsafe {
-            MIRROR_COUNT = u64::MAX;
-        }
-        let mut pkt = [0u8; 64];
-        let f = mirror();
-        f(&mut pkt);
-        assert!(mirror_count() == u64::MAX);
+        let mut mirror = Mirror::new();
+        mirror.count = u64::MAX;
+        mirror.capture(&[0u8; 4]);
+        assert!(mirror.count() == u64::MAX);
     }
 }

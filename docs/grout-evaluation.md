@@ -1,0 +1,170 @@
+# Grout Evaluation: A Verified Graph Router for SynthOS
+
+**Status:** Implemented (MVP) — SYNTHOS-042
+**Date:** 2026-11-10
+**Reference:** https://github.com/DPDK/grout
+
+## Summary
+
+DPDK grout is a production-grade graph router: 9 modules (infra, ip, ip6, l2,
+l4, dhcp, policy, ipip, srv6), connection tracking for stateful NAT, per-VRF
+FIB routing, VXLAN/IP-in-IP/SRv6 tunneling, a control plane over a Unix socket
+API with an FRR plugin, and hardware offload hooks — 22M+ pkt/s at 59.5
+cycles/pkt in their benchmarks. It is also ~entirely unverified C.
+
+This evaluation concludes that SynthOS should **not port grout, and not wrap
+it** — it should build a functionally equivalent dataplane on `libdatapath`,
+following SynthOS pure principles. The differentiator is the thesis of the
+project: grout's correctness argument is "it has been tested hard"; ours is
+"it is machine-checked." This document records the evaluation, the design
+decisions, the MVP that is now implemented and Kani-proven, and the phased
+path to functional parity.
+
+## Why not port grout
+
+1. **Axiom 1 (Provability).** A port inherits 30k+ lines of unverified C and
+   forecloses verification. The eBPF verifier comparison applies: grout's
+   graph dispatch, FIB, and conntrack are exactly the class of code where a
+   Kani-proven equivalent is novel.
+2. **Axiom 2 (Minimalism).** grout assumes DPDK: hugepages, a POSIX userspace,
+   a C toolchain, and rte_graph's runtime node registration. None of that can
+   run on SynthOS, and linking it in would balloon the TCB.
+3. **Axiom 3 (Capabilities).** grout's control plane (Unix socket + CLI +
+   FRR) presumes ambient authority. A SynthOS router's control plane must be
+   capability-mediated IPC like every other service.
+4. **License is not the issue** (Apache-2.0 is compatible); the architecture is.
+
+## What "functionally equivalent" means here
+
+Not line-for-line feature parity — grout is years of production work. The
+equivalence target is the *core forwarding architecture*:
+
+| grout concept | SynthOS equivalent | Status |
+|---|---|---|
+| `rte_graph` nodes + typed edges | `libdatapath::graph`: wiring-as-data + `NodeSet` dispatch | ✅ implemented |
+| Node registration (C callbacks) | Enum-dispatch `match` in `Router` — no fn pointers, no `dyn` | ✅ implemented |
+| IPv4 forwarding (FIB, TTL, checksum) | `fib` (longest-prefix match), `ipv4` (rewrite) | ✅ implemented |
+| ARP input/output | `arp` (cache, parse, builders) | ✅ implemented |
+| Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
+| NAT | 1:1 static translation on the transit path | ✅ MVP; NAPT below |
+| ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
+| Per-VRF FIB | single FIB | ⬜ phase 2 |
+| NAPT (port translation) | — | ⬜ phase 2 |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
+| Control plane (Unix socket/FRR) | capability-mediated IPC commands | ⬜ phase 2 |
+| Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
+| Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
+
+## The four key questions from the ticket
+
+### Q1: Can grout's graph model map to SynthOS's monomer architecture?
+
+Yes, cleanly — with one deliberate inversion. grout's graph is *runtime
+configurable* (nodes registered and wired by C code at startup). The SynthOS
+pure model makes **wiring data and behavior code**:
+
+- The `Graph` struct holds only an edge table (`wire(from, edge, to)`).
+- Node behavior is dispatched through the `NodeSet` trait, implemented as a
+  `match` over node ids in `Router`. No function pointers, no `dyn`, no
+  registration side effects — every path through the graph is visible to
+  Kani as ordinary control flow.
+- Termination is structural: `run` caps execution at `MAX_NODES` hops, so a
+  mis-wired cycle is a bounded degradation, never a hang (Kani-proven:
+  `verify_cycle_terminates`).
+
+The router runs inside the net-driver monomer today, which matches Axiom 2:
+forwarding is a service, not kernel code.
+
+### Q2: What is the minimum viable verified router?
+
+**IPv4 forward + NAT + ARP** — exactly what the ticket proposed, and what is
+now implemented in `libdatapath/src/router.rs`:
+
+```text
+           ┌─ ARP ──► (learn / reply / local)
+RX ────────┤
+           └─ IP_INPUT ──► FIB ──► NAT ──► FWD ──► ARP_OUT ──► Transmit
+                │           │                        │
+                └─ our IP ──► Local      ERROR ◄─────┘ (TTL / unreachable)
+```
+
+Purity contract (the part that makes it verifiable):
+
+- All state — FIB, ARP cache, conntrack, NAT rules, counters — is owned by
+  the `Router` struct. The old `static mut` slot registries
+  (`CHAIN_SLOTS`, `NAT_SLOTS`, hook statics, …) are gone; every processing
+  element in libdatapath is now an explicit-state struct.
+- The router performs **no I/O**. `Router::process` returns a
+  `RouterAction` (`Transmit`, `Local`, `ArpRequest`, `ArpReply`, `IcmpError`,
+  `Drop`); the driver executes it. The verified core decides, the unverified
+  shell acts — the same separation `catalyst-verified` uses against the
+  kernel.
+
+Kani harnesses cover the end-to-end behaviors: transit packets are forwarded
+with decremented TTL and valid checksums, local packets are delivered
+untouched, TTL=1 produces a checksum-valid ICMP time exceeded, FIB misses
+produce destination unreachable, unknown next hops produce ARP requests,
+corrupted transit packets are dropped and counted, and ARP requests/replies
+are learned and answered (see `router.rs` verification module).
+
+### Q3: Burst processing vs SynthOS IPC — rings or shared memory?
+
+**Per-frame for now, by choice, and it is not the bottleneck it seems.**
+grout's burst model exists to amortize per-packet overhead across 32-64
+packet bursts inside a single `rte_graph_run` call. In SynthOS the RX loop
+already drains the NIC ring in a tight `while let Some(pkt) = nic.recv(...)`
+loop inside one IRQ event — that *is* a burst, assembled by the hardware
+ring rather than by the scheduler. The net-driver already has shared-memory
+client rings (`ring.rs`, `shm_create` + capability-granted pages), so
+burst hand-off to clients does not cross the kernel per packet either.
+
+What remains genuinely open is multi-core scaling (grout runs one graph
+clone per lcore). The SynthOS answer will be one router instance per
+net-driver process or per core, sharing nothing — which is also the only
+answer compatible with proving the dataplane. A `process_burst` API over
+`&mut [&mut [u8]]` is a mechanical, verification-preserving extension when
+profiling justifies it.
+
+### Q4: What NIC features does grout need that igb doesn't provide?
+
+For the MVP: none. IPv4 forwarding needs only RX/TX descriptors, which igb
+(82576) provides. The gaps appear later:
+
+| Feature | igb status | Impact |
+|---|---|---|
+| RX/TX checksum offload | 82576 supports it; driver doesn't use it | CPU only — the verified software checksum stays authoritative |
+| VLAN offload | supported by hardware, unexposed | phase 2 L2 work |
+| Multiqueue / RSS | 82576 has queues; single queue used | phase 3 scaling |
+| SR-IOV / VFIO-style passthrough | N/A on 82576 in our setup | phase 3+, likely a different NIC |
+
+The pure-principles answer to offload is unchanged from the display stack:
+the *verified software path* defines correctness, hardware offload is an
+optimization that must reproduce it (the same bit-exactness discipline as
+the silicon accelerator's dual-pipeline equivalence proofs).
+
+## Phased roadmap
+
+- **Phase 1 — MVP (done, this change):** purified libdatapath (no `static
+  mut`, no fn-pointer registries anywhere), graph + `NodeSet`, IPv4
+  forwarding with LPM FIB, ARP, conntrack + 1:1 NAT, ICMP errors, router
+  wired into the net-driver monomer, full Kani coverage.
+- **Phase 2 — control plane and NAPT:** capability-mediated route/ARP/NAT
+  configuration commands on the net-driver IPC interface (replacing the
+  compile-time default route); NAPT with conntrack-allocated ephemeral
+  ports; per-VRF FIB; VLAN; TLA+ spec for the control-plane/router
+  configuration protocol (it crosses IPC, so it is a protocol-level change
+  under the verification policy).
+- **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
+  demands it, checksum offload with equivalence proofs, multi-queue,
+  performance benchmark against grout's published numbers on identical
+  hardware.
+
+## What we keep from grout (ideas, not code)
+
+- The graph model itself: nodes with typed edges, one packet's walk is
+  short and cache-friendly.
+- The input/output feature split (validation and lookup at input; TTL,
+  checksum, and L2 rewrite at output).
+- Per-VRF isolation as a first-class dimension of the FIB.
+- Their benchmark discipline: cycles-per-packet is the metric we should
+  report next to proof coverage.
