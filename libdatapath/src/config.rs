@@ -12,6 +12,7 @@
 //!
 //! ```text
 //! ROUTE_ADD/DEL  [network:4][prefix_len:1][next_hop:4][port:1][vrf:1]  (11 bytes)
+//! ROUTE6_ADD/DEL [network:16][prefix_len:1][next_hop:16][port:1][vrf:1] (35 bytes)
 //! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]          (9 bytes)
 //! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]                     (9 bytes)
 //! VLAN_ADD/DEL   [port:1][vid:2][mode:1]                               (4 bytes)
@@ -23,7 +24,7 @@
 //! VLAN `mode` is 0 for an untagged access port and 1 for a tagged trunk
 //! port; identity is `(port, vid)`, so delete ignores the mode.
 
-use crate::fib::{Route, MAX_VRFS};
+use crate::fib::{Route, Route6, MAX_VRFS};
 use crate::nat::{NatDirection, NatRule, NaptRule};
 use crate::vlan::{VlanMode, VlanRule};
 
@@ -37,6 +38,8 @@ pub const CMD_NAT_ADD: u8 = 0x24;
 pub const CMD_NAT_DEL: u8 = 0x25;
 pub const CMD_VLAN_ADD: u8 = 0x26;
 pub const CMD_VLAN_DEL: u8 = 0x27;
+pub const CMD_ROUTE6_ADD: u8 = 0x28;
+pub const CMD_ROUTE6_DEL: u8 = 0x29;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -51,6 +54,12 @@ pub enum ConfigOp {
     RouteAdd(Route),
     RouteDel {
         network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    },
+    Route6Add(Route6),
+    Route6Del {
+        network: [u8; 16],
         prefix_len: u8,
         vrf: u8,
     },
@@ -149,6 +158,75 @@ pub fn decode_route(data: &[u8]) -> Result<Route, ConfigError> {
     Ok(route)
 }
 
+/// True when every bit below `prefix_len` is zero (IPv6, 0..=128).
+///
+/// Same rationale as [`is_canonical_network`]: a route whose network
+/// has host bits set would be invisible to deletion.
+pub fn is_canonical_network6(network: &[u8; 16], prefix_len: u8) -> bool {
+    if prefix_len > 128 {
+        return false;
+    }
+
+    let mut i = 0;
+    while i < 16 {
+        let bit_base = (i as u8) * 8;
+        if prefix_len < bit_base + 8 {
+            let host_bits = if prefix_len <= bit_base {
+                8
+            } else {
+                bit_base + 8 - prefix_len
+            };
+            let mask = (1u16 << host_bits) - 1;
+            if (network[i] as u16) & mask != 0 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Decode an IPv6 route add/delete payload.
+///
+/// Layout: `[network:16][prefix_len:1][next_hop:16][port:1][vrf:1]`
+/// (35 bytes).
+pub fn decode_route6(data: &[u8]) -> Result<Route6, ConfigError> {
+    if data.len() < 35 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let prefix_len = data[16];
+    if prefix_len > 128 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let vrf = data[34];
+    if vrf as usize >= MAX_VRFS {
+        return Err(ConfigError::Malformed);
+    }
+
+    let mut network = [0u8; 16];
+    let mut next_hop = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        network[i] = data[i];
+        next_hop[i] = data[17 + i];
+        i += 1;
+    }
+
+    if !is_canonical_network6(&network, prefix_len) {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(Route6 {
+        network,
+        prefix_len,
+        next_hop,
+        port: data[33],
+        vrf,
+    })
+}
+
 /// Decode a NAPT add/delete payload.
 pub fn decode_napt(data: &[u8]) -> Result<NaptRule, ConfigError> {
     if data.len() < 9 {
@@ -224,6 +302,12 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
         CMD_ROUTE_ADD => decode_route(payload).map(ConfigOp::RouteAdd),
         CMD_ROUTE_DEL => decode_route(payload).map(|route| ConfigOp::RouteDel {
+            network: route.network,
+            prefix_len: route.prefix_len,
+            vrf: route.vrf,
+        }),
+        CMD_ROUTE6_ADD => decode_route6(payload).map(ConfigOp::Route6Add),
+        CMD_ROUTE6_DEL => decode_route6(payload).map(|route| ConfigOp::Route6Del {
             network: route.network,
             prefix_len: route.prefix_len,
             vrf: route.vrf,
@@ -395,7 +479,9 @@ mod verification {
                 && cmd != CMD_NAT_ADD
                 && cmd != CMD_NAT_DEL
                 && cmd != CMD_VLAN_ADD
-                && cmd != CMD_VLAN_DEL,
+                && cmd != CMD_VLAN_DEL
+                && cmd != CMD_ROUTE6_ADD
+                && cmd != CMD_ROUTE6_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -448,6 +534,75 @@ mod verification {
         assert!(zero.network == one.network);
         assert!(zero.prefix_len == one.prefix_len);
         assert!(zero.vrf != one.vrf);
+    }
+
+    #[kani::proof]
+    fn verify_decode_route6_roundtrip() {
+        let network: [u8; 16] = [
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+        ];
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 128);
+        kani::assume(is_canonical_network6(&network, prefix_len));
+        let next_hop: [u8; 16] = [
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+        ];
+        let port: u8 = kani::any();
+        let vrf: u8 = kani::any();
+        kani::assume((vrf as usize) < MAX_VRFS);
+
+        let mut data = [0u8; 35];
+        let mut i = 0;
+        while i < 16 {
+            data[i] = network[i];
+            data[17 + i] = next_hop[i];
+            i += 1;
+        }
+        data[16] = prefix_len;
+        data[33] = port;
+        data[34] = vrf;
+
+        let route = decode_route6(&data).unwrap();
+        assert!(route.network == network);
+        assert!(route.prefix_len == prefix_len);
+        assert!(route.next_hop == next_hop);
+        assert!(route.port == port);
+        assert!(route.vrf == vrf);
+    }
+
+    #[kani::proof]
+    fn verify_decode_route6_rejects_short_or_bad_prefix() {
+        let short = [0u8; 34];
+        assert!(decode_route6(&short) == Err(ConfigError::Malformed));
+
+        let mut bad = [0u8; 35];
+        bad[16] = 129;
+        assert!(decode_route6(&bad) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_route6_rejects_host_bits() {
+        let mut data = [0u8; 35];
+        data[0] = 0x20;
+        data[16] = 16; // /16: bytes 2..16 are host bits and must be zero
+        data[2] = 0x01;
+        assert!(decode_route6(&data) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_route6_rejects_vrf_out_of_range() {
+        let vrf: u8 = kani::any();
+        kani::assume((vrf as usize) >= MAX_VRFS);
+        let mut data = [0u8; 35];
+        data[16] = 0;
+        data[34] = vrf;
+        assert!(decode_route6(&data) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]

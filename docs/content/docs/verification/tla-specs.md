@@ -54,7 +54,7 @@ There are over 50 TLA+ specification files defining 115+ properties across the v
 | `PolicyServer.tla` | PolicyConsistency, DecisionDeterminism | User-space policy server for dynamic access control decisions |
 | `SessionLifecycle.tla` | SessionIsolation, LoginLogoutCorrectness | Capability-based session lifecycle (no UNIX uid/gid) |
 | `ServiceRegistry.tla` | RegistrationUniqueness, LookupCorrectness | Named service registration and lookup for IPC endpoint discovery |
-| `NetControlPlane.tla` | AppliedOnlyByPolicy, AppliedPolicyWasRegistered, AppliedFromMember, FibBounded, FibPartitioned, VrfSliceBounded, NaptBounded, VlanBounded | Router configuration authority: kernel-attested policy PID, session-gated forwarding, post-exit denial, per-VRF FIB partition, bounded NAPT and VLAN tables |
+| `NetControlPlane.tla` | AppliedOnlyByPolicy, AppliedPolicyWasRegistered, AppliedFromMember, FibBounded, Fib6Bounded, FibPartitioned, VrfSliceBounded, NaptBounded, VlanBounded | Router configuration authority: kernel-attested policy PID, session-gated forwarding, post-exit denial, per-VRF FIB partition, bounded IPv6/NAPT/VLAN tables |
 
 ### Boot and Initialization
 

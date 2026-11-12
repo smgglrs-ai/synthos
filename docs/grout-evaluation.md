@@ -48,9 +48,13 @@ equivalence target is the *core forwarding architecture*:
 | Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
 | NAT | 1:1 static translation plus NAPT with conntrack-allocated ports/ICMP ids | ✅ implemented (TCP/UDP/ICMP echo) |
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
+| IPv6 forwarding (FIB, hop limit) | `ipv6` + `fib::Fib6` (fixed-header parse, per-VRF 128-bit LPM, hop-limit rewrite) | ✅ implemented (phase 3 slice 1) |
+| IPv6 neighbor discovery | `ndp` (neighbor cache, NS/NA with ICMPv6 checksum, solicited NA replies, multicast NS) | ✅ implemented (phase 3 slice 1) |
+| IPv6 ICMPv6 error generation | — | ⬜ later phase-3 slice (needs up-to-1280-byte frames) |
+| IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
-| IPv6, tunnels (VXLAN/IPIP/SRv6) | — | ⬜ phase 3+ |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP done; tunnels | ⬜ phase 3 (v6 ✅, tunnels pending) |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
 | Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
@@ -233,10 +237,14 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   Kani-checked, and the authority chain, per-VRF FIB partition, and
   bounded VLAN table are model-checked in
   `formal/tla/NetControlPlane.tla`.
-- **Phase 3 — scale and parity:** IPv6, IP-in-IP, burst API if profiling
-  demands it, checksum offload with equivalence proofs, multi-queue,
-  performance benchmark against grout's published numbers on identical
-  hardware.
+- **Phase 3 — scale and parity:** IPv6 (slice 1 done: fixed-header
+  parse, per-VRF 128-bit LPM FIB6, hop-limit rewrite, NDP with
+  checksum-verified NS/NA learning, solicited NA replies, multicast NS
+  for unresolved next hops, ROUTE6 over the mediated control plane,
+  dual-stack coexistence; still open: ICMPv6 error generation, IPv6
+  NAT/NAPT), IP-in-IP, burst API if profiling demands it, checksum
+  offload with equivalence proofs, multi-queue, performance benchmark
+  against grout's published numbers on identical hardware.
 
 ## What we keep from grout (ideas, not code)
 

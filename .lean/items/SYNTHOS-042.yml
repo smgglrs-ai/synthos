@@ -114,3 +114,39 @@ notes: |
     (17 vlan.rs + 11 router + 3 decoder, 183 total) and 2 new libsynthos
     wire harnesses. NetControlPlane.tla adds a bounded VLAN table; TLC
     passes 773,525 distinct states with 0 violations.
+  - 2026-11-11: phase 3 slice 1 — IPv6 forwarding — complete. A pure
+    libdatapath::ipv6 module parses the fixed 40-byte header (version,
+    payload length, next header, hop limit, addresses; no extension
+    headers) and implements the forwarding rewrite as a pure hop-limit
+    decrement (IPv6 has no header checksum), plus the RFC 4443
+    pseudo-header checksum for ICMPv6. fib.rs grows Route6/Fib6: a
+    per-VRF LPM table over 16-byte networks with prefixes 0..=128,
+    structurally identical to Fib but a distinct table. A new
+    libdatapath::ndp module mirrors arp.rs: a NeighborCache keyed by
+    16-byte addresses, NS/NA parsing with ICMPv6 checksum verification
+    (a corrupted NS teaches nothing), solicited NA reply construction
+    (multicast to the solicited-node group when the requester disclosed
+    no SLL), and multicast NS request construction toward
+    ff02::1:ffXX:XXXX / 33:33:…. The graph adds four nodes (IP6_INPUT,
+    NDP, FIB6, FWD6) branching from VLAN_IN's new ethertype edge and
+    converging on the shared VLAN_OUT/ARP_OUT nodes; PacketMeta gains
+    next_hop6 and is_ipv6 so next-hop resolution consults the right
+    table. RouterAction grows NdpRequest/NdpReply, tagged on egress
+    like their ARP counterparts. Local v6 delivery and NDP replies
+    require a configured address (driver boots with :: until an address
+    op exists on the wire). FIB6 misses and zero hop limits are counted
+    (v6_unreachable, v6_hop_limit) and dropped — ICMPv6 error
+    generation needs up-to-1280-byte frames and is a later slice, as is
+    IPv6 NAT. Control wire grows ROUTE6_ADD/DEL (0x28/0x29, 35-byte
+    payload, canonical 128-bit networks, VRF byte); the policy server
+    forwards 0x20..=0x29; libsynthos grows Route6Config +
+    route6_add/del on NetControl and NetConfig. NetControlPlane.tla
+    models fib6 as a third bounded set (TLC: 2,218,525 distinct states,
+    0 violations). Remaining phase 3: ICMPv6 errors, IPv6 NAT, tunnels
+    (IPIP/VXLAN), offload equivalence, burst API/multi-queue if
+    profiling demands. Harness notes: CBMC memory scales with frame
+    length through the tag-shift loops, so the VLAN/VRF harnesses run
+    on 42/54-byte compact frames (headers only — the behaviors under
+    test are all in the headers); the three NDP input-path harnesses
+    (parse NS → verify checksum → learn → build NA) are the heaviest
+    in the suite and need a ~48G cap, everything else fits in 16G.

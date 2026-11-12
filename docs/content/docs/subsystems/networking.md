@@ -17,15 +17,16 @@ rationale is in `docs/grout-evaluation.md` (SYNTHOS-042).
 The stack has two layers with a strict boundary:
 
 - **`libdatapath`** — the verified dataplane. A `no_std`, allocation-free
-  library whose entire state (FIB, VLAN membership, ARP cache, conntrack
-  flow table, NAT and NAPT rules, counters) is owned by a `Router` struct.
+  library whose entire state (FIBs, VLAN membership, ARP and NDP caches,
+  conntrack flow table, NAT and NAPT rules, counters) is owned by a
+  `Router` struct.
   It performs no I/O: `Router::process(&mut frame)` (VRF 0) or
   `Router::process_frame_in_vrf(&mut buf, len, input_port, vrf)` rewrites
   the frame in place and returns a `RouterAction` (`Transmit`, `Local`,
-  `ArpRequest`, `ArpReply`, `IcmpError`, `Drop`) telling the driver what
-  to do. `Router::frame_len()` reports the logical length after a VLAN
-  tag was added or removed. The verified core decides, the unverified
-  shell acts.
+  `ArpRequest`, `ArpReply`, `NdpRequest`, `NdpReply`, `IcmpError`,
+  `Drop`) telling the driver what to do. `Router::frame_len()` reports
+  the logical length after a VLAN tag was added or removed. The verified
+  core decides, the unverified shell acts.
 - **`net-driver` monomer** — the shell. Owns the igb (Intel 82576) NIC,
   runs the smoltcp TCP stack for local connections, serves client rings
   over shared memory, and executes the actions the router returns.
@@ -38,7 +39,7 @@ path through the graph is ordinary control flow that Kani can check,
 and execution is structurally bounded to 16 hops, so a mis-wired cycle
 can never hang the router.
 
-![Router datapath graph — RX through VLAN ingress (tag strip + membership check) to ARP or IPv4 input, NAT/NAPT, FIB lookup, forwarding rewrite, VLAN egress (tag insert), next-hop resolution, transmit; with local delivery and ICMP error paths](/img/router-graph.svg)
+![Router datapath graph — RX through VLAN ingress (tag strip + membership check) to ARP, IPv4 (NAT/NAPT, FIB, TTL rewrite) or IPv6 (NDP, FIB6, hop-limit rewrite); both paths converge on VLAN egress (tag insert), next-hop resolution, transmit; with local delivery, NDP replies, and ICMP error paths](/img/router-graph.svg)
 
 *(Source of truth: `libdatapath/src/router.rs :: build_graph`. The
 ASCII version lives in the same file's doc comment; the behaviors are
@@ -58,6 +59,51 @@ before ARP/IP look at the frame, and `VLAN_OUT` re-inserts it after all
 L3 rewrites. Every downstream node therefore still sees a plain frame
 with its L3 header at offset 14, and the local stack never has to
 understand 802.1Q.
+
+The IPv6 path is a sibling of the IPv4 path, not a second pipeline:
+after VLAN ingress the ethertype selects IPv4 (ARP, NAT/NAPT, FIB,
+TTL rewrite) or IPv6 (NDP, FIB6, hop-limit rewrite); both converge on
+the shared VLAN egress and next-hop resolution nodes, with the packet
+metadata recording which FIB and which neighbor table to consult.
+
+## IPv6 forwarding and NDP
+
+Phase 3 adds the IPv6 dataplane slice:
+
+- **`ipv6`** — parse of the fixed 40-byte header (version, payload
+  length, next header, hop limit, addresses) and the forwarding
+  rewrite: a pure hop-limit decrement, since IPv6 has no header
+  checksum. Extension headers are not parsed — a router does not need
+  them to forward — and frames whose next header after IPv6 is not
+  directly ICMPv6 skip NDP processing. The module also provides the
+  ICMPv6 pseudo-header checksum used by NDP.
+- **`Fib6`** — a per-VRF longest-prefix-match table over 16-byte
+  networks with prefixes `0..=128`, structurally identical to the IPv4
+  FIB but a distinct table: an operation on one can never overflow or
+  delete from the other. Route identity is `(vrf, network,
+  prefix_len)`; a `/0` route is the default.
+- **`ndp`** — the ARP counterpart for IPv6 (RFC 4861 slice): a
+  `NeighborCache` keyed by 16-byte addresses, NS/NA parsing with ICMPv6
+  checksum verification, solicited NA reply construction, and multicast
+  NS request construction toward the solicited-node group
+  (`ff02::1:ffXX:XXXX`, MAC `33:33:…`). Learned mappings come only from
+  checksum-valid messages.
+- **Router actions** — an NS for our address produces `NdpReply`; an
+  unresolved IPv6 next hop produces `NdpRequest` (a multicast NS toward
+  the next hop's solicited-node group, sent out the forwarding lookup's
+  output port); both are VLAN-tagged on egress exactly like ARP frames.
+
+Local delivery and NDP replies require a configured IPv6 address; a
+router whose `our_ip6` is the unspecified address (`::`) still forwards
+transit IPv6 traffic but neither delivers locally nor answers
+solicitations. The driver currently boots with `::` until an address
+configuration op exists on the control wire.
+
+Two deliberate gaps in this slice, both counted rather than silent: a
+FIB6 miss drops with `v6_unreachable` and a zero hop limit drops with
+`v6_hop_limit`, because ICMPv6 error generation requires up-to-1280-byte
+frames and is its own later slice. IPv6 NAT/NAPT does not exist yet.
+
 
 ## VLAN handling
 
@@ -133,6 +179,20 @@ Kani harnesses in `libdatapath` prove, among others:
   static NAT still forwards fragments.
 - ARP requests for the host's IP produce a well-formed reply; senders
   are learned into the cache.
+- IPv6 transit packets are forwarded with a decremented hop limit and
+  the next hop's MAC, with every other header byte untouched (there is
+  no header checksum to fix); packets addressed to the router's IPv6
+  address are delivered untouched. A FIB6 miss or a zero hop limit is
+  dropped and counted (`v6_unreachable`, `v6_hop_limit`) rather than
+  answered with an ICMPv6 error — error generation is a later slice.
+- An NS for the router's address produces a checksum-valid solicited
+  NA with the router's MAC, back to the requester (or multicast to the
+  solicited-node group when the requester disclosed no link-layer
+  address); an unresolved IPv6 next hop produces a multicast NS toward
+  the next hop's solicited-node group. Senders are learned only from
+  checksum-valid messages; a corrupted NS teaches the router nothing.
+- IPv4 and IPv6 forwarding coexist on one router with separate FIBs
+  and neighbor tables, and the VRF partition applies to both.
 - Longest-prefix match prefers the most specific route; a /0 default
   route matches everything; invalid prefixes match nothing.
 - The FIB is partitioned by VRF: a lookup only sees routes in the
@@ -155,11 +215,13 @@ Kani harnesses in `libdatapath` prove, among others:
 | Module | Role |
 |---|---|
 | `graph` | wiring table + `NodeSet` dispatch, bounded execution |
-| `router` | the MVP router assembling everything |
-| `fib` | per-VRF longest-prefix-match forwarding table |
+| `router` | the router assembling everything |
+| `fib` | per-VRF longest-prefix-match forwarding tables (IPv4 `Fib`, IPv6 `Fib6`) |
 | `vlan` | 802.1Q membership table, tag classify/strip/push |
 | `ipv4` | parse, checksum, TTL forwarding rewrite |
+| `ipv6` | fixed-header parse, ICMPv6 pseudo-header checksum, hop-limit forwarding rewrite |
 | `arp` | MAC/IP cache, frame parse, request/reply builders |
+| `ndp` | IPv6 neighbor cache, NS/NA parse with checksum verification, NA/NS builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
@@ -214,13 +276,17 @@ is the opcode; the remaining bytes are the payload.
 | `0x25` | `NAT_DEL` | same layout | 9 |
 | `0x26` | `VLAN_ADD` | `port:1, vid:2, mode:1` | 4 |
 | `0x27` | `VLAN_DEL` | same layout; `mode` ignored | 4 |
+| `0x28` | `ROUTE6_ADD` | `network:16, prefix_len:1, next_hop:16, port:1, vrf:1` | 35 |
+| `0x29` | `ROUTE6_DEL` | same layout; `next_hop`/`port` ignored | 35 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
 zero. A non-canonical network is rejected instead of normalized, so a
-client cannot install a prefix that is invisible to deletion. `vrf`
+client cannot install a prefix that is invisible to deletion. This
+applies to IPv6 routes too (prefixes `0..=128`). `vrf`
 selects the routing domain (`0..15`); it is part of route identity, so
-`ROUTE_DEL` removes only the matching prefix in that VRF. Values at or
+`ROUTE_DEL`/`ROUTE6_DEL` remove only the matching prefix in that VRF.
+Values at or
 above the bound are rejected as malformed. For VLAN rules, `mode` is `0`
 for access (untagged) and `1` for trunk (tagged); identity is
 `(port, vid)`, so `VLAN_DEL` ignores `mode`. VIDs `1..=4094` are
@@ -240,7 +306,7 @@ a broker-side failure is never mistaken for a full table.
 | `5` | unavailable (policy server could not reach `net0`) |
 
 The policy server forwards only the configuration opcodes above
-(`0x20`--`0x27`); it is a configuration broker, not a general proxy for
+(`0x20`–`0x29`); it is a configuration broker, not a general proxy for
 `net0`.
 
 ### Boot policy
@@ -277,6 +343,12 @@ NAT/NAPT/ARP state is currently global rather than per-VRF (a documented
 limitation: overlapping addresses in different VRFs would share
 translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
-rules are configured. Phase 3 targets IPv6, tunneling, and hardware
-checksum offload under bit-exactness equivalence proofs. See
-`docs/grout-evaluation.md` for details.
+rules are configured.
+
+Phase 3 slice 1 (IPv6 forwarding) is complete: FIB6 with per-VRF
+128-bit LPM, NDP neighbor discovery with ICMPv6 checksum verification,
+hop-limit forwarding rewrite, ROUTE6 configuration over the same
+mediated control plane, and dual-stack coexistence on one router.
+Remaining phase 3: ICMPv6 error generation, IPv6 NAT/NAPT, tunneling
+(IP-in-IP, VXLAN), and hardware checksum offload under bit-exactness
+equivalence proofs. See `docs/grout-evaluation.md` for details.

@@ -41,8 +41,13 @@ pub struct PacketMeta {
     pub flags: u8,
     pub error_code: u8,
     pub flow_id: u32,
-    /// Next-hop IP chosen by the forwarding lookup.
+    /// Next-hop IP chosen by the forwarding lookup (IPv4).
     pub next_hop: [u8; 4],
+    /// Next-hop IP chosen by the forwarding lookup (IPv6).
+    pub next_hop6: [u8; 16],
+    /// True while the frame is on the IPv6 path; selects which FIB and
+    /// neighbor table the shared downstream nodes consult.
+    pub is_ipv6: bool,
     /// Virtual routing domain this packet is classified into. Route
     /// lookup is restricted to this VRF; 0 is the default.
     pub vrf: u8,
@@ -64,6 +69,8 @@ impl PacketMeta {
             error_code: 0,
             flow_id: 0,
             next_hop: [0; 4],
+            next_hop6: [0; 16],
+            is_ipv6: false,
             vrf: 0,
             vlan: 0,
         }

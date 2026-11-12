@@ -158,21 +158,23 @@ files:
   "./harness-stubs/verification_ValidPageFlags_stub.rs": {kani: 1, verus: 0}
   "./interfaces/src/boot_info.rs": {kani: 14, verus: 0}
   "./libdatapath/src/arp.rs": {kani: 9, verus: 0}
-  "./libdatapath/src/config.rs": {kani: 15, verus: 0}
+  "./libdatapath/src/config.rs": {kani: 19, verus: 0}
   "./libdatapath/src/conntrack.rs": {kani: 9, verus: 0}
-  "./libdatapath/src/fib.rs": {kani: 17, verus: 0}
+  "./libdatapath/src/fib.rs": {kani: 26, verus: 0}
   "./libdatapath/src/filter.rs": {kani: 9, verus: 0}
   "./libdatapath/src/graph.rs": {kani: 8, verus: 0}
   "./libdatapath/src/icmp_error.rs": {kani: 5, verus: 0}
   "./libdatapath/src/ipv4.rs": {kani: 12, verus: 0}
+  "./libdatapath/src/ipv6.rs": {kani: 11, verus: 0}
   "./libdatapath/src/mirror.rs": {kani: 5, verus: 0}
   "./libdatapath/src/nat.rs": {kani: 25, verus: 0}
+  "./libdatapath/src/ndp.rs": {kani: 13, verus: 0}
   "./libdatapath/src/rate_limit.rs": {kani: 5, verus: 0}
   "./libdatapath/src/rewrite.rs": {kani: 8, verus: 0}
-  "./libdatapath/src/router.rs": {kani: 39, verus: 0}
+  "./libdatapath/src/router.rs": {kani: 54, verus: 0}
   "./libdatapath/src/vlan.rs": {kani: 17, verus: 0}
   "./libsynthos/src/ipc.rs": {kani: 5, verus: 0}
-  "./libsynthos/src/net.rs": {kani: 5, verus: 0}
+  "./libsynthos/src/net.rs": {kani: 7, verus: 0}
   "./libsynthos/src/policy.rs": {kani: 10, verus: 0}
   "./libsynthos/src/process.rs": {kani: 4, verus: 0}
   "./libsynthos/src/types.rs": {kani: 9, verus: 0}

@@ -12,10 +12,12 @@ model, and that each spec invariant has a code-level harness.
 
 ## 1. Executive summary
 
-The specification models the SYNTHOS-042 phase-2 configuration path:
+The specification models the SYNTHOS-042 phase-2 configuration path
+(extended in phase 3 with a second, structurally identical route table
+for IPv6):
 
 ```text
-session member ──NET_CONFIG──► policy server ──ROUTE/NAPT/NAT/VLAN──► net0
+session member ──NET_CONFIG──► policy server ──ROUTE/ROUTE6/NAPT/NAT/VLAN──► net0
 ```
 
 Two independent checks protect the driver's mutating path:
@@ -25,22 +27,27 @@ Two independent checks protect the driver's mutating path:
 2. The driver admits a message only from the kernel-registered
    PolicyServer PID (`libsynthos::policy::is_server`).
 
-TLC explores 773,525 distinct states (3,639,126 generated) with no
+TLC explores 2,218,525 distinct states (10,382,686 generated) with no
 invariant violation. The model partitions the FIB into one slice per
 VRF (`Routes0`, `Routes1`), so cross-VRF isolation and slice bounds
-are checked alongside the authority chain, and it carries the VLAN
-membership table as a second bounded set. The code-level halves are
+are checked alongside the authority chain, it carries the VLAN
+membership table as a second bounded set, and the IPv6 FIB as a third
+(`Routes6`, with its own capacity — an operation on one table can never
+overflow or delete from another). The code-level halves are
 covered by Kani:
 
-- `libdatapath`: 183 harnesses in total. The control plane and VRF
-  slices cover payload decoding, canonical networks, deletion semantics,
-  VRF bounds/isolation, and table-capacity reporting; the VLAN slice adds
-  17 in `vlan.rs`, 11 on the packet path, and 3 decoder harnesses.
+- `libdatapath`: 235 harnesses at the end of phase 3 slice 1 (183 at
+  the end of phase 2, plus 52 for IPv6: fixed-header parse and checksum
+  identities in `ipv6.rs`, per-VRF LPM in `Fib6`, NS/NA
+  parse/learn/build in `ndp.rs`, ROUTE6 decoding, and the dual-stack
+  packet path in `router.rs`).
 - `libsynthos`: 12 session/authority harnesses (including
   `verify_is_policy_sender_*` and `verify_non_member_*`), 2 status-byte
   mapping harnesses that keep broker-side `Unavailable` distinct from the
   driver's `TableFull`, `verify_encode_route_layout_includes_vrf` for the
-  VRF byte, and 2 VLAN wire-layout harnesses.
+  VRF byte, 2 VLAN wire-layout harnesses, and 2 IPv6 wire-layout
+  harnesses (`verify_encode_route6_layout`,
+  `verify_encode_route6_del_identity_ignores_next_hop`).
 
 **Status:** complete for the modelled abstraction. Gaps are recorded in
 section 6.
@@ -54,6 +61,8 @@ section 6.
 | `registered` | kernel holds a live policy PID | `Option<ProcessId>` from `INFO_GET_POLICY_SERVER_PID`; kernel `POLICY_SERVER_PID` | `catalyst/src/ipc.rs`, `libsynthos/src/policy.rs` |
 | `authority` | PIDs in a live session | `SessionTable.sessions` + `SessionTable.members`; `is_member` | `libsynthos/src/policy.rs` |
 | `fib` | installed routes, partitioned by VRF | `Router.fib: Fib` (`Route.vrf`, `lookup(ip, vrf)`) | `libdatapath/src/fib.rs` |
+| `fib6` | installed IPv6 routes | `Router.fib6: Fib6` (`Route6.vrf`, `lookup(ip, vrf)`) | `libdatapath/src/fib.rs` |
+| `Routes6` | configured IPv6 route values | `Route6` decoded from `CMD_ROUTE6_ADD`/`DEL` (35-byte payload) | `libdatapath/src/fib.rs`, `libdatapath/src/config.rs` |
 | `Routes0` / `Routes1` | configured route values per VRF | `Route.vrf == 0` / `== 1`; `MAX_VRFS` bounds the wire byte | `libdatapath/src/fib.rs`, `libdatapath/src/config.rs` |
 | `napt` | installed NAPT rules | `Router.napt: NaptTable` | `libdatapath/src/nat.rs` |
 | `vlan` | installed VLAN membership rules | `Router.vlan: VlanTable` | `libdatapath/src/vlan.rs` |
@@ -66,6 +75,7 @@ section 6.
 α(registered_kernel)  = (get_policy_server_pid() ≠ None)
 α(session_table)      = { pid | table.is_member(pid) }
 α(router.fib)         = { route | route ∈ fib.routes, route ≠ None }
+α(router.fib6)        = { route | route ∈ fib6.routes, route ≠ None }
 α(router.napt)        = { rule | rule ∈ napt.rules, rule ≠ None }
 α(router.vlan)        = { rule | rule ∈ vlan.rules, rule ≠ None }
 α(reply status)       = append [client, sender, policyUp, wasMember, op]
@@ -87,6 +97,7 @@ harnesses observe directly.
 | `Terminate(c)` | `CMD_TERMINATE_SESSION` → `SessionTable::terminate(from, id)` |
 | `PolicyExit` | policy process exit → kernel clears the registered PID → `server_pid() == None` |
 | `ForwardRoute(c, r)` | `NetConfig::route_add` → `CMD_NET_CONFIG` → `handle_net_config` → `ipc::call(net0)` → `config::decode` → `Router::apply_config` |
+| `ForwardRoute6(c, r6)` | `NetConfig::route6_add` → same path with `CMD_ROUTE6_ADD` |
 | `ForwardNapt(c, n)` | `NetConfig::napt_add` → same path with `CMD_NAPT_ADD` |
 | `ForwardVlan(c, w)` | `NetConfig::vlan_add` → same path with `CMD_VLAN_ADD` |
 | `BootInstall` | net-driver sends `NET_EVENT_READY` after registering `net0` → `install_boot_route()` → `NetControl::route_add` |
@@ -108,6 +119,7 @@ before the next is dequeued.
 | `AppliedFromMember` | `verify_set_member_requires_session_creator`, `verify_non_member_is_not_authorized`, `verify_terminate_revokes_all_members`, `verify_only_creator_can_terminate` |
 | `AuthorityKnown` | `verify_session_ids_are_unique`, `verify_member_capacity_bounded`, `verify_membership_is_not_shared_by_pid` |
 | `FibBounded` | `verify_apply_config_table_full_is_reported`, `verify_table_capacity` |
+| `Fib6Bounded` | `verify_fib6_capacity`, `verify_apply_config_route6_add_then_delete` |
 | `VrfSliceBounded` | `verify_apply_config_route_vrf_isolation`, `verify_vrf_isolation`, `verify_same_prefix_two_vrfs_and_delete_isolation` |
 | `FibPartitioned` / `FibVrfsKnown` | `verify_vrf_isolation`, `verify_remove_route_requires_matching_vrf`, `verify_decode_route_rejects_vrf_out_of_range`, `verify_vrf_bounds_rejected` |
 | `NaptBounded` | `verify_napt_rule_capacity`, `verify_napt_remove_rule_stops_matching` |
@@ -153,6 +165,20 @@ Additional code-level properties that strengthen the spec's abstraction:
   `verify_vlan_untagged_on_trunk_is_dropped`, and
   `verify_vlan_tagged_without_config_is_dropped`: frames the port does
   not carry are dropped instead of leaking across the L2 boundary.
+- `verify_prefix6_lengths`, `verify_prefix6_bit_boundaries`, and
+  `verify_lpm6_prefers_longest_prefix`: the IPv6 LPM is bit-exact over
+  128-bit prefixes and prefers the most specific route, so a ROUTE6 op
+  identifies exactly the routes the spec's set abstraction says it does.
+- `verify_fib6_vrf_isolation` and
+  `verify_apply_config_route6_add_then_delete`: the IPv6 FIB is a
+  distinct, VRF-partitioned table — an IPv6 op never mutates `fib` and
+  vice versa, matching the spec's disjoint `fib`/`fib6` variables.
+- `verify_ns_for_us_gets_na_reply`,
+  `verify_ns_bad_checksum_is_dropped_unlearned`, and
+  `verify_unknown_v6_next_hop_triggers_ns_request`: NDP learning is a
+  pure function of checksum-valid messages, and unresolved next hops
+  generate solicited NS frames rather than transmitting to an unknown
+  MAC.
 
 ---
 

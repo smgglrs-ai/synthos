@@ -14,6 +14,13 @@ pub struct DropCounters {
     pub napt_exhausted: u64,
     pub vlan_dropped: u64,
     pub hook_dropped: u64,
+    /// IPv6 FIB6 miss. Counted and dropped instead of answered with an
+    /// ICMPv6 destination unreachable (error generation is a later
+    /// phase-3 slice).
+    pub v6_unreachable: u64,
+    /// IPv6 hop limit reached zero. Counted and dropped instead of
+    /// answered with an ICMPv6 time exceeded.
+    pub v6_hop_limit: u64,
 }
 
 impl DropCounters {
@@ -27,6 +34,8 @@ impl DropCounters {
             napt_exhausted: 0,
             vlan_dropped: 0,
             hook_dropped: 0,
+            v6_unreachable: 0,
+            v6_hop_limit: 0,
         }
     }
 
@@ -66,6 +75,18 @@ impl DropCounters {
 
     pub fn increment_hook_dropped(&mut self) {
         self.hook_dropped += 1;
+    }
+
+    /// Dropped because no IPv6 route covered the destination. No
+    /// ICMPv6 destination-unreachable is generated in this slice.
+    pub fn increment_v6_unreachable(&mut self) {
+        self.v6_unreachable += 1;
+    }
+
+    /// Dropped because the IPv6 hop limit reached zero. No ICMPv6
+    /// time-exceeded is generated in this slice.
+    pub fn increment_v6_hop_limit(&mut self) {
+        self.v6_hop_limit += 1;
     }
 }
 

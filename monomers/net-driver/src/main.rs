@@ -64,6 +64,10 @@ const CLIENT_RING_BASE: u64 = 0x54_0000;
 const MAX_CLIENTS: usize = 4;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
+/// The router's IPv6 address. Unspecified for now (:: — no IPv6 local
+/// delivery or NDP replies) until the control wire grows an address
+/// configuration op; transit forwarding works regardless.
+const OUR_IP6: [u8; 16] = [0; 16];
 
 fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
     print::str(b"[NET] Self-test: ARP for 10.0.2.2\n");
@@ -152,6 +156,14 @@ fn process_rx_frame(
             nic.send(&router.out_buffer()[..len as usize]).ok();
             // Fall through to local delivery so the TCP stack and
             // clients still see the original request frame
+        }
+        RouterAction::NdpRequest { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
+            return;
+        }
+        RouterAction::NdpReply { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
+            return;
         }
         RouterAction::IcmpError { len } => {
             nic.send(&router.out_buffer()[..len as usize]).ok();
@@ -252,7 +264,7 @@ pub extern "C" fn _start() -> ! {
     // conntrack, and NAT/NAPT state. The FIB starts empty; the policy
     // server installs the boot route over the control-plane IPC path
     // once net0 registers, so routing policy lives outside the driver.
-    let mut router = Router::new(*nic.mac(), OUR_IP);
+    let mut router = Router::new(*nic.mac(), OUR_IP, OUR_IP6);
 
     self_test(&mut nic, &mut router);
 
@@ -416,6 +428,8 @@ pub extern "C" fn _start() -> ! {
                             }
                             RouterAction::ArpRequest { len }
                             | RouterAction::ArpReply { len }
+                            | RouterAction::NdpRequest { len }
+                            | RouterAction::NdpReply { len }
                             | RouterAction::IcmpError { len } => {
                                 nic.send(&router.out_buffer()[..len as usize]).ok();
                             }

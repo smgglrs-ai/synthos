@@ -1,16 +1,17 @@
-//! The SynthOS verified router — MVP graph datapath.
+//! The SynthOS verified router — graph datapath.
 //!
 //! Functionally equivalent (not ported) to the core of DPDK grout's
 //! graph router: Ethernet classification, 802.1Q VLAN ingress/egress,
-//! ARP, IPv4 forwarding with FIB lookup, TTL decrement and checksum
-//! refresh, conntrack + NAT/NAPT on the transit path, and ICMP error
-//! generation — wired as a [`Graph`](crate::graph::Graph) and dispatched
-//! through this struct's [`NodeSet`] implementation.
+//! ARP and IPv6 NDP, IPv4 forwarding with FIB lookup, TTL decrement
+//! and checksum refresh, IPv6 forwarding with FIB6 lookup and hop-limit
+//! decrement, conntrack + NAT/NAPT on the IPv4 transit path, and ICMP
+//! error generation — wired as a [`Graph`](crate::graph::Graph) and
+//! dispatched through this struct's [`NodeSet`] implementation.
 //!
 //! Purity contract:
-//! - All state (FIB, VLAN membership, ARP cache, conntrack, NAT/NAPT
-//!   rules) is owned by the `Router` struct. No globals, no `static mut`,
-//!   no I/O.
+//! - All state (FIBs, VLAN membership, ARP and NDP caches, conntrack,
+//!   NAT/NAPT rules) is owned by the `Router` struct. No globals, no
+//!   `static mut`, no I/O.
 //! - [`Router::process`] returns a [`RouterAction`] describing what the
 //!   driver should do; the router never sends anything itself.
 //! - The frame is rewritten in place. Only a VLAN tag changes its
@@ -21,21 +22,23 @@
 //!
 //! ```text
 //! RX ──► VLAN_IN ─┬─ ARP ──► (learn / reply / local)
-//!                 └─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──► VLAN_OUT ──► ARP_OUT ──► Transmit
-//!                                   │           │       │
-//!                                   │           │       └─ TTL <= 1 ──► ERROR
-//!                                   │           └─ miss ─────────────► ERROR
-//!                                   └─ dst = us ──► Local
+//!                 ├─ IP_INPUT ──► NAT/NAPT ──► FIB ──► FWD ──┐
+//!                 └─ IP6_INPUT ─┬─ NDP ──► (learn / reply)    │
+//!                               └─ FIB6 ──► FWD6 ─────────────┤
+//!                                                              ▼
+//!                                            VLAN_OUT ──► ARP_OUT ──► Transmit
 //! ```
 
 use crate::conntrack::{self, FlowTable};
-use crate::fib::Fib;
+use crate::fib::{Fib, Fib6};
 use crate::config::{ConfigError, ConfigOp};
 use crate::graph::{EdgeId, Graph, NodeId, NodeSet, PacketMeta, EDGE_DROP};
 use crate::icmp_error::{build_icmp_error, DropCounters, IcmpError};
 use crate::arp::ArpCache;
+use crate::ndp::NeighborCache;
 use crate::nat::{self, NatTable, NaptTable};
 use crate::ipv4;
+use crate::ipv6;
 use crate::vlan::{self, VlanTable};
 
 // --- Node ids (sequential; must match `build_graph` insertion order) ---
@@ -50,6 +53,10 @@ pub const NODE_FWD: NodeId = NodeId(6);
 pub const NODE_VLAN_OUT: NodeId = NodeId(7);
 pub const NODE_ARP_OUT: NodeId = NodeId(8);
 pub const NODE_ERROR: NodeId = NodeId(9);
+pub const NODE_IP6_INPUT: NodeId = NodeId(10);
+pub const NODE_NDP: NodeId = NodeId(11);
+pub const NODE_FIB6: NodeId = NodeId(12);
+pub const NODE_FWD6: NodeId = NodeId(13);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
@@ -58,8 +65,14 @@ const EDGE_TO_VLAN: EdgeId = EdgeId(1);
 // VLAN ingress: classify the (now untagged) inner frame
 const EDGE_TO_ARP: EdgeId = EdgeId(1);
 const EDGE_TO_IP: EdgeId = EdgeId(2);
+const EDGE_TO_IPV6: EdgeId = EdgeId(3);
 // IP input
 const EDGE_TO_NAT: EdgeId = EdgeId(1);
+// IPv6 input: NDP messages go to local neighbor processing
+const EDGE_TO_NDP: EdgeId = EdgeId(1);
+const EDGE_TO_FIB6: EdgeId = EdgeId(2);
+// FIB6 lookup
+const EDGE_FIB6_HIT: EdgeId = EdgeId(1);
 // NAT: after translation the destination may have changed, so the FIB
 // lookup is deliberately placed *after* NAT.
 const EDGE_FIB_LOOKUP: EdgeId = EdgeId(1);
@@ -99,23 +112,36 @@ pub enum RouterAction {
     /// An ARP request for our IP was received; `out_buffer()[..len]`
     /// holds a ready-to-send reply.
     ArpReply { len: u16 },
+    /// The IPv6 next hop's MAC is unknown; `out_buffer()[..len]` holds a
+    /// ready-to-send NDP neighbor solicitation for the next hop (the
+    /// original packet is dropped; same documented limitation as
+    /// `ArpRequest`).
+    NdpRequest { len: u16 },
+    /// An NDP neighbor solicitation for our address was received;
+    /// `out_buffer()[..len]` holds a ready-to-send neighbor
+    /// advertisement.
+    NdpReply { len: u16 },
     /// An ICMP error should be sent; `out_buffer()[..len]` holds it.
     IcmpError { len: u16 },
 }
 
-/// Size of the buffer for generated frames (ARP replies, ICMP errors).
-/// An ICMP error is 70 bytes, an ARP reply 42 — 128 covers both.
+/// Size of the buffer for generated frames (ARP replies, ICMP errors,
+/// NDP messages). An ICMP error is 70 bytes, an ARP frame 42, an NDP
+/// message 86 — 128 covers all three.
 const OUT_BUF_LEN: usize = 128;
 
 pub struct Router {
     pub fib: Fib,
+    pub fib6: Fib6,
     pub vlan: VlanTable,
     pub arp: ArpCache,
+    pub ndp: NeighborCache,
     pub conntrack: FlowTable,
     pub nat: NatTable,
     pub napt: NaptTable,
     pub our_mac: [u8; 6],
     pub our_ip: [u8; 4],
+    pub our_ip6: [u8; 16],
     pub counters: DropCounters,
     action: RouterAction,
     /// Logical frame length after tagging/untagging. The driver uses
@@ -126,16 +152,19 @@ pub struct Router {
 }
 
 impl Router {
-    pub fn new(our_mac: [u8; 6], our_ip: [u8; 4]) -> Self {
+    pub fn new(our_mac: [u8; 6], our_ip: [u8; 4], our_ip6: [u8; 16]) -> Self {
         Router {
             fib: Fib::new(),
+            fib6: Fib6::new(),
             vlan: VlanTable::new(),
             arp: ArpCache::new(),
+            ndp: NeighborCache::new(),
             conntrack: FlowTable::new(),
             nat: NatTable::new(),
             napt: NaptTable::new(),
             our_mac,
             our_ip,
+            our_ip6,
             counters: DropCounters::new(),
             action: RouterAction::Drop,
             frame_len: 0,
@@ -182,6 +211,24 @@ impl Router {
                 vrf,
             } => {
                 if self.fib.remove_route(&network, prefix_len, vrf) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
+            ConfigOp::Route6Add(route) => {
+                if self.fib6.add_route(route) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::Route6Del {
+                network,
+                prefix_len,
+                vrf,
+            } => {
+                if self.fib6.remove_route(&network, prefix_len, vrf) {
                     Ok(())
                 } else {
                     Err(ConfigError::NotFound)
@@ -248,16 +295,25 @@ impl Router {
         let vlan_out = g.add_node();
         let arp_out = g.add_node();
         let _err = g.add_node();
+        let ip6 = g.add_node();
+        let ndp = g.add_node();
+        let fib6 = g.add_node();
+        let fwd6 = g.add_node();
 
         g.wire(rx, EDGE_TO_VLAN, vlan_in);
         g.wire(vlan_in, EDGE_TO_ARP, arp);
         g.wire(vlan_in, EDGE_TO_IP, ip);
+        g.wire(vlan_in, EDGE_TO_IPV6, ip6);
         g.wire(ip, EDGE_TO_NAT, nat);
         g.wire(nat, EDGE_FIB_LOOKUP, fib);
         g.wire(fib, EDGE_FIB_HIT, fwd);
         g.wire(fib, EDGE_FIB_MISS, NODE_ERROR);
         g.wire(fwd, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(fwd, EDGE_TO_ERROR, NODE_ERROR);
+        g.wire(ip6, EDGE_TO_NDP, ndp);
+        g.wire(ip6, EDGE_TO_FIB6, fib6);
+        g.wire(fib6, EDGE_FIB6_HIT, fwd6);
+        g.wire(fwd6, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(vlan_out, EDGE_TO_ARP_OUT, arp_out);
         g
     }
@@ -320,13 +376,16 @@ impl Router {
         let (len, port) = match self.action {
             RouterAction::ArpRequest { len } => (len as usize, meta.output_port),
             RouterAction::ArpReply { len } => (len as usize, meta.input_port),
+            RouterAction::NdpRequest { len } => (len as usize, meta.output_port),
+            RouterAction::NdpReply { len } => (len as usize, meta.input_port),
             RouterAction::IcmpError { len } => (len as usize, meta.input_port),
             _ => return,
         };
 
         // The core only builds small generated frames (ARP = 42 bytes,
-        // largest ICMP error = 70 bytes). Reject anything larger instead
-        // of letting a corrupt length drive an unbounded tag shift.
+        // largest ICMP error = 70 bytes, NDP = 86 bytes). Reject
+        // anything larger instead of letting a corrupt length drive an
+        // unbounded tag shift.
         const GENERATED_FRAME_MAX: usize = 96;
         if len > GENERATED_FRAME_MAX || len > self.out_buf.len() {
             self.action = RouterAction::Drop;
@@ -356,6 +415,8 @@ impl Router {
         self.action = match self.action {
             RouterAction::ArpRequest { .. } => RouterAction::ArpRequest { len: new_len },
             RouterAction::ArpReply { .. } => RouterAction::ArpReply { len: new_len },
+            RouterAction::NdpRequest { .. } => RouterAction::NdpRequest { len: new_len },
+            RouterAction::NdpReply { .. } => RouterAction::NdpReply { len: new_len },
             RouterAction::IcmpError { .. } => RouterAction::IcmpError { len: new_len },
             other => other,
         };
@@ -375,6 +436,10 @@ impl NodeSet for Router {
             NODE_VLAN_OUT => self.node_vlan_out(pkt, meta),
             NODE_ARP_OUT => self.node_arp_out(pkt, meta),
             NODE_ERROR => self.node_error(pkt, meta),
+            NODE_IP6_INPUT => self.node_ip6_input(pkt, meta),
+            NODE_NDP => self.node_ndp(pkt, meta),
+            NODE_FIB6 => self.node_fib6(pkt, meta),
+            NODE_FWD6 => self.node_fwd6(pkt, meta),
             _ => EDGE_DROP,
         }
     }
@@ -423,6 +488,7 @@ impl Router {
         match ipv4::ethertype(&pkt[..meta.len as usize]) {
             Some(ipv4::ETHERTYPE_ARP) => EDGE_TO_ARP,
             Some(ipv4::ETHERTYPE_IPV4) => EDGE_TO_IP,
+            Some(ipv6::ETHERTYPE_IPV6) => EDGE_TO_IPV6,
             _ => {
                 self.counters.increment_too_short();
                 EDGE_DROP
@@ -471,6 +537,163 @@ impl Router {
             }
             _ => EDGE_DROP,
         }
+    }
+
+    /// IPv6 input validation and demux.
+    ///
+    /// NDP messages (ICMPv6 NS/NA) go to local neighbor processing;
+    /// everything else is either delivered locally (when addressed to
+    /// our address) or forwarded. There is no IPv6 NAT in this slice,
+    /// so the local-vs-forward decision is made here, before the FIB.
+    fn node_ip6_input(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let pkt = &pkt[..len];
+        let info = match ipv6::parse(pkt) {
+            Some(i) => i,
+            None => {
+                self.counters.increment_too_short();
+                return EDGE_DROP;
+            }
+        };
+        meta.is_ipv6 = true;
+        meta.protocol = info.next_header;
+        meta.l4_offset = ipv6::IPV6_FRAME_MIN as u8;
+
+        // NDP messages are link-scoped: they are always consumed here,
+        // never forwarded.
+        if info.next_header == ipv6::NEXT_HEADER_ICMP6 && len > ipv6::IPV6_FRAME_MIN {
+            let icmp_type = pkt[ipv6::IPV6_FRAME_MIN];
+            if icmp_type == crate::ndp::NDP_NEIGHBOR_SOLICITATION
+                || icmp_type == crate::ndp::NDP_NEIGHBOR_ADVERTISEMENT
+            {
+                return EDGE_TO_NDP;
+            }
+        }
+
+        if self.is_local6(&info.dst_ip) {
+            self.action = RouterAction::Local;
+            return EDGE_DROP;
+        }
+        EDGE_TO_FIB6
+    }
+
+    /// NDP local processing: learn the sender mapping, answer
+    /// solicitations for our address, hand advertisements to the local
+    /// stack.
+    fn node_ndp(&mut self, pkt: &[u8], meta: &PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let parsed = match crate::ndp::parse_ns_na(&pkt[..len]) {
+            Some(p) => p,
+            None => {
+                // parse_ns_na rejects bad checksums and truncated
+                // messages alike; the dominant cause on a validated
+                // IPv6 frame is checksum failure.
+                self.counters.increment(IcmpError::BadChecksum);
+                return EDGE_DROP;
+            }
+        };
+
+        // Learn from the source link-layer option (NS) or the target
+        // link-layer option (NA), keyed by the message's target/source.
+        match parsed.msg_type {
+            crate::ndp::NDP_NEIGHBOR_SOLICITATION => {
+                if let Some(mac) = parsed.source_ll {
+                    // The sender's address is the IPv6 source; learning
+                    // key must come from the frame header.
+                    if let Some(info) = ipv6::parse(&pkt[..len]) {
+                        self.ndp.learn(info.src_ip, mac);
+                    }
+                }
+                if parsed.target == self.our_ip6 && self.our_ip6 != crate::ndp::UNSPECIFIED {
+                    match crate::ndp::build_na_reply(
+                        &self.our_mac,
+                        &self.our_ip6,
+                        &parsed,
+                        &mut self.out_buf,
+                    ) {
+                        Some(len) => {
+                            self.action = RouterAction::NdpReply { len: len as u16 };
+                        }
+                        None => self.action = RouterAction::Drop,
+                    }
+                }
+                // Solicitations (answered or not) are link-local
+                // traffic and stop here.
+                EDGE_DROP
+            }
+            crate::ndp::NDP_NEIGHBOR_ADVERTISEMENT => {
+                if let Some(mac) = parsed.target_ll {
+                    self.ndp.learn(parsed.target, mac);
+                }
+                self.action = RouterAction::Local;
+                EDGE_DROP
+            }
+            _ => EDGE_DROP,
+        }
+    }
+
+    /// IPv6 forwarding lookup: longest-prefix match in the FIB6.
+    ///
+    /// A miss is counted and dropped rather than answered with an
+    /// ICMPv6 destination-unreachable error — error generation needs
+    /// up-to-1280-byte frames and is a documented later slice.
+    fn node_fib6(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
+        // node_ip6_input validated the frame, so the destination is at
+        // a fixed offset.
+        let mut dst = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            dst[i] = pkt[ipv6::OFF_DST + i];
+            i += 1;
+        }
+        match self.fib6.lookup(&dst, meta.vrf) {
+            Some((next_hop, port)) => {
+                meta.next_hop6 = next_hop;
+                meta.output_port = port;
+                EDGE_FIB6_HIT
+            }
+            None => {
+                self.counters.increment_v6_unreachable();
+                EDGE_DROP
+            }
+        }
+    }
+
+    /// IPv6 forwarding rewrite: hop-limit decrement. IPv6 has no header
+    /// checksum, so there is nothing to recompute.
+    fn node_fwd6(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        match ipv6::forward_rewrite(&mut pkt[..len]) {
+            Ok(()) => EDGE_TO_VLAN_OUT,
+            Err(ipv6::ForwardError::HopLimitExceeded) => {
+                // No ICMPv6 time-exceeded generation in this slice
+                // (documented limitation); count and drop.
+                self.counters.increment_v6_hop_limit();
+                EDGE_DROP
+            }
+            Err(ipv6::ForwardError::Malformed) => {
+                self.counters.increment_too_short();
+                EDGE_DROP
+            }
+        }
+    }
+
+    /// True when the frame is addressed to our IPv6 address (and one is
+    /// configured).
+    fn is_local6(&self, dst: &[u8; 16]) -> bool {
+        self.our_ip6 != crate::ndp::UNSPECIFIED && *dst == self.our_ip6
     }
 
     /// IPv4 input validation.
@@ -807,9 +1030,18 @@ impl Router {
         }
     }
 
-    /// Next-hop resolution and Ethernet rewrite.
-    fn node_arp_out(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
-        match self.arp.lookup(&meta.next_hop) {
+    /// Next-hop resolution and Ethernet rewrite — family-aware.
+    ///
+    /// The node is shared by both forwarding paths: the packet metadata
+    /// records which neighbor table to consult and which request
+    /// builder to use when the next hop is unresolved.
+    fn node_arp_out(&mut self, pkt: &mut [u8], meta: &PacketMeta) -> EdgeId {
+        let next_mac = if meta.is_ipv6 {
+            self.ndp.lookup(&meta.next_hop6)
+        } else {
+            self.arp.lookup(&meta.next_hop)
+        };
+        match next_mac {
             Some(mac) => {
                 pkt[0..6].copy_from_slice(&mac);
                 pkt[6..12].copy_from_slice(&self.our_mac);
@@ -821,14 +1053,29 @@ impl Router {
             None => {
                 // Build the request in the verified core so egress VLAN
                 // tagging applies to it exactly like any other frame.
-                match crate::arp::build_request(
-                    &self.our_mac,
-                    &self.our_ip,
-                    &meta.next_hop,
-                    &mut self.out_buf,
-                ) {
-                    Some(len) => {
+                let built = if meta.is_ipv6 {
+                    crate::ndp::build_ns_request(
+                        &self.our_mac,
+                        &self.our_ip6,
+                        &meta.next_hop6,
+                        &mut self.out_buf,
+                    )
+                    .map(|len| (len, false))
+                } else {
+                    crate::arp::build_request(
+                        &self.our_mac,
+                        &self.our_ip,
+                        &meta.next_hop,
+                        &mut self.out_buf,
+                    )
+                    .map(|len| (len, true))
+                };
+                match built {
+                    Some((len, true)) => {
                         self.action = RouterAction::ArpRequest { len: len as u16 };
+                    }
+                    Some((len, false)) => {
+                        self.action = RouterAction::NdpRequest { len: len as u16 };
                     }
                     None => self.action = RouterAction::Drop,
                 }
@@ -875,8 +1122,14 @@ mod verification {
 
     const OUR_MAC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
     const OUR_IP: [u8; 4] = [10, 0, 2, 15];
+    const OUR_IP6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    ];
     const GATEWAY: [u8; 4] = [10, 0, 2, 2];
     const GATEWAY_MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+    const GATEWAY6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+    ];
 
     /// A valid IPv4 frame addressed to `dst` with a correct checksum.
     fn make_ipv4_frame(ttl: u8, src: [u8; 4], dst: [u8; 4]) -> [u8; 70] {
@@ -902,7 +1155,7 @@ mod verification {
     }
 
     fn make_router() -> Router {
-        let mut r = Router::new(OUR_MAC, OUR_IP);
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         r.fib.add_route(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -966,7 +1219,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(25)]
     fn verify_no_route_sends_unreachable() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         // No routes installed at all
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let action = router.process(&mut frame);
@@ -983,7 +1236,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(20)]
     fn verify_unknown_next_hop_triggers_arp_request() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         router.fib.add_route(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1030,8 +1283,8 @@ mod verification {
     fn verify_non_ip_ethertype_is_dropped() {
         let mut router = make_router();
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        frame[12] = 0x86; // IPv6 — not handled by the MVP
-        frame[13] = 0xDD;
+        frame[12] = 0x88; // EAPOL — not handled by the router
+        frame[13] = 0x8E;
         assert!(router.process(&mut frame) == RouterAction::Drop);
     }
 
@@ -1404,16 +1657,18 @@ mod verification {
 
     /// The packet's VRF selects the FIB partition: the same destination
     /// leaves through different ports with different next-hop MACs.
+    /// (Compact frames: two full pipelines are unwound here, so frame
+    /// length is the memory driver.)
     #[kani::proof]
-    #[kani::unwind(20)]
+    #[kani::unwind(25)]
     fn verify_process_in_vrf_selects_partition() {
         let mut router = make_vrf_router();
 
-        let mut frame0 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut frame0 = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         assert!(router.process_in_vrf(&mut frame0, 0) == RouterAction::Transmit { port: 0 });
         assert!(frame0[0..6] == GATEWAY_MAC);
 
-        let mut frame1 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut frame1 = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         assert!(router.process_in_vrf(&mut frame1, 1) == RouterAction::Transmit { port: 1 });
         assert!(frame1[0..6] == GATEWAY2_MAC);
         // Forwarding itself is unchanged: TTL and checksum still valid.
@@ -1426,7 +1681,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(25)]
     fn verify_process_defaults_to_vrf_zero() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.fib.add_route(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1527,7 +1782,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(8)]
     fn verify_apply_config_route_add_then_delete() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         let route = Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1549,7 +1804,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(8)]
     fn verify_apply_config_missing_delete_is_not_found() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.apply_config(ConfigOp::RouteDel {
             network: [10, 0, 0, 0],
             prefix_len: 8,
@@ -1561,7 +1816,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(8)]
     fn verify_apply_config_table_full_is_reported() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         let mut i = 0;
         while i < crate::fib::MAX_ROUTES {
             let route = Route {
@@ -1588,7 +1843,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(8)]
     fn verify_apply_config_route_vrf_isolation() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.apply_config(ConfigOp::RouteAdd(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1620,7 +1875,7 @@ mod verification {
     // --------------------------- VLAN harnesses ---------------------------
 
     fn make_vlan_router() -> Router {
-        let mut r = Router::new(OUR_MAC, OUR_IP);
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(r.fib.add_route(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1640,6 +1895,44 @@ mod verification {
     fn with_headroom(frame: &[u8; 70]) -> [u8; 80] {
         let mut buf = [0u8; 80];
         buf[..70].copy_from_slice(frame);
+        buf
+    }
+
+    /// A compact 42-byte IPv4 frame: Ethernet + IP header + the 8 L4
+    /// bytes conntrack needs to extract a flow key.
+    ///
+    /// The VLAN and VRF harnesses use this instead of
+    /// `make_ipv4_frame`: CBMC's formula scales with the frame length
+    /// through the tag-shift loops, and a 70-byte frame pushes the
+    /// heaviest harnesses past practical memory. The behaviors under
+    /// test (tag strip/insert around the L3 pipeline, TTL, checksums,
+    /// next-hop rewrite) are all in the headers, which are identical.
+    fn make_ipv4_frame_compact(ttl: u8, src: [u8; 4], dst: [u8; 4]) -> [u8; 42] {
+        let mut frame = [0u8; 42];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28; // total length
+        frame[22] = ttl;
+        frame[23] = 6; // TCP
+        frame[26..30].copy_from_slice(&src);
+        frame[30..34].copy_from_slice(&dst);
+        // Fake TCP ports so conntrack can extract a flow key.
+        frame[34] = 0xC0;
+        frame[35] = 0x01;
+        frame[36] = 0x00;
+        frame[37] = 0x50;
+        let c = crate::ipv4::checksum(&frame[14..34]);
+        frame[24] = (c >> 8) as u8;
+        frame[25] = c as u8;
+        frame
+    }
+
+    /// Copy a 42-byte compact frame into a buffer with room for a tag.
+    fn with_headroom_compact(frame: &[u8; 42]) -> [u8; 52] {
+        let mut buf = [0u8; 52];
+        buf[..42].copy_from_slice(frame);
         buf
     }
 
@@ -1667,18 +1960,18 @@ mod verification {
     /// Untagged ingress on an access port is assigned its VLAN and the
     /// frame is re-tagged on a trunk output port, after all L3 rewrites.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_access_to_trunk_retags() {
         let mut router = make_vlan_router();
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
         assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        let action = router.process_frame_in_vrf(&mut buf, 70, 0, 0);
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        let action = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
 
         assert!(action == RouterAction::Transmit { port: 1 });
-        assert!(router.frame_len() == 74);
+        assert!(router.frame_len() == 46);
         assert!(buf[0..6] == GATEWAY_MAC);
         assert!(buf[12] == 0x81 && buf[13] == 0x00);
         assert!(buf[14] == 0x00 && buf[15] == 10);
@@ -1692,38 +1985,38 @@ mod verification {
     /// Tagged ingress on a trunk port is stripped before L3 processing;
     /// the access output port sends it untagged.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_trunk_to_access_strips() {
         let mut router = make_vlan_router();
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
         assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Access)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 10) == Some(46));
 
-        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+        let action = router.process_frame_in_vrf(&mut buf, 46, 0, 0);
 
         assert!(action == RouterAction::Transmit { port: 1 });
-        assert!(router.frame_len() == 70);
+        assert!(router.frame_len() == 42);
         assert!(buf[0..6] == GATEWAY_MAC);
         assert!(buf[12] == 0x08 && buf[13] == 0x00);
         assert!(buf[22] == 63);
-        assert!(crate::ipv4::verify_checksum(&buf[..70]));
+        assert!(crate::ipv4::verify_checksum(&buf[..42]));
     }
 
     /// A tag the ingress port does not carry is dropped, not stripped.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_unknown_ingress_tag_is_dropped() {
         let mut router = make_vlan_router();
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        assert!(crate::vlan::push_tag(&mut buf, 70, 20) == Some(74));
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 20) == Some(46));
 
-        assert!(router.process_frame_in_vrf(&mut buf, 74, 0, 0) == RouterAction::Drop);
+        assert!(router.process_frame_in_vrf(&mut buf, 46, 0, 0) == RouterAction::Drop);
         assert!(router.counters.vlan_dropped == 1);
     }
 
@@ -1743,7 +2036,7 @@ mod verification {
     /// The output port must carry the frame's VLAN; otherwise the frame
     /// is dropped rather than leaked untagged.
     #[kani::proof]
-    #[kani::unwind(40)]
+    #[kani::unwind(25)]
     fn verify_vlan_missing_egress_membership_is_dropped() {
         let mut router = make_vlan_router();
         // Access on ingress only; output port 1 has no VLAN 10.
@@ -1757,14 +2050,14 @@ mod verification {
     /// A tagged frame with no VLAN configuration is rejected: the router
     /// has no membership to validate it against.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_tagged_without_config_is_dropped() {
         let mut router = make_router();
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 10) == Some(46));
 
-        assert!(router.process_frame_in_vrf(&mut buf, 74, 0, 0) == RouterAction::Drop);
+        assert!(router.process_frame_in_vrf(&mut buf, 46, 0, 0) == RouterAction::Drop);
         assert!(router.counters.vlan_dropped == 1);
     }
 
@@ -1794,36 +2087,38 @@ mod verification {
     /// Local delivery sees the stripped frame: the local stack never has
     /// to understand 802.1Q.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_local_delivery_is_untagged() {
         let mut router = make_router();
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], OUR_IP);
-        let mut buf = with_headroom(&base);
-        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], OUR_IP);
+        let mut buf = with_headroom_compact(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 10) == Some(46));
 
-        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+        let action = router.process_frame_in_vrf(&mut buf, 46, 0, 0);
         assert!(action == RouterAction::Local);
-        assert!(router.frame_len() == 70);
+        assert!(router.frame_len() == 42);
         assert!(buf[12] == 0x08 && buf[13] == 0x00);
         assert!(buf[30..34] == OUR_IP);
     }
 
     /// An ICMP error generated for a tagged frame is tagged on the way
-    /// back out the same port.
+    /// back out the same port. The generated error is always 70 bytes
+    /// (the embedded original header), so the out-buffer tag insert is
+    /// the longest feasible shift loop here.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(64)]
     fn verify_vlan_icmp_error_is_tagged() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Trunk)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        assert!(crate::vlan::push_tag(&mut buf, 70, 10) == Some(74));
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        assert!(crate::vlan::push_tag(&mut buf, 42, 10) == Some(46));
 
         // No FIB route: destination unreachable.
-        let action = router.process_frame_in_vrf(&mut buf, 74, 0, 0);
+        let action = router.process_frame_in_vrf(&mut buf, 46, 0, 0);
         assert!(action == RouterAction::IcmpError { len: 74 });
         let error = &router.out_buffer()[..74];
         assert!(error[12] == 0x81 && error[13] == 0x00);
@@ -1835,9 +2130,9 @@ mod verification {
     /// port the forwarding lookup chose, not the ingress port: the
     /// request must leave on the link that can reach that next hop.
     #[kani::proof]
-    #[kani::unwind(90)]
+    #[kani::unwind(50)]
     fn verify_vlan_arp_request_uses_output_port() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.fib.add_route(Route {
             network: [0, 0, 0, 0],
             prefix_len: 0,
@@ -1850,9 +2145,9 @@ mod verification {
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
         assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
 
-        let base = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
-        let mut buf = with_headroom(&base);
-        let action = router.process_frame_in_vrf(&mut buf, 70, 0, 0);
+        let base = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = with_headroom_compact(&base);
+        let action = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
         let len = match action {
             RouterAction::ArpRequest { len } => len as usize,
             _ => panic!("expected ARP request"),
@@ -1869,7 +2164,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(6)]
     fn verify_apply_config_vlan_add_then_delete() {
-        let mut router = Router::new(OUR_MAC, OUR_IP);
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
             0,
             10,
@@ -1894,5 +2189,396 @@ mod verification {
         assert!(router.vlan.is_empty());
         assert!(router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 })
             == Err(ConfigError::NotFound));
+    }
+
+    // --------------------------- IPv6 harnesses ---------------------------
+
+    use crate::fib::Route6;
+    use crate::ipv6::{
+        icmpv6_checksum, IP6_HDR_LEN, NEXT_HEADER_ICMP6, OFF_DST, OFF_HOP_LIMIT, OFF_NEXT_HEADER,
+        OFF_SRC,
+    };
+    use crate::ndp;
+
+    const PEER6_NET: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
+    ];
+
+    /// A forwarding-path IPv6 frame: Ethernet + fixed header + a small
+    /// UDP header, so the frame is well-formed but carries no flow
+    /// state.
+    fn make_ipv6_frame(hop_limit: u8, src: [u8; 16], dst: [u8; 16]) -> [u8; 62] {
+        let mut frame = [0u8; 62];
+        frame[12] = 0x86;
+        frame[13] = 0xDD;
+        frame[14] = 0x60;
+        frame[18] = 0; // payload length hi
+        frame[19] = 8; // payload length lo (UDP header)
+        frame[20] = 17; // next header: UDP
+        frame[21] = hop_limit;
+        frame[OFF_SRC..OFF_SRC + 16].copy_from_slice(&src);
+        frame[OFF_DST..OFF_DST + 16].copy_from_slice(&dst);
+        frame
+    }
+
+    /// A checksum-valid NS frame from a peer soliciting `target`.
+    fn make_ns_frame(from_mac: [u8; 6], from_ip: [u8; 16], target: [u8; 16]) -> [u8; 86] {
+        let group = ndp::solicited_node_multicast(&target);
+        let dst_mac = ndp::multicast_mac(&group);
+        let mut frame = [0u8; 86];
+        frame[0..6].copy_from_slice(&dst_mac);
+        frame[6..12].copy_from_slice(&from_mac);
+        frame[12] = 0x86;
+        frame[13] = 0xDD;
+        frame[14] = 0x60;
+        frame[18] = 0;
+        frame[19] = 32;
+        frame[OFF_NEXT_HEADER] = NEXT_HEADER_ICMP6;
+        frame[OFF_HOP_LIMIT] = 255;
+        frame[OFF_SRC..OFF_SRC + 16].copy_from_slice(&from_ip);
+        frame[OFF_DST..OFF_DST + 16].copy_from_slice(&group);
+        let body = 14 + IP6_HDR_LEN;
+        frame[body] = 135; // neighbor solicitation
+        frame[body + 8..body + 24].copy_from_slice(&target);
+        frame[body + 24] = 1; // SLL option
+        frame[body + 25] = 1;
+        frame[body + 26..body + 32].copy_from_slice(&from_mac);
+        frame[body + 2] = 0;
+        frame[body + 3] = 0;
+        let c = icmpv6_checksum(&from_ip, &group, 32, NEXT_HEADER_ICMP6, &frame[body..86]);
+        frame[body + 2] = (c >> 8) as u8;
+        frame[body + 3] = c as u8;
+        frame
+    }
+
+    fn make_v6_router() -> Router {
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(r.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 0,
+            vrf: 0,
+        }));
+        r.ndp.learn(GATEWAY6, GATEWAY_MAC);
+        r
+    }
+
+    /// Like `make_v6_router` but forwarding out port 1 (for VLAN
+    /// harnesses where the output port differs from the input port).
+    fn make_v6_router_port1() -> Router {
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(r.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 1,
+            vrf: 0,
+        }));
+        r.ndp.learn(GATEWAY6, GATEWAY_MAC);
+        r
+    }
+
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_transit_packet_is_forwarded() {
+        let mut router = make_v6_router();
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Hop limit decremented; no checksum to fix in IPv6.
+        assert!(frame[OFF_HOP_LIMIT] == 63);
+        // Ethernet header rewritten to the next hop; the IPv6 header
+        // is otherwise untouched.
+        assert!(frame[0..6] == GATEWAY_MAC);
+        assert!(frame[6..12] == OUR_MAC);
+        assert!(frame[OFF_SRC..OFF_SRC + 16] == PEER6_NET);
+        assert!(frame[OFF_DST..OFF_DST + 16] == dst);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_local_packet_is_delivered() {
+        let mut router = make_v6_router();
+        let mut frame = make_ipv6_frame(64, PEER6_NET, OUR_IP6);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Local);
+        // Untouched
+        assert!(frame[OFF_HOP_LIMIT] == 64);
+    }
+
+    /// No route: counted and dropped (no ICMPv6 error generation yet).
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_no_route_is_dropped_and_counted() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.v6_unreachable == 1);
+    }
+
+    /// Hop limit 1: counted and dropped (no ICMPv6 time exceeded yet).
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_hop_limit_one_is_dropped_and_counted() {
+        let mut router = make_v6_router();
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(1, PEER6_NET, dst);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.v6_hop_limit == 1);
+        assert!(frame[OFF_HOP_LIMIT] == 1); // untouched on error
+    }
+
+    /// A malformed IPv6 frame (wrong version nibble) is dropped.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_bad_version_is_dropped() {
+        let mut router = make_v6_router();
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        frame[14] = 0x50; // version 5
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+    }
+
+    /// An NS for our address is answered with a checksum-valid NA and
+    /// the sender mapping is learned.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ns_for_us_gets_na_reply() {
+        let mut router = make_v6_router();
+        let mut frame = make_ns_frame(GATEWAY_MAC, GATEWAY6, OUR_IP6);
+        let action = router.process(&mut frame);
+        let len = match action {
+            RouterAction::NdpReply { len } => len as usize,
+            _ => panic!("expected NdpReply"),
+        };
+        assert!(len == 86);
+        assert!(ndp::checksum_valid(&router.out_buffer()[..len]));
+        let reply = ndp::parse_ns_na(&router.out_buffer()[..len]).unwrap();
+        assert!(reply.msg_type == ndp::NDP_NEIGHBOR_ADVERTISEMENT);
+        assert!(reply.target == OUR_IP6);
+        assert!(reply.target_ll == Some(OUR_MAC));
+        // The sender was learned.
+        assert!(router.ndp.lookup(&GATEWAY6) == Some(GATEWAY_MAC));
+    }
+
+    /// An NS for someone else is not answered, but the sender mapping
+    /// is still learned.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ns_for_other_target_is_learned_not_answered() {
+        let mut router = make_v6_router();
+        let other = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99];
+        let mut frame = make_ns_frame(GATEWAY_MAC, GATEWAY6, other);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.ndp.lookup(&GATEWAY6) == Some(GATEWAY_MAC));
+    }
+
+    /// A corrupted NS (bad ICMPv6 checksum) teaches the router nothing.
+    /// Fresh router: the neighbor cache must stay empty, which a
+    /// pre-learned entry (as in `make_v6_router`) would mask.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ns_bad_checksum_is_dropped_unlearned() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let mut frame = make_ns_frame(GATEWAY_MAC, GATEWAY6, OUR_IP6);
+        let body = 14 + IP6_HDR_LEN;
+        frame[body + 10] ^= 0x01; // corrupt the target
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.bad_checksum == 1);
+        assert!(router.ndp.lookup(&GATEWAY6).is_none());
+        assert!(router.ndp.entry_count() == 0);
+    }
+
+    /// An unknown next hop triggers a multicast NS toward the next hop
+    /// (the IPv6 analogue of the ARP request path).
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_unknown_v6_next_hop_triggers_ns_request() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 0,
+            vrf: 0,
+        }));
+        // No neighbor entry for the gateway.
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        let action = router.process(&mut frame);
+        let len = match action {
+            RouterAction::NdpRequest { len } => len as usize,
+            _ => panic!("expected NdpRequest"),
+        };
+        assert!(len == 86);
+        let ns = ndp::parse_ns_na(&router.out_buffer()[..len]).unwrap();
+        assert!(ns.msg_type == ndp::NDP_NEIGHBOR_SOLICITATION);
+        assert!(ns.target == GATEWAY6);
+        assert!(ns.source_ll == Some(OUR_MAC));
+        // The packet itself was rewritten (hop limit) but not sent.
+        assert!(frame[OFF_HOP_LIMIT] == 63);
+    }
+
+    /// IPv4 and IPv6 forwarding coexist: the same router holds both
+    /// families' FIBs and neighbor tables, and each family forwards
+    /// through its own. Split into two harnesses because unwinding two
+    /// full pipelines in one formula is what pushed the original past
+    /// practical memory.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_dual_stack_forwarding_v4() {
+        let mut router = make_v6_router();
+        // IPv4 default route via the v4 gateway.
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 1,
+            vrf: 0,
+        }));
+        router.arp.learn(GATEWAY, GATEWAY_MAC);
+
+        let mut v4 = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process(&mut v4) == RouterAction::Transmit { port: 1 });
+        assert!(v4[0..6] == GATEWAY_MAC);
+    }
+
+    /// The v6 half of dual-stack coexistence: with the IPv4 tables
+    /// populated, transit IPv6 still forwards through FIB6 and the NDP
+    /// cache.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_dual_stack_forwarding_v6() {
+        let mut router = make_v6_router();
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 1,
+            vrf: 0,
+        }));
+        router.arp.learn(GATEWAY, GATEWAY_MAC);
+
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut v6 = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process(&mut v6) == RouterAction::Transmit { port: 0 });
+        assert!(v6[OFF_HOP_LIMIT] == 63);
+    }
+
+    /// VRF partitioning applies to the IPv6 FIB exactly like the IPv4
+    /// one: a v6 route in another VRF cannot forward default traffic.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_ipv6_vrf_partitions() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let gateway_b = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B];
+        assert!(router.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: gateway_b,
+            port: 1,
+            vrf: 1,
+        }));
+        router.ndp.learn(gateway_b, GATEWAY2_MAC);
+
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        // VRF 1 forwards through its own default route.
+        let mut frame1 = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process_in_vrf(&mut frame1, 1) == RouterAction::Transmit { port: 1 });
+        assert!(frame1[0..6] == GATEWAY2_MAC);
+        // VRF 0 has no v6 route at all.
+        let mut frame0 = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process_in_vrf(&mut frame0, 0) == RouterAction::Drop);
+        assert!(router.counters.v6_unreachable == 1);
+    }
+
+    /// A tagged IPv6 frame is untagged for L3 processing and re-tagged
+    /// on egress, like any other family. The frame is the 54-byte
+    /// minimum (fixed header, no payload): the shift loops scale with
+    /// frame length and nothing under test is in the payload.
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn verify_ipv6_vlan_access_to_trunk_retags() {
+        let mut router = make_v6_router_port1();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
+        assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
+
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut base = [0u8; 54];
+        base[12] = 0x86;
+        base[13] = 0xDD;
+        base[14] = 0x60;
+        base[20] = 59; // no next header
+        base[21] = 64;
+        base[OFF_SRC..OFF_SRC + 16].copy_from_slice(&PEER6_NET);
+        base[OFF_DST..OFF_DST + 16].copy_from_slice(&dst);
+        let mut buf = [0u8; 64];
+        buf[..54].copy_from_slice(&base);
+        let action = router.process_frame_in_vrf(&mut buf, 54, 0, 0);
+
+        assert!(action == RouterAction::Transmit { port: 1 });
+        assert!(router.frame_len() == 58);
+        assert!(buf[12] == 0x81 && buf[13] == 0x00);
+        assert!(buf[14] == 0x00 && buf[15] == 10);
+        assert!(buf[16] == 0x86 && buf[17] == 0xDD);
+        // Hop limit (offset 21 + 4 tag) still decremented.
+        assert!(buf[25] == 63);
+    }
+
+    /// Control-plane IPv6 route add/delete follows the table semantics.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_apply_config_route6_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let route = Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 0,
+            vrf: 0,
+        };
+        assert!(router.apply_config(ConfigOp::Route6Add(route)) == Ok(()));
+        assert!(router.fib6.lookup(&[0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88], 0).is_some());
+
+        assert!(router.apply_config(ConfigOp::Route6Del {
+            network: [0; 16],
+            prefix_len: 0,
+            vrf: 0,
+        }) == Ok(()));
+        assert!(router.fib6.route_count() == 0);
+        assert!(router.apply_config(ConfigOp::Route6Del {
+            network: [0; 16],
+            prefix_len: 0,
+            vrf: 0,
+        }) == Err(ConfigError::NotFound));
+    }
+
+    /// The unused-neighbor-cache default is explicit: a router with no
+    /// IPv6 address configured neither replies to NS nor delivers v6
+    /// locally, but still forwards transit v6 traffic.
+    #[kani::proof]
+    #[kani::unwind(25)]
+    fn verify_unspecified_ipv6_address_disables_local_v6() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, ndp::UNSPECIFIED);
+        assert!(router.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 0,
+            vrf: 0,
+        }));
+        router.ndp.learn(GATEWAY6, GATEWAY_MAC);
+
+        // Transit traffic still forwards.
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
+
+        // An NS for :: is not answered.
+        let mut ns = make_ns_frame(GATEWAY_MAC, GATEWAY6, ndp::UNSPECIFIED);
+        assert!(router.process(&mut ns) == RouterAction::Drop);
     }
 }

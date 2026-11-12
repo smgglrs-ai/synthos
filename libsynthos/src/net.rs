@@ -251,6 +251,8 @@ const CMD_NAT_ADD: u8 = 0x24;
 const CMD_NAT_DEL: u8 = 0x25;
 const CMD_VLAN_ADD: u8 = 0x26;
 const CMD_VLAN_DEL: u8 = 0x27;
+const CMD_ROUTE6_ADD: u8 = 0x28;
+const CMD_ROUTE6_DEL: u8 = 0x29;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -271,6 +273,17 @@ pub struct RouteConfig {
     pub network: [u8; 4],
     pub prefix_len: u8,
     pub next_hop: [u8; 4],
+    pub port: u8,
+    /// Routing domain (`0..libdatapath::fib::MAX_VRFS`).
+    pub vrf: u8,
+}
+
+/// One IPv6 forwarding route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route6Config {
+    pub network: [u8; 16],
+    pub prefix_len: u8,
+    pub next_hop: [u8; 16],
     pub port: u8,
     /// Routing domain (`0..libdatapath::fib::MAX_VRFS`).
     pub vrf: u8,
@@ -356,6 +369,17 @@ fn encode_route(cmd: u8, route: &RouteConfig) -> [u8; 12] {
     buf
 }
 
+fn encode_route6(cmd: u8, route: &Route6Config) -> [u8; 36] {
+    let mut buf = [0u8; 36];
+    buf[0] = cmd;
+    buf[1..17].copy_from_slice(&route.network);
+    buf[17] = route.prefix_len;
+    buf[18..34].copy_from_slice(&route.next_hop);
+    buf[34] = route.port;
+    buf[35] = route.vrf;
+    buf
+}
+
 fn encode_napt(cmd: u8, rule: &NaptConfig) -> [u8; 10] {
     let mut buf = [0u8; 10];
     buf[0] = cmd;
@@ -433,6 +457,26 @@ impl NetControl {
             vrf,
         };
         self.call(&encode_route(CMD_ROUTE_DEL, &route))
+    }
+
+    pub fn route6_add(&self, route: &Route6Config) -> Result<(), ControlError> {
+        self.call(&encode_route6(CMD_ROUTE6_ADD, route))
+    }
+
+    pub fn route6_del(
+        &self,
+        network: [u8; 16],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
+        let route = Route6Config {
+            network,
+            prefix_len,
+            next_hop: [0; 16],
+            port: 0,
+            vrf,
+        };
+        self.call(&encode_route6(CMD_ROUTE6_DEL, &route))
     }
 
     pub fn napt_add(&self, rule: &NaptConfig) -> Result<(), ControlError> {
@@ -525,6 +569,26 @@ impl NetConfig {
         self.call(&encode_route(CMD_ROUTE_DEL, &route))
     }
 
+    pub fn route6_add(&self, route: &Route6Config) -> Result<(), ControlError> {
+        self.call(&encode_route6(CMD_ROUTE6_ADD, route))
+    }
+
+    pub fn route6_del(
+        &self,
+        network: [u8; 16],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
+        let route = Route6Config {
+            network,
+            prefix_len,
+            next_hop: [0; 16],
+            port: 0,
+            vrf,
+        };
+        self.call(&encode_route6(CMD_ROUTE6_DEL, &route))
+    }
+
     pub fn napt_add(&self, rule: &NaptConfig) -> Result<(), ControlError> {
         self.call(&encode_napt(CMD_NAPT_ADD, rule))
     }
@@ -607,6 +671,71 @@ mod verification {
         // The VRF is its own trailing byte: it cannot be confused with
         // the output port, and both survive the encode independently.
         assert!(buf[11] == route.vrf);
+    }
+
+    #[kani::proof]
+    fn verify_encode_route6_layout() {
+        let route = Route6Config {
+            network: [
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+            ],
+            prefix_len: kani::any(),
+            next_hop: [
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(), kani::any(), kani::any(), kani::any(),
+            ],
+            port: kani::any(),
+            vrf: kani::any(),
+        };
+
+        let buf = encode_route6(CMD_ROUTE6_ADD, &route);
+        assert!(buf[0] == CMD_ROUTE6_ADD);
+        assert!(buf[1..17] == route.network);
+        assert!(buf[17] == route.prefix_len);
+        assert!(buf[18..34] == route.next_hop);
+        assert!(buf[34] == route.port);
+        assert!(buf[35] == route.vrf);
+        // Fits the 64-byte mediated request buffer with room for the
+        // policy opcode prefix.
+        assert!(1 + 36 <= 63);
+    }
+
+    /// Delete uses the same encoder, so the `(network, prefix, vrf)`
+    /// identity is byte-identical between add and delete regardless of
+    /// the next hop the delete was constructed with.
+    #[kani::proof]
+    fn verify_encode_route6_del_identity_ignores_next_hop() {
+        let network = [0x20u8, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let next_hop = [0xFDu8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let add = encode_route6(
+            CMD_ROUTE6_ADD,
+            &Route6Config {
+                network,
+                prefix_len: 16,
+                next_hop,
+                port: 3,
+                vrf: 0,
+            },
+        );
+        let del = encode_route6(
+            CMD_ROUTE6_DEL,
+            &Route6Config {
+                network,
+                prefix_len: 16,
+                next_hop: [0; 16],
+                port: 0,
+                vrf: 0,
+            },
+        );
+        assert!(add[0] == CMD_ROUTE6_ADD && del[0] == CMD_ROUTE6_DEL);
+        assert!(add[1..17] == del[1..17]);
+        assert!(add[17] == del[17]);
+        assert!(add[35] == del[35]);
     }
 
     #[kani::proof]
