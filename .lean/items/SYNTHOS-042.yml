@@ -173,3 +173,27 @@ notes: |
     vlan::verify_push_tag_on_error_sized_frame proves the length case
     directly. Remaining phase 3: IPv6 NAT/NAPT, tunnels, offload
     equivalence.
+  - 2026-11-13: phase 3 slice 3 — IP-in-IP tunnels (RFC 2003) —
+    complete. A pure libdatapath::ipip module owns a TunnelTable of
+    (network/prefix, vrf) → endpoint rules and two in-place frame
+    operations: encapsulate (prepend a 20-byte outer IPv4 header —
+    protocol 4, TTL 64, src our_ip, dst the endpoint, fresh checksum,
+    inner packet untouched) and decapsulate (strip the outer header;
+    fragmented or option-bearing outers are rejected — no
+    reassembly). The graph grows a TUNNEL node (15 of the 16 node
+    budget) between NAT and FIB — encapsulation is a destination
+    rewrite before lookup, the same discipline as NAT, so the FIB
+    routes the outer packet by ordinary LPM. Protocol-4 packets
+    addressed to us are decapsulated at input and rejoin at the
+    tunnel node, skipping NAT (documented: the inner packet was
+    translated where it originated); nested tunnels terminate via the
+    hop bound. Encapsulation needs 20 bytes of spare buffer capacity
+    (the VLAN tag mechanism); without room the packet is dropped and
+    counted (tunnel_dropped) rather than forwarded untranslated.
+    Control wire grows TUNNEL_ADD/DEL (0x2A/0x2B, 10-byte payload,
+    canonical networks, VRF byte); the policy server forwards
+    0x20..=0x2B; libsynthos grows TunnelConfig + tunnel_add/del.
+    NetControlPlane.tla models the tunnel table as a fourth bounded
+    set (TLC: 3,439,025 distinct states, 16,065,666 generated,
+    0 violations). Remaining phase 3: IPv6 NAT/NAPT, VXLAN, offload
+    equivalence.

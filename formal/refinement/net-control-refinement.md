@@ -36,12 +36,14 @@ membership table as a second bounded set, and the IPv6 FIB as a third
 overflow or delete from another). The code-level halves are
 covered by Kani:
 
-- `libdatapath`: 246 harnesses at the end of phase 3 slice 2 (183 at
-  the end of phase 2, plus 52 for the IPv6 slice 1 and 11 for the
-  ICMPv6 error slice 2: fixed-header parse and checksum identities in
-  `ipv6.rs`, per-VRF LPM in `Fib6`, NS/NA parse/learn/build in
-  `ndp.rs`, error construction in `icmpv6_error.rs`, ROUTE6 decoding,
-  and the dual-stack packet path in `router.rs`).
+- `libdatapath`: 263 harnesses at the end of phase 3 slice 3 (183 at
+  the end of phase 2, plus 52 for the IPv6 slice 1, 11 for the ICMPv6
+  error slice 2, and 17 for the IP-in-IP slice 3: fixed-header parse
+  and checksum identities in `ipv6.rs`, per-VRF LPM in `Fib6`, NS/NA
+  parse/learn/build in `ndp.rs`, error construction in
+  `icmpv6_error.rs`, tunnel table and encapsulation in `ipip.rs`,
+  ROUTE6/TUNNEL decoding, and the dual-stack packet path in
+  `router.rs`).
 - `libsynthos`: 12 session/authority harnesses (including
   `verify_is_policy_sender_*` and `verify_non_member_*`), 2 status-byte
   mapping harnesses that keep broker-side `Unavailable` distinct from the

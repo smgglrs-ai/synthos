@@ -57,6 +57,7 @@ pub const NODE_IP6_INPUT: NodeId = NodeId(10);
 pub const NODE_NDP: NodeId = NodeId(11);
 pub const NODE_FIB6: NodeId = NodeId(12);
 pub const NODE_FWD6: NodeId = NodeId(13);
+pub const NODE_TUNNEL: NodeId = NodeId(14);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
@@ -68,14 +69,23 @@ const EDGE_TO_IP: EdgeId = EdgeId(2);
 const EDGE_TO_IPV6: EdgeId = EdgeId(3);
 // IP input
 const EDGE_TO_NAT: EdgeId = EdgeId(1);
+/// IP input: a protocol-4 packet addressed to us is decapsulated and
+/// rejoins the pipeline at the tunnel node (the inner packet may
+/// itself be tunneled — nested encapsulation terminates because graph
+/// execution is hop-bounded).
+const EDGE_DECAP_TO_TUNNEL: EdgeId = EdgeId(2);
 // IPv6 input: NDP messages go to local neighbor processing
 const EDGE_TO_NDP: EdgeId = EdgeId(1);
 const EDGE_TO_FIB6: EdgeId = EdgeId(2);
 // FIB6 lookup
 const EDGE_FIB6_HIT: EdgeId = EdgeId(1);
 // NAT: after translation the destination may have changed, so the FIB
-// lookup is deliberately placed *after* NAT.
+// lookup is deliberately placed *after* NAT — and after the tunnel
+// node, which is another destination rewrite (encapsulation).
 const EDGE_FIB_LOOKUP: EdgeId = EdgeId(1);
+// Tunnel: encapsulate toward the endpoint, then the ordinary FIB
+// lookup routes the outer packet.
+const EDGE_TUNNEL_TO_FIB: EdgeId = EdgeId(1);
 // FIB lookup
 const EDGE_FIB_HIT: EdgeId = EdgeId(1);
 const EDGE_FIB_MISS: EdgeId = EdgeId(2);
@@ -145,6 +155,7 @@ pub struct Router {
     pub conntrack: FlowTable,
     pub nat: NatTable,
     pub napt: NaptTable,
+    pub tunnel: crate::ipip::TunnelTable,
     pub our_mac: [u8; 6],
     pub our_ip: [u8; 4],
     pub our_ip6: [u8; 16],
@@ -168,6 +179,7 @@ impl Router {
             conntrack: FlowTable::new(),
             nat: NatTable::new(),
             napt: NaptTable::new(),
+            tunnel: crate::ipip::TunnelTable::new(),
             our_mac,
             our_ip,
             our_ip6,
@@ -282,6 +294,24 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::TunnelAdd(rule) => {
+                if self.tunnel.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::TunnelDel {
+                network,
+                prefix_len,
+                vrf,
+            } => {
+                if self.tunnel.remove_rule(&network, prefix_len, vrf) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -305,13 +335,16 @@ impl Router {
         let ndp = g.add_node();
         let fib6 = g.add_node();
         let fwd6 = g.add_node();
+        let tunnel = g.add_node();
 
         g.wire(rx, EDGE_TO_VLAN, vlan_in);
         g.wire(vlan_in, EDGE_TO_ARP, arp);
         g.wire(vlan_in, EDGE_TO_IP, ip);
         g.wire(vlan_in, EDGE_TO_IPV6, ip6);
         g.wire(ip, EDGE_TO_NAT, nat);
-        g.wire(nat, EDGE_FIB_LOOKUP, fib);
+        g.wire(ip, EDGE_DECAP_TO_TUNNEL, tunnel);
+        g.wire(nat, EDGE_FIB_LOOKUP, tunnel);
+        g.wire(tunnel, EDGE_TUNNEL_TO_FIB, fib);
         g.wire(fib, EDGE_FIB_HIT, fwd);
         g.wire(fib, EDGE_FIB_MISS, NODE_ERROR);
         g.wire(fwd, EDGE_TO_VLAN_OUT, vlan_out);
@@ -448,6 +481,7 @@ impl NodeSet for Router {
             NODE_NDP => self.node_ndp(pkt, meta),
             NODE_FIB6 => self.node_fib6(pkt, meta),
             NODE_FWD6 => self.node_fwd6(pkt, meta),
+            NODE_TUNNEL => self.node_tunnel(pkt, meta),
             _ => EDGE_DROP,
         }
     }
@@ -729,36 +763,95 @@ impl Router {
         self.our_ip6 != crate::ndp::UNSPECIFIED && *dst == self.our_ip6
     }
 
-    /// IPv4 input validation.
+    /// IPv4 input validation and demux.
     ///
-    /// Local delivery is decided *after* NAT: a NAPT return packet is
-    /// addressed to the external (router) address, so it must be
-    /// translated back to the internal host before the destination is
-    /// compared with `our_ip`.
-    fn node_ip_input(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
+    /// A protocol-4 (IP-in-IP) packet addressed to this router is
+    /// decapsulated: the outer header is stripped and the inner packet
+    /// rejoins the pipeline at the tunnel node (skipping NAT — the
+    /// inner packet was translated where it originated; documented
+    /// limitation). Everything else goes to conntrack/NAT as before.
+    fn node_ip_input(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
         let len = meta.len as usize;
         if len > pkt.len() {
             self.counters.increment_too_short();
             return EDGE_DROP;
         }
-        let pkt = &pkt[..len];
-        let info = match ipv4::parse(pkt) {
+        let pkt_slice: &[u8] = &pkt[..len];
+        let info = match ipv4::parse(pkt_slice) {
             Some(i) => i,
             None => {
                 self.counters.increment_too_short();
                 return EDGE_DROP;
             }
         };
-        meta.protocol = info.protocol;
-        meta.l4_offset = (ipv4::ETH_HDR_LEN + info.header_len) as u8;
 
         // Every IPv4 packet must have a valid header checksum.
-        if !ipv4::verify_checksum(pkt) {
+        if !ipv4::verify_checksum(pkt_slice) {
             self.counters.increment(IcmpError::BadChecksum);
             return EDGE_DROP;
         }
 
+        // Decapsulation: a tunnel packet addressed to us.
+        if info.protocol == crate::ipip::PROTO_IPIP
+            && info.dst_ip == self.our_ip
+            && !ipv4::is_fragment(pkt_slice)
+        {
+            return match crate::ipip::decapsulate(pkt, len) {
+                Some(new_len) => {
+                    meta.len = new_len as u16;
+                    // Re-parse the inner header for metadata.
+                    if let Some(inner) = ipv4::parse(&pkt[..new_len]) {
+                        meta.protocol = inner.protocol;
+                        meta.l4_offset = (ipv4::ETH_HDR_LEN + inner.header_len) as u8;
+                    }
+                    EDGE_DECAP_TO_TUNNEL
+                }
+                None => {
+                    self.counters.increment_tunnel_dropped();
+                    EDGE_DROP
+                }
+            };
+        }
+
+        meta.protocol = info.protocol;
+        meta.l4_offset = (ipv4::ETH_HDR_LEN + info.header_len) as u8;
         EDGE_TO_NAT
+    }
+
+    /// Tunnel encapsulation — the second destination rewrite before
+    /// the FIB lookup (NAT is the first).
+    ///
+    /// A transit packet whose (possibly NAT-translated) destination
+    /// matches a tunnel rule is wrapped in an outer IPv4 header toward
+    /// the rule's endpoint; the FIB then routes the outer packet by
+    /// its ordinary LPM. Decapsulated packets arrive here too and may
+    /// be re-encapsulated (nested tunnels); both are bounded by the
+    /// graph's hop limit.
+    fn node_tunnel(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let dst = [pkt[30], pkt[31], pkt[32], pkt[33]];
+        if let Some(rule) = self.tunnel.match_rule(&dst, meta.vrf) {
+            return match crate::ipip::encapsulate(pkt, len, &rule.endpoint, &self.our_ip) {
+                Some(new_len) => {
+                    meta.len = new_len as u16;
+                    meta.protocol = crate::ipip::PROTO_IPIP;
+                    meta.l4_offset += crate::ipip::OUTER_HDR_LEN as u8;
+                    EDGE_TUNNEL_TO_FIB
+                }
+                None => {
+                    // No room for the outer header (exact-length
+                    // buffer) — never forward the inner packet
+                    // untranslated toward the endpoint.
+                    self.counters.increment_tunnel_dropped();
+                    EDGE_DROP
+                }
+            };
+        }
+        EDGE_TUNNEL_TO_FIB
     }
 
     /// Forwarding lookup: longest-prefix match in the FIB.
@@ -2694,4 +2787,212 @@ mod verification {
         let mut ns = make_ns_frame(GATEWAY_MAC, GATEWAY6, ndp::UNSPECIFIED);
         assert!(router.process(&mut ns) == RouterAction::Drop);
     }
+
+    // ----------------------- IP-in-IP harnesses -----------------------
+
+    use crate::ipip::{TunnelRule, PROTO_IPIP};
+
+    const ENDPOINT: [u8; 4] = [203, 0, 113, 9];
+    const ENDPOINT_MAC: [u8; 6] = [0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+
+    /// A compact inner frame in a buffer with room for the outer
+    /// header, a tunnel rule for its destination, and a route to the
+    /// endpoint.
+    fn make_tunnel_router() -> Router {
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(r.tunnel.add_rule(TunnelRule {
+            network: [8, 8, 8, 0],
+            prefix_len: 24,
+            endpoint: ENDPOINT,
+            vrf: 0,
+        }));
+        // Route to the endpoint via the gateway.
+        assert!(r.fib.add_route(Route {
+            network: [203, 0, 113, 0],
+            prefix_len: 24,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        r.arp.learn(GATEWAY, GATEWAY_MAC);
+        r
+    }
+
+    /// A matching transit packet is encapsulated and forwarded toward
+    /// the endpoint: outer header valid, TTL decremented on the outer
+    /// header, next-hop MAC applied. The longest loop is the in-buffer
+    /// encapsulation shift (28 iterations on the 62-byte result).
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn verify_tunnel_encapsulates_and_forwards() {
+        let mut router = make_tunnel_router();
+        let inner = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut buf = [0u8; 80];
+        buf[..42].copy_from_slice(&inner);
+
+        let action = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(router.frame_len() == 62);
+
+        // Outer header: protocol 4, addressed to the endpoint, TTL
+        // decremented by the forwarding rewrite, checksum valid.
+        assert!(buf[14] == 0x45);
+        assert!(buf[22] == 63 && buf[23] == PROTO_IPIP);
+        assert!(buf[26..30] == OUR_IP);
+        assert!(buf[30..34] == ENDPOINT);
+        assert!(crate::ipv4::verify_checksum(&buf[..62]));
+        assert!(buf[16] == 0 && buf[17] == 48); // outer total length
+        // Inner packet verbatim at offset 34 (its TTL is untouched).
+        let mut i = 0;
+        while i < 28 {
+            assert!(buf[34 + i] == inner[14 + i]);
+            i += 1;
+        }
+        assert!(buf[0..6] == GATEWAY_MAC);
+    }
+
+    /// A destination no tunnel rule covers passes through untouched.
+    /// No shift loops run on this path — the bound only needs the
+    /// ordinary table and checksum loops.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_no_tunnel_match_forwards_inner() {
+        let mut router = make_tunnel_router();
+        // A default route so the untunneled packet forwards.
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        let inner = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 4, 4]);
+        let mut buf = [0u8; 80];
+        buf[..42].copy_from_slice(&inner);
+
+        let action = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(router.frame_len() == 42);
+        // Not encapsulated: still protocol 6 at offset 23.
+        assert!(buf[23] == 6);
+        assert!(buf[30..34] == [8, 8, 4, 4]);
+    }
+
+    /// An exact-length buffer cannot hold the outer header: the packet
+    /// is dropped and counted rather than forwarded toward the
+    /// endpoint untranslated.
+    #[kani::proof]
+    #[kani::unwind(60)]
+    fn verify_tunnel_without_room_is_dropped() {
+        let mut router = make_tunnel_router();
+        let mut frame = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        assert!(router.process(&mut frame) == RouterAction::Drop);
+        assert!(router.counters.tunnel_dropped == 1);
+    }
+
+    /// A protocol-4 packet addressed to us is decapsulated and the
+    /// inner packet forwarded by its own destination. The longest
+    /// loops are the harness setup's encapsulation shift and the
+    /// pipeline's decapsulation shift (28 iterations each on the
+    /// 62-byte frame).
+    #[kani::proof]
+    #[kani::unwind(34)]
+    fn verify_tunnel_packet_is_decapsulated() {
+        let mut router = make_tunnel_router();
+        // Inner destination 8.8.8.8 matches the tunnel rule, so the
+        // decapsulated packet is re-encapsulated (nested) — instead,
+        // point the inner at a plain routed destination.
+        let inner_dst = [8, 8, 4, 4];
+        let inner = make_ipv4_frame_compact(64, [192, 168, 1, 10], inner_dst);
+        let mut buf = [0u8; 80];
+        buf[..42].copy_from_slice(&inner);
+        // Encapsulate toward us: outer source the remote endpoint,
+        // outer destination our address.
+        let len = crate::ipip::encapsulate(&mut buf, 42, &OUR_IP, &ENDPOINT).unwrap();
+
+        // Route for the inner destination.
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+
+        let action = router.process_frame_in_vrf(&mut buf, len as u16, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Decapsulated and not re-encapsulated (inner dst has no
+        // tunnel rule): the forwarded frame is the inner packet with
+        // its TTL decremented.
+        assert!(router.frame_len() == 42);
+        assert!(buf[23] == 6);
+        assert!(buf[22] == 63);
+        assert!(buf[30..34] == inner_dst);
+        assert!(crate::ipv4::verify_checksum(&buf[..42]));
+    }
+
+    /// A tunnel packet addressed to someone else is forwarded like any
+    /// transit packet (not decapsulated). The frame is pre-encapsulated
+    /// by the harness (the setup's encap shift loop is the longest
+    /// loop here; the pipeline itself only routes).
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_tunnel_packet_not_for_us_is_forwarded() {
+        let mut router = make_tunnel_router();
+        let inner = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 4, 4]);
+        let mut buf = [0u8; 80];
+        buf[..42].copy_from_slice(&inner);
+        let len = crate::ipip::encapsulate(&mut buf, 42, &ENDPOINT, &OUR_IP).unwrap();
+        // Outer dst is the endpoint, not us.
+
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        let action = router.process_frame_in_vrf(&mut buf, len as u16, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Still encapsulated: protocol 4, outer TTL decremented.
+        assert!(router.frame_len() == 62);
+        assert!(buf[23] == PROTO_IPIP);
+        assert!(buf[22] == 63);
+    }
+
+    /// Control-plane tunnel add/delete follows the table semantics.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_tunnel_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.apply_config(ConfigOp::TunnelAdd(TunnelRule {
+            network: [8, 8, 8, 0],
+            prefix_len: 24,
+            endpoint: ENDPOINT,
+            vrf: 0,
+        })) == Ok(()));
+        assert!(router.tunnel.match_rule(&[8, 8, 8, 8], 0).is_some());
+
+        assert!(router.apply_config(ConfigOp::TunnelDel {
+            network: [8, 8, 8, 0],
+            prefix_len: 24,
+            vrf: 0,
+        }) == Ok(()));
+        assert!(router.tunnel.rule_count() == 0);
+        assert!(router.apply_config(ConfigOp::TunnelDel {
+            network: [8, 8, 8, 0],
+            prefix_len: 24,
+            vrf: 0,
+        }) == Err(ConfigError::NotFound));
+    }
+
+    // Tunnel-rule VRF partitioning is NOT proven end-to-end: the
+    // router-level variant (two rules across two VRFs plus a default
+    // route through the full pipeline) is one of the most expensive
+    // formulas in the suite (>48G CBMC) while adding nothing over the
+    // table-level proof — `ipip::verification::verify_table_match_and_
+    // delete` shows `match_rule` partitions by VRF, and the pipeline's
+    // use of `meta.vrf` for table lookups is proven by the route-VRF
+    // harnesses (`verify_process_in_vrf_selects_partition`,
+    // `verify_ipv6_vrf_partitions`).
 }

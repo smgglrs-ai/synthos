@@ -148,7 +148,40 @@ router and are sent untagged; VLAN policy currently applies to
 received/forwarded frames and to frames the verified core generates
 (ARP, ICMP errors).
 
+## IP-in-IP tunnels
+
+Phase 3 adds IP-in-IP encapsulation (RFC 2003), the grout `ipip`
+equivalent:
+
+- **`ipip`** — a `TunnelTable` of `(network/prefix, vrf) → endpoint`
+  rules plus pure in-place encapsulation (prepend a 20-byte outer
+  IPv4 header: protocol 4, TTL 64, source `our_ip`, destination the
+  endpoint, freshly computed checksum; the inner packet untouched per
+  RFC 2003 §3.1) and decapsulation (strip the outer header; rejected
+  for fragmented or option-bearing outer headers — there is no
+  reassembly).
+- **Placement** — the TUNNEL node sits between NAT and the FIB, the
+  same "destination rewrite before lookup" discipline as NAT: the FIB
+  then routes the *outer* packet to the endpoint by ordinary LPM. A
+  protocol-4 packet addressed to the router is decapsulated at input
+  and rejoins the pipeline at the tunnel node (skipping NAT — the
+  inner packet was translated where it originated; documented
+  limitation). Nested tunnels work and terminate via the graph's hop
+  bound.
+- **Buffer discipline** — encapsulation needs 20 bytes of spare
+  capacity beyond the logical frame length (the same mechanism as
+  VLAN tag insertion), so it requires
+  `Router::process_frame_in_vrf` with a buffer, not the exact-length
+  `process`. Without room the packet is dropped and counted
+  (`tunnel_dropped`) rather than forwarded toward the endpoint
+  untranslated.
+- **Control wire** — `TUNNEL_ADD`/`TUNNEL_DEL` (`0x2A`/`0x2B`,
+  `[network:4][prefix_len:1][endpoint:4][vrf:1]`), canonical networks
+  and VRF bounds enforced by the decoder; the policy server forwards
+  `0x20`–`0x2B`.
+
 ## Verified behaviors
+
 
 Kani harnesses in `libdatapath` prove, among others:
 
@@ -214,6 +247,15 @@ Kani harnesses in `libdatapath` prove, among others:
   Generated ARP replies and ICMP errors are tagged for the ingress port,
   ARP requests for the next hop's output port. Priority/DEI bits are
   always zero.
+- A tunnel rule matching the (possibly NAT-translated) destination
+  wraps the packet in a valid outer IPv4 header (protocol 4, TTL 64,
+  fresh checksum, inner packet verbatim) and the FIB routes the outer
+  packet; without buffer room the packet is dropped and counted
+  instead of leaking toward the endpoint. A protocol-4 packet
+  addressed to the router is decapsulated and the inner packet
+  forwarded by its own destination; a protocol-4 packet for someone
+  else transits untouched. Tunnel rules are partitioned by VRF like
+  routes.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -233,6 +275,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `icmpv6_error` | RFC 4443 error construction (unreachable, time exceeded) with pseudo-header checksum |
+| `ipip` | IP-in-IP tunnel rule table, in-place encapsulation/decapsulation |
 | `filter`, `rewrite`, `mirror`, `rate_limit` | general-purpose verified stages, explicit-state |
 
 ## Control plane
@@ -285,6 +328,8 @@ is the opcode; the remaining bytes are the payload.
 | `0x27` | `VLAN_DEL` | same layout; `mode` ignored | 4 |
 | `0x28` | `ROUTE6_ADD` | `network:16, prefix_len:1, next_hop:16, port:1, vrf:1` | 35 |
 | `0x29` | `ROUTE6_DEL` | same layout; `next_hop`/`port` ignored | 35 |
+| `0x2A` | `TUNNEL_ADD` | `network:4, prefix_len:1, endpoint:4, vrf:1` | 10 |
+| `0x2B` | `TUNNEL_DEL` | same layout; `endpoint` ignored | 10 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
@@ -313,7 +358,7 @@ a broker-side failure is never mistaken for a full table.
 | `5` | unavailable (policy server could not reach `net0`) |
 
 The policy server forwards only the configuration opcodes above
-(`0x20`–`0x29`); it is a configuration broker, not a general proxy for
+(`0x20`–`0x2B`); it is a configuration broker, not a general proxy for
 `net0`.
 
 ### Boot policy
@@ -352,12 +397,11 @@ translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured.
 
-Phase 3 slice 1 (IPv6 forwarding) and slice 2 (ICMPv6 error
-generation) are complete: FIB6 with per-VRF 128-bit LPM, NDP neighbor
-discovery with ICMPv6 checksum verification, hop-limit forwarding
-rewrite, ICMPv6 destination-unreachable and time-exceeded errors
-quoting the original packet, ROUTE6 configuration over the same
-mediated control plane, and dual-stack coexistence on one router.
-Remaining phase 3: IPv6 NAT/NAPT, tunneling
-(IP-in-IP, VXLAN), and hardware checksum offload under bit-exactness
-equivalence proofs. See `docs/grout-evaluation.md` for details.
+Phase 3 slices 1–3 are complete: IPv6 forwarding (FIB6, NDP,
+hop-limit rewrite), ICMPv6 error generation (unreachable,
+time-exceeded, with suppression rules), and IP-in-IP tunnels
+(encapsulation before the FIB, decapsulation at input, TUNNEL
+configuration over the mediated control plane). Remaining phase 3:
+IPv6 NAT/NAPT, VXLAN, and hardware checksum offload under
+bit-exactness equivalence proofs. See `docs/grout-evaluation.md` for
+details.

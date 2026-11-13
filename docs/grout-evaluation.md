@@ -54,7 +54,7 @@ equivalence target is the *core forwarding architecture*:
 | IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
-| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP done; tunnels | ⬜ phase 3 (v6 ✅, tunnels pending) |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors done; IPIP done, VXLAN/SRv6 pending | ⬜ phase 3 (v6 + IPIP ✅) |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
 | Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
@@ -244,7 +244,11 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   dual-stack coexistence; slice 2 done: ICMPv6 destination-unreachable
   and time-exceeded errors quoting the original packet, suppressed for
   multicast destinations and unconfigured routers; still open: IPv6
-  NAT/NAPT), IP-in-IP, burst API if profiling demands it, checksum
+  NAT/NAPT), IP-in-IP (slice 3 done: tunnel rule table, encapsulation
+  as a destination rewrite before the FIB, decapsulation at input for
+  protocol-4 packets addressed to us, nested tunnels bounded by the
+  graph hop limit, TUNNEL control ops; still open: VXLAN, SRv6), burst
+  API if profiling demands it, checksum
   offload with equivalence proofs, multi-queue, performance benchmark
   against grout's published numbers on identical hardware.
 

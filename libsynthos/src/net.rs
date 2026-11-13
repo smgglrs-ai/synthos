@@ -253,6 +253,8 @@ const CMD_VLAN_ADD: u8 = 0x26;
 const CMD_VLAN_DEL: u8 = 0x27;
 const CMD_ROUTE6_ADD: u8 = 0x28;
 const CMD_ROUTE6_DEL: u8 = 0x29;
+const CMD_TUNNEL_ADD: u8 = 0x2A;
+const CMD_TUNNEL_DEL: u8 = 0x2B;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -310,6 +312,16 @@ pub struct NatConfig {
     pub old_ip: [u8; 4],
     pub new_ip: [u8; 4],
     pub direction: NatDirection,
+}
+
+/// One IP-in-IP tunnel rule: packets for `network/prefix_len` (in
+/// `vrf`) are encapsulated toward `endpoint`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TunnelConfig {
+    pub network: [u8; 4],
+    pub prefix_len: u8,
+    pub endpoint: [u8; 4],
+    pub vrf: u8,
 }
 
 /// How a port carries a VLAN.
@@ -416,6 +428,19 @@ fn encode_vlan(cmd: u8, rule: &VlanConfig) -> [u8; 5] {
     buf
 }
 
+/// Tunnel wire layout: `[network:4][prefix_len:1][endpoint:4][vrf:1]`.
+/// Delete carries the same layout; the driver ignores the endpoint
+/// because identity is `(network, prefix_len, vrf)`.
+fn encode_tunnel(cmd: u8, rule: &TunnelConfig) -> [u8; 11] {
+    let mut buf = [0u8; 11];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&rule.network);
+    buf[5] = rule.prefix_len;
+    buf[6..10].copy_from_slice(&rule.endpoint);
+    buf[10] = rule.vrf;
+    buf
+}
+
 /// Direct control client for the `net0` driver.
 ///
 /// The driver accepts these commands only from the kernel-registered
@@ -506,6 +531,27 @@ impl NetControl {
                 port,
                 vid,
                 mode: VlanMode::Access,
+            },
+        ))
+    }
+
+    pub fn tunnel_add(&self, rule: &TunnelConfig) -> Result<(), ControlError> {
+        self.call(&encode_tunnel(CMD_TUNNEL_ADD, rule))
+    }
+
+    pub fn tunnel_del(
+        &self,
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
+        self.call(&encode_tunnel(
+            CMD_TUNNEL_DEL,
+            &TunnelConfig {
+                network,
+                prefix_len,
+                endpoint: [0; 4],
+                vrf,
             },
         ))
     }
@@ -616,6 +662,27 @@ impl NetConfig {
                 port,
                 vid,
                 mode: VlanMode::Access,
+            },
+        ))
+    }
+
+    pub fn tunnel_add(&self, rule: &TunnelConfig) -> Result<(), ControlError> {
+        self.call(&encode_tunnel(CMD_TUNNEL_ADD, rule))
+    }
+
+    pub fn tunnel_del(
+        &self,
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    ) -> Result<(), ControlError> {
+        self.call(&encode_tunnel(
+            CMD_TUNNEL_DEL,
+            &TunnelConfig {
+                network,
+                prefix_len,
+                endpoint: [0; 4],
+                vrf,
             },
         ))
     }
@@ -736,6 +803,22 @@ mod verification {
         assert!(add[1..17] == del[1..17]);
         assert!(add[17] == del[17]);
         assert!(add[35] == del[35]);
+    }
+
+    #[kani::proof]
+    fn verify_encode_tunnel_layout() {
+        let rule = TunnelConfig {
+            network: [kani::any(), kani::any(), kani::any(), kani::any()],
+            prefix_len: kani::any(),
+            endpoint: [kani::any(), kani::any(), kani::any(), kani::any()],
+            vrf: kani::any(),
+        };
+        let buf = encode_tunnel(CMD_TUNNEL_ADD, &rule);
+        assert!(buf[0] == CMD_TUNNEL_ADD);
+        assert!(buf[1..5] == rule.network);
+        assert!(buf[5] == rule.prefix_len);
+        assert!(buf[6..10] == rule.endpoint);
+        assert!(buf[10] == rule.vrf);
     }
 
     #[kani::proof]

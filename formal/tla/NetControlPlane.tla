@@ -21,7 +21,7 @@
 \*   - AppliedOnlyByPolicy      no principal other than policy mutates
 \*   - AppliedPolicyWasRegistered  no mutation after policy exit
 \*   - AppliedFromMember        forwarding required live membership
-\*   - FibBounded / Fib6Bounded / NaptBounded / VlanBounded  fixed-size tables never overflow
+\*   - FibBounded / Fib6Bounded / NaptBounded / VlanBounded / TunnelBounded  fixed-size tables never overflow
 \*   - VrfSliceBounded          each VRF's slice stays within the table bound
 \*   - FibPartitioned           the FIB is exactly the union of its VRF slices
 \*   - AuthorityKnown           membership is drawn from known clients
@@ -66,10 +66,12 @@ CONSTANTS
     Routes6,        \* IPv6 route operations (opaque values)
     NaptRules,      \* NAPT operations (opaque values)
     VlanRules,      \* VLAN membership operations (opaque values)
+    TunnelRules,    \* IP-in-IP tunnel operations (opaque values)
     MaxRoutes,      \* total FIB capacity
     MaxRoutes6,     \* IPv6 FIB capacity
     MaxNapt,        \* NAPT table capacity
     MaxVlan,        \* VLAN membership table capacity
+    MaxTunnel,      \* tunnel table capacity
     MaxLog          \* bound on the observation log (keeps TLC finite)
 
 VARIABLES
@@ -79,10 +81,11 @@ VARIABLES
     fib6,           \* set of installed IPv6 routes
     napt,           \* set of installed NAPT rules
     vlan,           \* set of installed VLAN membership rules
+    tunnel,         \* set of installed IP-in-IP tunnel rules
     applied,        \* sequence of applied operations and their provenance
     denied          \* number of rejected requests
 
-vars == <<registered, authority, fib, fib6, napt, vlan, applied, denied>>
+vars == <<registered, authority, fib, fib6, napt, vlan, tunnel, applied, denied>>
 
 VRFs == {0, 1}
 VrfRoutes == <<Routes0, Routes1>>
@@ -98,7 +101,8 @@ EntryType ==
      policyUp: BOOLEAN,
      wasMember: BOOLEAN,
      origin: {"forward", "boot"},
-     op: Routes \cup {BootRoute} \cup Routes6 \cup NaptRules \cup VlanRules]
+     op: Routes \cup {BootRoute} \cup Routes6 \cup NaptRules \cup VlanRules
+     \cup TunnelRules]
 
 TypeOK ==
     /\ registered \in BOOLEAN
@@ -109,6 +113,7 @@ TypeOK ==
     /\ fib6 \subseteq Routes6
     /\ napt \subseteq NaptRules
     /\ vlan \subseteq VlanRules
+    /\ tunnel \subseteq TunnelRules
     /\ applied \in Seq(EntryType)
     /\ denied \in 0..MaxLog
 
@@ -119,6 +124,7 @@ Init ==
     /\ fib6 = {}
     /\ napt = {}
     /\ vlan = {}
+    /\ tunnel = {}
     /\ applied = <<>>
     /\ denied = 0
 
@@ -127,7 +133,7 @@ Authenticate(c) ==
     /\ c \in Clients
     /\ registered
     /\ authority' = authority \cup {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, applied, denied>>
 
 \* The session owner (acting through the policy server) ends the
 \* session. Every member of that session loses configuration authority.
@@ -135,14 +141,14 @@ Terminate(c) ==
     /\ c \in authority
     /\ registered
     /\ authority' = authority \ {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, applied, denied>>
 
 \* Policy server exits. The kernel clears the registered PID.
 PolicyExit ==
     /\ registered
     /\ registered' = FALSE
     /\ authority' = {}
-    /\ UNCHANGED <<fib, fib6, napt, vlan, applied, denied>>
+    /\ UNCHANGED <<fib, fib6, napt, vlan, tunnel, applied, denied>>
 
 \* A session member asks the policy server for a route. The server
 \* authenticates the caller from its own table, then the driver
@@ -161,7 +167,7 @@ ForwardRoute(c, r) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r])
-    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, denied>>
+    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, tunnel, denied>>
 
 \* Same authority chain for IPv6 route additions. The v6 table is a
 \* distinct bounded table: an operation here never touches `fib`.
@@ -178,7 +184,7 @@ ForwardRoute6(c, r6) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r6])
-    /\ UNCHANGED <<registered, authority, fib, napt, vlan, denied>>
+    /\ UNCHANGED <<registered, authority, fib, napt, vlan, tunnel, denied>>
 
 \* Same authority chain for NAPT additions.
 ForwardNapt(c, n) ==
@@ -194,7 +200,7 @@ ForwardNapt(c, n) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> n])
-    /\ UNCHANGED <<registered, authority, fib, fib6, vlan, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, vlan, tunnel, denied>>
 
 \* Same authority chain for VLAN membership changes.
 ForwardVlan(c, w) ==
@@ -210,7 +216,25 @@ ForwardVlan(c, w) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> w])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, tunnel, denied>>
+
+\* Same authority chain for IP-in-IP tunnel additions. Like the VLAN
+\* table, a distinct bounded table mutated only through the authority
+\* chain.
+ForwardTunnel(c, t) ==
+    /\ c \in authority
+    /\ registered
+    /\ t \in TunnelRules
+    /\ Len(applied) < MaxLog
+    /\ \/ /\ t \notin tunnel
+          /\ Cardinality(tunnel) < MaxTunnel
+          /\ tunnel' = tunnel \cup {t}
+       \/ /\ t \in tunnel
+          /\ tunnel' = tunnel
+    /\ applied' = Append(applied,
+         [client |-> c, sender |-> Policy, policyUp |-> registered,
+          wasMember |-> c \in authority, origin |-> "forward", op |-> t])
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, denied>>
 
 \* The policy server installs deployment boot policy when net0
 \* announces readiness. This is still a policy-originated command.
@@ -225,7 +249,7 @@ BootInstall ==
     /\ applied' = Append(applied,
          [client |-> Login, sender |-> Policy, policyUp |-> registered,
           wasMember |-> FALSE, origin |-> "boot", op |-> BootRoute])
-    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, denied>>
+    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, tunnel, denied>>
 
 \* A client that does not hold session authority tries to configure
 \* the router directly. The driver's kernel-attested check rejects it.
@@ -235,7 +259,7 @@ DenyDirect(c) ==
     /\ Len(applied) < MaxLog
     /\ denied < MaxLog
     /\ denied' = denied + 1
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, applied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, applied>>
 
 \* Modelling stutter: the system can always idle, so a terminal
 \* configuration is not a deadlock.
@@ -250,6 +274,7 @@ Next ==
     \/ \E c \in Clients, r6 \in Routes6: ForwardRoute6(c, r6)
     \/ \E c \in Clients, n \in NaptRules: ForwardNapt(c, n)
     \/ \E c \in Clients, w \in VlanRules: ForwardVlan(c, w)
+    \/ \E c \in Clients, t \in TunnelRules: ForwardTunnel(c, t)
     \/ BootInstall
     \/ \E c \in Clients: DenyDirect(c)
 
@@ -286,6 +311,10 @@ Fib6Bounded ==
 \* The VLAN membership table is fixed-size and never overflows.
 VlanBounded ==
     Cardinality(vlan) <= MaxVlan
+
+\* The IP-in-IP tunnel table is fixed-size and never overflows.
+TunnelBounded ==
+    Cardinality(tunnel) <= MaxTunnel
 
 \* Every installed route lives in a declared VRF — no route can be
 \* stranded in a domain that the control wire cannot name.

@@ -86,9 +86,16 @@
   <line x1="380" y1="328" x2="420" y2="328" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
   <text x="400" y="320" font-size="11" fill="#94a3b8" text-anchor="middle">transit</text>
 
-  <!-- NAT -> FIB (lookup the translated destination) -->
-  <line x1="520" y1="328" x2="560" y2="328" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
-  <text x="540" y="320" font-size="11" fill="#94a3b8" text-anchor="middle">lookup</text>
+  <!-- NAT -> TUNNEL (encapsulation check) -->
+  <path d="M 470 356 V 390" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="478" y="378" font-size="10" fill="#94a3b8">encap?</text>
+
+  <!-- IP_INPUT -> TUNNEL (decapsulated tunnel packet) -->
+  <path d="M 325 356 V 418 H 420" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <text x="330" y="400" font-size="10" fill="#94a3b8">decap</text>
+
+  <!-- TUNNEL -> FIB (the FIB routes the outer packet) -->
+  <path d="M 520 418 H 585 V 356" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
 
   <!-- FIB -> ERROR (miss) -->
   <path d="M 610 356 V 470" fill="none" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrow-red)"/>
@@ -146,6 +153,11 @@
   <rect x="420" y="300" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
   <text x="470" y="325" font-size="14" font-weight="600" fill="#e2e8f0" text-anchor="middle">NAT/NAPT</text>
   <text x="470" y="342" font-size="10" fill="#94a3b8" text-anchor="middle">conntrack + ports</text>
+
+  <!-- TUNNEL -->
+  <rect x="420" y="390" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
+  <text x="470" y="415" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">TUNNEL</text>
+  <text x="470" y="432" font-size="10" fill="#94a3b8" text-anchor="middle">IP-in-IP encap/decap</text>
 
   <!-- FIB -->
   <rect x="560" y="300" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>

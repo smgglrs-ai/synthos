@@ -14,6 +14,9 @@ pub struct DropCounters {
     pub napt_exhausted: u64,
     pub vlan_dropped: u64,
     pub hook_dropped: u64,
+    /// Dropped at the tunnel boundary: no room for the outer header, or
+    /// an undecapsulatable received tunnel packet.
+    pub tunnel_dropped: u64,
     /// IPv6 FIB6 miss. Counted and dropped instead of answered with an
     /// ICMPv6 destination unreachable (error generation is a later
     /// phase-3 slice).
@@ -32,6 +35,7 @@ impl DropCounters {
             too_short: 0,
             fragmented: 0,
             napt_exhausted: 0,
+            tunnel_dropped: 0,
             vlan_dropped: 0,
             hook_dropped: 0,
             v6_unreachable: 0,
@@ -71,6 +75,14 @@ impl DropCounters {
     /// from leaking traffic into the untagged domain.
     pub fn increment_vlan_dropped(&mut self) {
         self.vlan_dropped += 1;
+    }
+
+    /// Dropped at the tunnel boundary: a tunnel rule matched but the
+    /// buffer had no room for the outer header, or a received tunnel
+    /// packet could not be decapsulated (fragmented outer, outer
+    /// options). Never forward the packet untranslated.
+    pub fn increment_tunnel_dropped(&mut self) {
+        self.tunnel_dropped += 1;
     }
 
     pub fn increment_hook_dropped(&mut self) {

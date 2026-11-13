@@ -16,6 +16,7 @@
 //! NAPT_ADD/DEL   [internal_net:4][prefix_len:1][external_ip:4]          (9 bytes)
 //! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]                     (9 bytes)
 //! VLAN_ADD/DEL   [port:1][vid:2][mode:1]                               (4 bytes)
+//! TUNNEL_ADD/DEL [network:4][prefix_len:1][endpoint:4][vrf:1]         (10 bytes)
 //! ```
 //!
 //! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
@@ -40,6 +41,8 @@ pub const CMD_VLAN_ADD: u8 = 0x26;
 pub const CMD_VLAN_DEL: u8 = 0x27;
 pub const CMD_ROUTE6_ADD: u8 = 0x28;
 pub const CMD_ROUTE6_DEL: u8 = 0x29;
+pub const CMD_TUNNEL_ADD: u8 = 0x2A;
+pub const CMD_TUNNEL_DEL: u8 = 0x2B;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -71,6 +74,12 @@ pub enum ConfigOp {
     /// Identity is `(port, vid)`; the mode of the removed rule is
     /// irrelevant to the delete.
     VlanDel { port: u8, vid: u16 },
+    TunnelAdd(crate::ipip::TunnelRule),
+    TunnelDel {
+        network: [u8; 4],
+        prefix_len: u8,
+        vrf: u8,
+    },
 }
 
 /// Why a configuration request could not be applied.
@@ -297,6 +306,40 @@ pub fn decode_vlan(data: &[u8]) -> Result<VlanRule, ConfigError> {
     })
 }
 
+/// Decode an IP-in-IP tunnel add/delete payload.
+///
+/// Layout: `[network:4][prefix_len:1][endpoint:4][vrf:1]` (10 bytes).
+/// Delete carries the same layout; the endpoint is ignored because
+/// identity is `(network, prefix_len, vrf)`.
+pub fn decode_tunnel(data: &[u8]) -> Result<crate::ipip::TunnelRule, ConfigError> {
+    if data.len() < 10 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let prefix_len = data[4];
+    if prefix_len > 32 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let vrf = data[9];
+    if vrf as usize >= MAX_VRFS {
+        return Err(ConfigError::Malformed);
+    }
+
+    let rule = crate::ipip::TunnelRule {
+        network: [data[0], data[1], data[2], data[3]],
+        prefix_len,
+        endpoint: [data[5], data[6], data[7], data[8]],
+        vrf,
+    };
+
+    if !is_canonical_network(&rule.network, rule.prefix_len) {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(rule)
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -320,6 +363,12 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         CMD_VLAN_DEL => decode_vlan(payload).map(|rule| ConfigOp::VlanDel {
             port: rule.port,
             vid: rule.vid,
+        }),
+        CMD_TUNNEL_ADD => decode_tunnel(payload).map(ConfigOp::TunnelAdd),
+        CMD_TUNNEL_DEL => decode_tunnel(payload).map(|rule| ConfigOp::TunnelDel {
+            network: rule.network,
+            prefix_len: rule.prefix_len,
+            vrf: rule.vrf,
         }),
         _ => Err(ConfigError::Malformed),
     }
@@ -481,7 +530,9 @@ mod verification {
                 && cmd != CMD_VLAN_ADD
                 && cmd != CMD_VLAN_DEL
                 && cmd != CMD_ROUTE6_ADD
-                && cmd != CMD_ROUTE6_DEL,
+                && cmd != CMD_ROUTE6_DEL
+                && cmd != CMD_TUNNEL_ADD
+                && cmd != CMD_TUNNEL_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -603,6 +654,48 @@ mod verification {
         data[16] = 0;
         data[34] = vrf;
         assert!(decode_route6(&data) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_tunnel_roundtrip() {
+        let network: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let prefix_len: u8 = kani::any();
+        kani::assume(prefix_len <= 32);
+        kani::assume(is_canonical_network(&network, prefix_len));
+        let endpoint: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+        let vrf: u8 = kani::any();
+        kani::assume((vrf as usize) < MAX_VRFS);
+
+        let data = [
+            network[0], network[1], network[2], network[3], prefix_len, endpoint[0],
+            endpoint[1], endpoint[2], endpoint[3], vrf,
+        ];
+        let rule = decode_tunnel(&data).unwrap();
+        assert!(rule.network == network);
+        assert!(rule.prefix_len == prefix_len);
+        assert!(rule.endpoint == endpoint);
+        assert!(rule.vrf == vrf);
+    }
+
+    #[kani::proof]
+    fn verify_decode_tunnel_rejects_bad_input() {
+        let short = [0u8; 9];
+        assert!(decode_tunnel(&short) == Err(ConfigError::Malformed));
+
+        let mut bad_prefix = [0u8; 10];
+        bad_prefix[4] = 33;
+        assert!(decode_tunnel(&bad_prefix) == Err(ConfigError::Malformed));
+
+        let mut host_bits = [0u8; 10];
+        host_bits[0] = 8;
+        host_bits[4] = 24;
+        host_bits[3] = 1; // host bit below a /24 prefix
+        assert!(decode_tunnel(&host_bits) == Err(ConfigError::Malformed));
+
+        let mut bad_vrf = [0u8; 10];
+        bad_vrf[4] = 0;
+        bad_vrf[9] = 255;
+        assert!(decode_tunnel(&bad_vrf) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]
