@@ -50,7 +50,7 @@ equivalence target is the *core forwarding architecture*:
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
 | IPv6 forwarding (FIB, hop limit) | `ipv6` + `fib::Fib6` (fixed-header parse, per-VRF 128-bit LPM, hop-limit rewrite) | ✅ implemented (phase 3 slice 1) |
 | IPv6 neighbor discovery | `ndp` (neighbor cache, NS/NA with ICMPv6 checksum, solicited NA replies, multicast NS) | ✅ implemented (phase 3 slice 1) |
-| IPv6 ICMPv6 error generation | — | ⬜ later phase-3 slice (needs up-to-1280-byte frames) |
+| IPv6 ICMPv6 error generation | `icmpv6_error` (RFC 4443 unreachable + time exceeded, pseudo-header checksum, multicast suppression) | ✅ implemented (phase 3 slice 2) |
 | IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
@@ -241,7 +241,9 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   parse, per-VRF 128-bit LPM FIB6, hop-limit rewrite, NDP with
   checksum-verified NS/NA learning, solicited NA replies, multicast NS
   for unresolved next hops, ROUTE6 over the mediated control plane,
-  dual-stack coexistence; still open: ICMPv6 error generation, IPv6
+  dual-stack coexistence; slice 2 done: ICMPv6 destination-unreachable
+  and time-exceeded errors quoting the original packet, suppressed for
+  multicast destinations and unconfigured routers; still open: IPv6
   NAT/NAPT), IP-in-IP, burst API if profiling demands it, checksum
   offload with equivalence proofs, multi-queue, performance benchmark
   against grout's published numbers on identical hardware.

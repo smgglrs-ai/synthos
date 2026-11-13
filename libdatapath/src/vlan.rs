@@ -529,4 +529,40 @@ mod verification {
         assert!(table.add_rule(rule(0, 4094, VlanMode::Trunk)));
         assert!(table.rule_count() == 2);
     }
+
+    /// Tag insertion on the longest generated frame — an ICMPv6 error
+    /// (110 bytes, `icmpv6_error::ERROR_FRAME_MAX`). The router-level
+    /// proof that generated frames are tagged on the ingress port is
+    /// shared with ARP/ICMP/NDP (`verify_vlan_icmp_error_is_tagged`
+    /// and the NDP reply harnesses); what is unique to the v6 error is
+    /// only the length, proven here directly — the end-to-end variant
+    /// is the most expensive formula in the suite and adds no new
+    /// fact.
+    #[kani::proof]
+    #[kani::unwind(104)]
+    fn verify_push_tag_on_error_sized_frame() {
+        let mut frame = [0u8; 128];
+        // Fill bytes 14..110 with a recognizable pattern.
+        let mut i = 14;
+        while i < 110 {
+            frame[i] = (i % 251) as u8;
+            i += 1;
+        }
+        frame[12] = 0x86;
+        frame[13] = 0xDD;
+
+        assert!(push_tag(&mut frame, 110, 10) == Some(114));
+        // The tag sits between the addresses and the payload.
+        assert!(frame[12] == 0x81 && frame[13] == 0x00);
+        assert!(frame[14] == 0x00 && frame[15] == 10);
+        assert!(frame[16] == 0x86 && frame[17] == 0xDD);
+        // The payload moved right by four, verbatim.
+        let mut i = 18;
+        while i < 114 {
+            assert!(frame[i] == ((i - 4) % 251) as u8);
+            i += 1;
+        }
+        // The outer buffer beyond the new logical length is untouched.
+        assert!(frame[114] == 0);
+    }
 }

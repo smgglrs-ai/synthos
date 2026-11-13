@@ -24,6 +24,7 @@ pub mod fib;
 pub mod filter;
 pub mod graph;
 pub mod icmp_error;
+pub mod icmpv6_error;
 pub mod ipv4;
 pub mod ipv6;
 pub mod mirror;

@@ -58,9 +58,9 @@
   <!-- FIB6 -> FWD6 (hit) -->
   <line x1="660" y1="648" x2="700" y2="648" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>
 
-  <!-- FIB6 miss / hop limit 0: counted and dropped (no ICMPv6 errors yet) -->
+  <!-- FIB6 miss / hop limit 0: counted; answered with an ICMPv6 error -->
   <path d="M 610 676 V 706" fill="none" stroke="#f87171" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-red)"/>
-  <text x="620" y="700" font-size="10" fill="#f87171">miss · hop 0 &#8594; drop + count</text>
+  <text x="620" y="700" font-size="10" fill="#f87171">miss · hop 0 &#8594; ICMPv6 error</text>
 
   <!-- FWD6 -> VLAN_OUT (hop limit decremented; converge with the IPv4 path) -->
   <path d="M 790 648 H 880 V 356" fill="none" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arrow)"/>

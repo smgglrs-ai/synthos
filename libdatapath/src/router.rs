@@ -123,11 +123,17 @@ pub enum RouterAction {
     NdpReply { len: u16 },
     /// An ICMP error should be sent; `out_buffer()[..len]` holds it.
     IcmpError { len: u16 },
+    /// An ICMPv6 error should be sent; `out_buffer()[..len]` holds it.
+    /// Suppressed (and the packet merely dropped) when the router has
+    /// no IPv6 address configured or the offending destination was
+    /// multicast.
+    Icmpv6Error { len: u16 },
 }
 
 /// Size of the buffer for generated frames (ARP replies, ICMP errors,
-/// NDP messages). An ICMP error is 70 bytes, an ARP frame 42, an NDP
-/// message 86 — 128 covers all three.
+/// NDP messages, ICMPv6 errors). An ICMP error is 70 bytes, an ARP
+/// frame 42, an NDP message 86, an ICMPv6 error 110 — 128 covers all
+/// four.
 const OUT_BUF_LEN: usize = 128;
 
 pub struct Router {
@@ -379,14 +385,15 @@ impl Router {
             RouterAction::NdpRequest { len } => (len as usize, meta.output_port),
             RouterAction::NdpReply { len } => (len as usize, meta.input_port),
             RouterAction::IcmpError { len } => (len as usize, meta.input_port),
+            RouterAction::Icmpv6Error { len } => (len as usize, meta.input_port),
             _ => return,
         };
 
         // The core only builds small generated frames (ARP = 42 bytes,
-        // largest ICMP error = 70 bytes, NDP = 86 bytes). Reject
-        // anything larger instead of letting a corrupt length drive an
-        // unbounded tag shift.
-        const GENERATED_FRAME_MAX: usize = 96;
+        // largest ICMP error = 70 bytes, NDP = 86 bytes, largest
+        // ICMPv6 error = 110 bytes). Reject anything larger instead of
+        // letting a corrupt length drive an unbounded tag shift.
+        const GENERATED_FRAME_MAX: usize = crate::icmpv6_error::ERROR_FRAME_MAX;
         if len > GENERATED_FRAME_MAX || len > self.out_buf.len() {
             self.action = RouterAction::Drop;
             return;
@@ -418,6 +425,7 @@ impl Router {
             RouterAction::NdpRequest { .. } => RouterAction::NdpRequest { len: new_len },
             RouterAction::NdpReply { .. } => RouterAction::NdpReply { len: new_len },
             RouterAction::IcmpError { .. } => RouterAction::IcmpError { len: new_len },
+            RouterAction::Icmpv6Error { .. } => RouterAction::Icmpv6Error { len: new_len },
             other => other,
         };
     }
@@ -642,9 +650,10 @@ impl Router {
 
     /// IPv6 forwarding lookup: longest-prefix match in the FIB6.
     ///
-    /// A miss is counted and dropped rather than answered with an
-    /// ICMPv6 destination-unreachable error — error generation needs
-    /// up-to-1280-byte frames and is a documented later slice.
+    /// A miss is counted and answered with an ICMPv6
+    /// destination-unreachable error (RFC 4443 §3.1) quoting the
+    /// original packet — unless the router has no IPv6 address or the
+    /// destination was multicast, in which case it is only counted.
     fn node_fib6(&mut self, pkt: &[u8], meta: &mut PacketMeta) -> EdgeId {
         // node_ip6_input validated the frame, so the destination is at
         // a fixed offset.
@@ -662,13 +671,27 @@ impl Router {
             }
             None => {
                 self.counters.increment_v6_unreachable();
+                match crate::icmpv6_error::build_icmpv6_error(
+                    &pkt[..meta.len as usize],
+                    crate::icmpv6_error::Icmpv6Error::NoRoute,
+                    &self.our_mac,
+                    &self.our_ip6,
+                    &mut self.out_buf,
+                ) {
+                    Some(len) => {
+                        self.action = RouterAction::Icmpv6Error { len: len as u16 };
+                    }
+                    None => self.action = RouterAction::Drop,
+                }
                 EDGE_DROP
             }
         }
     }
 
     /// IPv6 forwarding rewrite: hop-limit decrement. IPv6 has no header
-    /// checksum, so there is nothing to recompute.
+    /// checksum, so there is nothing to recompute. A zero hop limit is
+    /// counted and answered with an ICMPv6 time-exceeded error (RFC
+    /// 4443 §3.3), subject to the same suppression rules.
     fn node_fwd6(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
         let len = meta.len as usize;
         if len > pkt.len() {
@@ -678,9 +701,19 @@ impl Router {
         match ipv6::forward_rewrite(&mut pkt[..len]) {
             Ok(()) => EDGE_TO_VLAN_OUT,
             Err(ipv6::ForwardError::HopLimitExceeded) => {
-                // No ICMPv6 time-exceeded generation in this slice
-                // (documented limitation); count and drop.
                 self.counters.increment_v6_hop_limit();
+                match crate::icmpv6_error::build_icmpv6_error(
+                    &pkt[..len],
+                    crate::icmpv6_error::Icmpv6Error::HopLimitExceeded,
+                    &self.our_mac,
+                    &self.our_ip6,
+                    &mut self.out_buf,
+                ) {
+                    Some(len) => {
+                        self.action = RouterAction::Icmpv6Error { len: len as u16 };
+                    }
+                    None => self.action = RouterAction::Drop,
+                }
                 EDGE_DROP
             }
             Err(ipv6::ForwardError::Malformed) => {
@@ -2308,28 +2341,103 @@ mod verification {
         assert!(frame[OFF_HOP_LIMIT] == 64);
     }
 
-    /// No route: counted and dropped (no ICMPv6 error generation yet).
+    /// No route: counted, and answered with a checksum-valid ICMPv6
+    /// destination unreachable quoting the original packet.
     #[kani::proof]
-    #[kani::unwind(25)]
-    fn verify_ipv6_no_route_is_dropped_and_counted() {
+    #[kani::unwind(64)]
+    fn verify_ipv6_no_route_sends_icmpv6_error() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        let action = router.process(&mut frame);
+        let len = match action {
+            RouterAction::Icmpv6Error { len } => len as usize,
+            _ => panic!("expected Icmpv6Error"),
+        };
+        // The 62-byte original is quoted in full (header + 8).
+        assert!(len == 110);
+        assert!(router.counters.v6_unreachable == 1);
+
+        let error = &router.out_buffer()[..len];
+        // Destination unreachable, code 0, back to the sender.
+        assert!(error[54] == 1 && error[55] == 0);
+        assert!(error[0..6] == [0, 0, 0, 0, 0, 0]); // zeroed src MAC in the fixture
+        assert!(error[OFF_SRC..OFF_SRC + 16] == OUR_IP6);
+        assert!(error[OFF_DST..OFF_DST + 16] == PEER6_NET);
+        // Checksum identity: the error's own ICMPv6 checksum verifies.
+        let body = 54;
+        assert!(
+            icmpv6_checksum(
+                &OUR_IP6,
+                &PEER6_NET,
+                56,
+                NEXT_HEADER_ICMP6,
+                &error[body..len]
+            ) == 0
+        );
+        // The quote is the original packet from its IPv6 header.
+        let mut i = 0;
+        while i < 48 {
+            assert!(error[62 + i] == frame[14 + i]);
+            i += 1;
+        }
+    }
+
+    /// Hop limit 1: counted, and answered with an ICMPv6 time exceeded.
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn verify_ipv6_hop_limit_one_sends_icmpv6_error() {
+        let mut router = make_v6_router();
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(1, PEER6_NET, dst);
+        let action = router.process(&mut frame);
+        let len = match action {
+            RouterAction::Icmpv6Error { len } => len as usize,
+            _ => panic!("expected Icmpv6Error"),
+        };
+        assert!(len == 110);
+        assert!(router.counters.v6_hop_limit == 1);
+        let error = &router.out_buffer()[..len];
+        assert!(error[54] == 3 && error[55] == 0);
+        // The offending packet is untouched on error.
+        assert!(frame[OFF_HOP_LIMIT] == 1);
+    }
+
+    /// Without a configured IPv6 address the error is suppressed: the
+    /// miss is counted, the packet dropped, nothing generated.
+    #[kani::proof]
+    #[kani::unwind(64)]
+    fn verify_ipv6_no_route_without_address_is_dropped() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, crate::ndp::UNSPECIFIED);
         let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Drop);
         assert!(router.counters.v6_unreachable == 1);
     }
 
-    /// Hop limit 1: counted and dropped (no ICMPv6 time exceeded yet).
+    /// A multicast destination is never answered (RFC 4443 §2.4 (e)).
     #[kani::proof]
-    #[kani::unwind(25)]
-    fn verify_ipv6_hop_limit_one_is_dropped_and_counted() {
-        let mut router = make_v6_router();
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
-        let mut frame = make_ipv6_frame(1, PEER6_NET, dst);
+    #[kani::unwind(64)]
+    fn verify_ipv6_no_route_multicast_is_not_answered() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let dst = [
+            0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        ]; // all-nodes
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Drop);
-        assert!(router.counters.v6_hop_limit == 1);
-        assert!(frame[OFF_HOP_LIMIT] == 1); // untouched on error
+        assert!(router.counters.v6_unreachable == 1);
     }
+
+    // Egress VLAN tagging of a generated ICMPv6 error is NOT proven
+    // end-to-end: the 110-byte error makes the tag-insert shift loop
+    // (96 iterations) through the full router pipeline the single most
+    // expensive formula in the suite (>48G). The mechanism — a
+    // generated frame returned on the ingress port is tagged for that
+    // port — is shared with ARP/ICMP/NDP and proven by
+    // `verify_vlan_icmp_error_is_tagged` and the NDP reply harnesses;
+    // the only new fact is `push_tag` on a 110-byte frame, which
+    // `vlan::verification::verify_push_tag_on_error_sized_frame` proves
+    // directly at a fraction of the cost.
 
     /// A malformed IPv6 frame (wrong version nibble) is dropped.
     #[kani::proof]
@@ -2470,8 +2578,10 @@ mod verification {
 
     /// VRF partitioning applies to the IPv6 FIB exactly like the IPv4
     /// one: a v6 route in another VRF cannot forward default traffic.
+    /// The VRF-0 miss now generates an ICMPv6 error, so the unwind
+    /// bound must cover the error builder's quote loop.
     #[kani::proof]
-    #[kani::unwind(25)]
+    #[kani::unwind(64)]
     fn verify_ipv6_vrf_partitions() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
         let gateway_b = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B];
@@ -2489,9 +2599,12 @@ mod verification {
         let mut frame1 = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process_in_vrf(&mut frame1, 1) == RouterAction::Transmit { port: 1 });
         assert!(frame1[0..6] == GATEWAY2_MAC);
-        // VRF 0 has no v6 route at all.
+        // VRF 0 has no v6 route at all: the miss is counted and
+        // answered with an ICMPv6 destination unreachable.
         let mut frame0 = make_ipv6_frame(64, PEER6_NET, dst);
-        assert!(router.process_in_vrf(&mut frame0, 0) == RouterAction::Drop);
+        assert!(
+            router.process_in_vrf(&mut frame0, 0) == RouterAction::Icmpv6Error { len: 110 }
+        );
         assert!(router.counters.v6_unreachable == 1);
     }
 

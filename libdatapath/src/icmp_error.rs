@@ -77,14 +77,15 @@ impl DropCounters {
         self.hook_dropped += 1;
     }
 
-    /// Dropped because no IPv6 route covered the destination. No
-    /// ICMPv6 destination-unreachable is generated in this slice.
+    /// Dropped because no IPv6 route covered the destination. Counted
+    /// whether or not an ICMPv6 destination-unreachable error was
+    /// generated in response.
     pub fn increment_v6_unreachable(&mut self) {
         self.v6_unreachable += 1;
     }
 
-    /// Dropped because the IPv6 hop limit reached zero. No ICMPv6
-    /// time-exceeded is generated in this slice.
+    /// Dropped because the IPv6 hop limit reached zero. Counted whether
+    /// or not an ICMPv6 time-exceeded error was generated in response.
     pub fn increment_v6_hop_limit(&mut self) {
         self.v6_hop_limit += 1;
     }

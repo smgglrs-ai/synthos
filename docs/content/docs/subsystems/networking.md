@@ -24,7 +24,7 @@ The stack has two layers with a strict boundary:
   `Router::process_frame_in_vrf(&mut buf, len, input_port, vrf)` rewrites
   the frame in place and returns a `RouterAction` (`Transmit`, `Local`,
   `ArpRequest`, `ArpReply`, `NdpRequest`, `NdpReply`, `IcmpError`,
-  `Drop`) telling the driver what to do. `Router::frame_len()` reports
+  `Icmpv6Error`, `Drop`) telling the driver what to do. `Router::frame_len()` reports
   the logical length after a VLAN tag was added or removed. The verified
   core decides, the unverified shell acts.
 - **`net-driver` monomer** — the shell. Owns the igb (Intel 82576) NIC,
@@ -99,10 +99,14 @@ transit IPv6 traffic but neither delivers locally nor answers
 solicitations. The driver currently boots with `::` until an address
 configuration op exists on the control wire.
 
-Two deliberate gaps in this slice, both counted rather than silent: a
-FIB6 miss drops with `v6_unreachable` and a zero hop limit drops with
-`v6_hop_limit`, because ICMPv6 error generation requires up-to-1280-byte
-frames and is its own later slice. IPv6 NAT/NAPT does not exist yet.
+Two deliberate bounds on the generated errors, both counted rather
+than silent: the quote is the original packet's IPv6 header plus 8
+bytes (the ICMPv4 convention) rather than up to the 1280-byte IPv6
+minimum MTU — a fixed quote keeps errors within the router's 128-byte
+out buffer — and errors are suppressed entirely (drop + count) when
+the router has no IPv6 address configured or the offending
+destination was multicast (RFC 4443 §2.4 (e)). IPv6 NAT/NAPT does not
+exist yet.
 
 
 ## VLAN handling
@@ -183,8 +187,10 @@ Kani harnesses in `libdatapath` prove, among others:
   the next hop's MAC, with every other header byte untouched (there is
   no header checksum to fix); packets addressed to the router's IPv6
   address are delivered untouched. A FIB6 miss or a zero hop limit is
-  dropped and counted (`v6_unreachable`, `v6_hop_limit`) rather than
-  answered with an ICMPv6 error — error generation is a later slice.
+  counted and answered with a checksum-valid ICMPv6 destination
+  unreachable or time exceeded quoting the original packet — unless
+  the router has no IPv6 address (suppressed) or the offending
+  destination was multicast (never answered, RFC 4443 §2.4 (e)).
 - An NS for the router's address produces a checksum-valid solicited
   NA with the router's MAC, back to the requester (or multicast to the
   solicited-node group when the requester disclosed no link-layer
@@ -226,6 +232,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
+| `icmpv6_error` | RFC 4443 error construction (unreachable, time exceeded) with pseudo-header checksum |
 | `filter`, `rewrite`, `mirror`, `rate_limit` | general-purpose verified stages, explicit-state |
 
 ## Control plane
@@ -345,10 +352,12 @@ translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured.
 
-Phase 3 slice 1 (IPv6 forwarding) is complete: FIB6 with per-VRF
-128-bit LPM, NDP neighbor discovery with ICMPv6 checksum verification,
-hop-limit forwarding rewrite, ROUTE6 configuration over the same
+Phase 3 slice 1 (IPv6 forwarding) and slice 2 (ICMPv6 error
+generation) are complete: FIB6 with per-VRF 128-bit LPM, NDP neighbor
+discovery with ICMPv6 checksum verification, hop-limit forwarding
+rewrite, ICMPv6 destination-unreachable and time-exceeded errors
+quoting the original packet, ROUTE6 configuration over the same
 mediated control plane, and dual-stack coexistence on one router.
-Remaining phase 3: ICMPv6 error generation, IPv6 NAT/NAPT, tunneling
+Remaining phase 3: IPv6 NAT/NAPT, tunneling
 (IP-in-IP, VXLAN), and hardware checksum offload under bit-exactness
 equivalence proofs. See `docs/grout-evaluation.md` for details.

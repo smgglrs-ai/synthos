@@ -36,11 +36,12 @@ membership table as a second bounded set, and the IPv6 FIB as a third
 overflow or delete from another). The code-level halves are
 covered by Kani:
 
-- `libdatapath`: 235 harnesses at the end of phase 3 slice 1 (183 at
-  the end of phase 2, plus 52 for IPv6: fixed-header parse and checksum
-  identities in `ipv6.rs`, per-VRF LPM in `Fib6`, NS/NA
-  parse/learn/build in `ndp.rs`, ROUTE6 decoding, and the dual-stack
-  packet path in `router.rs`).
+- `libdatapath`: 246 harnesses at the end of phase 3 slice 2 (183 at
+  the end of phase 2, plus 52 for the IPv6 slice 1 and 11 for the
+  ICMPv6 error slice 2: fixed-header parse and checksum identities in
+  `ipv6.rs`, per-VRF LPM in `Fib6`, NS/NA parse/learn/build in
+  `ndp.rs`, error construction in `icmpv6_error.rs`, ROUTE6 decoding,
+  and the dual-stack packet path in `router.rs`).
 - `libsynthos`: 12 session/authority harnesses (including
   `verify_is_policy_sender_*` and `verify_non_member_*`), 2 status-byte
   mapping harnesses that keep broker-side `Unavailable` distinct from the
@@ -179,6 +180,13 @@ Additional code-level properties that strengthen the spec's abstraction:
   pure function of checksum-valid messages, and unresolved next hops
   generate solicited NS frames rather than transmitting to an unknown
   MAC.
+- `verify_ipv6_no_route_sends_icmpv6_error`,
+  `verify_ipv6_hop_limit_one_sends_icmpv6_error`,
+  `verify_ipv6_no_route_without_address_is_dropped`, and
+  `verify_ipv6_no_route_multicast_is_not_answered`: ICMPv6 error
+  generation is a pure function of the offending frame — checksum
+  valid, addressed back to the sender, suppressed for unconfigured
+  routers and multicast destinations (RFC 4443 §2.4 (e)).
 
 ---
 

@@ -150,3 +150,26 @@ notes: |
     test are all in the headers); the three NDP input-path harnesses
     (parse NS → verify checksum → learn → build NA) are the heaviest
     in the suite and need a ~48G cap, everything else fits in 16G.
+  - 2026-11-13: phase 3 slice 2 — ICMPv6 error generation — complete.
+    A pure libdatapath::icmpv6_error module builds RFC 4443 errors for
+    FIB6 misses (destination unreachable, code 0) and zero hop limits
+    (time exceeded, code 0): Ethernet + fixed IPv6 header (hop limit
+    64, source our_ip6, destination the original sender) + ICMPv6
+    header + the original packet quoted from its IPv6 header (40 + 8
+    bytes, the ICMPv4 convention — a fixed quote keeps the 110-byte
+    error inside the router's 128-byte out buffer instead of the
+    1280-byte IPv6 minimum MTU) + pseudo-header checksum. Errors are
+    suppressed (drop + counter only) when the router has no IPv6
+    address or the offending destination was multicast (RFC 4443
+    §2.4 (e)). RouterAction grows Icmpv6Error; the packet is always
+    dropped after generating. node_fib6/node_fwd6 now generate instead
+    of only counting (v6_unreachable/v6_hop_limit still count the
+    condition either way). net-driver sends the out buffer like
+    IcmpError. Harness note: egress VLAN tagging of a generated v6
+    error is not proven end-to-end — the 110-byte error makes the
+    tag-insert loop through the full pipeline the most expensive
+    formula in the suite (>48G); the mechanism is shared with
+    ARP/ICMP/NDP generated frames and proven by those harnesses, and
+    vlan::verify_push_tag_on_error_sized_frame proves the length case
+    directly. Remaining phase 3: IPv6 NAT/NAPT, tunnels, offload
+    equivalence.

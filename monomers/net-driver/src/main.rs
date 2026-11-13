@@ -169,6 +169,10 @@ fn process_rx_frame(
             nic.send(&router.out_buffer()[..len as usize]).ok();
             return;
         }
+        RouterAction::Icmpv6Error { len } => {
+            nic.send(&router.out_buffer()[..len as usize]).ok();
+            return;
+        }
         RouterAction::Local => {}
     }
 
@@ -430,7 +434,8 @@ pub extern "C" fn _start() -> ! {
                             | RouterAction::ArpReply { len }
                             | RouterAction::NdpRequest { len }
                             | RouterAction::NdpReply { len }
-                            | RouterAction::IcmpError { len } => {
+                            | RouterAction::IcmpError { len }
+                            | RouterAction::Icmpv6Error { len } => {
                                 nic.send(&router.out_buffer()[..len as usize]).ok();
                             }
                             RouterAction::Local => {}
