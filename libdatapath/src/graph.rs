@@ -86,7 +86,7 @@ pub trait NodeSet {
     fn dispatch(&mut self, node: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId;
 }
 
-const MAX_NODES: usize = 16;
+const MAX_NODES: usize = 24;
 const MAX_EDGES_PER_NODE: usize = 8;
 
 /// The wiring table: which node follows which edge of which node.

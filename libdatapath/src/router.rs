@@ -58,6 +58,7 @@ pub const NODE_NDP: NodeId = NodeId(11);
 pub const NODE_FIB6: NodeId = NodeId(12);
 pub const NODE_FWD6: NodeId = NodeId(13);
 pub const NODE_TUNNEL: NodeId = NodeId(14);
+pub const NODE_NAT6: NodeId = NodeId(15);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
@@ -82,7 +83,11 @@ const EDGE_DECAP_TO_TUNNEL: EdgeId = EdgeId(2);
 const EDGE_VXLAN_DECAP_TO_VLAN_IN: EdgeId = EdgeId(3);
 // IPv6 input: NDP messages go to local neighbor processing
 const EDGE_TO_NDP: EdgeId = EdgeId(1);
-const EDGE_TO_FIB6: EdgeId = EdgeId(2);
+/// IPv6 input: transit traffic goes to NAT66 before the FIB6 lookup
+/// — the same translate-then-decide discipline as the IPv4 path.
+const EDGE_TO_NAT6: EdgeId = EdgeId(2);
+// NAT6: after translation, continue to the FIB6 lookup
+const EDGE_NAT6_TO_FIB6: EdgeId = EdgeId(1);
 // FIB6 lookup
 const EDGE_FIB6_HIT: EdgeId = EdgeId(1);
 // NAT: after translation the destination may have changed, so the FIB
@@ -161,6 +166,7 @@ pub struct Router {
     pub conntrack: FlowTable,
     pub nat: NatTable,
     pub napt: NaptTable,
+    pub nat6: crate::nat6::Nat6Table,
     pub tunnel: crate::ipip::TunnelTable,
     pub vxlan: crate::vxlan::VxlanTable,
     pub our_mac: [u8; 6],
@@ -186,6 +192,7 @@ impl Router {
             conntrack: FlowTable::new(),
             nat: NatTable::new(),
             napt: NaptTable::new(),
+            nat6: crate::nat6::Nat6Table::new(),
             tunnel: crate::ipip::TunnelTable::new(),
             vxlan: crate::vxlan::VxlanTable::new(),
             our_mac,
@@ -334,6 +341,20 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::Nat6Add(rule) => {
+                if self.nat6.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::Nat6Del(rule) => {
+                if self.nat6.remove_rule(&rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -358,6 +379,7 @@ impl Router {
         let fib6 = g.add_node();
         let fwd6 = g.add_node();
         let tunnel = g.add_node();
+        let nat6 = g.add_node();
 
         g.wire(rx, EDGE_TO_VLAN, vlan_in);
         g.wire(vlan_in, EDGE_TO_ARP, arp);
@@ -373,7 +395,8 @@ impl Router {
         g.wire(fwd, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(fwd, EDGE_TO_ERROR, NODE_ERROR);
         g.wire(ip6, EDGE_TO_NDP, ndp);
-        g.wire(ip6, EDGE_TO_FIB6, fib6);
+        g.wire(ip6, EDGE_TO_NAT6, nat6);
+        g.wire(nat6, EDGE_NAT6_TO_FIB6, fib6);
         g.wire(fib6, EDGE_FIB6_HIT, fwd6);
         g.wire(fwd6, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(vlan_out, EDGE_TO_ARP_OUT, arp_out);
@@ -505,6 +528,7 @@ impl NodeSet for Router {
             NODE_FIB6 => self.node_fib6(pkt, meta),
             NODE_FWD6 => self.node_fwd6(pkt, meta),
             NODE_TUNNEL => self.node_tunnel(pkt, meta),
+            NODE_NAT6 => self.node_nat6(pkt, meta),
             _ => EDGE_DROP,
         }
     }
@@ -629,7 +653,7 @@ impl Router {
         meta.l4_offset = ipv6::IPV6_FRAME_MIN as u8;
 
         // NDP messages are link-scoped: they are always consumed here,
-        // never forwarded.
+        // never translated or forwarded.
         if info.next_header == ipv6::NEXT_HEADER_ICMP6 && len > ipv6::IPV6_FRAME_MIN {
             let icmp_type = pkt[ipv6::IPV6_FRAME_MIN];
             if icmp_type == crate::ndp::NDP_NEIGHBOR_SOLICITATION
@@ -639,11 +663,35 @@ impl Router {
             }
         }
 
-        if self.is_local6(&info.dst_ip) {
+        // Transit traffic goes to NAT66 before the FIB6 lookup — the
+        // local-vs-forward decision is made *after* translation, the
+        // same discipline as the IPv4 path (a Dst rule can map the
+        // router's address to an internal host).
+        EDGE_TO_NAT6
+    }
+
+    /// IPv6 NAT66, then the local-vs-forward decision.
+    fn node_nat6(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        self.nat6.apply(&mut pkt[..len]);
+
+        // Re-read the destination: a Dst rule may have restored an
+        // internal host (or mapped the router's own address away).
+        let mut dst = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            dst[i] = pkt[ipv6::OFF_DST + i];
+            i += 1;
+        }
+        if self.is_local6(&dst) {
             self.action = RouterAction::Local;
             return EDGE_DROP;
         }
-        EDGE_TO_FIB6
+        EDGE_NAT6_TO_FIB6
     }
 
     /// NDP local processing: learn the sender mapping, answer
@@ -3237,5 +3285,96 @@ mod verification {
         assert!(router.vxlan.rule_count() == 0);
         assert!(router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 })
             == Err(ConfigError::NotFound));
+    }
+
+    // ----------------------- NAT66 harnesses -----------------------
+
+    use crate::nat6::{Nat6Direction, Nat6Rule};
+
+    const EXT_IP6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x63,
+    ];
+
+    /// A Src rule translating the internal host to the external
+    /// address: the transit packet leaves with the external source, a
+    /// still-valid L4 checksum, and its hop limit decremented.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_nat6_transit_translated_and_forwarded() {
+        let mut router = make_v6_router();
+        assert!(router.nat6.add_rule(Nat6Rule {
+            old_ip6: PEER6_NET,
+            new_ip6: EXT_IP6,
+            direction: Nat6Direction::Src,
+        }));
+
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Source translated; destination and hop limit as usual.
+        assert!(frame[OFF_SRC..OFF_SRC + 16] == EXT_IP6);
+        assert!(frame[OFF_DST..OFF_DST + 16] == dst);
+        assert!(frame[OFF_HOP_LIMIT] == 63);
+    }
+
+    /// The local-vs-forward decision runs *after* translation: a Dst
+    /// rule that maps an address to the router's own makes the packet
+    /// local.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_nat6_local_decision_after_translation() {
+        let mut router = make_v6_router();
+        let ext_addr = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99,
+        ];
+        assert!(router.nat6.add_rule(Nat6Rule {
+            old_ip6: ext_addr,
+            new_ip6: OUR_IP6,
+            direction: Nat6Direction::Dst,
+        }));
+
+        // Addressed to the external address, not to us directly.
+        let mut frame = make_ipv6_frame(64, PEER6_NET, ext_addr);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Local);
+        // The delivered frame carries the restored destination.
+        assert!(frame[OFF_DST..OFF_DST + 16] == OUR_IP6);
+        assert!(frame[OFF_HOP_LIMIT] == 64); // untouched: not forwarded
+    }
+
+    /// Without matching rules the packet is forwarded as received.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_nat6_no_rule_untouched() {
+        let mut router = make_v6_router();
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
+        assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
+        assert!(frame[OFF_SRC..OFF_SRC + 16] == PEER6_NET);
+        assert!(frame[OFF_DST..OFF_DST + 16] == dst);
+    }
+
+    /// Control-plane NAT66 add/delete follows the table semantics.
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_apply_config_nat6_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        let rule = Nat6Rule {
+            old_ip6: PEER6_NET,
+            new_ip6: EXT_IP6,
+            direction: Nat6Direction::Src,
+        };
+        assert!(router.apply_config(ConfigOp::Nat6Add(rule)) == Ok(()));
+        assert!(router.nat6.rule_count() == 1);
+        // Identity rules are rejected by the decoder, and by the table.
+        assert!(!router.nat6.add_rule(Nat6Rule {
+            old_ip6: EXT_IP6,
+            new_ip6: EXT_IP6,
+            direction: Nat6Direction::Dst,
+        }));
+        assert!(router.apply_config(ConfigOp::Nat6Del(rule)) == Ok(()));
+        assert!(router.nat6.rule_count() == 0);
+        assert!(router.apply_config(ConfigOp::Nat6Del(rule)) == Err(ConfigError::NotFound));
     }
 }

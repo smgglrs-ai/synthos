@@ -18,6 +18,7 @@
 //! VLAN_ADD/DEL   [port:1][vid:2][mode:1]                               (4 bytes)
 //! TUNNEL_ADD/DEL [network:4][prefix_len:1][endpoint:4][vrf:1]         (10 bytes)
 //! VXLAN_ADD/DEL [vlan:2][vni:4][endpoint:4]                           (10 bytes)
+//! NAT6_ADD/DEL  [old_ip6:16][new_ip6:16][direction:1]                (33 bytes)
 //! ```
 //!
 //! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
@@ -46,6 +47,8 @@ pub const CMD_TUNNEL_ADD: u8 = 0x2A;
 pub const CMD_TUNNEL_DEL: u8 = 0x2B;
 pub const CMD_VXLAN_ADD: u8 = 0x2C;
 pub const CMD_VXLAN_DEL: u8 = 0x2D;
+pub const CMD_NAT6_ADD: u8 = 0x2E;
+pub const CMD_NAT6_DEL: u8 = 0x2F;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -87,6 +90,8 @@ pub enum ConfigOp {
     /// Identity is `(vlan, vni)`; the endpoint of the removed rule is
     /// irrelevant to the delete.
     VxlanDel { vlan: u16, vni: u32 },
+    Nat6Add(crate::nat6::Nat6Rule),
+    Nat6Del(crate::nat6::Nat6Rule),
 }
 
 /// Why a configuration request could not be applied.
@@ -375,6 +380,41 @@ pub fn decode_vxlan(data: &[u8]) -> Result<crate::vxlan::VxlanRule, ConfigError>
     })
 }
 
+/// Decode an IPv6 NAT add/delete payload.
+///
+/// Layout: `[old_ip6:16][new_ip6:16][direction:1]` (33 bytes).
+/// `direction` is 0 for source translation and 1 for destination
+/// translation. Identity rules (old == new) are rejected — they would
+/// only consume a table slot.
+pub fn decode_nat6(data: &[u8]) -> Result<crate::nat6::Nat6Rule, ConfigError> {
+    if data.len() < 33 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let direction = match crate::nat6::Nat6Direction::from_u8(data[32]) {
+        Some(d) => d,
+        None => return Err(ConfigError::Malformed),
+    };
+
+    let mut old_ip6 = [0u8; 16];
+    let mut new_ip6 = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        old_ip6[i] = data[i];
+        new_ip6[i] = data[16 + i];
+        i += 1;
+    }
+    if old_ip6 == new_ip6 {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(crate::nat6::Nat6Rule {
+        old_ip6,
+        new_ip6,
+        direction,
+    })
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -410,6 +450,8 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
             vlan: rule.vlan,
             vni: rule.vni,
         }),
+        CMD_NAT6_ADD => decode_nat6(payload).map(ConfigOp::Nat6Add),
+        CMD_NAT6_DEL => decode_nat6(payload).map(ConfigOp::Nat6Del),
         _ => Err(ConfigError::Malformed),
     }
 }
@@ -574,7 +616,9 @@ mod verification {
                 && cmd != CMD_TUNNEL_ADD
                 && cmd != CMD_TUNNEL_DEL
                 && cmd != CMD_VXLAN_ADD
-                && cmd != CMD_VXLAN_DEL,
+                && cmd != CMD_VXLAN_DEL
+                && cmd != CMD_NAT6_ADD
+                && cmd != CMD_NAT6_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -738,6 +782,55 @@ mod verification {
         bad_vrf[4] = 0;
         bad_vrf[9] = 255;
         assert!(decode_tunnel(&bad_vrf) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_nat6_roundtrip() {
+        let old_ip6: [u8; 16] = [
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+        ];
+        let new_ip6: [u8; 16] = [
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+        ];
+        kani::assume(old_ip6 != new_ip6);
+        let direction_byte: u8 = kani::any();
+        kani::assume(direction_byte <= 1);
+
+        let mut data = [0u8; 33];
+        data[..16].copy_from_slice(&old_ip6);
+        data[16..32].copy_from_slice(&new_ip6);
+        data[32] = direction_byte;
+
+        let rule = decode_nat6(&data).unwrap();
+        assert!(rule.old_ip6 == old_ip6);
+        assert!(rule.new_ip6 == new_ip6);
+        assert!(rule.direction.as_u8() == direction_byte);
+    }
+
+    #[kani::proof]
+    fn verify_decode_nat6_rejects_bad_input() {
+        let short = [0u8; 32];
+        assert!(decode_nat6(&short) == Err(ConfigError::Malformed));
+
+        // Unknown direction.
+        let mut bad_dir = [0u8; 33];
+        bad_dir[0] = 1;
+        bad_dir[16] = 2;
+        bad_dir[32] = 2;
+        assert!(decode_nat6(&bad_dir) == Err(ConfigError::Malformed));
+
+        // Identity rule.
+        let mut identity = [0u8; 33];
+        identity[0] = 1;
+        identity[16] = 1;
+        identity[32] = 0;
+        assert!(decode_nat6(&identity) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]

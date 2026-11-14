@@ -30,6 +30,7 @@ pub mod ipv4;
 pub mod ipv6;
 pub mod mirror;
 pub mod nat;
+pub mod nat6;
 pub mod ndp;
 pub mod rate_limit;
 pub mod rewrite;

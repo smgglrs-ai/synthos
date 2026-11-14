@@ -231,3 +231,25 @@ notes: |
     compositions are the heaviest formulas in the suite (double
     pipeline traversal, ~52G) — they run at a 64G cap, everything
     else fits in 48G.
+  - 2026-11-14: phase 3 slice 5 — IPv6 NAT (NAT66) — complete. A pure
+    libdatapath::nat6 module owns a Nat6Table of (old_ip6, new_ip6,
+    direction) rules applied first-to-last on the v6 transit path:
+    rewrite the address, then update the L4 checksum incrementally
+    (RFC 1624 word-by-word over the 16-byte address — O(1), no
+    segment re-read; TCP at l4+16, UDP at l4+6 with zero preserved,
+    ICMPv6 at l4+2). The mapping is invertible by construction (the
+    reversed rule restores the packet bit for bit — proven). A NAT6
+    node sits between IP6 input and FIB6 (node 15; MAX_NODES raised
+    16→24 for headroom) with the local-vs-forward decision after
+    translation, mirroring the v4 discipline; NDP messages are
+    consumed at input and never translated. NAPT66 deliberately
+    absent (non-standard, RFC 5902 discourages v6 NAT). Control wire
+    grows NAT6_ADD/DEL (0x2E/0x2F, 33-byte payload, identity rules
+    rejected); the policy server forwards 0x20..=0x2F. Also fixed in
+    this slice: the slice-4 commit claimed libsynthos vxlan_add/
+    vxlan_del client methods that a codegen script silently failed to
+    insert — both clients now carry vxlan and nat6 methods, verified
+    by grep and compile. NetControlPlane.tla models the NAT6 table as
+    a sixth bounded set (TLC: 7,314,025 distinct states, 34,076,986
+    generated, 0 violations). Remaining phase 3: SRv6, offload
+    equivalence.

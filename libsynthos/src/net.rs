@@ -257,6 +257,8 @@ const CMD_TUNNEL_ADD: u8 = 0x2A;
 const CMD_TUNNEL_DEL: u8 = 0x2B;
 const CMD_VXLAN_ADD: u8 = 0x2C;
 const CMD_VXLAN_DEL: u8 = 0x2D;
+const CMD_NAT6_ADD: u8 = 0x2E;
+const CMD_NAT6_DEL: u8 = 0x2F;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -324,6 +326,16 @@ pub struct TunnelConfig {
     pub prefix_len: u8,
     pub endpoint: [u8; 4],
     pub vrf: u8,
+}
+
+/// One IPv6 NAT rule: `old_ip6` becomes `new_ip6` in the chosen
+/// direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nat6Config {
+    pub old_ip6: [u8; 16],
+    pub new_ip6: [u8; 16],
+    /// 0 for source translation, 1 for destination translation.
+    pub direction: u8,
 }
 
 /// One VXLAN rule: frames of `vlan` are tunneled with `vni` toward
@@ -469,6 +481,16 @@ fn encode_vxlan(cmd: u8, rule: &VxlanConfig) -> [u8; 11] {
     buf
 }
 
+/// NAT6 wire layout: `[old_ip6:16][new_ip6:16][direction:1]`.
+fn encode_nat6(cmd: u8, rule: &Nat6Config) -> [u8; 34] {
+    let mut buf = [0u8; 34];
+    buf[0] = cmd;
+    buf[1..17].copy_from_slice(&rule.old_ip6);
+    buf[17..33].copy_from_slice(&rule.new_ip6);
+    buf[33] = rule.direction;
+    buf
+}
+
 /// Direct control client for the `net0` driver.
 ///
 /// The driver accepts these commands only from the kernel-registered
@@ -582,6 +604,29 @@ impl NetControl {
                 vrf,
             },
         ))
+    }
+
+    pub fn vxlan_add(&self, rule: &VxlanConfig) -> Result<(), ControlError> {
+        self.call(&encode_vxlan(CMD_VXLAN_ADD, rule))
+    }
+
+    pub fn vxlan_del(&self, vlan: u16, vni: u32) -> Result<(), ControlError> {
+        self.call(&encode_vxlan(
+            CMD_VXLAN_DEL,
+            &VxlanConfig {
+                vlan,
+                vni,
+                endpoint: [0; 4],
+            },
+        ))
+    }
+
+    pub fn nat6_add(&self, rule: &Nat6Config) -> Result<(), ControlError> {
+        self.call(&encode_nat6(CMD_NAT6_ADD, rule))
+    }
+
+    pub fn nat6_del(&self, rule: &Nat6Config) -> Result<(), ControlError> {
+        self.call(&encode_nat6(CMD_NAT6_DEL, rule))
     }
 }
 
@@ -713,6 +758,29 @@ impl NetConfig {
                 vrf,
             },
         ))
+    }
+
+    pub fn vxlan_add(&self, rule: &VxlanConfig) -> Result<(), ControlError> {
+        self.call(&encode_vxlan(CMD_VXLAN_ADD, rule))
+    }
+
+    pub fn vxlan_del(&self, vlan: u16, vni: u32) -> Result<(), ControlError> {
+        self.call(&encode_vxlan(
+            CMD_VXLAN_DEL,
+            &VxlanConfig {
+                vlan,
+                vni,
+                endpoint: [0; 4],
+            },
+        ))
+    }
+
+    pub fn nat6_add(&self, rule: &Nat6Config) -> Result<(), ControlError> {
+        self.call(&encode_nat6(CMD_NAT6_ADD, rule))
+    }
+
+    pub fn nat6_del(&self, rule: &Nat6Config) -> Result<(), ControlError> {
+        self.call(&encode_nat6(CMD_NAT6_DEL, rule))
     }
 }
 

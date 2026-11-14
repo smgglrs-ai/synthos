@@ -46,7 +46,7 @@ equivalence target is the *core forwarding architecture*:
 | IPv4 forwarding (FIB, TTL, checksum) | `fib` (longest-prefix match), `ipv4` (rewrite) | ✅ implemented |
 | ARP input/output | `arp` (cache, parse, builders) | ✅ implemented |
 | Conntrack (5-tuple flow table) | `conntrack` (flow table + state machine) | ✅ carried forward, on the transit path |
-| NAT | 1:1 static translation plus NAPT with conntrack-allocated ports/ICMP ids | ✅ implemented (TCP/UDP/ICMP echo) |
+| NAT | 1:1 static translation plus NAPT with conntrack-allocated ports/ICMP ids (v4); stateless 1:1 NAT66 (v6) | ✅ implemented (v4 TCP/UDP/ICMP echo; v6 1:1 with incremental checksums) |
 | ICMP error generation | `icmp_error` (RFC 792) | ✅ implemented |
 | IPv6 forwarding (FIB, hop limit) | `ipv6` + `fib::Fib6` (fixed-header parse, per-VRF 128-bit LPM, hop-limit rewrite) | ✅ implemented (phase 3 slice 1) |
 | IPv6 neighbor discovery | `ndp` (neighbor cache, NS/NA with ICMPv6 checksum, solicited NA replies, multicast NS) | ✅ implemented (phase 3 slice 1) |
@@ -251,8 +251,12 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   (vlan → vni, endpoint) rules, whole-frame L2 encapsulation in
   outer IPv4/UDP/VXLAN (port 4789, zero UDP checksum, VNI header),
   decapsulation re-entering at VLAN ingress so the inner frame is
-  re-classified, outer egress in the untagged underlay; still open:
-  SRv6), burst
+  re-classified, outer egress in the untagged underlay; slice 5 done:
+  NAT66 — stateless 1:1 v6 address translation with RFC 1624
+  incremental L4 checksum updates (TCP/UDP/ICMPv6; zero UDP checksums
+  preserved), a NAT6 node between IP6 input and FIB6 with the
+  local-vs-forward decision after translation, NAPT66 deliberately
+  absent as non-standard; still open: SRv6), burst
   API if profiling demands it, checksum
   offload with equivalence proofs, multi-queue, performance benchmark
   against grout's published numbers on identical hardware.

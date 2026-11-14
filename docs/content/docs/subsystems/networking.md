@@ -188,7 +188,34 @@ Phase 3 adds both tunnel families, sharing one TUNNEL node and the
   canonical networks, VNI and VLAN bounds enforced by the decoder;
   the policy server forwards `0x20`–`0x2D`.
 
+## IPv6 NAT
+
+Phase 3 adds stateless 1:1 IPv6 address translation (NAT66), the
+counterpart of the IPv4 static NAT:
+
+- **`nat6`** — a `Nat6Table` of `(old_ip6, new_ip6, direction)` rules
+  applied first-to-last on the v6 transit path. IPv6 has no header
+  checksum, but the TCP/UDP/ICMPv6 checksums cover the pseudo-header
+  addresses, so every translation updates them incrementally
+  (RFC 1624, word by word over the 16-byte address) — O(1), no
+  segment re-read. A zero UDP checksum ("not computed") is preserved.
+  The mapping is invertible by construction: the reversed rule
+  restores the original packet bit for bit, which is how return
+  traffic works.
+- **Placement** — a NAT6 node between IP6 input and FIB6, with the
+  local-vs-forward decision made *after* translation (the IPv4
+  discipline): a Dst rule can map an external address to the router's
+  own or to an internal host. NDP messages never reach it — they are
+  consumed at input as link-scoped traffic.
+- **NAPT66 is deliberately absent** — port-based v6 translation is
+  non-standard and RFC 5902 recommends against v6 NAT generally;
+  stateless 1:1 keeps the mapping invertible without flow state.
+- **Control wire** — `NAT6_ADD`/`NAT6_DEL` (`0x2E`/`0x2F`,
+  `[old_ip6:16][new_ip6:16][direction:1]`, 33 bytes; identity rules
+  rejected); the policy server forwards `0x20`–`0x2F`.
+
 ## Verified behaviors
+
 
 
 Kani harnesses in `libdatapath` prove, among others:
@@ -270,6 +297,10 @@ Kani harnesses in `libdatapath` prove, among others:
   routes the outer packet to the VTEP. A VXLAN packet addressed to
   the router is decapsulated and the inner frame re-classified from
   VLAN ingress and forwarded by its own destination.
+- An IPv6 Src rule rewrites the source address and keeps the L4
+  checksum valid; a Dst rule can make a packet local (the decision
+  runs after translation) or restore an internal destination. The
+  reversed rule restores the original packet bit for bit.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -286,6 +317,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `ndp` | IPv6 neighbor cache, NS/NA parse with checksum verification, NA/NS builders |
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
+| `nat6` | stateless 1:1 IPv6 address translation with incremental L4 checksum updates |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `icmpv6_error` | RFC 4443 error construction (unreachable, time exceeded) with pseudo-header checksum |
@@ -347,6 +379,8 @@ is the opcode; the remaining bytes are the payload.
 | `0x2B` | `TUNNEL_DEL` | same layout; `endpoint` ignored | 10 |
 | `0x2C` | `VXLAN_ADD` | `vlan:2, vni:4, endpoint:4` | 10 |
 | `0x2D` | `VXLAN_DEL` | same layout; `endpoint` ignored | 10 |
+| `0x2E` | `NAT6_ADD` | `old_ip6:16, new_ip6:16, direction:1` | 33 |
+| `0x2F` | `NAT6_DEL` | same layout | 33 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
@@ -375,7 +409,7 @@ a broker-side failure is never mistaken for a full table.
 | `5` | unavailable (policy server could not reach `net0`) |
 
 The policy server forwards only the configuration opcodes above
-(`0x20`–`0x2D`); it is a configuration broker, not a general proxy for
+(`0x20`–`0x2F`); it is a configuration broker, not a general proxy for
 `net0`.
 
 ### Boot policy
@@ -414,12 +448,12 @@ translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured.
 
-Phase 3 slices 1–4 are complete: IPv6 forwarding (FIB6, NDP,
+Phase 3 slices 1–5 are complete: IPv6 forwarding (FIB6, NDP,
 hop-limit rewrite), ICMPv6 error generation (unreachable,
 time-exceeded, with suppression rules), IP-in-IP tunnels
-(encapsulation before the FIB, decapsulation at input), and VXLAN
-(L2 encapsulation with re-classification at ingress, TUNNEL/VXLAN
-configuration over the mediated control plane). Remaining phase 3:
-IPv6 NAT/NAPT, SRv6, and hardware checksum offload under
-bit-exactness equivalence proofs. See `docs/grout-evaluation.md` for
-details.
+(encapsulation before the FIB, decapsulation at input), VXLAN
+(L2 encapsulation with re-classification at ingress), and stateless
+IPv6 NAT (1:1 translation with incremental L4 checksum updates), all
+configured over the mediated control plane. Remaining phase 3: SRv6
+and hardware checksum offload under bit-exactness equivalence proofs.
+See `docs/grout-evaluation.md` for details.
