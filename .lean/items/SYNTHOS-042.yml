@@ -197,3 +197,37 @@ notes: |
     set (TLC: 3,439,025 distinct states, 16,065,666 generated,
     0 violations). Remaining phase 3: IPv6 NAT/NAPT, VXLAN, offload
     equivalence.
+  - 2026-11-13: phase 3 slice 4 — VXLAN (RFC 7348) — complete. A pure
+    libdatapath::vxlan module owns a VxlanTable of (vlan → vni,
+    endpoint) rules and in-place L2 encapsulation/decapsulation:
+    encapsulate shifts the whole Ethernet frame right 50 bytes and
+    writes outer eth (placeholder dst, rewritten by next-hop
+    resolution) + outer IPv4 (protocol 17, TTL 64, fresh checksum,
+    dst the VTEP) + UDP (fixed src port, dst 4789, zero checksum as
+    RFC 7348 permits for L2 tunnels) + the 8-byte VXLAN header
+    (flags 0x08, 24-bit VNI); decapsulate strips all 50 bytes and
+    hands the inner Ethernet frame back to VLAN ingress, so the
+    inner frame is re-classified exactly as if received (correct L2
+    semantics; nesting bounded by the graph hop limit). The TUNNEL
+    node consults the IPIP table first (by translated destination)
+    then the VXLAN table (by the frame's VLAN); after VXLAN
+    encapsulation meta.vlan is cleared so the outer packet egresses
+    in the untagged underlay. The ip → vlan_in re-entry edge is the
+    graph's first real cycle, terminating via the structural hop
+    bound. Control wire grows VXLAN_ADD/DEL (0x2C/0x2D, 10-byte
+    payload, vlan 0 = untagged domain, 24-bit VNI bound); the policy
+    server forwards 0x20..=0x2D; libsynthos grows VxlanConfig +
+    vxlan_add/del. NetControlPlane.tla models the VXLAN table as a
+    fifth bounded set (TLC: 5,105,125 distinct states, 23,814,182
+    generated, 0 violations). Remaining phase 3: IPv6 NAT/NAPT,
+    SRv6, offload equivalence. Harness lessons from this slice: (1)
+    plain `cargo check` is blind to harness code (`#[cfg(kani)]`), so
+    pre-flight harness changes with a quick `cargo kani --harness`
+    compile or — better — (2) for fully-concrete harnesses, a tiny
+    host-side repro crate path-depending on libdatapath runs the
+    exact harness logic in seconds and catches setup bugs (a bad
+    checksum zeroing step cost three 25-minute Kani runs before the
+    repro found it instantly); (3) the two VXLAN end-to-end
+    compositions are the heaviest formulas in the suite (double
+    pipeline traversal, ~52G) — they run at a 64G cap, everything
+    else fits in 48G.

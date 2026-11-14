@@ -157,7 +157,7 @@
   <!-- TUNNEL -->
   <rect x="420" y="390" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>
   <text x="470" y="415" font-size="13" font-weight="600" fill="#e2e8f0" text-anchor="middle">TUNNEL</text>
-  <text x="470" y="432" font-size="10" fill="#94a3b8" text-anchor="middle">IP-in-IP encap/decap</text>
+  <text x="470" y="432" font-size="10" fill="#94a3b8" text-anchor="middle">IP-in-IP / VXLAN</text>
 
   <!-- FIB -->
   <rect x="560" y="300" width="100" height="56" rx="10" fill="#1e293b" stroke="#3b82f6" stroke-width="1.5"/>

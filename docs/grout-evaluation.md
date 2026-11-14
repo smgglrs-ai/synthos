@@ -54,7 +54,7 @@ equivalence target is the *core forwarding architecture*:
 | IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
-| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors done; IPIP done, VXLAN/SRv6 pending | ⬜ phase 3 (v6 + IPIP ✅) |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors done; IPIP + VXLAN done, SRv6 pending | ⬜ phase 3 (v6 + IPIP + VXLAN ✅) |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
 | Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
@@ -247,7 +247,12 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   NAT/NAPT), IP-in-IP (slice 3 done: tunnel rule table, encapsulation
   as a destination rewrite before the FIB, decapsulation at input for
   protocol-4 packets addressed to us, nested tunnels bounded by the
-  graph hop limit, TUNNEL control ops; still open: VXLAN, SRv6), burst
+  graph hop limit, TUNNEL control ops; slice 4 done: VXLAN —
+  (vlan → vni, endpoint) rules, whole-frame L2 encapsulation in
+  outer IPv4/UDP/VXLAN (port 4789, zero UDP checksum, VNI header),
+  decapsulation re-entering at VLAN ingress so the inner frame is
+  re-classified, outer egress in the untagged underlay; still open:
+  SRv6), burst
   API if profiling demands it, checksum
   offload with equivalence proofs, multi-queue, performance benchmark
   against grout's published numbers on identical hardware.

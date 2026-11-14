@@ -74,6 +74,12 @@ const EDGE_TO_NAT: EdgeId = EdgeId(1);
 /// itself be tunneled — nested encapsulation terminates because graph
 /// execution is hop-bounded).
 const EDGE_DECAP_TO_TUNNEL: EdgeId = EdgeId(2);
+/// IP input: a VXLAN packet addressed to us is decapsulated and the
+/// inner Ethernet frame re-enters the pipeline at VLAN ingress — the
+/// correct semantics for an L2 tunnel, re-classifying the inner frame
+/// (VLAN, ARP/IP) exactly as if received. The resulting cycle is
+/// bounded by the graph's hop limit.
+const EDGE_VXLAN_DECAP_TO_VLAN_IN: EdgeId = EdgeId(3);
 // IPv6 input: NDP messages go to local neighbor processing
 const EDGE_TO_NDP: EdgeId = EdgeId(1);
 const EDGE_TO_FIB6: EdgeId = EdgeId(2);
@@ -156,6 +162,7 @@ pub struct Router {
     pub nat: NatTable,
     pub napt: NaptTable,
     pub tunnel: crate::ipip::TunnelTable,
+    pub vxlan: crate::vxlan::VxlanTable,
     pub our_mac: [u8; 6],
     pub our_ip: [u8; 4],
     pub our_ip6: [u8; 16],
@@ -180,6 +187,7 @@ impl Router {
             nat: NatTable::new(),
             napt: NaptTable::new(),
             tunnel: crate::ipip::TunnelTable::new(),
+            vxlan: crate::vxlan::VxlanTable::new(),
             our_mac,
             our_ip,
             our_ip6,
@@ -312,6 +320,20 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::VxlanAdd(rule) => {
+                if self.vxlan.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::VxlanDel { vlan, vni } => {
+                if self.vxlan.remove_rule(vlan, vni) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -343,6 +365,7 @@ impl Router {
         g.wire(vlan_in, EDGE_TO_IPV6, ip6);
         g.wire(ip, EDGE_TO_NAT, nat);
         g.wire(ip, EDGE_DECAP_TO_TUNNEL, tunnel);
+        g.wire(ip, EDGE_VXLAN_DECAP_TO_VLAN_IN, vlan_in);
         g.wire(nat, EDGE_FIB_LOOKUP, tunnel);
         g.wire(tunnel, EDGE_TUNNEL_TO_FIB, fib);
         g.wire(fib, EDGE_FIB_HIT, fwd);
@@ -813,6 +836,25 @@ impl Router {
             };
         }
 
+        // Decapsulation: a VXLAN packet addressed to us — the inner
+        // Ethernet frame re-enters at VLAN ingress.
+        if info.protocol == 17
+            && info.dst_ip == self.our_ip
+            && !ipv4::is_fragment(pkt_slice)
+            && crate::vxlan::is_vxlan(pkt_slice)
+        {
+            return match crate::vxlan::decapsulate(pkt, len) {
+                Some(new_len) => {
+                    meta.len = new_len as u16;
+                    EDGE_VXLAN_DECAP_TO_VLAN_IN
+                }
+                None => {
+                    self.counters.increment_tunnel_dropped();
+                    EDGE_DROP
+                }
+            };
+        }
+
         meta.protocol = info.protocol;
         meta.l4_offset = (ipv4::ETH_HDR_LEN + info.header_len) as u8;
         EDGE_TO_NAT
@@ -846,6 +888,32 @@ impl Router {
                     // No room for the outer header (exact-length
                     // buffer) — never forward the inner packet
                     // untranslated toward the endpoint.
+                    self.counters.increment_tunnel_dropped();
+                    EDGE_DROP
+                }
+            };
+        }
+        // VXLAN: wrap the whole Ethernet frame of a matching L2
+        // domain toward the VTEP. The outer frame is a fresh untagged
+        // packet, so its egress VLAN is the untagged (underlay)
+        // domain regardless of the inner frame's VLAN.
+        if let Some(rule) = self.vxlan.match_rule(meta.vlan) {
+            return match crate::vxlan::encapsulate(
+                pkt,
+                len,
+                rule.vni,
+                &rule.endpoint,
+                &self.our_mac,
+                &self.our_ip,
+            ) {
+                Some(new_len) => {
+                    meta.len = new_len as u16;
+                    meta.vlan = 0;
+                    meta.protocol = 17;
+                    meta.l4_offset = 42;
+                    EDGE_TUNNEL_TO_FIB
+                }
+                None => {
                     self.counters.increment_tunnel_dropped();
                     EDGE_DROP
                 }
@@ -2882,7 +2950,7 @@ mod verification {
     /// is dropped and counted rather than forwarded toward the
     /// endpoint untranslated.
     #[kani::proof]
-    #[kani::unwind(60)]
+    #[kani::unwind(50)]
     fn verify_tunnel_without_room_is_dropped() {
         let mut router = make_tunnel_router();
         let mut frame = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 8, 8]);
@@ -2995,4 +3063,179 @@ mod verification {
     // use of `meta.vrf` for table lookups is proven by the route-VRF
     // harnesses (`verify_process_in_vrf_selects_partition`,
     // `verify_ipv6_vrf_partitions`).
+
+    // ----------------------- VXLAN harnesses -----------------------
+
+    use crate::vxlan::VxlanRule;
+
+    /// A router with a VXLAN rule for VLAN 10 and a route to the VTEP.
+    fn make_vxlan_router() -> Router {
+        let mut r = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(r.vxlan.add_rule(VxlanRule {
+            vlan: 10,
+            vni: 100,
+            endpoint: ENDPOINT,
+        }));
+        assert!(r.fib.add_route(Route {
+            network: [203, 0, 113, 0],
+            prefix_len: 24,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        r.arp.learn(GATEWAY, GATEWAY_MAC);
+        r
+    }
+
+    /// A minimal 34-byte inner frame (Ethernet + IPv4 header, protocol
+    /// 59, no L4): the heavy VXLAN harnesses skip conntrack with it,
+    /// which is not what they test.
+    fn make_minimal_inner() -> [u8; 34] {
+        let mut inner = [0u8; 34];
+        inner[12] = 0x08;
+        inner[13] = 0x00;
+        inner[14] = 0x45;
+        inner[17] = 20; // total length
+        inner[22] = 64;
+        inner[23] = 59; // no next header
+        inner[26..30].copy_from_slice(&[192, 168, 1, 10]);
+        inner[30..34].copy_from_slice(&[8, 8, 4, 4]);
+        let c = crate::ipv4::checksum(&inner[14..34]);
+        inner[24] = (c >> 8) as u8;
+        inner[25] = c as u8;
+        inner
+    }
+
+    /// A frame in VLAN 10 is wrapped whole: outer IPv4/UDP/VXLAN
+    /// toward the VTEP, VNI set, inner Ethernet frame verbatim, and
+    /// the outer packet routed and TTL-decremented. The inner frame is
+    /// a minimal no-L4 packet (protocol 59) so conntrack is skipped —
+    /// the property under test is the encapsulation and outer routing,
+    /// not flow tracking.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn verify_vxlan_encapsulates_and_forwards() {
+        let mut router = make_vxlan_router();
+        assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
+
+        let inner = make_minimal_inner();
+        let mut buf = [0u8; 128];
+        buf[..34].copy_from_slice(&inner);
+
+        let action = router.process_frame_in_vrf(&mut buf, 34, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(router.frame_len() == 34 + 50);
+
+        // Outer headers: UDP to 4789, addressed to the VTEP, valid IP
+        // checksum, TTL decremented by the forwarding rewrite.
+        assert!(buf[22] == 63 && buf[23] == 17);
+        assert!(buf[26..30] == OUR_IP);
+        assert!(buf[30..34] == ENDPOINT);
+        assert!(crate::ipv4::verify_checksum(&buf[..84]));
+        assert!(buf[36] == 0x12 && buf[37] == 0xB5); // port 4789
+        assert!(buf[40] == 0 && buf[41] == 0); // zero UDP checksum
+        assert!(crate::vxlan::vni_of(&buf[..84]) == 100);
+        // Inner Ethernet frame verbatim after the outer headers.
+        let mut i = 0;
+        while i < 34 {
+            assert!(buf[50 + i] == inner[i]);
+            i += 1;
+        }
+        // Outer Ethernet rewritten to the next hop.
+        assert!(buf[0..6] == GATEWAY_MAC);
+        assert!(buf[6..12] == OUR_MAC);
+    }
+
+    /// A frame in a VLAN with no VXLAN rule is forwarded untouched.
+    #[kani::proof]
+    #[kani::unwind(32)]
+    fn verify_vxlan_no_match_forwards_inner() {
+        let mut router = make_vxlan_router();
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        // VLAN 20 has no VXLAN rule.
+        assert!(router.vlan.add_rule(vlan_rule(0, 20, VlanMode::Access)));
+
+        let inner = make_ipv4_frame_compact(64, [192, 168, 1, 10], [8, 8, 4, 4]);
+        let mut buf = [0u8; 128];
+        buf[..42].copy_from_slice(&inner);
+
+        let action = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(router.frame_len() == 42);
+        assert!(buf[23] == 6); // not encapsulated
+    }
+
+    /// A VXLAN packet addressed to us is decapsulated and the inner
+    /// Ethernet frame re-enters the pipeline: it is re-classified by
+    /// VLAN and forwarded by its own destination. The inner frame is
+    /// a minimal no-L4 packet (protocol 59) so conntrack is skipped —
+    /// this harness traverses the pipeline twice (outer decap + inner
+    /// forward), and its formula is the largest in the suite.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn verify_vxlan_packet_is_decapsulated() {
+        // Ingress port carries no VLAN rules: the decapsulated inner
+        // frame is classified into the untagged domain, where no VXLAN
+        // rule applies, so the decap is observable as plain
+        // forwarding. (With a VXLAN rule for the inner VLAN the frame
+        // would be re-encapsulated — a tunnel loop bounded by the
+        // graph hop limit.)
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.fib.add_route(Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: GATEWAY,
+            port: 0,
+            vrf: 0,
+        }));
+        router.arp.learn(GATEWAY, GATEWAY_MAC);
+
+        let inner = make_minimal_inner();
+        let mut buf = [0u8; 128];
+        buf[..34].copy_from_slice(&inner);
+        let len = crate::vxlan::encapsulate(&mut buf, 34, 100, &OUR_IP, &OUR_MAC, &OUR_IP)
+            .unwrap();
+        // Rewrite the outer source to the remote VTEP (encapsulate
+        // wrote our address as the outer source). Zero the checksum
+        // field before recomputing — the sum covers it.
+        buf[26..30].copy_from_slice(&[9, 9, 9, 9]);
+        buf[24] = 0;
+        buf[25] = 0;
+        let c = crate::ipv4::checksum(&buf[14..34]);
+        buf[24] = (c >> 8) as u8;
+        buf[25] = c as u8;
+
+        let action = router.process_frame_in_vrf(&mut buf, len as u16, 0, 0);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // The inner frame was decapsulated, re-classified (untagged,
+        // no rule) and forwarded: TTL decremented on the inner header.
+        assert!(router.frame_len() == 34);
+        assert!(buf[22] == 63);
+        assert!(buf[30..34] == [8, 8, 4, 4]);
+        assert!(crate::ipv4::verify_checksum(&buf[..34]));
+    }
+
+    /// Control-plane VXLAN add/delete follows the table semantics.
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn verify_apply_config_vxlan_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.apply_config(ConfigOp::VxlanAdd(VxlanRule {
+            vlan: 10,
+            vni: 100,
+            endpoint: ENDPOINT,
+        })) == Ok(()));
+        assert!(router.vxlan.match_rule(10).is_some());
+
+        assert!(router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 }) == Ok(()));
+        assert!(router.vxlan.rule_count() == 0);
+        assert!(router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 })
+            == Err(ConfigError::NotFound));
+    }
 }

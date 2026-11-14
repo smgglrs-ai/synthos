@@ -17,6 +17,7 @@
 //! NAT_ADD/DEL    [old_ip:4][new_ip:4][direction:1]                     (9 bytes)
 //! VLAN_ADD/DEL   [port:1][vid:2][mode:1]                               (4 bytes)
 //! TUNNEL_ADD/DEL [network:4][prefix_len:1][endpoint:4][vrf:1]         (10 bytes)
+//! VXLAN_ADD/DEL [vlan:2][vni:4][endpoint:4]                           (10 bytes)
 //! ```
 //!
 //! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
@@ -43,6 +44,8 @@ pub const CMD_ROUTE6_ADD: u8 = 0x28;
 pub const CMD_ROUTE6_DEL: u8 = 0x29;
 pub const CMD_TUNNEL_ADD: u8 = 0x2A;
 pub const CMD_TUNNEL_DEL: u8 = 0x2B;
+pub const CMD_VXLAN_ADD: u8 = 0x2C;
+pub const CMD_VXLAN_DEL: u8 = 0x2D;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -80,6 +83,10 @@ pub enum ConfigOp {
         prefix_len: u8,
         vrf: u8,
     },
+    VxlanAdd(crate::vxlan::VxlanRule),
+    /// Identity is `(vlan, vni)`; the endpoint of the removed rule is
+    /// irrelevant to the delete.
+    VxlanDel { vlan: u16, vni: u32 },
 }
 
 /// Why a configuration request could not be applied.
@@ -340,6 +347,34 @@ pub fn decode_tunnel(data: &[u8]) -> Result<crate::ipip::TunnelRule, ConfigError
     Ok(rule)
 }
 
+/// Decode a VXLAN add/delete payload.
+///
+/// Layout: `[vlan:2][vni:4][endpoint:4]` (10 bytes). `vlan` 0 names
+/// the untagged domain; VIDs 1..=4094 are accepted. Delete carries the
+/// same layout; the endpoint is ignored because identity is
+/// `(vlan, vni)`.
+pub fn decode_vxlan(data: &[u8]) -> Result<crate::vxlan::VxlanRule, ConfigError> {
+    if data.len() < 10 {
+        return Err(ConfigError::Malformed);
+    }
+
+    let vlan = ((data[0] as u16) << 8) | data[1] as u16;
+    if vlan != 0 && !crate::vlan::valid_vid(vlan) {
+        return Err(ConfigError::Malformed);
+    }
+
+    let vni = ((data[2] as u32) << 16) | ((data[3] as u32) << 8) | data[4] as u32;
+    if vni > 0xFF_FFFF {
+        return Err(ConfigError::Malformed);
+    }
+
+    Ok(crate::vxlan::VxlanRule {
+        vlan,
+        vni,
+        endpoint: [data[6], data[7], data[8], data[9]],
+    })
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -369,6 +404,11 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
             network: rule.network,
             prefix_len: rule.prefix_len,
             vrf: rule.vrf,
+        }),
+        CMD_VXLAN_ADD => decode_vxlan(payload).map(ConfigOp::VxlanAdd),
+        CMD_VXLAN_DEL => decode_vxlan(payload).map(|rule| ConfigOp::VxlanDel {
+            vlan: rule.vlan,
+            vni: rule.vni,
         }),
         _ => Err(ConfigError::Malformed),
     }
@@ -532,7 +572,9 @@ mod verification {
                 && cmd != CMD_ROUTE6_ADD
                 && cmd != CMD_ROUTE6_DEL
                 && cmd != CMD_TUNNEL_ADD
-                && cmd != CMD_TUNNEL_DEL,
+                && cmd != CMD_TUNNEL_DEL
+                && cmd != CMD_VXLAN_ADD
+                && cmd != CMD_VXLAN_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -696,6 +738,48 @@ mod verification {
         bad_vrf[4] = 0;
         bad_vrf[9] = 255;
         assert!(decode_tunnel(&bad_vrf) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_vxlan_roundtrip() {
+        let vlan: u16 = kani::any();
+        kani::assume(vlan == 0 || crate::vlan::valid_vid(vlan));
+        let vni: u32 = kani::any();
+        kani::assume(vni <= 0xFF_FFFF);
+        let endpoint: [u8; 4] = [kani::any(), kani::any(), kani::any(), kani::any()];
+
+        let data = [
+            (vlan >> 8) as u8,
+            vlan as u8,
+            (vni >> 16) as u8,
+            (vni >> 8) as u8,
+            vni as u8,
+            0,
+            endpoint[0],
+            endpoint[1],
+            endpoint[2],
+            endpoint[3],
+        ];
+        let rule = decode_vxlan(&data).unwrap();
+        assert!(rule.vlan == vlan);
+        assert!(rule.vni == vni);
+        assert!(rule.endpoint == endpoint);
+    }
+
+    #[kani::proof]
+    fn verify_decode_vxlan_rejects_bad_input() {
+        let short = [0u8; 9];
+        assert!(decode_vxlan(&short) == Err(ConfigError::Malformed));
+
+        // Reserved VLAN id.
+        let mut bad_vlan = [0u8; 10];
+        bad_vlan[0] = 0x0F;
+        bad_vlan[1] = 0xFF; // 4095
+        assert!(decode_vxlan(&bad_vlan) == Err(ConfigError::Malformed));
+
+        // (The VNI bound is structural: three wire bytes cannot
+        // express more than 24 bits, so no payload can exceed it.
+        // The decoder's check is defense in depth for the struct API.)
     }
 
     #[kani::proof]

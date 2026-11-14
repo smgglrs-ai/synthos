@@ -255,6 +255,8 @@ const CMD_ROUTE6_ADD: u8 = 0x28;
 const CMD_ROUTE6_DEL: u8 = 0x29;
 const CMD_TUNNEL_ADD: u8 = 0x2A;
 const CMD_TUNNEL_DEL: u8 = 0x2B;
+const CMD_VXLAN_ADD: u8 = 0x2C;
+const CMD_VXLAN_DEL: u8 = 0x2D;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -322,6 +324,17 @@ pub struct TunnelConfig {
     pub prefix_len: u8,
     pub endpoint: [u8; 4],
     pub vrf: u8,
+}
+
+/// One VXLAN rule: frames of `vlan` are tunneled with `vni` toward
+/// `endpoint`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VxlanConfig {
+    /// 0 names the untagged domain.
+    pub vlan: u16,
+    /// 24-bit VXLAN network identifier.
+    pub vni: u32,
+    pub endpoint: [u8; 4],
 }
 
 /// How a port carries a VLAN.
@@ -438,6 +451,21 @@ fn encode_tunnel(cmd: u8, rule: &TunnelConfig) -> [u8; 11] {
     buf[5] = rule.prefix_len;
     buf[6..10].copy_from_slice(&rule.endpoint);
     buf[10] = rule.vrf;
+    buf
+}
+
+/// VXLAN wire layout: `[vlan:2][vni:4][endpoint:4]`. Delete carries
+/// the same layout; the driver ignores the endpoint because identity
+/// is `(vlan, vni)`.
+fn encode_vxlan(cmd: u8, rule: &VxlanConfig) -> [u8; 11] {
+    let mut buf = [0u8; 11];
+    buf[0] = cmd;
+    buf[1] = (rule.vlan >> 8) as u8;
+    buf[2] = rule.vlan as u8;
+    buf[3] = (rule.vni >> 16) as u8;
+    buf[4] = (rule.vni >> 8) as u8;
+    buf[5] = rule.vni as u8;
+    buf[6..10].copy_from_slice(&rule.endpoint);
     buf
 }
 
@@ -803,6 +831,23 @@ mod verification {
         assert!(add[1..17] == del[1..17]);
         assert!(add[17] == del[17]);
         assert!(add[35] == del[35]);
+    }
+
+    #[kani::proof]
+    fn verify_encode_vxlan_layout() {
+        let rule = VxlanConfig {
+            vlan: kani::any(),
+            vni: kani::any(),
+            endpoint: [kani::any(), kani::any(), kani::any(), kani::any()],
+        };
+        let buf = encode_vxlan(CMD_VXLAN_ADD, &rule);
+        assert!(buf[0] == CMD_VXLAN_ADD);
+        assert!(buf[1] == (rule.vlan >> 8) as u8);
+        assert!(buf[2] == rule.vlan as u8);
+        assert!(buf[3] == (rule.vni >> 16) as u8);
+        assert!(buf[4] == (rule.vni >> 8) as u8);
+        assert!(buf[5] == rule.vni as u8);
+        assert!(buf[6..10] == rule.endpoint);
     }
 
     #[kani::proof]
