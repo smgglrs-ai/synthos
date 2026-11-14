@@ -32,6 +32,7 @@ pub mod mirror;
 pub mod nat;
 pub mod nat6;
 pub mod ndp;
+pub mod srv6;
 pub mod rate_limit;
 pub mod rewrite;
 pub mod router;

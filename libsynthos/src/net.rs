@@ -259,6 +259,8 @@ const CMD_VXLAN_ADD: u8 = 0x2C;
 const CMD_VXLAN_DEL: u8 = 0x2D;
 const CMD_NAT6_ADD: u8 = 0x2E;
 const CMD_NAT6_DEL: u8 = 0x2F;
+const CMD_SRV6_SID_ADD: u8 = 0x30;
+const CMD_SRV6_SID_DEL: u8 = 0x31;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -491,6 +493,21 @@ fn encode_nat6(cmd: u8, rule: &Nat6Config) -> [u8; 34] {
     buf
 }
 
+/// One SRv6 local SID: packets addressed to this segment are
+/// End-processed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Srv6SidConfig {
+    pub sid: [u8; 16],
+}
+
+/// SRv6 SID wire layout: `[sid:16]`.
+fn encode_srv6_sid(cmd: u8, rule: &Srv6SidConfig) -> [u8; 17] {
+    let mut buf = [0u8; 17];
+    buf[0] = cmd;
+    buf[1..17].copy_from_slice(&rule.sid);
+    buf
+}
+
 /// Direct control client for the `net0` driver.
 ///
 /// The driver accepts these commands only from the kernel-registered
@@ -627,6 +644,14 @@ impl NetControl {
 
     pub fn nat6_del(&self, rule: &Nat6Config) -> Result<(), ControlError> {
         self.call(&encode_nat6(CMD_NAT6_DEL, rule))
+    }
+
+    pub fn srv6_sid_add(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, &Srv6SidConfig { sid: *sid }))
+    }
+
+    pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_DEL, &Srv6SidConfig { sid: *sid }))
     }
 }
 
@@ -781,6 +806,14 @@ impl NetConfig {
 
     pub fn nat6_del(&self, rule: &Nat6Config) -> Result<(), ControlError> {
         self.call(&encode_nat6(CMD_NAT6_DEL, rule))
+    }
+
+    pub fn srv6_sid_add(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, &Srv6SidConfig { sid: *sid }))
+    }
+
+    pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_DEL, &Srv6SidConfig { sid: *sid }))
     }
 }
 

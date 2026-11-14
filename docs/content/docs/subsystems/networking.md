@@ -214,7 +214,31 @@ counterpart of the IPv4 static NAT:
   `[old_ip6:16][new_ip6:16][direction:1]`, 33 bytes; identity rules
   rejected); the policy server forwards `0x20`–`0x2F`.
 
+## SRv6
+
+Phase 3 adds the SRv6 End behavior (RFC 8754 §4.1), the plain segment
+endpoint:
+
+- **`srv6`** — SRH parsing (routing header type 4 directly after the
+  fixed IPv6 header — preceding extension headers and post-list TLVs
+  are a documented limitation), a `Srv6Table` of local SIDs, and the
+  End processing: when a transit packet's destination is a configured
+  local SID and the SRH has segments left, decrement
+  `segments_left`, set the destination to the next segment, and
+  continue — the rewritten destination is what NAT66 and the FIB6 then
+  see. Final segments (`segments_left == 0`) and packets without a
+  matching SID are forwarded as received.
+- **Checksum discipline** — L4 checksums are deliberately NOT updated
+  by End processing: they are computed by the source over the final
+  destination and only become valid there; intermediate segment
+  rewrites are invisible to them. The hop limit is left to the
+  ordinary forwarding rewrite.
+- **Control wire** — `SRV6_SID_ADD`/`SRV6_SID_DEL` (`0x30`/`0x31`,
+  `[sid:16]`, 16 bytes, idempotent add); the policy server forwards
+  `0x20`–`0x31`.
+
 ## Verified behaviors
+
 
 
 
@@ -301,6 +325,11 @@ Kani harnesses in `libdatapath` prove, among others:
   checksum valid; a Dst rule can make a packet local (the decision
   runs after translation) or restore an internal destination. The
   reversed rule restores the original packet bit for bit.
+- An SRv6 packet whose destination is a configured local SID with
+  segments left is End-processed (segments_left decremented,
+  destination set to the next segment, L4 checksum bytes untouched)
+  and routed by the rewritten destination; final segments and
+  non-local SIDs forward as received.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -318,6 +347,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `conntrack` | 5-tuple flow table with state machine, NAT reservations, reverse lookup |
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
 | `nat6` | stateless 1:1 IPv6 address translation with incremental L4 checksum updates |
+| `srv6` | SRv6 End behavior: SRH parse, local-SID table, segment advance |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `icmpv6_error` | RFC 4443 error construction (unreachable, time exceeded) with pseudo-header checksum |
@@ -381,6 +411,8 @@ is the opcode; the remaining bytes are the payload.
 | `0x2D` | `VXLAN_DEL` | same layout; `endpoint` ignored | 10 |
 | `0x2E` | `NAT6_ADD` | `old_ip6:16, new_ip6:16, direction:1` | 33 |
 | `0x2F` | `NAT6_DEL` | same layout | 33 |
+| `0x30` | `SRV6_SID_ADD` | `sid:16` | 16 |
+| `0x31` | `SRV6_SID_DEL` | same layout | 16 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is
@@ -409,7 +441,7 @@ a broker-side failure is never mistaken for a full table.
 | `5` | unavailable (policy server could not reach `net0`) |
 
 The policy server forwards only the configuration opcodes above
-(`0x20`–`0x2F`); it is a configuration broker, not a general proxy for
+(`0x20`–`0x31`); it is a configuration broker, not a general proxy for
 `net0`.
 
 ### Boot policy
@@ -448,12 +480,13 @@ translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured.
 
-Phase 3 slices 1–5 are complete: IPv6 forwarding (FIB6, NDP,
+Phase 3 slices 1–6 are complete: IPv6 forwarding (FIB6, NDP,
 hop-limit rewrite), ICMPv6 error generation (unreachable,
 time-exceeded, with suppression rules), IP-in-IP tunnels
 (encapsulation before the FIB, decapsulation at input), VXLAN
-(L2 encapsulation with re-classification at ingress), and stateless
-IPv6 NAT (1:1 translation with incremental L4 checksum updates), all
-configured over the mediated control plane. Remaining phase 3: SRv6
-and hardware checksum offload under bit-exactness equivalence proofs.
-See `docs/grout-evaluation.md` for details.
+(L2 encapsulation with re-classification at ingress), stateless
+IPv6 NAT (1:1 translation with incremental L4 checksum updates), and
+the SRv6 End behavior (SRH parsing, local-SID gating, segment
+advance), all configured over the mediated control plane. Remaining
+phase 3: hardware checksum offload under bit-exactness equivalence
+proofs. See `docs/grout-evaluation.md` for details.

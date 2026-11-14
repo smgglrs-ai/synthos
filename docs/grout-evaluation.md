@@ -54,7 +54,7 @@ equivalence target is the *core forwarding architecture*:
 | IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
-| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors done; IPIP + VXLAN done, SRv6 pending | ⬜ phase 3 (v6 + IPIP + VXLAN ✅) |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors; IPIP + VXLAN tunnels; SRv6 End | ✅ implemented (End behavior; extension-header chains and other SID flavors pending) |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
 | Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
@@ -256,7 +256,11 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   incremental L4 checksum updates (TCP/UDP/ICMPv6; zero UDP checksums
   preserved), a NAT6 node between IP6 input and FIB6 with the
   local-vs-forward decision after translation, NAPT66 deliberately
-  absent as non-standard; still open: SRv6), burst
+  absent as non-standard; slice 6 done: SRv6 End — SRH parsing
+  (directly after the fixed header; preceding extension headers and
+  TLVs documented out), local-SID gating, segment advance with the
+  final-destination L4 checksum discipline; still open: extension
+  header chains, End.X/flavors), burst
   API if profiling demands it, checksum
   offload with equivalence proofs, multi-queue, performance benchmark
   against grout's published numbers on identical hardware.

@@ -19,6 +19,7 @@
 //! TUNNEL_ADD/DEL [network:4][prefix_len:1][endpoint:4][vrf:1]         (10 bytes)
 //! VXLAN_ADD/DEL [vlan:2][vni:4][endpoint:4]                           (10 bytes)
 //! NAT6_ADD/DEL  [old_ip6:16][new_ip6:16][direction:1]                (33 bytes)
+//! SRV6_SID_ADD/DEL [sid:16]                                          (16 bytes)
 //! ```
 //!
 //! `direction` is 0 for source NAT and 1 for destination NAT. `vrf` is
@@ -49,6 +50,8 @@ pub const CMD_VXLAN_ADD: u8 = 0x2C;
 pub const CMD_VXLAN_DEL: u8 = 0x2D;
 pub const CMD_NAT6_ADD: u8 = 0x2E;
 pub const CMD_NAT6_DEL: u8 = 0x2F;
+pub const CMD_SRV6_SID_ADD: u8 = 0x30;
+pub const CMD_SRV6_SID_DEL: u8 = 0x31;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -92,6 +95,8 @@ pub enum ConfigOp {
     VxlanDel { vlan: u16, vni: u32 },
     Nat6Add(crate::nat6::Nat6Rule),
     Nat6Del(crate::nat6::Nat6Rule),
+    Srv6SidAdd([u8; 16]),
+    Srv6SidDel([u8; 16]),
 }
 
 /// Why a configuration request could not be applied.
@@ -415,6 +420,20 @@ pub fn decode_nat6(data: &[u8]) -> Result<crate::nat6::Nat6Rule, ConfigError> {
     })
 }
 
+/// Decode an SRv6 local-SID add/delete payload: `[sid:16]`.
+pub fn decode_srv6_sid(data: &[u8]) -> Result<[u8; 16], ConfigError> {
+    if data.len() < 16 {
+        return Err(ConfigError::Malformed);
+    }
+    let mut sid = [0u8; 16];
+    let mut i = 0;
+    while i < 16 {
+        sid[i] = data[i];
+        i += 1;
+    }
+    Ok(sid)
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -452,6 +471,8 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         }),
         CMD_NAT6_ADD => decode_nat6(payload).map(ConfigOp::Nat6Add),
         CMD_NAT6_DEL => decode_nat6(payload).map(ConfigOp::Nat6Del),
+        CMD_SRV6_SID_ADD => decode_srv6_sid(payload).map(ConfigOp::Srv6SidAdd),
+        CMD_SRV6_SID_DEL => decode_srv6_sid(payload).map(ConfigOp::Srv6SidDel),
         _ => Err(ConfigError::Malformed),
     }
 }
@@ -618,7 +639,9 @@ mod verification {
                 && cmd != CMD_VXLAN_ADD
                 && cmd != CMD_VXLAN_DEL
                 && cmd != CMD_NAT6_ADD
-                && cmd != CMD_NAT6_DEL,
+                && cmd != CMD_NAT6_DEL
+                && cmd != CMD_SRV6_SID_ADD
+                && cmd != CMD_SRV6_SID_DEL,
         );
         let payload = [0u8; 16];
         assert!(decode(cmd, &payload) == Err(ConfigError::Malformed));
@@ -831,6 +854,21 @@ mod verification {
         identity[16] = 1;
         identity[32] = 0;
         assert!(decode_nat6(&identity) == Err(ConfigError::Malformed));
+    }
+
+    #[kani::proof]
+    fn verify_decode_srv6_sid_roundtrip() {
+        let sid: [u8; 16] = [
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(), kani::any(), kani::any(), kani::any(),
+        ];
+        let mut data = [0u8; 16];
+        data.copy_from_slice(&sid);
+        assert!(decode_srv6_sid(&data) == Ok(sid));
+        let short = [0u8; 15];
+        assert!(decode_srv6_sid(&short) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]

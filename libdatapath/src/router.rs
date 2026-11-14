@@ -59,6 +59,7 @@ pub const NODE_FIB6: NodeId = NodeId(12);
 pub const NODE_FWD6: NodeId = NodeId(13);
 pub const NODE_TUNNEL: NodeId = NodeId(14);
 pub const NODE_NAT6: NodeId = NodeId(15);
+pub const NODE_SRV6: NodeId = NodeId(16);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
@@ -83,9 +84,12 @@ const EDGE_DECAP_TO_TUNNEL: EdgeId = EdgeId(2);
 const EDGE_VXLAN_DECAP_TO_VLAN_IN: EdgeId = EdgeId(3);
 // IPv6 input: NDP messages go to local neighbor processing
 const EDGE_TO_NDP: EdgeId = EdgeId(1);
-/// IPv6 input: transit traffic goes to NAT66 before the FIB6 lookup
-/// — the same translate-then-decide discipline as the IPv4 path.
-const EDGE_TO_NAT6: EdgeId = EdgeId(2);
+/// IPv6 input: transit traffic goes to SRv6 End processing, then
+/// NAT66, then the FIB6 lookup — the same translate-then-decide
+/// discipline as the IPv4 path.
+const EDGE_TO_SRV6: EdgeId = EdgeId(2);
+// SRv6: after End processing (or a pass-through), continue to NAT66
+const EDGE_SRV6_TO_NAT6: EdgeId = EdgeId(1);
 // NAT6: after translation, continue to the FIB6 lookup
 const EDGE_NAT6_TO_FIB6: EdgeId = EdgeId(1);
 // FIB6 lookup
@@ -167,6 +171,7 @@ pub struct Router {
     pub nat: NatTable,
     pub napt: NaptTable,
     pub nat6: crate::nat6::Nat6Table,
+    pub srv6: crate::srv6::Srv6Table,
     pub tunnel: crate::ipip::TunnelTable,
     pub vxlan: crate::vxlan::VxlanTable,
     pub our_mac: [u8; 6],
@@ -193,6 +198,7 @@ impl Router {
             nat: NatTable::new(),
             napt: NaptTable::new(),
             nat6: crate::nat6::Nat6Table::new(),
+            srv6: crate::srv6::Srv6Table::new(),
             tunnel: crate::ipip::TunnelTable::new(),
             vxlan: crate::vxlan::VxlanTable::new(),
             our_mac,
@@ -355,6 +361,20 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::Srv6SidAdd(sid) => {
+                if self.srv6.add_sid(sid) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::Srv6SidDel(sid) => {
+                if self.srv6.remove_sid(&sid) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -380,6 +400,7 @@ impl Router {
         let fwd6 = g.add_node();
         let tunnel = g.add_node();
         let nat6 = g.add_node();
+        let srv6 = g.add_node();
 
         g.wire(rx, EDGE_TO_VLAN, vlan_in);
         g.wire(vlan_in, EDGE_TO_ARP, arp);
@@ -395,7 +416,8 @@ impl Router {
         g.wire(fwd, EDGE_TO_VLAN_OUT, vlan_out);
         g.wire(fwd, EDGE_TO_ERROR, NODE_ERROR);
         g.wire(ip6, EDGE_TO_NDP, ndp);
-        g.wire(ip6, EDGE_TO_NAT6, nat6);
+        g.wire(ip6, EDGE_TO_SRV6, srv6);
+        g.wire(srv6, EDGE_SRV6_TO_NAT6, nat6);
         g.wire(nat6, EDGE_NAT6_TO_FIB6, fib6);
         g.wire(fib6, EDGE_FIB6_HIT, fwd6);
         g.wire(fwd6, EDGE_TO_VLAN_OUT, vlan_out);
@@ -529,6 +551,7 @@ impl NodeSet for Router {
             NODE_FWD6 => self.node_fwd6(pkt, meta),
             NODE_TUNNEL => self.node_tunnel(pkt, meta),
             NODE_NAT6 => self.node_nat6(pkt, meta),
+            NODE_SRV6 => self.node_srv6(pkt, meta),
             _ => EDGE_DROP,
         }
     }
@@ -663,11 +686,37 @@ impl Router {
             }
         }
 
-        // Transit traffic goes to NAT66 before the FIB6 lookup — the
-        // local-vs-forward decision is made *after* translation, the
-        // same discipline as the IPv4 path (a Dst rule can map the
-        // router's address to an internal host).
-        EDGE_TO_NAT6
+        // Transit traffic goes to SRv6 End processing, then NAT66,
+        // then the FIB6 lookup — the local-vs-forward decision is
+        // made *after* those rewrites, the same discipline as the
+        // IPv4 path (a Dst rule can map the router's address to an
+        // internal host).
+        EDGE_TO_SRV6
+    }
+
+    /// SRv6 End processing (RFC 8754 §4.1): a transit packet whose
+    /// destination is a configured local SID and whose SRH still has
+    /// segments left gets `segments_left` decremented and its
+    /// destination set to the next segment; the rewritten destination
+    /// is what NAT66 and the FIB6 then see. L4 checksums are not
+    /// touched (they cover the final destination); the hop limit is
+    /// left to the forwarding rewrite.
+    fn node_srv6(&mut self, pkt: &mut [u8], meta: &mut PacketMeta) -> EdgeId {
+        let len = meta.len as usize;
+        if len > pkt.len() {
+            self.counters.increment_too_short();
+            return EDGE_DROP;
+        }
+        let mut dst = [0u8; 16];
+        let mut i = 0;
+        while i < 16 {
+            dst[i] = pkt[ipv6::OFF_DST + i];
+            i += 1;
+        }
+        if self.srv6.contains(&dst) {
+            crate::srv6::process_end(pkt);
+        }
+        EDGE_SRV6_TO_NAT6
     }
 
     /// IPv6 NAT66, then the local-vs-forward decision.
@@ -3376,5 +3425,121 @@ mod verification {
         assert!(router.apply_config(ConfigOp::Nat6Del(rule)) == Ok(()));
         assert!(router.nat6.rule_count() == 0);
         assert!(router.apply_config(ConfigOp::Nat6Del(rule)) == Err(ConfigError::NotFound));
+    }
+
+    // ----------------------- SRv6 harnesses -----------------------
+
+    const SEG_A6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xA,
+    ];
+    const SEG_B6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB,
+    ];
+    const FINAL6: [u8; 16] = [
+        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC,
+    ];
+
+    /// An SRv6 packet: fixed header (next header 43) + SRH with two
+    /// segments and the given active destination.
+    fn make_srv6_packet(dst: [u8; 16], segments_left: u8) -> [u8; 94] {
+        let mut frame = [0u8; 94];
+        frame[12] = 0x86;
+        frame[13] = 0xDD;
+        frame[14] = 0x60;
+        frame[18] = 0;
+        frame[19] = 40; // payload: SRH (8 + 32)
+        frame[20] = crate::srv6::NEXT_HEADER_ROUTING;
+        frame[21] = 64;
+        frame[OFF_SRC..OFF_SRC + 16].copy_from_slice(&PEER6_NET);
+        frame[OFF_DST..OFF_DST + 16].copy_from_slice(&dst);
+        frame[54] = 59; // next header after the SRH
+        frame[55] = 4; // hdr_ext_len: 32 bytes beyond the first 8
+        frame[56] = crate::srv6::SRH_TYPE;
+        frame[57] = segments_left;
+        frame[58] = 1; // last_entry: two segments
+        frame[62..78].copy_from_slice(&FINAL6); // seglist[0] = final
+        frame[78..94].copy_from_slice(&SEG_B6); // seglist[1]
+        frame
+    }
+
+    /// End processing is observable without the forwarding tail: the
+    /// next segment is the router's own address, so the End-rewritten
+    /// packet is delivered locally. (The end-to-end
+    /// End-process-and-forward composition — a 94-byte SRv6 frame
+    /// through the full pipeline — is one of the most expensive
+    /// formulas in the suite (>48G) and decomposes into properties
+    /// proven separately: End's rewrite in srv6.rs, and the routing of
+    /// a destination-rewritten v6 packet by the NAT66 transit
+    /// harness through the identical pipeline tail.)
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_srv6_end_processes_rewritten_dst() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.srv6.add_sid(SEG_B6));
+
+        // Segment list: [our address, SEG_B6]; the active segment is
+        // SEG_B6 with one segment left.
+        let mut frame = make_srv6_packet(SEG_B6, 1);
+        frame[62..78].copy_from_slice(&OUR_IP6); // seglist[0] = next
+        let action = router.process(&mut frame);
+        // End ran (segments_left decremented, destination rewritten to
+        // the next segment) and the pipeline used the rewritten
+        // destination: the packet is local.
+        assert!(action == RouterAction::Local);
+        assert!(frame[57] == 0);
+        assert!(frame[OFF_DST..OFF_DST + 16] == OUR_IP6);
+        // Not forwarded: the hop limit is untouched.
+        assert!(frame[OFF_HOP_LIMIT] == 64);
+    }
+
+    /// Without a matching local SID the packet is not processed —
+    /// SRv6 triggers on a local SID, not on the mere presence of an
+    /// SRH. The destination here is the router's own address (not a
+    /// configured SID), so the packet is local and untouched.
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_srv6_no_sid_not_processed() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.srv6.add_sid(SEG_B6));
+
+        let mut frame = make_srv6_packet(SEG_B6, 1);
+        // Addressed to us, not to the configured SID.
+        frame[OFF_DST..OFF_DST + 16].copy_from_slice(&OUR_IP6);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Local);
+        // Untouched by SRv6: destination and segments_left as sent.
+        assert!(frame[OFF_DST..OFF_DST + 16] == OUR_IP6);
+        assert!(frame[57] == 1);
+    }
+
+    /// A final segment (segments_left = 0) is not processed even when
+    /// the destination is a configured SID.
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_srv6_final_segment_not_processed() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.srv6.add_sid(OUR_IP6));
+
+        let mut frame = make_srv6_packet(OUR_IP6, 0);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Local);
+        assert!(frame[OFF_DST..OFF_DST + 16] == OUR_IP6);
+        assert!(frame[57] == 0);
+    }
+
+    /// Control-plane SID add/delete follows the table semantics.
+    #[kani::proof]
+    #[kani::unwind(24)]
+    fn verify_apply_config_srv6_sid_add_then_delete() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.apply_config(ConfigOp::Srv6SidAdd(SEG_A6)) == Ok(()));
+        assert!(router.srv6.contains(&SEG_A6));
+        // Idempotent re-add.
+        assert!(router.apply_config(ConfigOp::Srv6SidAdd(SEG_A6)) == Ok(()));
+        assert!(router.srv6.sid_count() == 1);
+        assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6)) == Ok(()));
+        assert!(router.srv6.sid_count() == 0);
+        assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6))
+            == Err(ConfigError::NotFound));
     }
 }

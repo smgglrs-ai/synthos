@@ -253,3 +253,24 @@ notes: |
     a sixth bounded set (TLC: 7,314,025 distinct states, 34,076,986
     generated, 0 violations). Remaining phase 3: SRv6, offload
     equivalence.
+  - 2026-11-14: phase 3 slice 6 — SRv6 End (RFC 8754 §4.1) —
+    complete. A pure libdatapath::srv6 module parses the SRH
+    (routing header type 4 directly after the fixed header;
+    preceding extension headers and post-list TLVs are documented
+    out of scope), owns a Srv6Table of local SIDs, and applies the
+    End behavior: a transit packet whose destination is a configured
+    local SID with segments_left > 0 gets segments_left decremented
+    and its destination set to the next segment (seglist[sl-1]); the
+    rewritten destination is what NAT66 and FIB6 then see. L4
+    checksums are deliberately NOT updated — they cover the final
+    destination and only become valid there (RFC 8754 §4.1); the hop
+    limit is left to the forwarding rewrite. A new SRV6 node sits
+    between IP6 input and NAT6 (node 16 of the 24-node budget).
+    Control wire grows SRV6_SID_ADD/DEL (0x30/0x31, 16-byte payload,
+    idempotent add); the policy server forwards 0x20..=0x31;
+    libsynthos grows Srv6SidConfig + srv6_sid_add/del.
+    NetControlPlane.tla models the SID table as a seventh bounded set
+    (TLC: 10,172,525 distinct states, 47,346,990 generated,
+    0 violations). Remaining phase 3: checksum offload equivalence
+    (driver-side); SRv6 extension-header chains and End flavors are
+    future follow-ups.
