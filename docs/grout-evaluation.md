@@ -204,8 +204,8 @@ For the MVP: none. IPv4 forwarding needs only RX/TX descriptors, which igb
 
 | Feature | igb status | Impact |
 |---|---|---|
-| RX/TX checksum offload | 82576 supports it; driver doesn't use it | CPU only — the verified software checksum stays authoritative |
-| VLAN offload | supported by hardware, unexposed | software 802.1Q handling done; offload is a future optimization |
+| RX/TX checksum offload | 82576 supports it; equivalence layer done | verified plans + hardware model prove the contract reproduces the software checksums; the driver path (`send_with_checksum`) awaits hardware validation before being enabled |
+| VLAN offload | supported by hardware, unexposed | software 802.1Q handling done and verified; offload is a future optimization behind the same equivalence discipline |
 | Multiqueue / RSS | 82576 has queues; single queue used | phase 3 scaling |
 | SR-IOV / VFIO-style passthrough | N/A on 82576 in our setup | phase 3+, likely a different NIC |
 
@@ -259,11 +259,15 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   absent as non-standard; slice 6 done: SRv6 End — SRH parsing
   (directly after the fixed header; preceding extension headers and
   TLVs documented out), local-SID gating, segment advance with the
-  final-destination L4 checksum discipline; still open: extension
-  header chains, End.X/flavors), burst
-  API if profiling demands it, checksum
-  offload with equivalence proofs, multi-queue, performance benchmark
-  against grout's published numbers on identical hardware.
+  final-destination L4 checksum discipline), and the checksum-offload
+  equivalence layer (slice 7: verified plans + a pure hardware model,
+  proven bit-equal to every software checksum class; the driver's
+  descriptor path awaits hardware validation). The performance options
+  framed as conditional — burst API, multi-queue, enabling the
+  offload, benchmarking against grout's numbers — remain deliberately
+  not-taken without profiling justification; the correctness work
+  they would need is in place. SRv6 extension-header chains and End
+  flavors are future follow-ups.
 
 ## What we keep from grout (ideas, not code)
 

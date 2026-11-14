@@ -126,6 +126,13 @@ const RX_STATUS_EOP: u8 = 1 << 1;
 const TX_CMD_EOP: u8 = 1 << 0;
 const TX_CMD_IFCS: u8 = 1 << 1;
 const TX_CMD_RS: u8 = 1 << 3;
+/// Insert checksum: the NIC computes the one's-complement sum from
+/// the byte offset in `css` (to the end of the packet for legacy
+/// descriptors) and writes it at `cso`. Used with
+/// `send_with_checksum` and the verified plans from
+/// `libdatapath::checksum_offload`; the software path stays
+/// authoritative and this is only an optimization path.
+const TX_CMD_IC: u8 = 1 << 2;
 
 const TX_STATUS_DD: u8 = 1 << 0;
 
@@ -378,6 +385,56 @@ impl IgbNic {
             cmd: TX_CMD_EOP | TX_CMD_IFCS | TX_CMD_RS,
             status: 0,
             css: 0,
+            special: 0,
+        };
+        self.tx_ring.write_val(idx * DESC_SIZE, new_desc);
+
+        self.tx_tail = ((self.tx_tail + 1) % NUM_TX_DESC as u16) as u16;
+        self.regs.write32(REG_TDT, self.tx_tail as u32);
+
+        Ok(())
+    }
+
+    /// Send a frame with hardware checksum insertion, per a verified
+    /// `ChecksumPlan`: the NIC sums from `css` (to the packet end, the
+    /// legacy-descriptor discipline) and inserts at `cso`.
+    ///
+    /// The plan's equivalence to the software checksum is Kani-proven
+    /// in `libdatapath::checksum_offload` — the plan is the contract,
+    /// and a NIC implementing the documented discipline reproduces
+    /// the verified software value bit for bit. Note the region bound:
+    /// legacy descriptors always sum to the packet end, so the plan's
+    /// region must extend there (true for tail checksums such as the
+    /// ICMP message; the IPv4 header checksum needs a context
+    /// descriptor, and transport checksums need the pseudo-header a
+    /// context descriptor derives).
+    ///
+    /// Not yet wired into any transmit path: the software checksum
+    /// stays authoritative until the descriptor semantics are
+    /// validated on hardware.
+    pub fn send_with_checksum(
+        &mut self,
+        data: &[u8],
+        css: u8,
+        cso: u8,
+    ) -> Result<(), ()> {
+        if data.len() > 1500 || data.is_empty() { return Err(()); }
+
+        let idx = self.tx_tail as usize;
+        let desc: TxDesc = self.tx_ring.read_val(idx * DESC_SIZE);
+        if desc.status & TX_STATUS_DD == 0 {
+            return Err(());
+        }
+
+        self.tx_bufs.write_bytes(idx * 2048, data);
+
+        let new_desc = TxDesc {
+            addr: desc.addr,
+            length: data.len() as u16,
+            cso,
+            cmd: TX_CMD_EOP | TX_CMD_IFCS | TX_CMD_RS | TX_CMD_IC,
+            status: 0,
+            css,
             special: 0,
         };
         self.tx_ring.write_val(idx * DESC_SIZE, new_desc);

@@ -274,3 +274,27 @@ notes: |
     0 violations). Remaining phase 3: checksum offload equivalence
     (driver-side); SRv6 extension-header chains and End flavors are
     future follow-ups.
+  - 2026-11-14: phase 3 slice 7 — checksum-offload equivalence —
+    complete, closing phase 3. A pure libdatapath::checksum_offload
+    module defines the contract between the verified software
+    checksums and hardware offload: a ChecksumPlan (css, region_len,
+    cso, seed) plus a pure hardware_model (one's-complement sum of
+    the region with the insert field's two bytes zeroed, seeded,
+    folded, complemented). Kani harnesses prove the model equals the
+    software checksum for every class the dataplane computes: the
+    IPv4 header checksum, ICMP messages, transport checksums over
+    the v4 and v6 pseudo-headers (the seed is exactly the
+    pseudo-header sum a NIC context descriptor derives from the IP
+    header in place), and odd-length regions; malformed plans are
+    rejected rather than mis-summed. The driver grows
+    IgbNic::send_with_checksum (legacy TX descriptor css/cso + the
+    insert-checksum command bit), deliberately not wired into any
+    transmit path — the software checksum stays authoritative until
+    the descriptor semantics are validated on hardware; what the
+    equivalence layer guarantees is that enabling it hands the
+    hardware exactly the contract whose fulfillment reproduces the
+    verified value. No control-plane or TLA change. Phase 3 is now
+    complete: the grout parity table is fully implemented and
+    verified; the performance options (burst API, multi-queue,
+    enabling the offload, benchmarking) remain deliberately
+    not-taken without profiling justification.

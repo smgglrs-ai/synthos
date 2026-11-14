@@ -237,7 +237,36 @@ endpoint:
   `[sid:16]`, 16 bytes, idempotent add); the policy server forwards
   `0x20`–`0x31`.
 
+## Checksum offload equivalence
+
+Phase 3 closes with the offload contract: the verified software
+checksums define correctness, and hardware offload must reproduce
+them bit for bit — the same discipline as the silicon accelerator's
+dual-pipeline equivalence proofs.
+
+- **`checksum_offload`** — a pure module where a
+  [`ChecksumPlan`](policies: software) describes one checksum's
+  hardware contract: accumulate the one's-complement sum of a region
+  (the insert field's two bytes counting as zero) from a seed,
+  complement, and insert. `hardware_model` is that discipline as a
+  function, and the Kani harnesses prove it equals the software
+  checksum for every class the dataplane computes: the IPv4 header
+  checksum, ICMP messages, transport checksums over the v4 and v6
+  pseudo-headers (the seed is the pseudo-header sum, exactly what NIC
+  context descriptors derive from the IP header in place), and
+  odd-length regions. Plans are validated (region within the frame,
+  insert field inside the region) rather than mis-summed.
+- **Driver** — `IgbNic::send_with_checksum` consumes a plan through
+  the legacy TX descriptor's `css`/`cso` fields and the
+  insert-checksum command bit. It is deliberately not wired into any
+  transmit path yet: the software checksum stays authoritative until
+  the descriptor semantics are validated on hardware. What the
+  equivalence layer guarantees is that when it is enabled, the
+  hardware is handed exactly the contract whose fulfillment
+  reproduces the verified value.
+
 ## Verified behaviors
+
 
 
 
@@ -330,6 +359,11 @@ Kani harnesses in `libdatapath` prove, among others:
   destination set to the next segment, L4 checksum bytes untouched)
   and routed by the rewritten destination; final segments and
   non-local SIDs forward as received.
+- A checksum offload plan plus the hardware discipline (seeded
+  one's-complement sum over the region, the insert field zeroed)
+  reproduces the software checksum bit for bit — for the IPv4 header,
+  ICMP messages, transport checksums over both pseudo-headers, and
+  odd-length regions.
 - The graph terminates on cycles, unwired edges, and drop edges.
 
 ## Modules
@@ -348,6 +382,7 @@ Kani harnesses in `libdatapath` prove, among others:
 | `nat` | static 1:1 IP translation and NAPT with conntrack-allocated ports/ICMP ids |
 | `nat6` | stateless 1:1 IPv6 address translation with incremental L4 checksum updates |
 | `srv6` | SRv6 End behavior: SRH parse, local-SID table, segment advance |
+| `checksum_offload` | hardware checksum contracts (plans + model) proven equivalent to the software checksums |
 | `config` | pure decode of control-plane payloads, canonical-network validation, status bytes |
 | `icmp_error` | RFC 792 error construction |
 | `icmpv6_error` | RFC 4443 error construction (unreachable, time exceeded) with pseudo-header checksum |
@@ -480,13 +515,16 @@ translation state). ICMP error
 payloads remain IP-only translated, and fragments are dropped while NAPT
 rules are configured.
 
-Phase 3 slices 1–6 are complete: IPv6 forwarding (FIB6, NDP,
-hop-limit rewrite), ICMPv6 error generation (unreachable,
-time-exceeded, with suppression rules), IP-in-IP tunnels
-(encapsulation before the FIB, decapsulation at input), VXLAN
-(L2 encapsulation with re-classification at ingress), stateless
-IPv6 NAT (1:1 translation with incremental L4 checksum updates), and
-the SRv6 End behavior (SRH parsing, local-SID gating, segment
-advance), all configured over the mediated control plane. Remaining
-phase 3: hardware checksum offload under bit-exactness equivalence
-proofs. See `docs/grout-evaluation.md` for details.
+Phase 3 is complete: IPv6 forwarding (FIB6, NDP, hop-limit rewrite),
+ICMPv6 error generation (unreachable, time-exceeded, with suppression
+rules), IP-in-IP tunnels (encapsulation before the FIB, decapsulation
+at input), VXLAN (L2 encapsulation with re-classification at ingress),
+stateless IPv6 NAT (1:1 translation with incremental L4 checksum
+updates), the SRv6 End behavior (SRH parsing, local-SID gating,
+segment advance), and the checksum-offload equivalence layer — all
+configured over the mediated control plane where configuration
+exists. The performance options the grout evaluation framed as
+conditional (burst API, multi-queue, and actually enabling the
+offload path) remain deliberately not-taken without profiling
+justification; the correctness work they would need is already in
+place. See `docs/grout-evaluation.md` for details.

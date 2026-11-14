@@ -158,6 +158,7 @@ files:
   "./harness-stubs/verification_ValidPageFlags_stub.rs": {kani: 1, verus: 0}
   "./interfaces/src/boot_info.rs": {kani: 14, verus: 0}
   "./libdatapath/src/arp.rs": {kani: 9, verus: 0}
+  "./libdatapath/src/checksum_offload.rs": {kani: 6, verus: 0}
   "./libdatapath/src/config.rs": {kani: 26, verus: 0}
   "./libdatapath/src/conntrack.rs": {kani: 9, verus: 0}
   "./libdatapath/src/fib.rs": {kani: 26, verus: 0}

@@ -18,6 +18,7 @@
 #![allow(unexpected_cfgs, dead_code)]
 
 pub mod arp;
+pub mod checksum_offload;
 pub mod conntrack;
 pub mod config;
 pub mod fib;
