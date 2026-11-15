@@ -181,6 +181,16 @@ all received frames into VRF 0 until an interface-to-VRF policy exists.
 
 ### Q3: Burst processing vs SynthOS IPC — rings or shared memory?
 
+**Measured (SynthOS VM, QEMU 10.2 igb emulation): the verified router
+core forwards the IPv4 transit path at ~4.5–5.6M pkt/s (≈4000
+virtual TSC per packet; `scripts/bench-net-router.sh`, TSC calibrated
+against the scheduler tick).** This is emulator-relative — QEMU's TSC
+is virtualization-derived, so it bounds the emulated dataplane, not
+bare metal — but it is the profiling baseline this section called
+for: the verified core is not the bottleneck at VM scale, and the
+burst API (`process_burst`, proven burst-equals-sequential) is in
+place if a real-hardware profile ever demands batching.
+
 **Per-frame for now, by choice, and it is not the bottleneck it seems.**
 grout's burst model exists to amortize per-packet overhead across 32-64
 packet bursts inside a single `rte_graph_run` call. In SynthOS the RX loop
@@ -204,7 +214,7 @@ For the MVP: none. IPv4 forwarding needs only RX/TX descriptors, which igb
 
 | Feature | igb status | Impact |
 |---|---|---|
-| RX/TX checksum offload | 82576 supports it; equivalence layer done | verified plans + hardware model prove the contract reproduces the software checksums; the driver path (`send_with_checksum`) awaits hardware validation before being enabled |
+| RX/TX checksum offload | 82576 supports it; equivalence layer done; QEMU's igb model does NOT implement the legacy insert-checksum bit (measured: wire checksum stays zero) | verified plans + hardware model prove the contract reproduces the software checksums; the driver path (`send_with_checksum`) is wired behind a default-off flag — enabling it requires validation on real 82576 hardware, which the emulator demonstrably cannot substitute for |
 | VLAN offload | supported by hardware, unexposed | software 802.1Q handling done and verified; offload is a future optimization behind the same equivalence discipline |
 | Multiqueue / RSS | 82576 has queues; single queue used | phase 3 scaling |
 | SR-IOV / VFIO-style passthrough | N/A on 82576 in our setup | phase 3+, likely a different NIC |

@@ -445,6 +445,11 @@ impl IgbNic {
         Ok(())
     }
 
+    /// The index the next transmit will use.
+    pub fn tx_tail_index(&self) -> usize {
+        self.tx_tail as usize
+    }
+
     /// Wait for the last submitted TX descriptor to complete.
     pub fn wait_tx_done(&self, idx: usize) -> bool {
         for _ in 0..10_000 {

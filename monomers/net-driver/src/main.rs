@@ -108,6 +108,137 @@ fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
     print::str(b"[NET] Self-test FAILED: no ARP reply\n");
 }
 
+/// Read the x86 timestamp counter (two 32-bit halves).
+#[inline]
+fn rdtsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi) };
+    ((hi as u64) << 32) | lo as u64
+}
+
+/// Benchmark the verified router core on a synthetic transit frame.
+///
+/// The numbers are SynthOS-VM-relative: under QEMU the TSC is
+/// virtualization-derived, so this measures the emulated dataplane,
+/// not bare-metal cycles. It is the profiling baseline the grout
+/// evaluation said should gate the performance options (burst API,
+/// multi-queue, offload) — and the calibration makes the packet rate
+/// honest wall-clock even in the VM.
+fn benchmark_router(router: &mut Router) {
+    // Calibrate the TSC against one ~100ms scheduler tick.
+    let t0 = rdtsc();
+    process::sleep(1);
+    let t1 = rdtsc();
+    let ticks_per_sec = (t1 - t0).saturating_mul(10);
+
+    // A default route and a compact transit frame (Ethernet + IPv4
+    // header + the 8 L4 bytes conntrack reads).
+    let _ = router.fib.add_route(libdatapath::fib::Route {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        next_hop: [10, 0, 2, 2],
+        port: 0,
+        vrf: 0,
+    });
+    let mut buf = [0u8; 128];
+    buf[12] = 0x08;
+    buf[13] = 0x00;
+    buf[14] = 0x45;
+    buf[16] = 0x00;
+    buf[17] = 28;
+    buf[22] = 64;
+    buf[23] = 6;
+    buf[26..30].copy_from_slice(&[192, 168, 1, 10]);
+    buf[30..34].copy_from_slice(&[8, 8, 8, 8]);
+    buf[34] = 0xC0;
+    buf[35] = 0x01;
+    buf[36] = 0x00;
+    buf[37] = 0x50;
+    let c = libdatapath::ipv4::checksum(&buf[14..34]);
+    buf[24] = (c >> 8) as u8;
+    buf[25] = c as u8;
+
+    const N: u64 = 10_000;
+    let t0 = rdtsc();
+    let mut i: u64 = 0;
+    while i < N {
+        // Reset the TTL so every iteration exercises the transit path
+        // rather than decaying into the ICMP-error path.
+        buf[22] = 64;
+        let _ = router.process_frame_in_vrf(&mut buf, 42, 0, 0);
+        i += 1;
+    }
+    let t1 = rdtsc();
+    let dt = t1 - t0;
+
+    let ticks_per_pkt = dt / N;
+    let pps = if ticks_per_pkt > 0 { ticks_per_sec / ticks_per_pkt } else { 0 };
+    print::str(b"[NET] BENCH router core: ");
+    print::u64(ticks_per_pkt);
+    print::str(b" tsc/pkt, ~");
+    print::u64(pps);
+    print::str(b" pkt/s (QEMU-emulated, transit path)\n");
+
+    router.fib.remove_route(&[0, 0, 0, 0], 0, 0);
+}
+
+/// Validate the TX checksum-offload descriptor semantics against the
+/// emulated NIC: build an ICMP echo reply in software (the reference
+/// checksum), zero it, transmit with `send_with_checksum`, and print
+/// the software value. The bench script captures the frame on the
+/// QEMU wire (`filter-dump`) and checks that the NIC-inserted
+/// checksum matches — if the emulator does not implement insertion,
+/// the capture shows a zero checksum and the production flag stays
+/// off.
+fn validate_tx_offload(nic: &mut igb::IgbNic) {
+    // An ICMP echo request addressed to us: Ethernet + IPv4 + 8-byte
+    // ICMP echo.
+    let mut frame = [0u8; 2048];
+    frame[12] = 0x08;
+    frame[13] = 0x00;
+    frame[14] = 0x45;
+    frame[16] = 0x00;
+    frame[17] = 28;
+    frame[22] = 64;
+    frame[23] = 1;
+    frame[26..30].copy_from_slice(&[10, 0, 2, 2]);
+    frame[30..34].copy_from_slice(&OUR_IP);
+    frame[34] = 8; // echo request
+    frame[38] = 0x12;
+    frame[39] = 0x34;
+    frame[40] = 0x00;
+    frame[41] = 0x01;
+    let c = libdatapath::ipv4::checksum(&frame[14..34]);
+    frame[24] = (c >> 8) as u8;
+    frame[25] = c as u8;
+
+    let reply_len = ip::build_icmp_echo_reply(&mut frame, 42);
+    if reply_len == 0 {
+        print::str(b"[NET] OFFLOAD FAIL: reply build\n");
+        return;
+    }
+    print::str(b"[NET] OFFLOAD software ICMP checksum bytes: ");
+    print::u64(frame[36] as u64);
+    print::str(b" ");
+    print::u64(frame[37] as u64);
+    print::str(b" (decimal)\n");
+
+    // Zero the checksum and let the NIC insert it: the plan is
+    // css=34 (ICMP message start), cso=36 (checksum field) — the
+    // Kani-proven contract.
+    frame[36] = 0;
+    frame[37] = 0;
+    let idx = nic.tx_tail_index();
+    match nic.send_with_checksum(&frame[..reply_len], 34, 36) {
+        Ok(()) => {
+            nic.wait_tx_done(idx);
+            print::str(b"[NET] OFFLOAD frame transmitted; check the capture\n");
+        }
+        Err(()) => print::str(b"[NET] OFFLOAD FAIL: send\n"),
+    }
+}
+
 fn find_client(clients: &[ClientRing; MAX_CLIENTS], pid: u64) -> Option<usize> {
     clients.iter().position(|c| c.active && c.pid == pid)
 }
@@ -304,6 +435,8 @@ pub extern "C" fn _start() -> ! {
     let mut router = Router::new(*nic.mac(), OUR_IP, OUR_IP6);
 
     self_test(&mut nic, &mut router);
+    benchmark_router(&mut router);
+    validate_tx_offload(&mut nic);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
