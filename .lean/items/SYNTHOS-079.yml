@@ -1,0 +1,82 @@
+id: "SYNTHOS-079"
+title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
+status: open
+priority: low
+effort: M
+scope: ['libdatapath/', 'monomers/net-driver/', 'docs/']
+description: |
+  Design note and implementation slice for the multi-core scaling answer,
+  informed by what XDP got right. SYNTHOS-042 closed the single-core
+  dataplane (full grout parity, 310 harnesses, measured VM baseline:
+  ~4.5-5.6M pkt/s emulated transit). The grout evaluation's stated
+  multi-core answer is "one router instance per net-driver process or
+  per core, sharing nothing" — the only answer compatible with proving
+  the dataplane. This item captures the XDP learnings that should shape
+  that work before it starts.
+
+  Convergences already in the tree (no action — recorded so the
+  multi-core work builds on them rather than reinventing):
+  - Verdicts as the API (XDP DROP/PASS/TX/REDIRECT → RouterAction).
+  - Hook before allocation (RX loop processes the DMA buffer in place).
+  - PacketMeta ↔ xdp_md.
+  - Control-plane tables ↔ BPF maps (capability-mediated mutation).
+  - Graph hop bound ↔ bounded tail calls.
+  - Per-IRQ ring drain + process_burst ↔ NAPI batching.
+  - Shared-memory client rings ↔ AF_XDP zero-copy umem.
+  - ChecksumPlan ↔ the offload-subset-and-contract pattern.
+
+  Design decisions to adopt from XDP:
+  1. Redirect as a first-class, runtime-configurable verdict. End.X
+     did cross-connect statically (per-SID flavor + port); the
+     multi-core version is XDP's CPUMAP/DEVMAP: a RouterAction
+     variant steering a packet to another core's queue or another
+     port, resolved through a table rather than a code path. Keeps
+     steering as data (the every-feature-is-a-table-entry discipline)
+     and gives the multi-core fabric one proven verdict to build on.
+  2. Per-CPU maps → per-core table sharding. One router instance per
+     core sharing nothing; the control plane is the single writer
+     propagating changes to per-core table copies (XDP's per-CPU map
+     pattern, contention-free). The TLA model already treats the
+     tables as sets mutated by one authority — the refinement mapping
+     extends to per-core copies with a propagation action.
+  3. Hardware metadata at the hook. When RX multi-queue/RSS arrives,
+     the NIC's RX hash lands in PacketMeta so steering consumes
+     hardware work instead of re-parsing. Discipline: metadata in,
+     not parsing in.
+  4. Batched map updates → atomic multi-table policy application.
+     XDP maps support bulk update; the SynthOS analogue is a batched
+     control-plane op (one TLA action per batch) for consistent
+     multi-key changes. Only if a use case appears — 18 single-op
+     opcodes have been sufficient so far.
+  5. The iteration-loop discipline. XDP's product was deploy-in-
+     seconds without reboot; the SynthOS equivalent is
+     behavior-in-data (routes/NAT/tunnels/SIDs are runtime-mutable
+     because the pipeline is fixed). Every new dataplane feature
+     must ask: can this be a table entry rather than a code change?
+
+  What NOT to adopt: runtime-loaded arbitrary programs. The eBPF
+  verifier is ~30k lines of unverified C with real soundness bugs in
+  its history; XDP's bounds (loop unrolls, stack depth, tail-call
+  limits) are the same bounds Kani discharges via unwinding
+  assertions and the hop limit. The SYNTHOS-042 thesis in one
+  sentence: XDP proved the demand for fast-and-safe dataplane
+  programmability; SynthOS's difference is who verifies the verifier.
+
+  Prerequisites / sequencing:
+  - RX multi-queue on the igb (82576) driver — hardware-dependent,
+    same on-hardware validation class as the checksum-offload
+    enablement (QEMU's igb model has only been exercised
+    single-queue).
+  - The measured single-core baseline (f00f9d4) is the reference
+    point: multi-core work must show its numbers against it.
+notes: |
+  - Spawned from the SYNTHOS-042 phase-3 close-out discussion
+    (2026-11-15), capturing the XDP design-review conversation.
+  - Relevant code anchors: RouterAction (libdatapath/src/router.rs),
+    PacketMeta (libdatapath/src/graph.rs), process_burst
+    (SYNTHOS-042 slice 8), End.X cross-connect (slice 8),
+    ChecksumPlan (libdatapath/src/checksum_offload.rs), the TLA
+    authority model (formal/tla/NetControlPlane.tla).
+  - The eval doc's Q3 already records the single-core baseline and
+    the one-router-per-core answer; this item is the design layer
+    between that statement and an implementation.

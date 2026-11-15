@@ -201,7 +201,9 @@ client rings (`ring.rs`, `shm_create` + capability-granted pages), so
 burst hand-off to clients does not cross the kernel per packet either.
 
 What remains genuinely open is multi-core scaling (grout runs one graph
-clone per lcore). The SynthOS answer will be one router instance per
+clone per lcore; the XDP-informed design for our version — redirect
+verdict, per-core table sharding, hardware metadata at the hook — is
+captured in SYNTHOS-079). The SynthOS answer will be one router instance per
 net-driver process or per core, sharing nothing — which is also the only
 answer compatible with proving the dataplane. A `process_burst` API over
 `&mut [&mut [u8]]` is a mechanical, verification-preserving extension when
