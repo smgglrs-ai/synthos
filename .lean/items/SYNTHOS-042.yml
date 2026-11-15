@@ -1,6 +1,6 @@
 id: "SYNTHOS-042"
 title: "Verified graph router on libdatapath (grout-equivalent)"
-status: in_progress
+status: done
 priority: low
 effort: L
 scope: ['docs/']
@@ -325,3 +325,17 @@ notes: |
     software scope): enabling the offload, RX multi-queue,
     benchmarking against grout's published numbers on identical
     hardware.
+  - 2026-11-15: closed. All three phases complete and the grout
+    parity table fully implemented and verified. The slice-8 commit
+    (81b254b) closed the deliberately-open software items
+    (ext-header chains, End.X, burst API, offload wiring) and the
+    benchmark commit (f00f9d4) took the profiling baseline the
+    evaluation said should gate the performance options: the verified
+    core forwards at ~4.5-5.6M pkt/s under QEMU TCG (not the
+    bottleneck at VM scale), and QEMU's igb model demonstrably does
+    not implement the legacy insert-checksum descriptor bit, so the
+    offload enablement is a real-hardware question, not a software
+    one. The XDP design review from this close-out is captured as
+    SYNTHOS-079 (multi-core dataplane); the on-hardware items
+    (offload enablement, RX multi-queue, bare-metal comparison with
+    grout's numbers) belong to the SYNTHOS-071 bring-up class.

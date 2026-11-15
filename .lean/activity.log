@@ -1,3 +1,9 @@
+- timestamp: "2026-11-15T16:00:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-042"
+  summary: "Closed SYNTHOS-042 (verified graph router, grout-equivalent). All three phases done: phase 1 MVP (purified libdatapath, IPv4 + LPM FIB + ARP + conntrack + NAT + ICMP), phase 2 (NAPT with ICMP identifier translation, capability-mediated control plane with the policy server as sole kernel-attested authority, per-VRF FIB, 802.1Q VLAN), phase 3 (IPv6 + NDP + ICMPv6 errors, IPIP/VXLAN tunnels, NAT66, SRv6 End/End.X with extension-header chains, checksum-offload equivalence layer, burst API). TLA+ NetControlPlane model at 10.1M distinct states, 0 violations; Kani coverage across every module. Final measurements (f00f9d4): verified core forwards ~4.5-5.6M pkt/s under QEMU TCG — not the bottleneck at VM scale; QEMU's igb model does not implement the legacy insert-checksum bit, so offload enablement is real-hardware-only. Remaining work re-filed: multi-core dataplane design as SYNTHOS-079, on-hardware items under SYNTHOS-071. grout-evaluation.md roadmap updated to reflect phase 3 completion."
+
 - timestamp: "2026-07-10T12:00:00Z"
   actor: claude
   action: session

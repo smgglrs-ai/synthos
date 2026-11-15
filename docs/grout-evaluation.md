@@ -249,37 +249,44 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   Kani-checked, and the authority chain, per-VRF FIB partition, and
   bounded VLAN table are model-checked in
   `formal/tla/NetControlPlane.tla`.
-- **Phase 3 — scale and parity:** IPv6 (slice 1 done: fixed-header
+- **Phase 3 — scale and parity (done):** IPv6 (slice 1: fixed-header
   parse, per-VRF 128-bit LPM FIB6, hop-limit rewrite, NDP with
   checksum-verified NS/NA learning, solicited NA replies, multicast NS
   for unresolved next hops, ROUTE6 over the mediated control plane,
-  dual-stack coexistence; slice 2 done: ICMPv6 destination-unreachable
+  dual-stack coexistence; slice 2: ICMPv6 destination-unreachable
   and time-exceeded errors quoting the original packet, suppressed for
-  multicast destinations and unconfigured routers; still open: IPv6
-  NAT/NAPT), IP-in-IP (slice 3 done: tunnel rule table, encapsulation
-  as a destination rewrite before the FIB, decapsulation at input for
-  protocol-4 packets addressed to us, nested tunnels bounded by the
-  graph hop limit, TUNNEL control ops; slice 4 done: VXLAN —
-  (vlan → vni, endpoint) rules, whole-frame L2 encapsulation in
-  outer IPv4/UDP/VXLAN (port 4789, zero UDP checksum, VNI header),
-  decapsulation re-entering at VLAN ingress so the inner frame is
-  re-classified, outer egress in the untagged underlay; slice 5 done:
-  NAT66 — stateless 1:1 v6 address translation with RFC 1624
+  multicast destinations and unconfigured routers), IP-in-IP (slice 3:
+  tunnel rule table, encapsulation as a destination rewrite before the
+  FIB, decapsulation at input for protocol-4 packets addressed to us,
+  nested tunnels bounded by the graph hop limit, TUNNEL control ops;
+  slice 4: VXLAN — (vlan → vni, endpoint) rules, whole-frame L2
+  encapsulation in outer IPv4/UDP/VXLAN (port 4789, zero UDP checksum,
+  VNI header), decapsulation re-entering at VLAN ingress so the inner
+  frame is re-classified, outer egress in the untagged underlay; slice
+  5: NAT66 — stateless 1:1 v6 address translation with RFC 1624
   incremental L4 checksum updates (TCP/UDP/ICMPv6; zero UDP checksums
   preserved), a NAT6 node between IP6 input and FIB6 with the
   local-vs-forward decision after translation, NAPT66 deliberately
-  absent as non-standard; slice 6 done: SRv6 End — SRH parsing
-  (directly after the fixed header; preceding extension headers and
-  TLVs documented out), local-SID gating, segment advance with the
-  final-destination L4 checksum discipline), and the checksum-offload
-  equivalence layer (slice 7: verified plans + a pure hardware model,
-  proven bit-equal to every software checksum class; the driver's
-  descriptor path awaits hardware validation). The performance options
-  framed as conditional — burst API, multi-queue, enabling the
-  offload, benchmarking against grout's numbers — remain deliberately
-  not-taken without profiling justification; the correctness work
-  they would need is in place. SRv6 extension-header chains and End
-  flavors are future follow-ups.
+  absent as non-standard; slice 6: SRv6 End — SRH parsing, local-SID
+  gating, segment advance with the final-destination L4 checksum
+  discipline), the checksum-offload equivalence layer (slice 7:
+  verified plans + a pure hardware model, proven bit-equal to every
+  software checksum class), and slice 8 closing the open items: SRv6
+  extension-header chains (bounded walk of hop-by-hop/routing/
+  fragment/dest-opts, SRH located anywhere in the chain, NAT66
+  checksum updates at the true L4 offset), SRv6 End.X (segment
+  advance + cross-connect bypassing the FIB), the burst API
+  (`Router::process_burst`, proven burst-equals-sequential), and the
+  offload wiring behind a default-off flag. The VM-scale benchmark
+  (`scripts/bench-net-router.sh`) measured the verified core at
+  ~4.5-5.6M pkt/s under QEMU TCG and settled the offload question
+  against the emulator: QEMU's igb model does not implement the
+  legacy insert-checksum descriptor bit, so offload enablement
+  requires real 82576 hardware. What remains open is
+  hardware-dependent and tracked elsewhere: offload enablement and RX
+  multi-queue (SYNTHOS-071 bring-up class), multi-core scaling
+  (SYNTHOS-079), and the comparison against grout's published numbers
+  on identical bare metal.
 
 ## What we keep from grout (ideas, not code)
 

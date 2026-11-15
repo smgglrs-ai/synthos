@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 73 completed items
+# 74 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -257,6 +257,12 @@ Known limitations:
     priority: medium
     effort: L
     depends_on: ['SYNTHOS-040']
+
+  - id: "SYNTHOS-042"
+    title: "Verified graph router on libdatapath (grout-equivalent)"
+    status: done
+    priority: low
+    effort: L
 
   - id: "SYNTHOS-043"
     title: "GOP framebuffer passthrough in BootInfo"

@@ -1,6 +1,6 @@
 id: "SYNTHOS-079"
 title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
-status: open
+status: backlog
 priority: low
 effort: M
 scope: ['libdatapath/', 'monomers/net-driver/', 'docs/']
