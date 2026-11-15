@@ -154,8 +154,13 @@ pub fn apply_rule(rule: Nat6Rule, pkt: &mut [u8]) -> bool {
         return false;
     }
 
-    let l4 = ETH_HDR_LEN + 40;
-    let next_header = info.next_header;
+    // The true L4 position: with extension headers the segment
+    // starts further in and the effective protocol is the chain's
+    // final next header.
+    let (next_header, l4) = match crate::ipv6::walk_ext_headers(pkt) {
+        Some((nh, off)) => (nh, off),
+        None => return false, // malformed chain: do not translate
+    };
     let seg_len = pkt.len() - l4;
 
     // Rewrite the address.

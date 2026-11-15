@@ -26,6 +26,99 @@ pub const OFF_HOP_LIMIT: usize = ETH_HDR_LEN + 7;
 pub const OFF_SRC: usize = ETH_HDR_LEN + 8;
 pub const OFF_DST: usize = ETH_HDR_LEN + 24;
 
+/// Next-header values of the extension headers this router walks
+/// (RFC 8200 §4). Authentication Header (51) is not supported — its
+/// length is counted in 4-byte units and it terminates the chain for
+/// us (documented limitation).
+pub const EXT_HDR_HOP_BY_HOP: u8 = 0;
+pub const EXT_HDR_ROUTING: u8 = 43;
+pub const EXT_HDR_FRAGMENT: u8 = 44;
+pub const EXT_HDR_DEST_OPTS: u8 = 60;
+
+#[cfg(not(kani))]
+pub(crate) const MAX_EXT_HEADERS: usize = 8;
+#[cfg(kani)]
+pub(crate) const MAX_EXT_HEADERS: usize = 2;
+
+/// True for a next-header value this router treats as an extension
+/// header to walk past.
+pub const fn is_ext_header(nh: u8) -> bool {
+    matches!(nh, EXT_HDR_HOP_BY_HOP | EXT_HDR_ROUTING | EXT_HDR_FRAGMENT | EXT_HDR_DEST_OPTS)
+}
+
+/// The length in bytes of the extension header starting at `off`
+/// (whose first byte is the next header of whatever follows it).
+/// Fragment headers are a fixed 8 bytes; every other supported
+/// extension header is `(hdr_ext_len + 1) * 8` (RFC 8200 §4.3).
+fn ext_header_len(frame: &[u8], off: usize, nh: u8) -> Option<usize> {
+    if nh == EXT_HDR_FRAGMENT {
+        return Some(8);
+    }
+    if off + 2 > frame.len() {
+        return None;
+    }
+    Some((frame[off + 1] as usize + 1) * 8)
+}
+
+/// Walk the extension-header chain of an IPv6 frame.
+///
+/// Returns the first next-header value that is not a supported
+/// extension header (the effective transport protocol, e.g. TCP/UDP/
+/// ICMPv6/no-next-header) and the byte offset where that header
+/// starts — the true L4 position for packets with extension headers.
+/// Returns None when the frame is not IPv6, a header length runs
+/// past the frame, or the chain exceeds `MAX_EXT_HEADERS` (a
+/// mis-formed chain is bounded degradation, never a hang).
+pub fn walk_ext_headers(frame: &[u8]) -> Option<(u8, usize)> {
+    let info = parse(frame)?;
+    let mut nh = info.next_header;
+    let mut off = IPV6_FRAME_MIN;
+    let mut count = 0;
+    while is_ext_header(nh) {
+        if count >= MAX_EXT_HEADERS {
+            return None;
+        }
+        let hdr_len = ext_header_len(frame, off, nh)?;
+        if off + hdr_len > frame.len() {
+            return None;
+        }
+        // The chain link: the extension header's first byte names
+        // what follows it.
+        nh = frame[off];
+        off += hdr_len;
+        count += 1;
+    }
+    Some((nh, off))
+}
+
+/// The byte offset of the routing header in an IPv6 frame, walking
+/// the extension-header chain — or None when there is none (or the
+/// chain is malformed).
+pub fn routing_header_offset(frame: &[u8]) -> Option<usize> {
+    let info = parse(frame)?;
+    let mut nh = info.next_header;
+    let mut off = IPV6_FRAME_MIN;
+    let mut count = 0;
+    loop {
+        if nh == EXT_HDR_ROUTING {
+            return Some(off);
+        }
+        if !is_ext_header(nh) {
+            return None;
+        }
+        if count >= MAX_EXT_HEADERS {
+            return None;
+        }
+        let hdr_len = ext_header_len(frame, off, nh)?;
+        if off + hdr_len > frame.len() {
+            return None;
+        }
+        nh = frame[off];
+        off += hdr_len;
+        count += 1;
+    }
+}
+
 /// Fields of an IPv6 header relevant to forwarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ipv6Info {

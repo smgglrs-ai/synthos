@@ -54,10 +54,10 @@ equivalence target is the *core forwarding architecture*:
 | IPv6 NAT/NAPT | — | ⬜ later phase-3 slice |
 | Per-VRF FIB | `fib` with `Route.vrf`, `lookup(ip, vrf)`, per-VRF slice bounds | ✅ implemented |
 | NAPT (port/identifier translation) | `nat::NaptTable` + conntrack reservations | ✅ implemented (TCP/UDP; ICMP echo ids) |
-| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors; IPIP + VXLAN tunnels; SRv6 End | ✅ implemented (End behavior; extension-header chains and other SID flavors pending) |
+| IPv6, tunnels (VXLAN/IPIP/SRv6) | IPv6 forwarding + NDP + ICMPv6 errors; IPIP + VXLAN tunnels; SRv6 End + End.X with extension-header chains | ✅ implemented |
 | Control plane (Unix socket/FRR) | capability-mediated IPC commands | ✅ implemented (session-gated policy broker) |
 | Hardware offload hooks | igb descriptors already carry some | ⬜ phase 3 |
-| Burst processing (rte_graph sched) | per-frame processing | ⬜ see Q3 below |
+| Burst processing (rte_graph sched) | `Router::process_burst`, proven burst-equals-sequential | ✅ implemented (see Q3) |
 
 ## The four key questions from the ticket
 

@@ -95,7 +95,7 @@ pub enum ConfigOp {
     VxlanDel { vlan: u16, vni: u32 },
     Nat6Add(crate::nat6::Nat6Rule),
     Nat6Del(crate::nat6::Nat6Rule),
-    Srv6SidAdd([u8; 16]),
+    Srv6SidAdd(crate::srv6::Srv6Sid),
     Srv6SidDel([u8; 16]),
 }
 
@@ -420,9 +420,13 @@ pub fn decode_nat6(data: &[u8]) -> Result<crate::nat6::Nat6Rule, ConfigError> {
     })
 }
 
-/// Decode an SRv6 local-SID add/delete payload: `[sid:16]`.
-pub fn decode_srv6_sid(data: &[u8]) -> Result<[u8; 16], ConfigError> {
-    if data.len() < 16 {
+/// Decode an SRv6 local-SID add payload:
+/// `[sid:16][flavor:1][port:1]` (18 bytes). `flavor` is 0 for the
+/// plain End behavior and 1 for End.X (L3 cross-connect out `port`,
+/// ignored for End). Delete carries the same layout with the flavor
+/// and port ignored.
+pub fn decode_srv6_sid(data: &[u8]) -> Result<crate::srv6::Srv6Sid, ConfigError> {
+    if data.len() < 18 {
         return Err(ConfigError::Malformed);
     }
     let mut sid = [0u8; 16];
@@ -431,7 +435,11 @@ pub fn decode_srv6_sid(data: &[u8]) -> Result<[u8; 16], ConfigError> {
         sid[i] = data[i];
         i += 1;
     }
-    Ok(sid)
+    let flavor = match crate::srv6::Srv6Flavor::from_u8(data[16], data[17]) {
+        Some(f) => f,
+        None => return Err(ConfigError::Malformed),
+    };
+    Ok(crate::srv6::Srv6Sid { sid, flavor })
 }
 
 /// Decode a complete control command from its opcode and payload.
@@ -472,7 +480,7 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         CMD_NAT6_ADD => decode_nat6(payload).map(ConfigOp::Nat6Add),
         CMD_NAT6_DEL => decode_nat6(payload).map(ConfigOp::Nat6Del),
         CMD_SRV6_SID_ADD => decode_srv6_sid(payload).map(ConfigOp::Srv6SidAdd),
-        CMD_SRV6_SID_DEL => decode_srv6_sid(payload).map(ConfigOp::Srv6SidDel),
+        CMD_SRV6_SID_DEL => decode_srv6_sid(payload).map(|sid| ConfigOp::Srv6SidDel(sid.sid)),
         _ => Err(ConfigError::Malformed),
     }
 }
@@ -864,11 +872,28 @@ mod verification {
             kani::any(), kani::any(), kani::any(), kani::any(),
             kani::any(), kani::any(), kani::any(), kani::any(),
         ];
-        let mut data = [0u8; 16];
-        data.copy_from_slice(&sid);
-        assert!(decode_srv6_sid(&data) == Ok(sid));
-        let short = [0u8; 15];
+        let flavor: u8 = kani::any();
+        let port: u8 = kani::any();
+        kani::assume(flavor <= 1);
+
+        let mut data = [0u8; 18];
+        data[..16].copy_from_slice(&sid);
+        data[16] = flavor;
+        data[17] = port;
+        let decoded = decode_srv6_sid(&data).unwrap();
+        assert!(decoded.sid == sid);
+        let expected = if flavor == 0 {
+            crate::srv6::Srv6Flavor::End
+        } else {
+            crate::srv6::Srv6Flavor::EndX { port }
+        };
+        assert!(decoded.flavor == expected);
+
+        let short = [0u8; 17];
         assert!(decode_srv6_sid(&short) == Err(ConfigError::Malformed));
+        let mut bad = [0u8; 18];
+        bad[16] = 2;
+        assert!(decode_srv6_sid(&bad) == Err(ConfigError::Malformed));
     }
 
     #[kani::proof]

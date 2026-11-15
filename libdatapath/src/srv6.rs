@@ -17,15 +17,12 @@
 //! destination, and the segment to process on arrival with
 //! `segments_left == n` is `seglist[n-1]` after decrementing.
 
-use crate::ipv6::{parse, OFF_DST, IPV6_FRAME_MIN};
+use crate::ipv6::{OFF_DST, IPV6_FRAME_MIN};
 
 /// Next-header value for the routing header.
 pub const NEXT_HEADER_ROUTING: u8 = 43;
 /// Routing type of the segment routing header.
 pub const SRH_TYPE: u8 = 4;
-
-/// Offset of the SRH (directly after the fixed header).
-const SRH_OFF: usize = IPV6_FRAME_MIN;
 
 /// Parsed SRH fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,29 +31,32 @@ pub struct SrhInfo {
     pub last_entry: u8,
 }
 
-/// Parse the SRH of a frame whose fixed header's next header is
-/// routing. Returns None when the frame is too short, the routing
-/// type is not 4, the header length is inconsistent, or the segment
-/// list would run past the frame.
+/// Parse the SRH of a frame, walking the extension-header chain to
+/// locate the routing header (it need not sit directly after the
+/// fixed header). Returns None when there is no routing header, the
+/// routing type is not 4, the header length is inconsistent, or the
+/// segment list would run past the frame.
 pub fn parse_srh(frame: &[u8]) -> Option<SrhInfo> {
+    let srh_off = crate::ipv6::routing_header_offset(frame)?;
+    parse_srh_at(frame, srh_off)
+}
+
+/// Parse the SRH at a known offset.
+fn parse_srh_at(frame: &[u8], srh_off: usize) -> Option<SrhInfo> {
     // SRH fixed part: 8 bytes (next_header, hdr_ext_len, type,
     // segments_left, last_entry, flags, tag[2]) then the list.
-    if frame.len() < SRH_OFF + 8 {
+    if frame.len() < srh_off + 8 {
         return None;
     }
-    let info = parse(frame)?;
-    if info.next_header != NEXT_HEADER_ROUTING {
-        return None;
-    }
-    if frame[SRH_OFF + 2] != SRH_TYPE {
+    if frame[srh_off + 2] != SRH_TYPE {
         return None;
     }
 
-    let segments_left = frame[SRH_OFF + 3];
-    let last_entry = frame[SRH_OFF + 4];
+    let segments_left = frame[srh_off + 3];
+    let last_entry = frame[srh_off + 4];
     // The header length (in 8-byte units, not counting the first 8)
     // must cover the fixed part plus the segment list.
-    let hdr_ext_len = frame[SRH_OFF + 1] as usize;
+    let hdr_ext_len = frame[srh_off + 1] as usize;
     let list_len = (last_entry as usize + 1) * 16;
     if hdr_ext_len * 8 + 8 < 8 + list_len {
         return None;
@@ -64,7 +64,7 @@ pub fn parse_srh(frame: &[u8]) -> Option<SrhInfo> {
     if segments_left > last_entry {
         return None;
     }
-    if frame.len() < SRH_OFF + 8 + list_len {
+    if frame.len() < srh_off + 8 + list_len {
         return None;
     }
 
@@ -83,7 +83,11 @@ pub fn parse_srh(frame: &[u8]) -> Option<SrhInfo> {
 /// The L4 checksums are not updated: they are computed over the final
 /// destination and intermediate rewrites must be invisible to them.
 pub fn process_end(frame: &mut [u8]) -> bool {
-    let srh = match parse_srh(frame) {
+    let srh_off = match crate::ipv6::routing_header_offset(frame) {
+        Some(o) => o,
+        None => return false,
+    };
+    let srh = match parse_srh_at(frame, srh_off) {
         Some(s) => s,
         None => return false,
     };
@@ -92,10 +96,10 @@ pub fn process_end(frame: &mut [u8]) -> bool {
     }
 
     let new_sl = srh.segments_left - 1;
-    frame[SRH_OFF + 3] = new_sl;
+    frame[srh_off + 3] = new_sl;
 
-    // The next segment: seglist[new_sl] at SRH_OFF + 8 + new_sl * 16.
-    let seg_at = SRH_OFF + 8 + (new_sl as usize) * 16;
+    // The next segment: seglist[new_sl] at srh_off + 8 + new_sl * 16.
+    let seg_at = srh_off + 8 + (new_sl as usize) * 16;
     let mut i = 0;
     while i < 16 {
         frame[OFF_DST + i] = frame[seg_at + i];
@@ -110,12 +114,48 @@ pub(crate) const MAX_SIDS: usize = 16;
 #[cfg(kani)]
 pub(crate) const MAX_SIDS: usize = 4;
 
+/// The flavor of a local SID (RFC 8986).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Srv6Flavor {
+    /// The plain endpoint (RFC 8754 §4.1): advance the segment and
+    /// route the rewritten destination by the FIB.
+    End,
+    /// Endpoint with L3 cross-connect (RFC 8986 §4.2): advance the
+    /// segment and forward out the given port toward the new
+    /// destination, bypassing the FIB.
+    EndX { port: u8 },
+}
+
+impl Srv6Flavor {
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Srv6Flavor::End => 0,
+            Srv6Flavor::EndX { .. } => 1,
+        }
+    }
+
+    pub const fn from_u8(flavor: u8, port: u8) -> Option<Self> {
+        match flavor {
+            0 => Some(Srv6Flavor::End),
+            1 => Some(Srv6Flavor::EndX { port }),
+            _ => None,
+        }
+    }
+}
+
+/// One configured local SID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Srv6Sid {
+    pub sid: [u8; 16],
+    pub flavor: Srv6Flavor,
+}
+
 /// Local SIDs: the destination addresses this router is willing to
 /// End-process. A packet is only processed when its destination
 /// matches a local SID (RFC 8754 §4.1: the End behavior triggers on
 /// a local SID, not on any SRH-carrying packet).
 pub struct Srv6Table {
-    sids: [Option<[u8; 16]>; MAX_SIDS],
+    sids: [Option<Srv6Sid>; MAX_SIDS],
 }
 
 impl Srv6Table {
@@ -123,7 +163,8 @@ impl Srv6Table {
         Srv6Table { sids: [None; MAX_SIDS] }
     }
 
-    pub fn add_sid(&mut self, sid: [u8; 16]) -> bool {
+    /// Add a SID. Re-adding the same SID and flavor is idempotent.
+    pub fn add_sid(&mut self, sid: Srv6Sid) -> bool {
         let mut i = 0;
         while i < MAX_SIDS {
             if self.sids[i] == Some(sid) {
@@ -141,24 +182,33 @@ impl Srv6Table {
     pub fn remove_sid(&mut self, sid: &[u8; 16]) -> bool {
         let mut i = 0;
         while i < MAX_SIDS {
-            if self.sids[i] == Some(*sid) {
-                self.sids[i] = None;
-                return true;
+            if let Some(entry) = self.sids[i] {
+                if entry.sid == *sid {
+                    self.sids[i] = None;
+                    return true;
+                }
             }
             i += 1;
         }
         false
     }
 
-    pub fn contains(&self, sid: &[u8; 16]) -> bool {
+    /// The configured flavor for a destination address, if any.
+    pub fn lookup(&self, sid: &[u8; 16]) -> Option<Srv6Flavor> {
         let mut i = 0;
         while i < MAX_SIDS {
-            if self.sids[i] == Some(*sid) {
-                return true;
+            if let Some(entry) = self.sids[i] {
+                if entry.sid == *sid {
+                    return Some(entry.flavor);
+                }
             }
             i += 1;
         }
-        false
+        None
+    }
+
+    pub fn contains(&self, sid: &[u8; 16]) -> bool {
+        self.lookup(sid).is_some()
     }
 
     pub fn sid_count(&self) -> usize {
@@ -324,15 +374,66 @@ mod verification {
     #[kani::unwind(24)]
     fn verify_sid_table_semantics() {
         let mut table = Srv6Table::new();
-        assert!(table.add_sid(SEG_A));
+        assert!(table.add_sid(Srv6Sid { sid: SEG_A, flavor: Srv6Flavor::End }));
         // Idempotent re-add.
-        assert!(table.add_sid(SEG_A));
+        assert!(table.add_sid(Srv6Sid { sid: SEG_A, flavor: Srv6Flavor::End }));
         assert!(table.sid_count() == 1);
-        assert!(table.contains(&SEG_A));
-        assert!(!table.contains(&SEG_B));
+        assert!(table.lookup(&SEG_A) == Some(Srv6Flavor::End));
+        assert!(table.lookup(&SEG_B).is_none());
+        // A second flavor for another SID.
+        assert!(table.add_sid(Srv6Sid { sid: SEG_B, flavor: Srv6Flavor::EndX { port: 3 } }));
+        assert!(table.lookup(&SEG_B) == Some(Srv6Flavor::EndX { port: 3 }));
+        // Delete by address removes either flavor.
         assert!(table.remove_sid(&SEG_A));
-        assert!(!table.contains(&SEG_A));
+        assert!(table.lookup(&SEG_A).is_none());
+        assert!(table.lookup(&SEG_B).is_some());
         assert!(!table.remove_sid(&SEG_A));
-        assert!(table.sid_count() == 0);
+        assert!(table.sid_count() == 1);
+    }
+
+    /// The SRH is found behind preceding extension headers: a
+    /// hop-by-hop header (8 bytes) between the fixed header and the
+    /// SRH shifts the routing header, and End still processes it.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn verify_srh_behind_ext_headers() {
+        let mut frame = [0u8; 102];
+        frame[12] = 0x86;
+        frame[13] = 0xDD;
+        frame[14] = 0x60;
+        frame[18] = 0;
+        frame[19] = 48; // payload: hop-by-hop (8) + SRH (8 + 32)
+        frame[20] = crate::ipv6::EXT_HDR_HOP_BY_HOP;
+        frame[21] = 64;
+        frame[OFF_DST..OFF_DST + 16].copy_from_slice(&SEG_B);
+        // Hop-by-hop header at 54: next header routing, length 0
+        // (8 bytes total).
+        frame[54] = crate::ipv6::EXT_HDR_ROUTING;
+        frame[55] = 0;
+        // SRH at 62.
+        frame[62] = 59;
+        frame[63] = 4;
+        frame[64] = SRH_TYPE;
+        frame[65] = 1; // segments_left
+        frame[66] = 1; // last_entry
+        frame[70..86].copy_from_slice(&FINAL);
+        frame[86..102].copy_from_slice(&SEG_B);
+
+        assert!(crate::ipv6::routing_header_offset(&frame) == Some(62));
+        assert!(parse_srh(&frame).is_some());
+        assert!(process_end(&mut frame));
+        assert!(frame[65] == 0);
+        assert!(frame[OFF_DST..OFF_DST + 16] == FINAL);
+    }
+
+    #[kani::proof]
+    fn verify_flavor_encoding() {
+        assert!(Srv6Flavor::from_u8(0, 0) == Some(Srv6Flavor::End));
+        assert!(Srv6Flavor::from_u8(1, 7) == Some(Srv6Flavor::EndX { port: 7 }));
+        let bad: u8 = kani::any();
+        kani::assume(bad > 1);
+        assert!(Srv6Flavor::from_u8(bad, 0).is_none());
+        assert!(Srv6Flavor::End.as_u8() == 0);
+        assert!(Srv6Flavor::EndX { port: 9 }.as_u8() == 1);
     }
 }

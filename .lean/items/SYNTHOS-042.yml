@@ -298,3 +298,30 @@ notes: |
     verified; the performance options (burst API, multi-queue,
     enabling the offload, benchmarking) remain deliberately
     not-taken without profiling justification.
+  - 2026-11-14: slice 8 — closing the deliberately-open items. (1)
+    SRv6 extension-header chains: ipv6::walk_ext_headers walks
+    hop-by-hop(0)/routing(43)/fragment(44, fixed 8
+    bytes)/dest-opts(60) with a bounded count (2 Kani, 8 prod);
+    routing_header_offset locates the SRH anywhere in the chain, so
+    parse_srh/process_end no longer assume it directly follows the
+    fixed header; node_ip6_input reports the true L4 offset and
+    effective protocol; NAT66 uses the walk so translated packets
+    with extension headers get L4 checksum updates at the right
+    position (malformed chains are not translated). AH (51)
+    documented out. (2) SRv6 End.X (RFC 8986 §4.2): Srv6Sid gains a
+    flavor (End | EndX{port}); on End.X the router advances the
+    segment and cross-connects out the configured port toward the new
+    segment, bypassing the FIB (a dedicated SRV6→FWD6 edge;
+    next_hop6 = the new segment, NDP-resolved). Control wire:
+    SRV6_SID_ADD grows to [sid:16][flavor:1][port:1] (18 bytes).
+    (3) Burst API: Router::process_burst(&mut [&mut [u8]], lens,
+    port, vrf, actions) -> count — each frame processed exactly as
+    process_frame_in_vrf, proven by the burst-equivalence harness
+    (mixed transit+local burst vs sequential: actions and bytes
+    equal). (4) Offload wiring: the driver's ICMP echo reply path is
+    wired to send_with_checksum behind ENABLE_TX_CHECKSUM_OFFLOAD
+    (default off pending on-hardware validation of the 82576 legacy
+    descriptor semantics). Remaining open (hardware-dependent, out of
+    software scope): enabling the offload, RX multi-queue,
+    benchmarking against grout's published numbers on identical
+    hardware.

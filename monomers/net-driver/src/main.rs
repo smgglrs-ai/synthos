@@ -69,6 +69,15 @@ const OUR_IP: [u8; 4] = [10, 0, 2, 15];
 /// configuration op; transit forwarding works regardless.
 const OUR_IP6: [u8; 16] = [0; 16];
 
+/// Enable hardware checksum insertion on the transmit paths that have
+/// a verified offload plan (the ICMP echo reply). Default OFF: the
+/// verified software checksum stays authoritative until the 82576
+/// legacy-descriptor semantics (css/cso + the insert-checksum command
+/// bit) are validated on hardware. The equivalence layer guarantees
+/// that flipping this on hands the NIC exactly the contract whose
+/// fulfillment reproduces the software value bit for bit.
+const ENABLE_TX_CHECKSUM_OFFLOAD: bool = false;
+
 fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
     print::str(b"[NET] Self-test: ARP for 10.0.2.2\n");
 
@@ -209,7 +218,31 @@ fn process_rx_frame(
                     let reply_len = ip::build_icmp_echo_reply(&mut reply, frame_len);
                     if reply_len > 0 {
                         print::str(b"[NET] ICMP echo reply\n");
-                        nic.send(&reply[..reply_len]).ok();
+                        if ENABLE_TX_CHECKSUM_OFFLOAD {
+                            // Hardware inserts the ICMP checksum: zero
+                            // it and hand the NIC the verified plan
+                            // (region from the ICMP message start to
+                            // the packet end — the legacy-descriptor
+                            // discipline — insert at message+2). The
+                            // plan's equivalence to the software
+                            // checksum is Kani-proven in
+                            // libdatapath::checksum_offload.
+                            reply[36] = 0;
+                            reply[37] = 0;
+                            let plan = libdatapath::checksum_offload::plan_icmp(
+                                34,
+                                reply_len - 34,
+                            )
+                            .unwrap();
+                            nic.send_with_checksum(
+                                &reply[..reply_len],
+                                plan.css as u8,
+                                plan.cso as u8,
+                            )
+                            .ok();
+                        } else {
+                            nic.send(&reply[..reply_len]).ok();
+                        }
                     }
                     return;
                 }

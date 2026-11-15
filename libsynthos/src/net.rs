@@ -494,17 +494,22 @@ fn encode_nat6(cmd: u8, rule: &Nat6Config) -> [u8; 34] {
 }
 
 /// One SRv6 local SID: packets addressed to this segment are
-/// End-processed.
+/// End-processed. `flavor` is 0 for the plain End behavior and 1 for
+/// End.X (L3 cross-connect out `port`, ignored for End).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Srv6SidConfig {
     pub sid: [u8; 16],
+    pub flavor: u8,
+    pub port: u8,
 }
 
-/// SRv6 SID wire layout: `[sid:16]`.
-fn encode_srv6_sid(cmd: u8, rule: &Srv6SidConfig) -> [u8; 17] {
-    let mut buf = [0u8; 17];
+/// SRv6 SID wire layout: `[sid:16][flavor:1][port:1]`.
+fn encode_srv6_sid(cmd: u8, rule: &Srv6SidConfig) -> [u8; 19] {
+    let mut buf = [0u8; 19];
     buf[0] = cmd;
     buf[1..17].copy_from_slice(&rule.sid);
+    buf[17] = rule.flavor;
+    buf[18] = rule.port;
     buf
 }
 
@@ -646,12 +651,15 @@ impl NetControl {
         self.call(&encode_nat6(CMD_NAT6_DEL, rule))
     }
 
-    pub fn srv6_sid_add(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
-        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, &Srv6SidConfig { sid: *sid }))
+    pub fn srv6_sid_add(&self, sid: &Srv6SidConfig) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, sid))
     }
 
     pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
-        self.call(&encode_srv6_sid(CMD_SRV6_SID_DEL, &Srv6SidConfig { sid: *sid }))
+        self.call(&encode_srv6_sid(
+            CMD_SRV6_SID_DEL,
+            &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
+        ))
     }
 }
 
@@ -808,12 +816,15 @@ impl NetConfig {
         self.call(&encode_nat6(CMD_NAT6_DEL, rule))
     }
 
-    pub fn srv6_sid_add(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
-        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, &Srv6SidConfig { sid: *sid }))
+    pub fn srv6_sid_add(&self, sid: &Srv6SidConfig) -> Result<(), ControlError> {
+        self.call(&encode_srv6_sid(CMD_SRV6_SID_ADD, sid))
     }
 
     pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
-        self.call(&encode_srv6_sid(CMD_SRV6_SID_DEL, &Srv6SidConfig { sid: *sid }))
+        self.call(&encode_srv6_sid(
+            CMD_SRV6_SID_DEL,
+            &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
+        ))
     }
 }
 

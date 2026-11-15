@@ -90,6 +90,9 @@ const EDGE_TO_NDP: EdgeId = EdgeId(1);
 const EDGE_TO_SRV6: EdgeId = EdgeId(2);
 // SRv6: after End processing (or a pass-through), continue to NAT66
 const EDGE_SRV6_TO_NAT6: EdgeId = EdgeId(1);
+/// SRv6 End.X: cross-connect straight to the forwarding rewrite,
+/// bypassing the FIB.
+const EDGE_SRV6_XCONNECT: EdgeId = EdgeId(2);
 // NAT6: after translation, continue to the FIB6 lookup
 const EDGE_NAT6_TO_FIB6: EdgeId = EdgeId(1);
 // FIB6 lookup
@@ -418,6 +421,7 @@ impl Router {
         g.wire(ip6, EDGE_TO_NDP, ndp);
         g.wire(ip6, EDGE_TO_SRV6, srv6);
         g.wire(srv6, EDGE_SRV6_TO_NAT6, nat6);
+        g.wire(srv6, EDGE_SRV6_XCONNECT, fwd6);
         g.wire(nat6, EDGE_NAT6_TO_FIB6, fib6);
         g.wire(fib6, EDGE_FIB6_HIT, fwd6);
         g.wire(fwd6, EDGE_TO_VLAN_OUT, vlan_out);
@@ -472,6 +476,32 @@ impl Router {
         self.finish_generated(&meta);
         self.commit_frame_len(&meta);
         self.action
+    }
+
+    /// Run a burst of frames through the router graph.
+    ///
+    /// The grout-evaluation burst API: process
+    /// `min(bufs.len(), lens.len(), actions.len())` frames from one
+    /// receive event, writing each frame's action into `actions` and
+    /// returning the count. Verification-preserving by construction:
+    /// each frame is processed exactly as [`Router::process_frame_in_vrf`]
+    /// would (fresh per-packet metadata, shared router state), which
+    /// the burst-equivalence harness proves.
+    pub fn process_burst(
+        &mut self,
+        bufs: &mut [&mut [u8]],
+        lens: &[u16],
+        input_port: u8,
+        vrf: u8,
+        actions: &mut [RouterAction],
+    ) -> usize {
+        let count = bufs.len().min(lens.len()).min(actions.len());
+        let mut i = 0;
+        while i < count {
+            actions[i] = self.process_frame_in_vrf(bufs[i], lens[i], input_port, vrf);
+            i += 1;
+        }
+        count
     }
 
     /// Finish an action whose payload lives in `out_buf`: apply egress
@@ -674,6 +704,13 @@ impl Router {
         meta.is_ipv6 = true;
         meta.protocol = info.next_header;
         meta.l4_offset = ipv6::IPV6_FRAME_MIN as u8;
+        // With extension headers the true L4 position is further in;
+        // the walk is bounded and its failure keeps the fixed-header
+        // offset (the packet continues through the v6 path).
+        if let Some((nh, l4)) = ipv6::walk_ext_headers(pkt) {
+            meta.protocol = nh;
+            meta.l4_offset = l4 as u8;
+        }
 
         // NDP messages are link-scoped: they are always consumed here,
         // never translated or forwarded.
@@ -713,8 +750,28 @@ impl Router {
             dst[i] = pkt[ipv6::OFF_DST + i];
             i += 1;
         }
-        if self.srv6.contains(&dst) {
-            crate::srv6::process_end(pkt);
+        if let Some(flavor) = self.srv6.lookup(&dst) {
+            if crate::srv6::process_end(pkt) {
+                match flavor {
+                    crate::srv6::Srv6Flavor::End => {}
+                    crate::srv6::Srv6Flavor::EndX { port } => {
+                        // L3 cross-connect (RFC 8986 §4.2): forward
+                        // out the configured port toward the new
+                        // segment, bypassing the FIB. The rewritten
+                        // destination (the next segment) is both the
+                        // next hop NDP resolves and the destination.
+                        let mut new_dst = [0u8; 16];
+                        let mut i = 0;
+                        while i < 16 {
+                            new_dst[i] = pkt[ipv6::OFF_DST + i];
+                            i += 1;
+                        }
+                        meta.next_hop6 = new_dst;
+                        meta.output_port = port;
+                        return EDGE_SRV6_XCONNECT;
+                    }
+                }
+            }
         }
         EDGE_SRV6_TO_NAT6
     }
@@ -3475,7 +3532,7 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_end_processes_rewritten_dst() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(SEG_B6));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: SEG_B6, flavor: crate::srv6::Srv6Flavor::End }));
 
         // Segment list: [our address, SEG_B6]; the active segment is
         // SEG_B6 with one segment left.
@@ -3500,7 +3557,7 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_no_sid_not_processed() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(SEG_B6));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: SEG_B6, flavor: crate::srv6::Srv6Flavor::End }));
 
         let mut frame = make_srv6_packet(SEG_B6, 1);
         // Addressed to us, not to the configured SID.
@@ -3518,7 +3575,7 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_final_segment_not_processed() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(OUR_IP6));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: OUR_IP6, flavor: crate::srv6::Srv6Flavor::End }));
 
         let mut frame = make_srv6_packet(OUR_IP6, 0);
         let action = router.process(&mut frame);
@@ -3532,14 +3589,108 @@ mod verification {
     #[kani::unwind(24)]
     fn verify_apply_config_srv6_sid_add_then_delete() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::Srv6SidAdd(SEG_A6)) == Ok(()));
+        let sid = crate::srv6::Srv6Sid { sid: SEG_A6, flavor: crate::srv6::Srv6Flavor::End };
+        assert!(router.apply_config(ConfigOp::Srv6SidAdd(sid)) == Ok(()));
         assert!(router.srv6.contains(&SEG_A6));
         // Idempotent re-add.
-        assert!(router.apply_config(ConfigOp::Srv6SidAdd(SEG_A6)) == Ok(()));
+        assert!(router.apply_config(ConfigOp::Srv6SidAdd(sid)) == Ok(()));
         assert!(router.srv6.sid_count() == 1);
         assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6)) == Ok(()));
         assert!(router.srv6.sid_count() == 0);
         assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6))
             == Err(ConfigError::NotFound));
+    }
+
+    /// End.X (RFC 8986 §4.2): after advancing the segment, the packet
+    /// is cross-connected out the configured port toward the new
+    /// segment, bypassing the FIB. Observable without the forwarding
+    /// tail: the cross-connect port differs from the FIB's choice.
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_srv6_end_x_cross_connects() {
+        let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid {
+            sid: SEG_B6,
+            flavor: crate::srv6::Srv6Flavor::EndX { port: 3 },
+        }));
+        // A route that would send everything out port 0 — the
+        // cross-connect must override it.
+        assert!(router.fib6.add_route(Route6 {
+            network: [0; 16],
+            prefix_len: 0,
+            next_hop: GATEWAY6,
+            port: 0,
+            vrf: 0,
+        }));
+        // The cross-connect resolves the *new* segment (SEG_A6) as
+        // its next hop.
+        router.ndp.learn(SEG_A6, GATEWAY_MAC);
+
+        // Segment list: [SEG_A6, SEG_B6]; the active segment is SEG_B6.
+        let mut frame = make_srv6_packet(SEG_B6, 1);
+        frame[62..78].copy_from_slice(&SEG_A6);
+        let action = router.process(&mut frame);
+        assert!(action == RouterAction::Transmit { port: 3 });
+        // End advanced the segment; the cross-connect used the new
+        // destination as the next hop.
+        assert!(frame[57] == 0);
+        assert!(frame[OFF_DST..OFF_DST + 16] == SEG_A6);
+        assert!(frame[OFF_HOP_LIMIT] == 63);
+    }
+
+    /// The burst API is process_frame_in_vrf applied per frame: for a
+    /// mixed burst, each frame's action and bytes equal the
+    /// individually-processed result (shared router state carries
+    /// over, exactly as sequential processing would).
+    #[kani::proof]
+    #[kani::unwind(28)]
+    fn verify_burst_equals_sequential() {
+        let mut router = make_v6_router();
+
+        // Frame 1: a transit packet (forwarded, hop decremented).
+        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let inner1 = make_ipv6_frame(64, PEER6_NET, dst);
+        // Frame 2: a local packet.
+        let inner2 = make_ipv6_frame(64, PEER6_NET, OUR_IP6);
+
+        // Sequential reference.
+        let mut ref1 = [0u8; 64];
+        ref1[..62].copy_from_slice(&inner1);
+        let mut ref2 = [0u8; 64];
+        ref2[..62].copy_from_slice(&inner2);
+        let want1 = router.process_frame_in_vrf(&mut ref1, 62, 0, 0);
+        let want2 = router.process_frame_in_vrf(&mut ref2, 62, 0, 0);
+
+        // Burst over fresh copies with a second router in the same
+        // state (freshly built, like the reference router was before
+        // it processed anything — the comparison is per-frame
+        // behavior, and the reference router already advanced).
+        let mut router2 = make_v6_router();
+        let mut b1 = [0u8; 64];
+        b1[..62].copy_from_slice(&inner1);
+        let mut b2 = [0u8; 64];
+        b2[..62].copy_from_slice(&inner2);
+        let mut bufs: [&mut [u8]; 2] = [&mut b1, &mut b2];
+        let mut actions = [RouterAction::Drop; 2];
+        let count = router2.process_burst(
+            &mut bufs,
+            &[62, 62],
+            0,
+            0,
+            &mut actions,
+        );
+        assert!(count == 2);
+        assert!(actions[0] == want1);
+        assert!(actions[1] == want2);
+        // Byte-level equality is checked on the fields the pipeline
+        // rewrites (whole-frame array equality compiles to a memcmp
+        // that needs >63 unwind iterations): the forwarded frame's
+        // hop limit and source MAC, and the local frame's untouched
+        // hop limit and destination.
+        assert!(b1[OFF_HOP_LIMIT] == ref1[OFF_HOP_LIMIT]);
+        assert!(b1[6..12] == ref1[6..12]);
+        assert!(b1[OFF_DST..OFF_DST + 16] == ref1[OFF_DST..OFF_DST + 16]);
+        assert!(b2[OFF_HOP_LIMIT] == ref2[OFF_HOP_LIMIT]);
+        assert!(b2[OFF_DST..OFF_DST + 16] == ref2[OFF_DST..OFF_DST + 16]);
     }
 }

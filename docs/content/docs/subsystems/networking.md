@@ -219,23 +219,36 @@ counterpart of the IPv4 static NAT:
 Phase 3 adds the SRv6 End behavior (RFC 8754 §4.1), the plain segment
 endpoint:
 
-- **`srv6`** — SRH parsing (routing header type 4 directly after the
-  fixed IPv6 header — preceding extension headers and post-list TLVs
-  are a documented limitation), a `Srv6Table` of local SIDs, and the
-  End processing: when a transit packet's destination is a configured
-  local SID and the SRH has segments left, decrement
-  `segments_left`, set the destination to the next segment, and
-  continue — the rewritten destination is what NAT66 and the FIB6 then
-  see. Final segments (`segments_left == 0`) and packets without a
-  matching SID are forwarded as received.
+- **`srv6`** — SRH parsing via the extension-header chain walk
+  (`ipv6::walk_ext_headers` — hop-by-hop, routing, fragment, and
+  destination-option headers are walked with a bounded iteration
+  count, so a mis-formed chain is bounded degradation; the SRH need
+  not sit directly after the fixed header), a `Srv6Table` of local
+  SIDs with flavors, and the endpoint behaviors: **End** (RFC 8754
+  §4.1 — decrement `segments_left`, set the destination to the next
+  segment, continue; the rewritten destination is what NAT66 and the
+  FIB6 then see) and **End.X** (RFC 8986 §4.2 — L3 cross-connect:
+  after advancing the segment, forward out the SID's configured port
+  toward the new segment, bypassing the FIB). Final segments
+  (`segments_left == 0`) and packets without a matching SID are
+  forwarded as received. NAT66 is extension-header aware: a
+  translated packet's L4 checksum is updated at the true L4 position
+  the walk reports, for the effective transport protocol.
 - **Checksum discipline** — L4 checksums are deliberately NOT updated
   by End processing: they are computed by the source over the final
   destination and only become valid there; intermediate segment
   rewrites are invisible to them. The hop limit is left to the
   ordinary forwarding rewrite.
 - **Control wire** — `SRV6_SID_ADD`/`SRV6_SID_DEL` (`0x30`/`0x31`,
-  `[sid:16]`, 16 bytes, idempotent add); the policy server forwards
-  `0x20`–`0x31`.
+  `[sid:16][flavor:1][port:1]`, 18 bytes, idempotent add; flavor 0 =
+  End, 1 = End.X); the policy server forwards `0x20`–`0x31`.
+- **Burst API** — `Router::process_burst` processes a receive-event's
+  frames in one call (`&mut [&mut [u8]]`, per-frame lengths and
+  actions), the grout-evaluation's "mechanical, verification-
+  preserving extension": each frame is processed exactly as
+  `process_frame_in_vrf` would (proven — the burst-equivalence
+  harness compares a mixed burst against sequential processing,
+  actions and bytes).
 
 ## Checksum offload equivalence
 
@@ -258,12 +271,12 @@ dual-pipeline equivalence proofs.
   insert field inside the region) rather than mis-summed.
 - **Driver** — `IgbNic::send_with_checksum` consumes a plan through
   the legacy TX descriptor's `css`/`cso` fields and the
-  insert-checksum command bit. It is deliberately not wired into any
-  transmit path yet: the software checksum stays authoritative until
-  the descriptor semantics are validated on hardware. What the
-  equivalence layer guarantees is that when it is enabled, the
-  hardware is handed exactly the contract whose fulfillment
-  reproduces the verified value.
+  insert-checksum command bit, and the ICMP echo reply path is wired
+  to it behind `ENABLE_TX_CHECKSUM_OFFLOAD` (default **off**: the
+  software checksum stays authoritative until the descriptor
+  semantics are validated on hardware). What the equivalence layer
+  guarantees is that flipping the flag hands the hardware exactly the
+  contract whose fulfillment reproduces the verified value.
 
 ## Verified behaviors
 
@@ -446,8 +459,8 @@ is the opcode; the remaining bytes are the payload.
 | `0x2D` | `VXLAN_DEL` | same layout; `endpoint` ignored | 10 |
 | `0x2E` | `NAT6_ADD` | `old_ip6:16, new_ip6:16, direction:1` | 33 |
 | `0x2F` | `NAT6_DEL` | same layout | 33 |
-| `0x30` | `SRV6_SID_ADD` | `sid:16` | 16 |
-| `0x31` | `SRV6_SID_DEL` | same layout | 16 |
+| `0x30` | `SRV6_SID_ADD` | `sid:16, flavor:1, port:1` | 18 |
+| `0x31` | `SRV6_SID_DEL` | same layout; `flavor`/`port` ignored | 18 |
 
 `direction` is `0` for source NAT and `1` for destination NAT. Route
 and NAPT networks must be canonical: every bit below `prefix_len` is

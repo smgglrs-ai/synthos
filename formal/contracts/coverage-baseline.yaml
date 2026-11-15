@@ -175,8 +175,8 @@ files:
   "./libdatapath/src/ndp.rs": {kani: 13, verus: 0}
   "./libdatapath/src/rate_limit.rs": {kani: 5, verus: 0}
   "./libdatapath/src/rewrite.rs": {kani: 8, verus: 0}
-  "./libdatapath/src/router.rs": {kani: 74, verus: 0}
-  "./libdatapath/src/srv6.rs": {kani: 6, verus: 0}
+  "./libdatapath/src/router.rs": {kani: 76, verus: 0}
+  "./libdatapath/src/srv6.rs": {kani: 8, verus: 0}
   "./libdatapath/src/vlan.rs": {kani: 18, verus: 0}
   "./libdatapath/src/vxlan.rs": {kani: 7, verus: 0}
   "./libsynthos/src/ipc.rs": {kani: 5, verus: 0}
