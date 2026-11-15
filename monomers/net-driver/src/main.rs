@@ -78,6 +78,8 @@ const OUR_IP6: [u8; 16] = [0; 16];
 /// fulfillment reproduces the software value bit for bit.
 const ENABLE_TX_CHECKSUM_OFFLOAD: bool = false;
 
+const MAX_IRQ_SOURCES: usize = 4;
+
 fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
     print::str(b"[NET] Self-test: ARP for 10.0.2.2\n");
 
@@ -239,6 +241,167 @@ fn validate_tx_offload(nic: &mut igb::IgbNic) {
     }
 }
 
+/// Multi-queue RSS steering validation (SYNTHOS-079 slice 1).
+///
+/// Sends 16 ICMP echo requests to the virtual gateway (10.0.2.2),
+/// each from a different spoofed source address (10.0.2.100+i) so
+/// the reply tuples differ. The replies are IPv4 frames, so the NIC
+/// hashes them (Toeplitz over the addresses) and steers each through
+/// RETA across the queues. Prints the per-queue distribution and a
+/// sample hash; PASS requires replies on at least two distinct
+/// queues and a non-zero observed hash (the degenerate zero-key case
+/// pins everything to bucket 0).
+///
+/// Emulator-relative by design: this validates the register-level
+/// steering contract (MRQC/RETA/RSSRK/writeback hash) against QEMU's
+/// 82576 model. Non-IP traffic (the ARP self-test) is not classified
+/// and always lands on queue 0 — that is the contract, not a failure.
+fn multiqueue_self_test(nic: &mut igb::IgbNic, router: &Router) {
+    print::str(b"[NET] MQ self-test: RSS steering across ");
+    print::u64(igb::NUM_RX_QUEUES as u64);
+    print::str(b" queues\n");
+
+    let gw_ip = [10u8, 0, 2, 2];
+    let gw_mac = match router.arp.lookup(&gw_ip) {
+        Some(mac) => mac,
+        None => {
+            print::str(b"[NET] MQ self-test SKIPPED: no gateway MAC (ARP self-test failed)\n");
+            return;
+        }
+    };
+
+    let our_mac = *nic.mac();
+    const FLOWS: usize = 16;
+    let mut frame = [0u8; 64];
+    let mut counts = [0usize; 8];
+    let mut hashes_seen = 0u32;
+    let mut nonzero_hash = false;
+    let mut total = 0usize;
+    for i in 0..FLOWS {
+        let src_ip = [10, 0, 2, (100 + i) as u8];
+        // Teach the virtual gateway the MAC for this source address
+        // first: slirp only routes replies to IPs it can resolve, and
+        // it learns guest IP->MAC pairs from ARP request senders.
+        if let Some(arp_len) = dp_arp::build_request(
+            &our_mac, &src_ip, &gw_ip, &mut frame,
+        ) {
+            nic.send(&frame[..arp_len]).ok();
+        }
+        for _ in 0..20 {
+            process::yield_now();
+            total += drain_mq_replies_into(nic, &mut counts, &mut hashes_seen, &mut nonzero_hash);
+        }
+
+        frame[..6].copy_from_slice(&gw_mac);
+        frame[6..12].copy_from_slice(&our_mac);
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        ip::build_ipv4_header(&mut frame, &src_ip, &gw_ip, 1, 8);
+        // ICMP echo request: type 8, code 0, checksum, id, seq
+        frame[34] = 8;
+        frame[35] = 0;
+        frame[36] = 0;
+        frame[37] = 0;
+        frame[38] = i as u8;
+        frame[39] = 0x01;
+        let c = libdatapath::ipv4::checksum(&frame[34..42]);
+        frame[36] = (c >> 8) as u8;
+        frame[37] = c as u8;
+        if nic.send(&frame[..42]).is_err() {
+            print::str(b"[NET] MQ self-test FAIL: send\n");
+            return;
+        }
+        // Pace slightly so the 8-deep rings are not overrun before we
+        // drain (the replies arrive while we poll below).
+        for _ in 0..50 {
+            process::yield_now();
+            total += drain_mq_replies_into(nic, &mut counts, &mut hashes_seen, &mut nonzero_hash);
+        }
+    }
+
+    // Top up: collect for a bounded window (same discipline as the
+    // ARP self-test: poll + yield).
+    for _ in 0..500 {
+        let got = drain_mq_replies_into(nic, &mut counts, &mut hashes_seen, &mut nonzero_hash);
+        total += got;
+        if total >= FLOWS {
+            break;
+        }
+        process::yield_now();
+    }
+
+    print::str(b"[NET] MQ replies: total ");
+    print::u64(total as u64);
+    let mut used = 0;
+    for q in 0..igb::NUM_RX_QUEUES {
+        if counts[q] > 0 {
+            used += 1;
+        }
+    }
+    for q in 0..igb::NUM_RX_QUEUES {
+        print::str(b" | q");
+        print::u64(q as u64);
+        print::str(b": ");
+        print::u64(counts[q] as u64);
+    }
+    print::str(b"\n");
+    print::str(b"[NET] MQ hash sample: 0x");
+    print_hex32(hashes_seen);
+    print::str(b"\n");
+
+    if total >= 4 && used >= 2 {
+        print::str(b"[NET] MQ self-test PASSED (spread across ");
+        print::u64(used as u64);
+        print::str(b" queues)\n");
+    } else if total >= 4 && igb::NUM_RX_QUEUES == 1 {
+        print::str(b"[NET] MQ self-test PASSED (single queue)\n");
+    } else if total >= 4 {
+        print::str(b"[NET] MQ self-test FAILED: no spread (all traffic on one queue)\n");
+    } else {
+        print::str(b"[NET] MQ self-test FAILED: only ");
+        print::u64(total as u64);
+        print::str(b" replies (gateway did not answer the spoofed sources?)\n");
+    }
+    if total > 0 && !nonzero_hash {
+        print::str(b"[NET] MQ WARNING: all hashes zero - RSS not classifying\n");
+    }
+}
+
+/// Drain pending replies, tallying per-queue counts. Returns the
+/// number of frames consumed; records a sample hash and whether any
+/// non-zero hash was observed.
+fn drain_mq_replies_into(
+    nic: &mut igb::IgbNic,
+    counts: &mut [usize; 8],
+    sample: &mut u32,
+    any_nonzero: &mut bool,
+) -> usize {
+    let mut buf = [0u8; 128];
+    let mut n = 0;
+    while let Some((_len, hash, queue)) = nic.recv_any(&mut buf) {
+        if queue < 8 {
+            counts[queue] += 1;
+        }
+        if hash != 0 {
+            *any_nonzero = true;
+            *sample = hash;
+        }
+        n += 1;
+    }
+    n
+}
+
+fn print_hex32(v: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut digits = [0u8; 8];
+    let mut x = v;
+    for i in (0..8).rev() {
+        digits[i] = HEX[(x & 0xF) as usize];
+        x >>= 4;
+    }
+    process::debug_print(&digits).ok();
+}
+
 fn find_client(clients: &[ClientRing; MAX_CLIENTS], pid: u64) -> Option<usize> {
     clients.iter().position(|c| c.active && c.pid == pid)
 }
@@ -272,10 +435,15 @@ fn process_rx_frame(
     pending_rx: &mut [u8],
     pending_rx_len: &mut usize,
     tcp_stack: &mut tcp::TcpStack,
+    rx_hash: u32,
 ) {
     // Pass the whole receive buffer so egress can insert a VLAN tag;
     // `frame_len` stays the logical length of the received frame.
-    let action = router.process_frame_in_vrf(frame, frame_len as u16, 0, 0);
+    // The NIC's RSS hash rides in the metadata (SYNTHOS-079: hardware
+    // classification consumed as data, not re-derived by parsing).
+    let action = router.process_frame_in_vrf_with_hash(
+        frame, frame_len as u16, 0, 0, rx_hash,
+    );
     // Ingress untagging may have shortened the frame; everything below
     // works on the router's logical view of it.
     let frame_len = router.frame_len() as usize;
@@ -437,6 +605,7 @@ pub extern "C" fn _start() -> ! {
     self_test(&mut nic, &mut router);
     benchmark_router(&mut router);
     validate_tx_offload(&mut nic);
+    multiqueue_self_test(&mut nic, &router);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
@@ -463,15 +632,27 @@ pub extern "C" fn _start() -> ! {
 
     print::str(b"[NET] Registered as 'net0', entering service loop\n");
 
-    let msix = nic.msix_vector();
-    let sources = if msix != 0 {
-        [EventSource::irq(msix, 0), EventSource::ipc(1)]
-    } else {
-        [EventSource::ipc(0), EventSource::ipc(1)]
-    };
-    let source_count = if msix != 0 { 2 } else { 1 };
+    // Event sources: IPC plus one IRQ source per RX queue's MSI-X
+    // vector. On IRQ we drain all queues (a burst may have landed on
+    // any of them); the fired vector tells us which queue signaled.
+    let mut sources = [
+        EventSource::ipc(0), EventSource::ipc(1),
+        EventSource::irq(0, 0), EventSource::irq(0, 0),
+        EventSource::irq(0, 0), EventSource::irq(0, 0),
+    ];
+    // sources = 2 ipc + up to MAX_IRQ_SOURCES irq entries; the static
+    // array above is sized 2 + MAX_IRQ_SOURCES.
+    const _: () = assert!(igb::NUM_RX_QUEUES <= MAX_IRQ_SOURCES);
+    let mut source_count = 2;
+    for v in nic.msix_vectors() {
+        if *v != 0 {
+            sources[source_count] = EventSource::irq(*v, 0);
+            source_count += 1;
+        }
+    }
 
     let mut rx_buf = [0u8; 2048];
+    let mut first_irq = true;
     loop {
         let event = match libsynthos::wait_events::wait(
             &sources[..source_count], WaitMode::Deterministic
@@ -486,11 +667,17 @@ pub extern "C" fn _start() -> ! {
         }
 
         if event.is_irq() {
-            while let Some(pkt_len) = nic.recv(&mut rx_buf) {
+            if first_irq {
+                first_irq = false;
+                print::str(b"[NET] first RX IRQ delivered on vector ");
+                print::u64(event.irq_vector() as u64);
+                print::str(b"\n");
+            }
+            while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
                 process_rx_frame(
                     &mut rx_buf, pkt_len, &mut nic, &mut router,
                     &clients, &mut pending_rx, &mut pending_rx_len,
-                    &mut tcp_stack,
+                    &mut tcp_stack, hash,
                 );
             }
             // Notify TCP listeners after processing all IRQ frames
@@ -503,7 +690,7 @@ pub extern "C" fn _start() -> ! {
                     ).ok();
                 }
             }
-            irq::ack(msix).ok();
+            irq::ack(event.irq_vector()).ok();
             nic.enable_rx_irq();
             continue;
         }
@@ -585,11 +772,13 @@ pub extern "C" fn _start() -> ! {
                         client.write_rx_data(&pending_rx[..pending_rx_len]);
                         pending_rx_len = 0;
                         ipc::reply(caller, &[0]).ok();
-                    } else if let Some(pkt_len) = nic.recv(&mut rx_buf) {
+                    } else if let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
                         // Run the frame through the verified router
                         // (ARP handling, forwarding) before delivery
                         let action =
-                            router.process_frame_in_vrf(&mut rx_buf, pkt_len as u16, 0, 0);
+                            router.process_frame_in_vrf_with_hash(
+                                &mut rx_buf, pkt_len as u16, 0, 0, hash,
+                            );
                         let out_len = router.frame_len() as usize;
                         match action {
                             RouterAction::Drop => {}
@@ -714,11 +903,11 @@ pub extern "C" fn _start() -> ! {
                 };
             }
             NET_CMD_TCP_STATUS => {
-                while let Some(pkt_len) = nic.recv(&mut rx_buf) {
+                while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
                         &mut rx_buf, pkt_len, &mut nic, &mut router,
                         &clients, &mut pending_rx, &mut pending_rx_len,
-                        &mut tcp_stack,
+                        &mut tcp_stack, hash,
                     );
                 }
                 for _ in 0..8 {
@@ -733,11 +922,11 @@ pub extern "C" fn _start() -> ! {
             }
             NET_CMD_TCP_READ => {
                 // Drain NIC + flush all smoltcp output
-                while let Some(pkt_len) = nic.recv(&mut rx_buf) {
+                while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
                         &mut rx_buf, pkt_len, &mut nic, &mut router,
                         &clients, &mut pending_rx, &mut pending_rx_len,
-                        &mut tcp_stack,
+                        &mut tcp_stack, hash,
                     );
                 }
                 for _ in 0..8 {

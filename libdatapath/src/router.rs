@@ -465,10 +465,26 @@ impl Router {
         input_port: u8,
         vrf: u8,
     ) -> RouterAction {
+        self.process_frame_in_vrf_with_hash(buf, len, input_port, vrf, 0)
+    }
+
+    /// [`Router::process_frame_in_vrf`], carrying the NIC's RSS hash
+    /// into `PacketMeta::rx_hash`. The hash is metadata for steering
+    /// decisions (consumed by later SYNTHOS-079 slices); the verified
+    /// pipeline is otherwise identical.
+    pub fn process_frame_in_vrf_with_hash(
+        &mut self,
+        buf: &mut [u8],
+        len: u16,
+        input_port: u8,
+        vrf: u8,
+        rx_hash: u32,
+    ) -> RouterAction {
         let len = len.min(buf.len() as u16);
         let mut meta = PacketMeta::new(len);
         meta.input_port = input_port;
         meta.vrf = vrf;
+        meta.rx_hash = rx_hash;
         self.action = RouterAction::Drop;
         self.frame_len = len;
         let graph = Self::build_graph();

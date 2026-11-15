@@ -11,6 +11,12 @@ items:
     priority: high
     effort: L
 
+  - id: "SYNTHOS-079"
+    title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
+    status: in_progress
+    priority: low
+    effort: M
+
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned
@@ -22,10 +28,4 @@ items:
     title: "POSIX compatibility layer"
     status: backlog
     priority: low
-
-  - id: "SYNTHOS-079"
-    title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
-    status: backlog
-    priority: low
-    effort: M
 

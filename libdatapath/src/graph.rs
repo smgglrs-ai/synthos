@@ -54,6 +54,13 @@ pub struct PacketMeta {
     /// 802.1Q VLAN the frame belongs to; 0 means the untagged domain
     /// (an unconfigured router, or a port with no access VLAN).
     pub vlan: u16,
+    /// The NIC's receive-side hashing (RSS) value for this frame, as
+    /// landed by the driver from the descriptor writeback. Zero when
+    /// the hardware did not classify the frame (non-IP traffic, or a
+    /// NIC without RSS). Steering decisions should consume this
+    /// instead of re-parsing the header — "metadata in, not parsing
+    /// in" (SYNTHOS-079).
+    pub rx_hash: u32,
 }
 
 impl PacketMeta {
@@ -73,6 +80,7 @@ impl PacketMeta {
             is_ipv6: false,
             vrf: 0,
             vlan: 0,
+            rx_hash: 0,
         }
     }
 }

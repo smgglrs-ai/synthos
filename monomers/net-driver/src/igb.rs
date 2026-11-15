@@ -15,15 +15,6 @@ const REG_TCTL: usize = 0x00400;
 const REG_RAL0: usize = 0x05400;
 const REG_RAH0: usize = 0x05404;
 
-// RX descriptor ring registers (queue 0)
-const REG_RDBAL: usize = 0x02800;
-const REG_RDBAH: usize = 0x02804;
-const REG_RDLEN: usize = 0x02808;
-const REG_RDH: usize = 0x02810;
-const REG_RDT: usize = 0x02818;
-const REG_RXDCTL: usize = 0x02828;
-const REG_SRRCTL: usize = 0x0280C;
-
 // TX descriptor ring registers (queue 0)
 const REG_TDBAL: usize = 0x03800;
 const REG_TDBAH: usize = 0x03804;
@@ -31,6 +22,36 @@ const REG_TDLEN: usize = 0x03808;
 const REG_TDH: usize = 0x03810;
 const REG_TDT: usize = 0x03818;
 const REG_TXDCTL: usize = 0x03828;
+
+// TX descriptor ring registers (queue 0) — kept above; RX moved to the
+// native 82576 layout: queue n registers live at 0x0C000 + 0x40*n
+// (RDBAL/RDBAH/RDLEN/SRRCTL/RDH/RDT/RXDCTL at +0/+4/+8/+C/+10/+18/+28).
+// QEMU's igb maps this layout directly and aliases the 0x2800-style
+// addresses (queues 0-3) onto the same state.
+const RX_Q_BASE: usize = 0x0C000;
+const RX_Q_STRIDE: usize = 0x40;
+
+#[inline]
+fn reg_rdbal(q: usize) -> usize { RX_Q_BASE + RX_Q_STRIDE * q }
+#[inline]
+fn reg_rdbah(q: usize) -> usize { reg_rdbal(q) + 0x04 }
+#[inline]
+fn reg_rdlen(q: usize) -> usize { reg_rdbal(q) + 0x08 }
+#[inline]
+fn reg_srrctl(q: usize) -> usize { reg_rdbal(q) + 0x0C }
+#[inline]
+fn reg_rdh(q: usize) -> usize { reg_rdbal(q) + 0x10 }
+#[inline]
+fn reg_rdt(q: usize) -> usize { reg_rdbal(q) + 0x18 }
+#[inline]
+fn reg_rxdctl(q: usize) -> usize { reg_rdbal(q) + 0x28 }
+
+/// Number of RX queues driven with RSS steering. Slice 1 uses 2 —
+/// enough to validate spread and per-queue interrupts; the register
+/// layout and RETA programming scale to 8 (82576) without other
+/// changes. Non-IP traffic (ARP) always lands on queue 0: RSS only
+/// classifies IP flows.
+pub const NUM_RX_QUEUES: usize = 2;
 
 // MDIC (PHY access) register
 const REG_MDIC: usize = 0x00020;
@@ -56,8 +77,60 @@ const REG_IMC: usize = 0x000D8;
 const REG_EICR: usize = 0x01580;
 const REG_EIMS: usize = 0x01524;
 const REG_EIMC: usize = 0x01528;
-// IVAR0: interrupt allocation for RX/TX queue 0
+const REG_EIAC: usize = 0x0152C;
+// IVAR0: interrupt allocation for RX/TX queues 0-3 (one byte each:
+// [RX q0][TX q0][RX q1][TX q1], byte n = queue n RX, byte n+1 = queue
+// n TX; bit 7 valid, bits 0-4 = MSI-X table entry / EICR bit)
 const REG_IVAR0: usize = 0x01700;
+// General Purpose Interrupt Enable: MSI-X per-vector mode must be set
+// for per-queue MSI-X delivery (without it the device funnels every
+// cause to MSI-X entry 0)
+const REG_GPIE: usize = 0x01514;
+
+// RSS / receive-classification registers
+const REG_MRQC: usize = 0x05818;   // Multiple Receive Queues Command
+const REG_RETA: usize = 0x05C00;   // Redirection Table: 128 bytes, low nibble = queue
+const REG_RSSRK: usize = 0x05C80;  // RSS Random Key: 40 bytes (Toeplitz)
+const REG_RXCSUM: usize = 0x05000; // RX Checksum Control
+
+// GPIE bits
+const GPIE_MSIX_MODE: u32 = 1 << 4;
+
+// RXCSUM bits
+/// Packet Checksum Disable — required for RSS: the hash replaces the
+/// (coalesced) packet-checksum field in the writeback descriptor.
+const RXCSUM_PCSD: u32 = 0x2000;
+
+// MRQC bits: enable RSS (multiple queues, value 2) + hash fields.
+const MRQC_ENABLE_RSS_MQ: u32 = 0x2;
+const MRQC_EN_TCPIPV4: u32 = 1 << 16;
+const MRQC_EN_IPV4: u32 = 1 << 17;
+const MRQC_EN_TCPIPV6EX: u32 = 1 << 18;
+const MRQC_EN_IPV6EX: u32 = 1 << 19;
+const MRQC_EN_IPV6: u32 = 1 << 20;
+const MRQC_RSS_FIELD_IPV4_UDP: u32 = 1 << 22;
+const MRQC_RSS_FIELD_IPV6_UDP: u32 = 1 << 23;
+
+// SRRCTL descriptor type: advanced single-buffer. Real 82576 silicon
+// uses the legacy descriptor format when DESCTYPE=0 (QEMU ignores the
+// distinction for writeback — a TODO in its model — but writes the
+// same advanced writeback either way); selecting advanced descriptors
+// explicitly keeps the ring layout correct on both.
+const SRRCTL_DESCTYPE_ADV_ONEBUF: u32 = 0x0200_0000;
+
+// IVAR entry: bit 7 = allocation valid, bits 0-4 = MSI-X entry index.
+const IVAR_VALID: u32 = 0x80;
+
+/// The standard Microsoft Toeplitz RSS key. Any non-zero key works;
+/// the zero default would collapse every hash to zero (Toeplitz is
+/// linear in the key), pinning all traffic to RETA bucket 0.
+const RSS_KEY: [u8; 40] = [
+    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
+    0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
+    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4,
+    0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
+    0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa,
+];
 
 // CTRL bits
 const CTRL_RST: u32 = 1 << 26;
@@ -84,11 +157,6 @@ const RAH_AV: u32 = 1 << 31; // Address Valid
 const NUM_RX_DESC: usize = 8;
 const NUM_TX_DESC: usize = 8;
 const DESC_SIZE: usize = 16;
-
-static mut RX_RING_VADDR: u64 = 0;
-static mut TX_RING_VADDR: u64 = 0;
-static mut RX_BUF_VADDR: u64 = 0;
-static mut TX_BUF_VADDR: u64 = 0;
 
 /// RX descriptor — read format (what we write) and writeback format (what QEMU writes).
 /// QEMU igb always uses the advanced writeback format in the second 8 bytes:
@@ -139,14 +207,20 @@ const TX_STATUS_DD: u8 = 1 << 0;
 pub struct IgbNic {
     regs: MmioRegion,
     mac: [u8; 6],
-    rx_ring: DmaBuffer,
+    rx_rings: [DmaBuffer; NUM_RX_QUEUES],
     tx_ring: DmaBuffer,
-    rx_bufs: DmaBuffer,
+    rx_bufs: [DmaBuffer; NUM_RX_QUEUES],
     tx_bufs: DmaBuffer,
-    rx_tail: u16,
+    rx_tails: [u16; NUM_RX_QUEUES],
     tx_tail: u16,
     link_up: bool,
-    msix_vector: u8,
+    /// Kernel MSI-X vector per RX queue (queue index = table entry
+    /// index; 0 means the request failed and the queue is polled).
+    msix_vectors: [u8; NUM_RX_QUEUES],
+    /// Round-robin cursor for `recv_any` (software fairness across
+    /// queues when polling, mirroring what per-queue IRQ delivery
+    /// does in hardware).
+    rr_cursor: usize,
 }
 
 impl IgbNic {
@@ -197,51 +271,91 @@ impl IgbNic {
             | bmcr | BMCR_AUTOEN as u32 | BMCR_ANRESTART as u32);
         regs.poll32(REG_MDIC, MDIC_READY, MDIC_READY, 100_000).ok();
 
-        // 5. Allocate DMA buffers
-        unsafe {
-            RX_RING_VADDR = pci::alloc_bar_vaddr(1);
-            TX_RING_VADDR = pci::alloc_bar_vaddr(1);
-            RX_BUF_VADDR = pci::alloc_bar_vaddr(4);
-            TX_BUF_VADDR = pci::alloc_bar_vaddr(4);
-        }
-
-        let rx_ring = DmaBuffer::allocate(unsafe { RX_RING_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[NET] FAIL: RX ring alloc\n"); process::exit(1);
+        // 5. Allocate DMA buffers. Per-queue RX rings (1 page) and
+        // buffer pools (4 pages = 8 x 2048-byte buffers each); TX
+        // stays single-queue for now.
+        let rx_rings: [DmaBuffer; NUM_RX_QUEUES] = core::array::from_fn(|_q| {
+            let vaddr = pci::alloc_bar_vaddr(1);
+            DmaBuffer::allocate(vaddr, 1).unwrap_or_else(|_| {
+                print::str(b"[NET] FAIL: RX ring alloc\n"); process::exit(1);
+            })
         });
-        let tx_ring = DmaBuffer::allocate(unsafe { TX_RING_VADDR }, 1).unwrap_or_else(|_| {
+        let rx_bufs: [DmaBuffer; NUM_RX_QUEUES] = core::array::from_fn(|_q| {
+            let vaddr = pci::alloc_bar_vaddr(4);
+            DmaBuffer::allocate(vaddr, 4).unwrap_or_else(|_| {
+                print::str(b"[NET] FAIL: RX buf alloc\n"); process::exit(1);
+            })
+        });
+        let tx_ring_vaddr = pci::alloc_bar_vaddr(1);
+        let tx_buf_vaddr = pci::alloc_bar_vaddr(4);
+        let tx_ring = DmaBuffer::allocate(tx_ring_vaddr, 1).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: TX ring alloc\n"); process::exit(1);
         });
-        let rx_bufs = DmaBuffer::allocate(unsafe { RX_BUF_VADDR }, 4).unwrap_or_else(|_| {
-            print::str(b"[NET] FAIL: RX buf alloc\n"); process::exit(1);
-        });
-        let tx_bufs = DmaBuffer::allocate(unsafe { TX_BUF_VADDR }, 4).unwrap_or_else(|_| {
+        let tx_bufs = DmaBuffer::allocate(tx_buf_vaddr, 4).unwrap_or_else(|_| {
             print::str(b"[NET] FAIL: TX buf alloc\n"); process::exit(1);
         });
 
-        // 6. Initialize RX descriptor ring
-        for i in 0..NUM_RX_DESC {
-            let desc = RxDesc {
-                addr: rx_bufs.paddr() + (i as u64 * 2048),
-                wb_info: 0,
-            };
-            rx_ring.write_val(i * DESC_SIZE, desc);
+        // 6. Initialize the RX descriptor rings, one per queue, on the
+        // native 82576 queue layout.
+        let mut rx_tails = [0u16; NUM_RX_QUEUES];
+        for q in 0..NUM_RX_QUEUES {
+            for i in 0..NUM_RX_DESC {
+                let desc = RxDesc {
+                    addr: rx_bufs[q].paddr() + (i as u64 * 2048),
+                    wb_info: 0,
+                };
+                rx_rings[q].write_val(i * DESC_SIZE, desc);
+            }
+
+            regs.write32(reg_rdbal(q), rx_rings[q].paddr() as u32);
+            regs.write32(reg_rdbah(q), (rx_rings[q].paddr() >> 32) as u32);
+            regs.write32(reg_rdlen(q), (NUM_RX_DESC * DESC_SIZE) as u32);
+            regs.write32(reg_rdh(q), 0);
+            // 2048-byte buffers (BSIZEPKT=2, in 1KB units) + advanced
+            // single-buffer descriptors.
+            regs.write32(reg_srrctl(q), 2 | SRRCTL_DESCTYPE_ADV_ONEBUF);
+
+            // Enable the RX queue
+            let rxdctl = regs.read32(reg_rxdctl(q));
+            regs.write32(reg_rxdctl(q), rxdctl | (1 << 25));
+
+            // Make all descriptors available to hardware
+            rx_tails[q] = (NUM_RX_DESC - 1) as u16;
+            regs.write32(reg_rdt(q), rx_tails[q] as u32);
         }
 
-        regs.write32(REG_RDBAL, rx_ring.paddr() as u32);
-        regs.write32(REG_RDBAH, (rx_ring.paddr() >> 32) as u32);
-        regs.write32(REG_RDLEN, (NUM_RX_DESC * DESC_SIZE) as u32);
-        regs.write32(REG_RDH, 0);
-        regs.write32(REG_SRRCTL, 2);
-
-        // Enable RX queue via RXDCTL
-        let rxdctl = regs.read32(REG_RXDCTL);
-        regs.write32(REG_RXDCTL, rxdctl | (1 << 25));
+        // Enable RSS receive-side steering:
+        // (a) RXCSUM.PCSD — the RSS hash replaces the packet-checksum
+        //     writeback field;
+        // (b) a non-zero Toeplitz key (the zero default is degenerate);
+        // (c) RETA spread across the queues (bucket i -> queue i % N);
+        // (d) MRQC: RSS multi-queue mode + IPv4/IPv6 (TCP, UDP, and
+        //     IP-only) hash fields. Non-IP frames (ARP) are not
+        //     classified and always land on queue 0.
+        regs.write32(REG_RXCSUM, RXCSUM_PCSD);
+        for i in 0..10 {
+            let mut word = 0u32;
+            for b in 0..4 {
+                word |= (RSS_KEY[i * 4 + b] as u32) << (8 * b);
+            }
+            regs.write32(REG_RSSRK + i * 4, word);
+        }
+        for r in 0..32 {
+            let mut word = 0u32;
+            for b in 0..4 {
+                let bucket = r * 4 + b;
+                word |= ((bucket % NUM_RX_QUEUES) as u32) << (8 * b);
+            }
+            regs.write32(REG_RETA + r * 4, word);
+        }
+        regs.write32(REG_MRQC,
+            MRQC_ENABLE_RSS_MQ
+            | MRQC_EN_TCPIPV4 | MRQC_EN_IPV4
+            | MRQC_EN_TCPIPV6EX | MRQC_EN_IPV6EX | MRQC_EN_IPV6
+            | MRQC_RSS_FIELD_IPV4_UDP | MRQC_RSS_FIELD_IPV6_UDP);
 
         // Enable receiver globally
         regs.write32(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
-
-        // Make all RX descriptors available to hardware
-        regs.write32(REG_RDT, (NUM_RX_DESC - 1) as u32);
 
         // 7. Initialize TX descriptor ring
         for i in 0..NUM_TX_DESC {
@@ -272,23 +386,52 @@ impl IgbNic {
             | (0x10 << TCTL_CT_SHIFT)
             | (0x40 << TCTL_COLD_SHIFT));
 
-        // 8. Request MSI-X vector for RX queue 0
-        let msix_vector = libsynthos::pci::request_msix(pci_dev_idx, 0).unwrap_or_else(|_| {
-            print::str(b"[NET] WARN: MSI-X request failed\n");
-            0
-        });
-        if msix_vector != 0 {
-            print::str(b"[NET] MSI-X vector ");
-            print::u64(msix_vector as u64);
-            print::str(b"\n");
-            libsynthos::irq::register(msix_vector).ok();
-
-            // Map RX queue 0 interrupt to MSI-X vector 0 via IVAR0
-            // IVAR0 bits 0-4: RX queue 0 vector, bit 7: valid
-            regs.write32(REG_IVAR0, 0x80 | (msix_vector as u32 & 0x1F));
-
-            // Enable the MSI-X vector in EIMS
-            regs.write32(REG_EIMS, 1 << 0);
+        // 8. Request one MSI-X table entry per RX queue and wire the
+        // per-queue interrupt path.
+        //
+        // The allocation discipline (matching QEMU's model and 82576
+        // silicon): the IVAR entry for RX queue q carries the MSI-X
+        // *table entry index* q (not the kernel vector number), the
+        // device raises EICR bit q, and EICR bit n delivers on MSI-X
+        // entry n — which the kernel configured with the vector
+        // `request_msix` returned. GPIE.MSIX_MODE must be set for
+        // per-cause delivery at all; without it every cause funnels
+        // to entry 0. EIAC auto-clears the EICR cause on delivery so
+        // the next packet on the same queue raises a fresh interrupt.
+        //
+        // Note: the previous single-queue wiring wrote the kernel
+        // vector number into IVAR (bits 0-4) and never set
+        // GPIE.MSIX_MODE, so device interrupts were never delivered —
+        // the driver ran entirely on its polling paths. Fixed here.
+        regs.write32(REG_EIMC, 0xFFFF_FFFF);
+        regs.write32(REG_EICR, 0xFFFF_FFFF); // clear any stale causes (W1C)
+        let mut msix_vectors = [0u8; NUM_RX_QUEUES];
+        let mut ivar0: u32 = 0;
+        let mut entry_bits: u32 = 0;
+        for q in 0..NUM_RX_QUEUES {
+            let vector = libsynthos::pci::request_msix(pci_dev_idx, q as u16)
+                .unwrap_or_else(|_| {
+                    print::str(b"[NET] WARN: MSI-X request failed for queue\n");
+                    0
+                });
+            if vector != 0 {
+                libsynthos::irq::register(vector).ok();
+                msix_vectors[q] = vector;
+                // IVAR0 byte 2q = RX queue q -> entry q, valid.
+                ivar0 |= (IVAR_VALID | q as u32) << (8 * (2 * q));
+                entry_bits |= 1 << q;
+            }
+        }
+        if entry_bits != 0 {
+            regs.write32(REG_IVAR0, ivar0);
+            regs.write32(REG_GPIE, GPIE_MSIX_MODE);
+            regs.write32(REG_EIAC, entry_bits); // auto-clear on delivery
+            regs.write32(REG_EIMS, entry_bits);
+            print::str(b"[NET] MSI-X: ");
+            print::u64(entry_bits.count_ones() as u64);
+            print::str(b" RX queue vectors\n");
+        } else {
+            print::str(b"[NET] WARN: no MSI-X vectors, polling only\n");
         }
 
         // 9. Wait for autoneg to complete (QEMU timer fires after 500ms virtual time)
@@ -319,19 +462,22 @@ impl IgbNic {
         print::str(speed_str);
         print::str(b"\n");
 
-        print::str(b"[NET] NIC initialized\n");
+        print::str(b"[NET] NIC initialized (");
+        print::u64(NUM_RX_QUEUES as u64);
+        print::str(b" RX queues, RSS steering)\n");
 
         IgbNic {
             regs,
             mac,
-            rx_ring,
+            rx_rings,
             tx_ring,
             rx_bufs,
             tx_bufs,
-            rx_tail: (NUM_RX_DESC - 1) as u16,
+            rx_tails,
             tx_tail: 0,
             link_up,
-            msix_vector,
+            msix_vectors,
+            rr_cursor: 0,
         }
     }
 
@@ -343,24 +489,29 @@ impl IgbNic {
         self.link_up
     }
 
-    pub fn msix_vector(&self) -> u8 {
-        self.msix_vector
+    /// Kernel MSI-X vector per RX queue (0 = not delivered).
+    pub fn msix_vectors(&self) -> &[u8; NUM_RX_QUEUES] {
+        &self.msix_vectors
     }
 
     pub fn enable_rx_irq(&self) {
-        self.regs.write32(REG_EIMS, 1 << 0);
+        let mut bits = 0u32;
+        for q in 0..NUM_RX_QUEUES {
+            if self.msix_vectors[q] != 0 {
+                bits |= 1 << q;
+            }
+        }
+        if bits != 0 {
+            self.regs.write32(REG_EIMS, bits);
+        }
     }
 
     pub fn status(&self) -> u32 {
         self.regs.read32(REG_STATUS)
     }
 
-    pub fn rx_buf_vaddr(&self) -> usize {
-        self.rx_bufs.vaddr()
-    }
-
     pub fn rdh(&self) -> u32 {
-        self.regs.read32(REG_RDH)
+        self.regs.read32(reg_rdh(0))
     }
 
     pub fn tdh(&self) -> u32 {
@@ -462,10 +613,18 @@ impl IgbNic {
         false
     }
 
-    pub fn recv(&mut self, buf: &mut [u8]) -> Option<usize> {
-        let idx = ((self.rx_tail + 1) % NUM_RX_DESC as u16) as usize;
+    /// Receive from a specific queue, returning the frame length and
+    /// the NIC-computed RSS hash. The hash is the Toeplitz value the
+    /// NIC wrote into the descriptor writeback (upper 32 bits of the
+    /// first writeback qword); it is zero for unclassified traffic
+    /// (non-IP frames, which always land on queue 0).
+    pub fn recv_from(&mut self, queue: usize, buf: &mut [u8]) -> Option<(usize, u32)> {
+        if queue >= NUM_RX_QUEUES {
+            return None;
+        }
+        let idx = ((self.rx_tails[queue] + 1) % NUM_RX_DESC as u16) as usize;
 
-        let desc: RxDesc = self.rx_ring.read_val(idx * DESC_SIZE);
+        let desc: RxDesc = self.rx_rings[queue].read_val(idx * DESC_SIZE);
         let status = (desc.wb_info & 0xFF) as u8;
 
         if status & RX_STATUS_DD == 0 {
@@ -474,29 +633,49 @@ impl IgbNic {
 
         if status & RX_STATUS_EOP == 0 {
             let reset_desc = RxDesc {
-                addr: self.rx_bufs.paddr() + (idx as u64 * 2048),
+                addr: self.rx_bufs[queue].paddr() + (idx as u64 * 2048),
                 wb_info: 0,
             };
-            self.rx_ring.write_val(idx * DESC_SIZE, reset_desc);
-            self.rx_tail = idx as u16;
-            self.regs.write32(REG_RDT, self.rx_tail as u32);
+            self.rx_rings[queue].write_val(idx * DESC_SIZE, reset_desc);
+            self.rx_tails[queue] = idx as u16;
+            self.regs.write32(reg_rdt(queue), self.rx_tails[queue] as u32);
             return None;
         }
 
         let len = ((desc.wb_info >> 32) & 0xFFFF) as usize;
         let copy_len = len.min(buf.len());
+        let hash = (desc.addr >> 32) as u32;
 
-        self.rx_bufs.read_bytes(idx * 2048, &mut buf[..copy_len]);
+        self.rx_bufs[queue].read_bytes(idx * 2048, &mut buf[..copy_len]);
 
         // Reset descriptor for reuse — restore buffer address
         let reset_desc = RxDesc {
-            addr: self.rx_bufs.paddr() + (idx as u64 * 2048),
+            addr: self.rx_bufs[queue].paddr() + (idx as u64 * 2048),
             wb_info: 0,
         };
-        self.rx_ring.write_val(idx * DESC_SIZE, reset_desc);
-        self.rx_tail = idx as u16;
-        self.regs.write32(REG_RDT, self.rx_tail as u32);
+        self.rx_rings[queue].write_val(idx * DESC_SIZE, reset_desc);
+        self.rx_tails[queue] = idx as u16;
+        self.regs.write32(reg_rdt(queue), self.rx_tails[queue] as u32);
 
-        Some(copy_len)
+        Some((copy_len, hash))
+    }
+
+    /// Receive from any queue (round-robin): returns
+    /// (length, rss hash, queue index).
+    pub fn recv_any(&mut self, buf: &mut [u8]) -> Option<(usize, u32, usize)> {
+        for _ in 0..NUM_RX_QUEUES {
+            let q = self.rr_cursor;
+            self.rr_cursor = (self.rr_cursor + 1) % NUM_RX_QUEUES;
+            if let Some((len, hash)) = self.recv_from(q, buf) {
+                return Some((len, hash, q));
+            }
+        }
+        None
+    }
+
+    /// Backwards-compatible single-frame receive (queue-agnostic):
+    /// legacy callers that only want a frame.
+    pub fn recv(&mut self, buf: &mut [u8]) -> Option<usize> {
+        self.recv_any(buf).map(|(len, _, _)| len)
     }
 }

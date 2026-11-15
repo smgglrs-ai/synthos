@@ -1,3 +1,9 @@
+- timestamp: "2026-11-15T19:30:00Z"
+  actor: claude
+  action: note
+  item: "SYNTHOS-079"
+  summary: "Slice 1 (driver multi-queue) complete, QEMU-validated. igb driver: 2 RX queues on the native 82576 layout with RSS steering (RXCSUM.PCSD, non-zero Toeplitz key, RETA spread, MRQC RSS mode, advanced descriptors); per-queue MSI-X with correct IVAR/GPIE.MSIX_MODE/EIAC wiring — which fixed a latent bug: the old single-queue code never delivered device interrupts at all (kernel vector written into the IVAR entry-index field, GPIE.MSIX_MODE never set), the driver ran purely on polling. PacketMeta.rx_hash + process_frame_in_vrf_with_hash land the NIC hash as metadata (the slice-2 steering hook). scripts/test-net-multiqueue.sh validates: spoofed-source ICMP echoes (ARP-taught to slirp) spread 8/8 over the queues with non-zero Toeplitz hashes; non-IP traffic stays on queue 0 by contract; first real RX IRQ marker fires. Full boot test green. Re-sliced the item's sequencing after checking QEMU's igb model source: multi-queue RX + RSS are implemented (the model was built for DPDK testing), so the 'hardware-dependent prerequisite' framing was over-conservative — functional multi-queue is emulator-validatable; real hardware remains for timing and final semantics."
+
 - timestamp: "2026-11-15T16:00:00Z"
   actor: claude
   action: completed

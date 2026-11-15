@@ -207,7 +207,12 @@ captured in SYNTHOS-079). The SynthOS answer will be one router instance per
 net-driver process or per core, sharing nothing — which is also the only
 answer compatible with proving the dataplane. A `process_burst` API over
 `&mut [&mut [u8]]` is a mechanical, verification-preserving extension when
-profiling justifies it.
+profiling justifies it. The RX-side prerequisite is no longer
+hardware-blocked: QEMU's igb model implements multi-queue RX and RSS
+(it was built for DPDK driver testing), and SYNTHOS-079 slice 1 drives
+two queues with validated steering and per-queue MSI-X delivery; what
+still needs real hardware is timing-honest benchmarking and final
+descriptor-semantics confirmation.
 
 ### Q4: What NIC features does grout need that igb doesn't provide?
 
@@ -218,7 +223,7 @@ For the MVP: none. IPv4 forwarding needs only RX/TX descriptors, which igb
 |---|---|---|
 | RX/TX checksum offload | 82576 supports it; equivalence layer done; QEMU's igb model does NOT implement the legacy insert-checksum bit (measured: wire checksum stays zero) | verified plans + hardware model prove the contract reproduces the software checksums; the driver path (`send_with_checksum`) is wired behind a default-off flag — enabling it requires validation on real 82576 hardware, which the emulator demonstrably cannot substitute for |
 | VLAN offload | supported by hardware, unexposed | software 802.1Q handling done and verified; offload is a future optimization behind the same equivalence discipline |
-| Multiqueue / RSS | 82576 has queues; single queue used | phase 3 scaling |
+| Multiqueue / RSS | 82576 has queues; 2 driven with RSS steering | implemented and validated against QEMU's igb model (SYNTHOS-079 slice 1): MRQC/RETA/RSSRK programming, Toeplitz hashing with the hash landing in the descriptor writeback, per-queue MSI-X vectors; per-core instances are the follow-up |
 | SR-IOV / VFIO-style passthrough | N/A on 82576 in our setup | phase 3+, likely a different NIC |
 
 The pure-principles answer to offload is unchanged from the display stack:
@@ -282,11 +287,14 @@ the silicon accelerator's dual-pipeline equivalence proofs).
   ~4.5-5.6M pkt/s under QEMU TCG and settled the offload question
   against the emulator: QEMU's igb model does not implement the
   legacy insert-checksum descriptor bit, so offload enablement
-  requires real 82576 hardware. What remains open is
-  hardware-dependent and tracked elsewhere: offload enablement and RX
-  multi-queue (SYNTHOS-071 bring-up class), multi-core scaling
-  (SYNTHOS-079), and the comparison against grout's published numbers
-  on identical bare metal.
+  requires real 82576 hardware. RX multi-queue is no longer in that
+  hardware-blocked set: SYNTHOS-079 slice 1 implemented and validated
+  it against the emulator (two queues, RSS steering, per-queue MSI-X;
+  `scripts/test-net-multiqueue.sh`). What remains open is
+  hardware-dependent and tracked elsewhere: offload enablement
+  (SYNTHOS-071 bring-up class), multi-core scaling (SYNTHOS-079), and
+  the comparison against grout's published numbers on identical bare
+  metal.
 
 ## What we keep from grout (ideas, not code)
 

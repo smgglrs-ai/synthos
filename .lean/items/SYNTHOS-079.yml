@@ -1,6 +1,6 @@
 id: "SYNTHOS-079"
 title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
-status: backlog
+status: in_progress
 priority: low
 effort: M
 scope: ['libdatapath/', 'monomers/net-driver/', 'docs/']
@@ -62,13 +62,33 @@ description: |
   sentence: XDP proved the demand for fast-and-safe dataplane
   programmability; SynthOS's difference is who verifies the verifier.
 
-  Prerequisites / sequencing:
-  - RX multi-queue on the igb (82576) driver — hardware-dependent,
-    same on-hardware validation class as the checksum-offload
-    enablement (QEMU's igb model has only been exercised
-    single-queue).
+  Prerequisites / sequencing (revised 2026-11-15):
+  - RX multi-queue on the igb (82576) driver — NOT hardware-blocked:
+    QEMU's igb model (merged 7.2, built for DPDK testing) implements
+    up to 8 RX queues, RSS with hash computation and queue steering,
+    VMDq, and per-queue MSI-X. The earlier hardware-dependent label
+    came from the checksum-offload precedent (the emulator lacking a
+    legacy descriptor bit) — an argument for careful validation, not
+    for assuming absence. Functional multi-queue is
+    emulator-validatable now; real hardware remains the final
+    confirmation of descriptor semantics and the source of honest
+    performance numbers (SYNTHOS-071).
+  - The kernel's SMP support (ap_trampoline, per_cpu) means per-core
+    router instances are bootable in QEMU with -smp.
   - The measured single-core baseline (f00f9d4) is the reference
     point: multi-core work must show its numbers against it.
+
+  Slice plan (2026-11-15):
+  - Slice 1 — driver multi-queue: enable RX queues 1+, per-queue
+    MSI-X vectors, RSS hash into PacketMeta (QEMU-validated).
+  - Slice 2 — redirect verdict: table-resolved RouterAction variant,
+    the runtime-configurable generalization of End.X's static
+    cross-connect (CPUMAP/DEVMAP analogue).
+  - Slice 3 — per-core instances + control-plane propagation: one
+    Router per core sharing nothing, the policy server as single
+    writer propagating to per-core table copies; TLA propagation
+    action; -smp QEMU test.
+  - Slice 4 — benchmark against the single-core baseline.
 notes: |
   - Spawned from the SYNTHOS-042 phase-3 close-out discussion
     (2026-11-15), capturing the XDP design-review conversation.
@@ -80,3 +100,40 @@ notes: |
   - The eval doc's Q3 already records the single-core baseline and
     the one-router-per-core answer; this item is the design layer
     between that statement and an implementation.
+  - 2026-11-15: slice 1 — driver multi-queue — complete, QEMU
+    validated. The igb driver now drives 2 RX queues (native 82576
+    register layout, 0x0C000 + 0x40*n) with RSS steering:
+    RXCSUM.PCSD, the standard Toeplitz key in RSSRK (the zero
+    default is degenerate — Toeplitz is linear in the key), RETA
+    spread (bucket i -> queue i % N), MRQC = RSS multi-queue mode +
+    IPv4/IPv6 hash fields; advanced single-buffer descriptors
+    (SRRCTL DESCTYPE, correct on real silicon where desctype 0 means
+    legacy). recv_from(queue) returns the frame plus the NIC's RSS
+    hash from the descriptor writeback; recv_any drains round-robin.
+    PacketMeta grows rx_hash (u32, default 0) and
+    Router::process_frame_in_vrf_with_hash lands the hardware
+    classification as metadata — "metadata in, not parsing in" now
+    has its hook; steering consumption is slice 2.
+    Fixed a latent single-queue bug found on the way: the old code
+    wrote the kernel vector number into IVAR (whose 5-bit field is
+    the MSI-X *table entry* index) and never set GPIE.MSIX_MODE, so
+    device interrupts were never delivered — the driver ran entirely
+    on its polling paths. The new wiring (IVAR entry = table entry
+    index, GPIE.MSIX_MODE, EIAC auto-clear, EIMS per entry) delivers
+    real per-queue MSI-X; the first IRQ marker fires in the service
+    loop.
+    Validation (scripts/test-net-multiqueue.sh): 16 spoofed-source
+    ICMP echo requests to the slirp gateway (each preceded by an ARP
+    teach, since slirp only routes replies to resolvable IPs — it
+    learns IP->MAC from ARP request senders); replies spread 8/8
+    across the two queues with non-zero Toeplitz hashes
+    (0x206a7b03 observed); ARP lands on queue 0 unclassified, per
+    the contract. Full boot test green with the multi-queue driver.
+    Emulator-relative as always: real-hardware confirmation of the
+    descriptor semantics and timing-honest numbers remain SYNTHOS-071
+    territory.
+    Environment note: the system cargo shadows rustup's shim in this
+    shell; monomer builds must run with the nightly-2026-05-31
+    toolchain's bin first in PATH or build-monomers.sh fails with
+    ".json target specs require -Zjson-target-spec" while leaving the
+    stale .poly in place.
