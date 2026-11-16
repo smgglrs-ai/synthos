@@ -64,11 +64,12 @@ pub fn init(boot_info: &interfaces::boot_info::BootInfo) {
     // Effective process limit: BootInfo override (mkfs -N equivalent)
     // or the hardware-derived default, always clamped to the hard cap
     // so the static per-process tables can never be overrun.
-    let limit = if boot_info.max_processes > 0 {
+    let (limit, provenance) = if boot_info.max_processes > 0 {
         let requested = boot_info.max_processes as usize;
-        if requested > HARD_MAX_PROCESSES { HARD_MAX_PROCESSES } else { requested }
+        let clamped = if requested > HARD_MAX_PROCESSES { HARD_MAX_PROCESSES } else { requested };
+        (clamped, "overridden")
     } else {
-        derive_max_processes()
+        (derive_max_processes(), "derived from RAM")
     };
     MAX_PROCESSES.store(limit, Ordering::Relaxed);
 
@@ -78,7 +79,9 @@ pub fn init(boot_info: &interfaces::boot_info::BootInfo) {
     crate::kprint::print_u64(max_frames_per_process() as u64);
     log_info!(", max_processes=");
     crate::kprint::print_u64(max_processes() as u64);
-    log_info!("\n\r");
+    log_info!(" (");
+    log_info!(provenance);
+    log_info!(")\n\r");
 }
 
 pub fn max_shm_pages() -> usize {

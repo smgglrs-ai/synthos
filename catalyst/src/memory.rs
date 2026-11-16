@@ -244,40 +244,39 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 static PT_ALLOC_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
-    let allocator = PT_FRAME_ALLOCATOR.lock();
+    // Fast path: the fixed PT pool. Scoped so the PT-pool lock is released
+    // before any fallback — FrameAllocator and PtFrameAllocator are both
+    // level-0 leaf locks (LOCK_ORDER.md) and must not nest.
+    {
+        let allocator = PT_FRAME_ALLOCATOR.lock();
 
-    match allocator.as_ref() {
-        Some(FixedAllocatorPtr(ptr)) => {
-            let alloc = unsafe { &mut **ptr };
-            match alloc.alloc() {
-                Some(frame) => {
-                    let _count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-                    let offset_addr = frame.to_phys_addr().as_usize();
-                    let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
-                    Ok(PhysAddr::new(absolute_addr))
-                }
-                None => {
-                    // SYNTHOS-080: the fixed PT pool (512 frames, ~8 per
-                    // process) silently capped the system at ~64 processes
-                    // regardless of the boot-derived limit. Fall back to
-                    // the main frame allocator — safe because the user-code
-                    // physical range is structurally reserved (see init),
-                    // so main-allocator frames are reachable via the
-                    // identity map in process context.
-                    let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
-                    crate::serial_println!("PT pool exhausted after {} allocations (pool={} frames), falling back to main allocator", count, PT_POOL_FRAMES);
-                    match allocate_frame() {
-                        Ok(frame) => {
-                            let _ = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-                            Ok(frame)
-                        }
-                        Err(_) => Err(MemoryError::OutOfMemory),
+        match allocator.as_ref() {
+            Some(FixedAllocatorPtr(ptr)) => {
+                let alloc = unsafe { &mut **ptr };
+                match alloc.alloc() {
+                    Some(frame) => {
+                        let _count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                        let offset_addr = frame.to_phys_addr().as_usize();
+                        let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
+                        return Ok(PhysAddr::new(absolute_addr));
                     }
+                    None => {}
                 }
             }
+            None => return Err(MemoryError::AllocatorNotInitialized),
         }
-        None => Err(MemoryError::AllocatorNotInitialized),
-    }
+    } // PT-pool lock released here
+
+    // SYNTHOS-080: the fixed PT pool (512 frames, ~8 per process)
+    // silently capped the system at ~64 processes regardless of the
+    // boot-derived limit. Fall back to the main frame allocator — a
+    // separate leaf acquisition, after the pool lock is dropped. Safe
+    // because the user-code physical range is structurally reserved
+    // (see init), so main-allocator frames are reachable via the
+    // identity map in process context.
+    let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
+    crate::serial_println!("PT pool exhausted after {} allocations (pool={} frames), falling back to main allocator", count, PT_POOL_FRAMES);
+    allocate_frame().map_err(|_| MemoryError::OutOfMemory)
 }
 
 /// Allocate a page-table frame (short form)
