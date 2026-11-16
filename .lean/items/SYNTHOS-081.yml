@@ -1,0 +1,49 @@
+id: "SYNTHOS-081"
+title: "Bootloader loads zero program files at -m >= 3G (QEMU) — NOT A BUG"
+status: done
+priority: high
+effort: M
+component: bootloader
+scope:
+  - 'bootloader-uefi/src/main.rs'
+  - 'bootloader-uefi/src/filesystem.rs'
+  - 'bootloader-uefi/src/memory.rs'
+depends_on: ['SYNTHOS-080']
+description: |
+  Filed while validating SYNTHOS-080: at QEMU -m 3G/4G the
+  bootloader appeared to load zero program files ("No programs
+  to load"), and a clean-tree control "reproduced" it.
+
+  RESOLVED AS NOT A BUG — test harness artifact. The "-m 3G"
+  runs used a sed-patched copy of test-catalyst-boot.sh placed
+  in /tmp; the script derives PROJECT_ROOT from its own
+  location, so every `if [ -f "$PROJECT_ROOT/monomers/..." ]`
+  check silently failed and the ESP was built with ZERO
+  programs (the log line "synthfs-tool not found, creating
+  empty disk" was the tell). The clean-tree control ran the
+  same broken script copy, which made the artifact look
+  pre-existing.
+
+  Re-run correctly (script copy inside scripts/ so PROJECT_ROOT
+  resolves): -m 3G boots normally with all boot-critical
+  programs loaded (42 "Loaded PID" across the boot cycles,
+  same as the 1G baseline), max_processes=96 derived, full
+  test sequence green, zero exceptions. There is no
+  memory-size-dependent program-loading bug.
+
+  Lessons recorded:
+  - Never relocate a test script that computes paths from
+    $(dirname $0); patch it in place or preserve its location.
+  - The ESP-build `[ -f ... ]` guards fail SILENTLY — a missing
+    source file produces an empty program set and a confusing
+    downstream failure ("No programs to load") far from the
+    cause. The boot test should assert that the boot-critical
+    program list is non-empty (candidate small harness fix).
+  - A "clean tree control" is only a control if it differs
+    from the suspect run in exactly one variable — here both
+    shared the broken script location.
+notes: |
+  - Discovered 2026-11-16 while validating SYNTHOS-080 slice 1
+    at raised QEMU memory. Corrected the SYNTHOS-080 record
+    (its original notes claimed a pre-existing -m >= 3G bug).
+

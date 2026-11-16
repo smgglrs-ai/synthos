@@ -102,6 +102,7 @@ cp catalyst.poly "$TMPDIR/esp/EFI/SYNTHOS/CATALYST.POLY"
 
 # ESP: boot-critical services only (needed before disk is mounted)
 echo "  ESP programs (boot-critical):"
+ESP_PROGRAM_COUNT=0
 for src_dst in \
     "examples/init/primer/primer.poly:PRIMER.POLY" \
     "monomers/policy-server/policy_server.poly:POLICY.POLY" \
@@ -113,8 +114,19 @@ for src_dst in \
     if [ -f "$PROJECT_ROOT/$src" ]; then
         cp "$PROJECT_ROOT/$src" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/$dst"
         echo "    $dst"
+        ESP_PROGRAM_COUNT=$((ESP_PROGRAM_COUNT + 1))
+    else
+        echo "    MISSING: $src (skipped)"
     fi
 done
+# SYNTHOS-081: a silently-empty program set produces a confusing
+# "No programs to load" failure far from the cause — fail loudly here.
+if [ $ESP_PROGRAM_COUNT -lt 5 ]; then
+    echo "✗ TEST FAILED (only $ESP_PROGRAM_COUNT boot-critical programs found; expected 6)"
+    echo "  Build monomers first (scripts/build-monomers.sh) or check PROJECT_ROOT=$PROJECT_ROOT"
+    rm -rf "$TMPDIR"
+    exit 1
+fi
 
 # Create test disk with SynthFS — all non-boot programs go here
 SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
@@ -324,6 +336,12 @@ echo "========================================="
 
 if [ $QEMU_EXIT -eq 33 ]; then
     echo "✓ ALL TESTS PASSED"
+    # SYNTHOS-080: show the serial tail as evidence (the full log lives in
+    # $TMPDIR/serial.log, which is removed below)
+    if [ -f "$TMPDIR/serial.log" ]; then
+        echo "--- serial tail ---"
+        tail -10 "$TMPDIR/serial.log"
+    fi
     rm -rf "$TMPDIR"
     exit 0
 else

@@ -150,22 +150,37 @@ notes: |
     printed.
   - Validation: boot test green at -m 1G with max_processes=64
     derived (bit-identical policy to the old compile-time-64
-    kernel, zero exceptions, full test sequence); -m 3G/4G boots
-    show max_processes=96 (formula correct for the ~2GB the frame
-    allocator manages on those machines; UEFI reserves the rest).
-    Host unit tests pass (run-tests.sh). run-verus.sh passes
-    148/148 on the verus-verified mirror crate. Honest gaps:
+    kernel, zero exceptions, full test sequence); -m 3G boots
+    with max_processes=96 derived (correct for the ~2.9GB the
+    frame allocator manages there; UEFI reserves the rest), ALL
+    boot-critical programs loaded (42 "Loaded PID" across boot
+    cycles, same as the 1G baseline), full test sequence green,
+    zero exceptions. Host unit tests pass (run-tests.sh).
+    run-verus.sh passes 148/148 on the verus-verified mirror
+    crate. CORRECTION (2026-11-16, see SYNTHOS-081): an earlier
+    note here claimed a pre-existing -m >= 3G program-loading
+    bug — that was a test-harness artifact (a relocated script
+    copy broke PROJECT_ROOT and silently built an empty ESP);
+    re-run correctly, there is no such bug and the raised-limit
+    boot is fully green. Honest gaps that remain:
     (1) cargo-verus verify on catalyst-verified itself fails on
     PRE-EXISTING errors in tensor.rs (nat/int toolchain drift,
     present on a clean tree) — the spawn.rs hint changes are
     textual in that crate's flow and unverified until that is
-    fixed; (2) full >64-processes-spawning validation is blocked
-    by a PRE-EXISTING -m >= 3G bug: the bootloader loads ZERO
-    program files ("No programs to load") — clean tree fails
-    identically, so it is not this change; needs its own item.
-  - Remaining slices: (a) end-to-end spawn-past-64 self-test on
-    a large-memory QEMU once the -m >= 3G program-loading bug is
-    fixed; (b) runtime-length tables (drop the hard cap) only if
-    256 ever binds — Verus invariants pid < self.len instead of
-    pid < CONST across the verified modules; (c) consider a
+    fixed; (2) no test yet SPAWNS past PID 64 — the suite runs
+    ~20 processes at limit 96 without approaching it.
+  - Remaining slices: (a) spawn-past-64 self-test — design
+    settled: a flood program that embeds its sleeping child via
+    include_bytes! and libsynthos::process::spawn_data (no
+    BootInfo index coupling), spawns until failure or a cap,
+    prints the count; run at -m 1G (expect ~40 children) and
+    -m 3G (expect ~70) — the delta proves the boot-derived limit
+    governs spawning. Open question: how to start it (pid=0
+    programs are spawn-only; candidates: a shell command, a
+    BootInfo boot flag, or a dedicated test script driving the
+    shell); (b) runtime-length tables (drop the hard cap) only
+    if 256 ever binds — Verus invariants pid < self.len instead
+    of pid < CONST across the verified modules; (c) boot test
+    should assert the ESP boot-critical program set is non-empty
+    (the SYNTHOS-081 silent-skip failure mode); (d) consider a
     boot-time log of derived vs override provenance.
