@@ -85,6 +85,51 @@ echo "=============== Serial output ==============="
 grep -E "\[NET\]" "$TMPDIR/serial.log" || echo "(no [NET] lines)"
 
 echo
+echo "=============== Sharding + redirect benchmarks (SYNTHOS-079) ==============="
+python3 - "$TMPDIR/serial.log" <<'PYEOF'
+import re, sys
+
+log = open(sys.argv[1], errors="replace").read()
+
+def grab(pat):
+    m = re.search(pat, log)
+    return int(m.group(1)) if m else None
+
+core = grab(r"BENCH router core: (\d+) tsc/pkt")
+shard_matches = re.findall(r"BENCH shard(\d+) transit: (\d+) tsc/pkt", log)
+shard_tsc = {int(i): int(t) for i, t in shard_matches}
+redirect = grab(r"BENCH redirect fast path: (\d+) tsc/pkt")
+
+# The single-core baseline from f00f9d4 (QEMU TCG, transit path):
+# ~4000 tsc/pkt with wide run-to-run noise; 2x is the noise margin.
+BASELINE_TSC = 4000
+
+print(f"single-core baseline (f00f9d4): ~{BASELINE_TSC} tsc/pkt (TCG, noisy)")
+print(f"router core (instance 0):        {core} tsc/pkt")
+for i in sorted(shard_tsc):
+    print(f"shard {i} transit:               {shard_tsc[i]} tsc/pkt")
+print(f"redirect fast path:              {redirect} tsc/pkt")
+
+ok = True
+if core is None or redirect is None or not shard_tsc:
+    print("BENCH RESULT: FAIL — missing benchmark lines")
+    sys.exit(1)
+if core > 2 * BASELINE_TSC:
+    print(f"BENCH RESULT: FAIL — transit {core} exceeds 2x baseline {2*BASELINE_TSC}")
+    ok = False
+worst_shard = max(shard_tsc.values())
+if worst_shard > 2 * core:
+    print(f"BENCH RESULT: FAIL — shard transit {worst_shard} exceeds 2x core {core} (interference?)")
+    ok = False
+if redirect >= core:
+    print(f"BENCH RESULT: FAIL — redirect fast path {redirect} not cheaper than transit {core}")
+    ok = False
+if ok:
+    ratio = core / redirect
+    print(f"BENCH RESULT: PASS — no sharding regression; redirect fast path {ratio:.1f}x cheaper than transit")
+PYEOF
+
+echo
 echo "=============== Wire capture check ==============="
 python3 - "$TMPDIR/net.pcap" <<'PYEOF'
 import struct, sys

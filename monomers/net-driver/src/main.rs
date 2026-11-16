@@ -488,6 +488,154 @@ fn make_transit_frame() -> [u8; 128] {
     frame
 }
 
+/// Slice-4 benchmarks (SYNTHOS-079): the sharded dataplane against
+/// the single-core baseline, and the redirect fast path against the
+/// full transit pipeline.
+///
+/// (1) Per-instance transit: the shared-nothing instances must not
+///     interfere — each performs like the single-instance baseline
+///     (f00f9d4: ~4000 tsc/pkt under TCG, wide run-to-run noise).
+/// (2) The redirect fast path: a hash-matched frame cross-connects
+///     before VLAN classification, conntrack, FIB, and the forwarding
+///     rewrite — the XDP-style early-exit the multi-core fabric
+///     builds on. Expected substantially cheaper than transit.
+///
+/// QEMU-emulated and calibrated against a scheduler tick, like
+/// `benchmark_router`: the numbers are emulator-relative and the
+/// honest absolute comparison waits for real hardware (SYNTHOS-071);
+/// what they establish now is the *ratio* structure (no sharding
+/// regression; redirect cheaper than transit).
+/// Propagate learned neighbor state from the learning instance to the
+/// others (SYNTHOS-079 slice 3). ARP is non-IP traffic, unclassified
+/// by RSS, so it always lands on queue 0 — every learn happens on
+/// instance 0. Forwarding on the other shards needs the resolved
+/// MACs, so learned entries fan out like control-plane state: the
+/// learning instance is the (data-plane) single writer, the copies
+/// only ever receive.
+fn propagate_arp(from: &Router, others: &mut [Router]) {
+    for (ip, mac) in from.arp.entries() {
+        for router in others.iter_mut() {
+            router.arp.learn(ip, mac);
+        }
+    }
+}
+
+fn benchmark_sharded(routers: &mut [Router]) {
+    // Calibrate the TSC against one ~100ms scheduler tick.
+    let t0 = rdtsc();
+    process::sleep(1);
+    let t1 = rdtsc();
+    let ticks_per_sec = (t1 - t0).saturating_mul(10);
+
+    let _ = apply_all(routers, dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        next_hop: [10, 0, 2, 2],
+        port: 0,
+        vrf: 0,
+    }));
+
+    const N: u64 = 10_000;
+
+    // (1) Transit per instance. Hash 0x10 matches no rule we install.
+    let mut transit_tsc = [0u64; 8];
+    for (i, router) in routers.iter_mut().enumerate() {
+        let mut buf = make_transit_frame();
+        buf[22] = 64;
+        let expect = router.process_frame_in_vrf_with_hash(&mut buf, 42, 0, 0, 0x10);
+        if expect != (RouterAction::Transmit { port: 0 }) {
+            print::str(b"[NET] BENCH FAIL: shard transit setup, action=");
+            print::u64(match expect {
+                RouterAction::Drop => 0,
+                RouterAction::Local => 1,
+                RouterAction::Transmit { .. } => 2,
+                RouterAction::ArpRequest { .. } => 3,
+                RouterAction::ArpReply { .. } => 4,
+                RouterAction::NdpRequest { .. } => 5,
+                RouterAction::NdpReply { .. } => 6,
+                RouterAction::IcmpError { .. } => 7,
+                RouterAction::Icmpv6Error { .. } => 8,
+                RouterAction::Redirect { .. } => 9,
+            });
+            print::str(b", arp entries=");
+            print::u64(router.arp.entries().count() as u64);
+            print::str(b", routes=");
+            print::u64(router.fib.route_count() as u64);
+            print::str(b"\n");
+            return;
+        }
+        let t0 = rdtsc();
+        let mut n = 0u64;
+        while n < N {
+            buf[22] = 64;
+            let _ = router.process_frame_in_vrf_with_hash(&mut buf, 42, 0, 0, 0x10);
+            n += 1;
+        }
+        let dt = rdtsc() - t0;
+        let per = dt / N;
+        transit_tsc[i] = per;
+        print::str(b"[NET] BENCH shard");
+        print::u64(i as u64);
+        print::str(b" transit: ");
+        print::u64(per);
+        print::str(b" tsc/pkt, ~");
+        print::u64(if per > 0 { ticks_per_sec / per } else { 0 });
+        print::str(b" pkt/s\n");
+    }
+
+    // (2) The redirect fast path on the same instances. A rule
+    // matching (hash & 0x0F) == 0x06; hash 0x16 steers.
+    let _ = apply_all(routers, dp_config::ConfigOp::RedirectAdd(
+        libdatapath::redirect::RedirectRule {
+            mask: 0x0F,
+            value: 0x06,
+            port: 0,
+            queue: 0,
+            vrf: 0,
+        },
+    ));
+    let mut buf = make_transit_frame();
+    let expect = routers[0].process_frame_in_vrf_with_hash(&mut buf, 42, 0, 0, 0x16);
+    if expect != (RouterAction::Redirect { port: 0, queue: 0 }) {
+        print::str(b"[NET] BENCH FAIL: redirect setup\n");
+        return;
+    }
+    let t0 = rdtsc();
+    let mut n = 0u64;
+    while n < N {
+        let _ = routers[0].process_frame_in_vrf_with_hash(&mut buf, 42, 0, 0, 0x16);
+        n += 1;
+    }
+    let dt = rdtsc() - t0;
+    let redirect_per = dt / N;
+    let _ = apply_all(routers, dp_config::ConfigOp::RedirectDel {
+        mask: 0x0F,
+        value: 0x06,
+        vrf: 0,
+    });
+    print::str(b"[NET] BENCH redirect fast path: ");
+    print::u64(redirect_per);
+    print::str(b" tsc/pkt, ~");
+    print::u64(if redirect_per > 0 { ticks_per_sec / redirect_per } else { 0 });
+    print::str(b" pkt/s\n");
+
+    let _ = apply_all(routers, dp_config::ConfigOp::RouteDel {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        vrf: 0,
+    });
+
+    // The comparison line: the fast path's cost relative to transit.
+    if transit_tsc[0] > 0 && redirect_per > 0 {
+        let ratio_x10 = (transit_tsc[0] * 10) / redirect_per;
+        print::str(b"[NET] BENCH transit/redirect cost ratio: ");
+        print::u64(ratio_x10 / 10);
+        print::str(b".");
+        print::u64(ratio_x10 % 10);
+        print::str(b"x\n");
+    }
+}
+
 fn multiqueue_self_test(nic: &mut igb::IgbNic, router: &Router) {
     print::str(b"[NET] MQ self-test: RSS steering across ");
     print::u64(igb::NUM_RX_QUEUES as u64);
@@ -852,11 +1000,17 @@ pub extern "C" fn _start() -> ! {
     });
 
     self_test(&mut nic, &mut routers[0]);
+    // The self-test's ARP exchange learned the gateway on instance 0
+    // (all ARP lands on queue 0); fan it out so every shard can
+    // resolve next hops from the start.
+    let (first, rest) = routers.split_at_mut(1);
+    propagate_arp(&first[0], rest);
     benchmark_router(&mut routers[0]);
     validate_tx_offload(&mut nic);
     multiqueue_self_test(&mut nic, &routers[0]);
     redirect_self_test(&mut routers[0]);
     shard_self_test(&mut routers);
+    benchmark_sharded(&mut routers);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
@@ -931,6 +1085,10 @@ pub extern "C" fn _start() -> ! {
                     &mut tcp_stack, hash,
                 );
             }
+            // Fan out neighbor state learned on this batch (ARP lands
+            // on queue 0; the other shards need the resolved MACs).
+            let (first, rest) = routers.split_at_mut(1);
+    propagate_arp(&first[0], rest);
             // Notify TCP listeners after processing all IRQ frames
             for idx in 0..4u8 {
                 let notify_pid = unsafe { TCP_NOTIFY_PIDS[idx as usize] };
@@ -1167,6 +1325,8 @@ pub extern "C" fn _start() -> ! {
                         &mut tcp_stack, hash,
                     );
                 }
+                let (first, rest) = routers.split_at_mut(1);
+    propagate_arp(&first[0], rest);
                 for _ in 0..8 {
                     match tcp_stack.poll(0) {
                         Some(tx_frame) => { nic.send(tx_frame).ok(); }
@@ -1186,6 +1346,8 @@ pub extern "C" fn _start() -> ! {
                         &mut tcp_stack, hash,
                     );
                 }
+                let (first, rest) = routers.split_at_mut(1);
+    propagate_arp(&first[0], rest);
                 for _ in 0..8 {
                     match tcp_stack.poll(0) {
                         Some(tx_frame) => { nic.send(tx_frame).ok(); }

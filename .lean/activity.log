@@ -1,3 +1,9 @@
+- timestamp: "2026-11-16T19:00:00Z"
+  actor: claude
+  action: completed
+  item: "SYNTHOS-079"
+  summary: "Slice 4 (benchmark vs. the single-core baseline) complete — closing the item's implementation slices. benchmark_sharded in the driver + bench-net-router.sh parsing: shard0 3067 / shard1 3048 tsc/pkt vs. core 3403 and the f00f9d4 baseline ~4000 (no shard interference, no sharding regression — shared-nothing state costs nothing); redirect fast path 1744 tsc/pkt, ~2x cheaper than the transit pipeline (the verdict exits before classification/conntrack/FIB/rewrite). Emulator-relative by design — the ratio structure is the claim; absolutes wait for SYNTHOS-071 hardware. The benchmark exposed a real sharding bug: only instance 0 ever learned ARP (non-IP lands on queue 0), so flows hashed to other shards would ArpRequest-and-drop forever — fixed with propagate_arp (learned neighbor state fans out from the learning instance at boot and after every RX drain). Isolated via the host-side repro trick: the pure datapath was correct, the bug was driver state. Full item arc across four slices: multi-queue RX + RSS + per-queue MSI-X (fixing a latent never-delivered-IRQ bug), the redirect verdict, sharding with control-plane propagation (TLC 29.8M states, Kani on fishtank), and the benchmark — all verified and emulator-validated. Remaining: real-hardware validation (SYNTHOS-071 class)."
+
 - timestamp: "2026-11-16T17:30:00Z"
   actor: claude
   action: note

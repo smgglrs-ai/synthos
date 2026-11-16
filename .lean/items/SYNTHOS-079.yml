@@ -1,6 +1,6 @@
 id: "SYNTHOS-079"
 title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
-status: in_progress
+status: done
 priority: low
 effort: M
 scope: ['libdatapath/', 'monomers/net-driver/', 'docs/']
@@ -90,7 +90,9 @@ description: |
     action; -smp QEMU test. DONE (per-queue instances; true per-core
     processes need multi-process queue ownership + affinity —
     hardware-bring-up territory).
-  - Slice 4 — benchmark against the single-core baseline.notes: |
+  - Slice 4 — benchmark against the single-core baseline. DONE
+    (emulator-relative; see the slice note below).
+notes: |
   - Spawned from the SYNTHOS-042 phase-3 close-out discussion
     (2026-11-15), capturing the XDP design-review conversation.
   - Relevant code anchors: RouterAction (libdatapath/src/router.rs),
@@ -229,3 +231,37 @@ description: |
     core, each owning its queue) additionally needs multi-process NIC
     queue ownership and CPU affinity — hardware-bring-up territory,
     same class as the offload enablement.
+  - 2026-11-16: slice 4 — benchmark against the single-core baseline
+    — complete, closing the item's implementation slices. The driver
+    gains benchmark_sharded (calibrated rdtsc, the benchmark_router
+    discipline) measuring (1) per-instance transit and (2) the
+    redirect fast path; bench-net-router.sh parses the lines and
+    checks the claims. Results (QEMU TCG, emulator-relative):
+    shard0 3067 / shard1 3048 tsc/pkt vs. instance-0 core 3403 and
+    the f00f9d4 baseline ~4000 — the shared-nothing shards do not
+    interfere and sharding costs nothing (within TCG's wide noise);
+    the redirect fast path measures 1744 tsc/pkt — ~2x cheaper than
+    the full transit pipeline, as designed (the verdict exits before
+    VLAN classification, conntrack, FIB, and the forwarding rewrite).
+    Honest framing: absolute numbers wait for real hardware
+    (SYNTHOS-071); what these establish is the ratio structure.
+    Writing the benchmark exposed a REAL sharding bug: instance 1
+    could not forward transit traffic — all ARP lands on queue 0
+    (non-IP is unclassified), so only instance 0 ever learned
+    neighbors, and flows hashed to other shards would ArpRequest (and
+    drop) forever. Fixed with propagate_arp: learned neighbor state
+    fans out from the learning instance (instance 0) to the others at
+    boot (after the self-test's ARP exchange) and after every RX
+    drain batch — the data-plane analogue of the control-plane
+    fan-out, learning instance as single writer. Found via the
+    documented host-side repro trick (a tiny crate path-depending on
+    libdatapath ran the exact setup in seconds and showed the pure
+    datapath was correct, isolating the bug to driver state).
+    What remains open for this item: real-hardware validation (SYNTHOS-071
+    class) — enabling the TX checksum offload, confirming descriptor
+    semantics on silicon, per-core processes with queue ownership and
+    affinity, and absolute benchmarks against grout's published
+    numbers on identical bare metal. The software design is complete:
+    verdicts, hardware metadata, the redirect table, sharding, and
+    propagation are all implemented, verified (Kani on fishtank, TLC
+    on fishtank), and validated in the emulator.

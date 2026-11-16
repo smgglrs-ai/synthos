@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 74 completed items
+# 75 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -486,4 +486,10 @@ Known limitations:
     priority: critical
     effort: M
     depends_on: ['SYNTHOS-070']
+
+  - id: "SYNTHOS-079"
+    title: "XDP-informed multi-core dataplane design (redirect verdict, per-core sharding)"
+    status: done
+    priority: low
+    effort: M
 

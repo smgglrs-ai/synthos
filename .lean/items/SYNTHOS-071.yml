@@ -61,3 +61,14 @@ verification: |
     test-catalyst-boot.sh uses)
   - Human field test: boot on physical hardware, capture serial
     output, record in watches log
+
+  Re-filed from SYNTHOS-079 (closed 2026-11-16, software scope
+  complete): the multi-core dataplane's hardware validation tail —
+  enabling the TX checksum offload (the verified plan is in place;
+  QEMU's igb cannot validate the descriptor semantics), confirming
+  the multi-queue/RSS register programming and per-queue MSI-X
+  delivery on real silicon, per-core router processes (needs
+  multi-process NIC queue ownership and CPU affinity), and absolute
+  benchmarks against grout's published numbers on identical bare
+  metal (the emulator-relative baseline is recorded in
+  bench-net-router.sh and the SYNTHOS-079 notes).
