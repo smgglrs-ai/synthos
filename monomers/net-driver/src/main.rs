@@ -258,6 +258,23 @@ fn validate_tx_offload(nic: &mut igb::IgbNic) {
 /// steering contract (MRQC/RETA/RSSRK/writeback hash) against QEMU's
 /// 82576 model. Non-IP traffic (the ARP self-test) is not classified
 /// and always lands on queue 0 — that is the contract, not a failure.
+/// Apply a configuration op to every router instance — the control
+/// plane's single-writer fan-out (SYNTHOS-079 slice 3). One op from
+/// the policy server lands on every per-queue instance atomically
+/// with respect to the IPC handler: no instance observes a partial
+/// configuration. Copies are equal-capacity, so a TableFull failure
+/// happens on the first instance and is representative.
+fn apply_all(routers: &mut [Router], op: dp_config::ConfigOp) -> Result<(), dp_config::ConfigError> {
+    let mut result = Ok(());
+    for router in routers.iter_mut() {
+        let r = router.apply_config(op);
+        if result.is_ok() {
+            result = r;
+        }
+    }
+    result
+}
+
 /// Redirect-verdict self-test (SYNTHOS-079 slice 2) — deterministic,
 /// in the style of the router benchmark rather than the slirp
 /// exchange: install a rule through the control plane, then push
@@ -364,6 +381,111 @@ fn redirect_self_test(router: &mut Router) {
     } else {
         print::str(b"[NET] REDIRECT self-test FAILED\n");
     }
+}
+
+/// Shard self-test (SYNTHOS-079 slice 3): propagation and per-instance
+/// independence of the per-queue router instances.
+///
+/// (1) Propagation: a redirect rule installed through the control
+/// plane's fan-out must steer the same hash class on EVERY instance —
+/// a flow's verdict may not depend on which queue (core) received it.
+/// (2) Independence: a transit frame processed by instance 0 creates
+/// conntrack state there and nowhere else — the shards share nothing;
+/// a flow's *state* belongs to the core that first saw it (the XDP
+/// per-CPU map discipline).
+fn shard_self_test(routers: &mut [Router]) {
+    print::str(b"[NET] SHARD self-test: propagation + per-instance state\n");
+
+    // (1) Propagation: install via the fan-out, expect the verdict on
+    // every instance.
+    let rule = dp_config::ConfigOp::RedirectAdd(libdatapath::redirect::RedirectRule {
+        mask: 0x0F,
+        value: 0x05,
+        port: 0,
+        queue: 0,
+        vrf: 0,
+    });
+    if apply_all(routers, rule) != Ok(()) {
+        print::str(b"[NET] SHARD self-test FAIL: rule install\n");
+        return;
+    }
+    let mut agreeing = 0usize;
+    for router in routers.iter_mut() {
+        let mut frame = make_transit_frame();
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 42, 0, 0, 0x15);
+        if action == (RouterAction::Redirect { port: 0, queue: 0 }) {
+            agreeing += 1;
+        }
+    }
+    let _ = apply_all(routers, dp_config::ConfigOp::RedirectDel {
+        mask: 0x0F,
+        value: 0x05,
+        vrf: 0,
+    });
+
+    // (2) Independence: forward one flow through instance 0 only.
+    let _ = apply_all(routers, dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        next_hop: [10, 0, 2, 2],
+        port: 0,
+        vrf: 0,
+    }));
+    let mut frame = make_transit_frame();
+    let action = routers[0].process_frame_in_vrf_with_hash(&mut frame, 42, 0, 0, 0x16);
+    let tracked_here = match libdatapath::conntrack::extract_flow_key(&frame[..42]) {
+        Some(key) => routers[0].conntrack.lookup(&key).is_some()
+            && routers.iter().skip(1).all(|r| r.conntrack.lookup(&key).is_none()),
+        None => false,
+    };
+    let forwarded = action == RouterAction::Transmit { port: 0 };
+
+    // Clean up so the service loop starts from the policy server's
+    // view of the world.
+    let _ = apply_all(routers, dp_config::ConfigOp::RouteDel {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        vrf: 0,
+    });
+
+    print::str(b"[NET] SHARD verdicts: ");
+    print::u64(agreeing as u64);
+    print::str(b"/");
+    print::u64(routers.len() as u64);
+    print::str(b" instances agree, forwarded=");
+    print::u64(forwarded as u64);
+    print::str(b", state isolated=");
+    print::u64(tracked_here as u64);
+    print::str(b"\n");
+
+    if agreeing == routers.len() && forwarded && tracked_here {
+        print::str(b"[NET] SHARD self-test PASSED\n");
+    } else {
+        print::str(b"[NET] SHARD self-test FAILED\n");
+    }
+}
+
+/// A compact valid IPv4 transit frame (Ethernet + header + the 8 L4
+/// bytes conntrack reads), the same shape the benchmark uses.
+fn make_transit_frame() -> [u8; 128] {
+    let mut frame = [0u8; 128];
+    frame[12] = 0x08;
+    frame[13] = 0x00;
+    frame[14] = 0x45;
+    frame[16] = 0x00;
+    frame[17] = 28;
+    frame[22] = 64;
+    frame[23] = 6;
+    frame[26..30].copy_from_slice(&[192, 168, 1, 10]);
+    frame[30..34].copy_from_slice(&[8, 8, 8, 8]);
+    frame[34] = 0xC0;
+    frame[35] = 0x01;
+    frame[36] = 0x00;
+    frame[37] = 0x50;
+    let c = libdatapath::ipv4::checksum(&frame[14..34]);
+    frame[24] = (c >> 8) as u8;
+    frame[25] = c as u8;
+    frame
 }
 
 fn multiqueue_self_test(nic: &mut igb::IgbNic, router: &Router) {
@@ -716,17 +838,25 @@ pub extern "C" fn _start() -> ! {
 
     let mut nic = igb::IgbNic::init(regs, dev_idx);
 
-    // The verified router (libdatapath): owns FIB, ARP cache,
-    // conntrack, and NAT/NAPT state. The FIB starts empty; the policy
-    // server installs the boot route over the control-plane IPC path
-    // once net0 registers, so routing policy lives outside the driver.
-    let mut router = Router::new(*nic.mac(), OUR_IP, OUR_IP6);
+    // One verified router per RX queue (SYNTHOS-079 slice 3): the
+    // queue is the shard key (RSS is the hardware CPUMAP), and the
+    // instances share nothing — separate FIBs, conntracks, NAT state.
+    // The control plane propagates every op to all instances
+    // (`apply_all`); the FIB starts empty and the policy server
+    // installs boot policy over the mediated path once net0
+    // registers, so routing policy lives outside the driver.
+    // Non-IP traffic (ARP) is unclassified by RSS and always lands on
+    // queue 0, so neighbor state converges on instance 0.
+    let mut routers: [Router; igb::NUM_RX_QUEUES] = core::array::from_fn(|_q| {
+        Router::new(*nic.mac(), OUR_IP, OUR_IP6)
+    });
 
-    self_test(&mut nic, &mut router);
-    benchmark_router(&mut router);
+    self_test(&mut nic, &mut routers[0]);
+    benchmark_router(&mut routers[0]);
     validate_tx_offload(&mut nic);
-    multiqueue_self_test(&mut nic, &router);
-    redirect_self_test(&mut router);
+    multiqueue_self_test(&mut nic, &routers[0]);
+    redirect_self_test(&mut routers[0]);
+    shard_self_test(&mut routers);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
@@ -794,9 +924,9 @@ pub extern "C" fn _start() -> ! {
                 print::u64(event.irq_vector() as u64);
                 print::str(b"\n");
             }
-            while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
+            while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                 process_rx_frame(
-                    &mut rx_buf, pkt_len, &mut nic, &mut router,
+                    &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
                     &clients, &mut pending_rx, &mut pending_rx_len,
                     &mut tcp_stack, hash,
                 );
@@ -893,14 +1023,14 @@ pub extern "C" fn _start() -> ! {
                         client.write_rx_data(&pending_rx[..pending_rx_len]);
                         pending_rx_len = 0;
                         ipc::reply(caller, &[0]).ok();
-                    } else if let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
+                    } else if let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                         // Run the frame through the verified router
                         // (ARP handling, forwarding) before delivery
                         let action =
-                            router.process_frame_in_vrf_with_hash(
+                            routers[queue].process_frame_in_vrf_with_hash(
                                 &mut rx_buf, pkt_len as u16, 0, 0, hash,
                             );
-                        let out_len = router.frame_len() as usize;
+                        let out_len = routers[queue].frame_len() as usize;
                         match action {
                             RouterAction::Drop => {}
                             RouterAction::Transmit { .. } => {
@@ -912,7 +1042,7 @@ pub extern "C" fn _start() -> ! {
                             | RouterAction::NdpReply { len }
                             | RouterAction::IcmpError { len }
                             | RouterAction::Icmpv6Error { len } => {
-                                nic.send(&router.out_buffer()[..len as usize]).ok();
+                                nic.send(&routers[queue].out_buffer()[..len as usize]).ok();
                             }
                             // Cross-connect: the unchanged frame goes
                             // back out (then still counts as a
@@ -949,7 +1079,7 @@ pub extern "C" fn _start() -> ! {
                         let dst_mac = if dst_ip == [255, 255, 255, 255] {
                             [0xFF; 6]
                         } else {
-                            match router.arp.lookup(&dst_ip) {
+                            match routers[0].arp.lookup(&dst_ip) {
                                 Some(mac) => mac,
                                 None => {
                                     let mac = *nic.mac();
@@ -995,7 +1125,7 @@ pub extern "C" fn _start() -> ! {
                 // Return ARP table entries: each entry = [valid(1), ip(4), mac(6)] = 11 bytes
                 let mut reply = [0u8; 64];
                 let mut off = 0;
-                for (ip, mac) in router.arp.entries() {
+                for (ip, mac) in routers[0].arp.entries() {
                     if off + 11 > 64 { break; }
                     reply[off] = 1;
                     reply[off + 1..off + 5].copy_from_slice(&ip);
@@ -1030,9 +1160,9 @@ pub extern "C" fn _start() -> ! {
                 };
             }
             NET_CMD_TCP_STATUS => {
-                while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
+                while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut router,
+                        &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
                         &clients, &mut pending_rx, &mut pending_rx_len,
                         &mut tcp_stack, hash,
                     );
@@ -1049,9 +1179,9 @@ pub extern "C" fn _start() -> ! {
             }
             NET_CMD_TCP_READ => {
                 // Drain NIC + flush all smoltcp output
-                while let Some((pkt_len, hash, _queue)) = nic.recv_any(&mut rx_buf) {
+                while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut router,
+                        &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
                         &clients, &mut pending_rx, &mut pending_rx_len,
                         &mut tcp_stack, hash,
                     );
@@ -1164,7 +1294,7 @@ pub extern "C" fn _start() -> ! {
                 } else {
                     let payload = &msg.data[1..msg.len.min(64) as usize];
                     match dp_config::decode(cmd, payload) {
-                        Ok(op) => match router.apply_config(op) {
+                        Ok(op) => match apply_all(&mut routers, op) {
                             Ok(()) => dp_config::STATUS_OK,
                             Err(err) => err.status(),
                         },

@@ -3961,4 +3961,48 @@ mod verification {
         // One frame steered, one forwarded.
         assert!(router.counters.redirected == 1);
     }
+
+    /// SYNTTHOS-079 slice 3: per-core instances share nothing; the
+    /// control plane propagates ops to every copy. Two instances given
+    /// the same propagated configuration must return the same verdict
+    /// for the same frame and hash, while their flow state stays
+    /// independent (the XDP per-CPU map discipline).
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_propagated_instances_agree_and_isolate() {
+        let mut a = make_router();
+        let mut b = make_router();
+        // The fan-out: the same op applied to both instances.
+        let rule = ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
+            mask: 0x1,
+            value: 0x1,
+            port: 0,
+            queue: 2,
+            vrf: 0,
+        });
+        assert!(a.apply_config(rule) == Ok(()));
+        assert!(b.apply_config(rule) == Ok(()));
+
+        // Agreement: the same frame and hash steer identically on
+        // both instances — a flow's verdict may not depend on which
+        // core received it.
+        let mut f1 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut f2 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let act1 = a.process_frame_in_vrf_with_hash(&mut f1, 70, 0, 0, 0x11);
+        let act2 = b.process_frame_in_vrf_with_hash(&mut f2, 70, 0, 0, 0x11);
+        assert!(act1 == act2);
+        assert!(act1 == RouterAction::Redirect { port: 0, queue: 2 });
+        assert!(f1[22] == f2[22]);
+        assert!(f1[22] == 64);
+
+        // Independence: a transit frame processed by instance `a`
+        // only creates flow state in `a`'s conntrack — the shards
+        // share nothing.
+        let mut f3 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let act3 = a.process_frame_in_vrf_with_hash(&mut f3, 70, 0, 0, 0x10);
+        assert!(act3 == RouterAction::Transmit { port: 0 });
+        let key = crate::conntrack::extract_flow_key(&f3[..70]).unwrap();
+        assert!(a.conntrack.lookup(&key).is_some());
+        assert!(b.conntrack.lookup(&key).is_none());
+    }
 }

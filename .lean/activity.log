@@ -1,3 +1,9 @@
+- timestamp: "2026-11-16T17:30:00Z"
+  actor: claude
+  action: note
+  item: "SYNTHOS-079"
+  summary: "Slice 3 (per-core instances + control-plane propagation) complete. Driver: one Router per RX queue (queue = shard key, RSS = hardware CPUMAP), instances share nothing; apply_all fans every control op to all instances within one IPC handler (policy server stays the single writer); ARP converges on instance 0 (non-IP is unclassified). TLA: fib stays the authority, fibCore1 is a lagging per-core copy refreshed by PropagateFib; FibCopyAuthorized (copy ⊆ authority — cores never inject) — TLC on fishtank 29.8M distinct states / 153M generated, 0 violations. Kani (fishtank, 64G): verify_propagated_instances_agree_and_isolate — propagated instances return identical verdicts for the same frame+hash while conntrack state stays per-instance. VM: SHARD self-test 2/2 agreement + isolated state; -smp 2 boot suite green. Honest scope: per-QUEUE instances realize the sharded discipline; per-CORE processes additionally need multi-process NIC queue ownership + CPU affinity (hardware-bring-up class). Process: TLC also belongs on fishtank — the local run was OOM-killed at ~17.6M states; fishtank (48g heap) finished in 6 min."
+
 - timestamp: "2026-11-15T22:30:00Z"
   actor: claude
   action: note

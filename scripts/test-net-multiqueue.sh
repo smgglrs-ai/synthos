@@ -75,9 +75,9 @@ qemu-system-x86_64 \
 
 QEMU_PID=$!
 
-echo "Waiting for the multi-queue and redirect self-test markers..."
+echo "Waiting for the multi-queue, redirect, and shard self-test markers..."
 for _ in $(seq 1 120); do
-    grep -q "REDIRECT self-test PASSED\|REDIRECT self-test FAILED" "$TMPDIR/serial.log" 2>/dev/null && break
+    grep -q "SHARD self-test PASSED\|SHARD self-test FAILED" "$TMPDIR/serial.log" 2>/dev/null && break
     sleep 1
 done
 
@@ -92,12 +92,14 @@ grep -E "\[NET\]" "$TMPDIR/serial.log" || echo "(no [NET] lines)"
 
 echo
 echo "=============== Result ==============="
-if grep -q "MQ self-test PASSED" "$TMPDIR/serial.log"; then
+if grep -q "MQ self-test PASSED" "$TMPDIR/serial.log" \
+    && grep -q "REDIRECT self-test PASSED" "$TMPDIR/serial.log" \
+    && grep -q "SHARD self-test PASSED" "$TMPDIR/serial.log"; then
     echo "MULTI-QUEUE RESULT: PASS"
-elif grep -q "MQ self-test FAILED" "$TMPDIR/serial.log"; then
+elif grep -qE "MQ self-test FAILED|REDIRECT self-test FAILED|SHARD self-test FAILED" "$TMPDIR/serial.log"; then
     echo "MULTI-QUEUE RESULT: FAIL"
     exit 1
 else
-    echo "MULTI-QUEUE RESULT: no marker found (driver did not reach the self-test)"
+    echo "MULTI-QUEUE RESULT: no marker found (driver did not reach the self-tests)"
     exit 1
 fi

@@ -87,9 +87,10 @@ description: |
   - Slice 3 — per-core instances + control-plane propagation: one
     Router per core sharing nothing, the policy server as single
     writer propagating to per-core table copies; TLA propagation
-    action; -smp QEMU test.
-  - Slice 4 — benchmark against the single-core baseline.
-notes: |
+    action; -smp QEMU test. DONE (per-queue instances; true per-core
+    processes need multi-process queue ownership + affinity —
+    hardware-bring-up territory).
+  - Slice 4 — benchmark against the single-core baseline.notes: |
   - Spawned from the SYNTHOS-042 phase-3 close-out discussion
     (2026-11-15), capturing the XDP design-review conversation.
   - Relevant code anchors: RouterAction (libdatapath/src/router.rs),
@@ -192,3 +193,39 @@ notes: |
     files; sync new files explicitly. (2) The memcmp-unwind lesson
     recurred: whole-frame array equality in a harness fails at
     unwind 20 — compare the fields the pipeline rewrites.
+  - 2026-11-16: slice 3 — per-core instances + control-plane
+    propagation — complete. The driver now runs one Router per RX
+    queue (NUM_RX_QUEUES instances): the queue is the shard key (RSS
+    is the hardware CPUMAP), and the instances share nothing —
+    separate FIBs, conntracks, NAT state. The control-plane handler
+    fans every op out to all instances synchronously (apply_all, the
+    driver is the propagation point; the policy server remains the
+    single writer — one op in, every copy updated within one IPC
+    handler, no instance observes partial configuration). Non-IP
+    traffic (ARP) is unclassified by RSS and always lands on queue 0,
+    so neighbor state converges on instance 0 (documented; IP_SEND
+    and ARP_TABLE read instance 0).
+    TLA: NetControlPlane.tla models the propagation honestly — fib
+    stays the authority, fibCore1 is a per-core copy refreshed by a
+    PropagateFib action (the copy lags), with FibCopyAuthorized
+    (fibCore1 ⊆ fib — cores never inject, propagation only copies)
+    and FibCopyBounded. Modeled on the FIB as the representative
+    table; the discipline is identical per table. TLC on fishtank:
+    29,812,525 distinct states / 153,067,994 generated, 0 violations. (The first local TLC run was OOM-killed at ~17.6M
+    distinct states — TLC belongs on fishtank too, like Kani.)
+    Kani (fishtank): verify_propagated_instances_agree_and_isolate —
+    two instances with the same propagated redirect rule return the
+    same verdict for the same frame+hash (a flow's verdict may not
+    depend on the receiving core), while a transit frame processed by
+    one instance creates conntrack state only there (the XDP per-CPU
+    map discipline).
+    Driver validation (test-net-multiqueue.sh, extended): SHARD
+    self-test — a redirect rule installed via the fan-out steers on
+    2/2 instances; a transit frame through instance 0 leaves conntrack
+    state there and nowhere else. Full -smp 2 boot test green.
+    Honest scope note: per-QUEUE instances in one process realize the
+    sharded-dataplane discipline (shared-nothing state, propagation,
+    verdict agreement); true per-CORE parallelism (one process per
+    core, each owning its queue) additionally needs multi-process NIC
+    queue ownership and CPU affinity — hardware-bring-up territory,
+    same class as the offload enablement.

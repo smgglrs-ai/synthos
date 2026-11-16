@@ -94,10 +94,13 @@ VARIABLES
     nat6,           \* set of installed IPv6 NAT rules
     srv6sids,       \* set of configured SRv6 local SIDs
     redirect,       \* set of installed redirect steering rules
+    fibCore1,       \* per-core copy of the FIB (SYNTHOS-079 slice 3):
+                    \* core 0 reads the authority directly; core 1
+                    \* reads a copy refreshed by PropagateFib
     applied,        \* sequence of applied operations and their provenance
     denied          \* number of rejected requests
 
-vars == <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
+vars == <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, fibCore1, applied, denied>>
 
 VRFs == {0, 1}
 VrfRoutes == <<Routes0, Routes1>>
@@ -123,6 +126,7 @@ TypeOK ==
     /\ Routes0 \cap Routes1 = {}
     /\ BootRoute \in Routes0
     /\ fib \subseteq Routes
+    /\ fibCore1 \subseteq Routes
     /\ fib6 \subseteq Routes6
     /\ napt \subseteq NaptRules
     /\ vlan \subseteq VlanRules
@@ -146,6 +150,7 @@ Init ==
     /\ nat6 = {}
     /\ srv6sids = {}
     /\ redirect = {}
+    /\ fibCore1 = {}
     /\ applied = <<>>
     /\ denied = 0
 
@@ -154,7 +159,7 @@ Authenticate(c) ==
     /\ c \in Clients
     /\ registered
     /\ authority' = authority \cup {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* The session owner (acting through the policy server) ends the
 \* session. Every member of that session loses configuration authority.
@@ -162,14 +167,14 @@ Terminate(c) ==
     /\ c \in authority
     /\ registered
     /\ authority' = authority \ {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* Policy server exits. The kernel clears the registered PID.
 PolicyExit ==
     /\ registered
     /\ registered' = FALSE
     /\ authority' = {}
-    /\ UNCHANGED <<fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
+    /\ UNCHANGED <<fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* A session member asks the policy server for a route. The server
 \* authenticates the caller from its own table, then the driver
@@ -188,7 +193,7 @@ ForwardRoute(c, r) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r])
-    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, fibCore1, denied>>
 
 \* Same authority chain for IPv6 route additions. The v6 table is a
 \* distinct bounded table: an operation here never touches `fib`.
@@ -205,7 +210,7 @@ ForwardRoute6(c, r6) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r6])
-    /\ UNCHANGED <<registered, authority, fib, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for NAPT additions.
 ForwardNapt(c, n) ==
@@ -221,7 +226,7 @@ ForwardNapt(c, n) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> n])
-    /\ UNCHANGED <<registered, authority, fib, fib6, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for VLAN membership changes.
 ForwardVlan(c, w) ==
@@ -237,7 +242,7 @@ ForwardVlan(c, w) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> w])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for IP-in-IP tunnel additions. Like the VLAN
 \* table, a distinct bounded table mutated only through the authority
@@ -255,7 +260,7 @@ ForwardTunnel(c, t) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> t])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for VXLAN additions.
 ForwardVxlan(c, x) ==
@@ -271,7 +276,7 @@ ForwardVxlan(c, x) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> x])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, tunnel, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for IPv6 NAT additions.
 ForwardNat6(c, m) ==
@@ -287,7 +292,7 @@ ForwardNat6(c, m) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> m])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, srv6sids, redirect, denied>>
 
 \* Same authority chain for SRv6 local-SID configuration.
 ForwardSrv6Sid(c, s) ==
@@ -303,7 +308,7 @@ ForwardSrv6Sid(c, s) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> s])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, redirect, denied>>
 
 \* Same authority chain for redirect steering rules (SYNTHOS-079).
 \* The redirect table is the runtime-configurable cross-connect: the
@@ -322,7 +327,7 @@ ForwardRedirect(c, d) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> d])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
 
 \* The policy server installs deployment boot policy when net0
 \* announces readiness. This is still a policy-originated command.
@@ -337,17 +342,27 @@ BootInstall ==
     /\ applied' = Append(applied,
          [client |-> Login, sender |-> Policy, policyUp |-> registered,
           wasMember |-> FALSE, origin |-> "boot", op |-> BootRoute])
-    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
+    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, tunnel, vxlan, nat6, srv6sids, redirect, fibCore1, denied>>
+
+\* Propagation of authority FIB state to the per-core copy
+\* (SYNTHOS-079 slice 3). Core 0 reads the authority table directly;
+\* core 1 reads a private copy refreshed by this action. The copy is
+\* refreshed only from the authority — the single-writer discipline:
+\* no core can inject configuration the policy chain did not apply,
+\* and the copy can only ever lag, never diverge.
+PropagateFib ==
+    /\ fibCore1 # fib
+    /\ fibCore1' = fib
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* A client that does not hold session authority tries to configure
 \* the router directly. The driver's kernel-attested check rejects it.
-DenyDirect(c) ==
-    /\ c \in Clients
+DenyDirect(c) ==    /\ c \in Clients
     /\ ~(c \in authority /\ registered)
     /\ Len(applied) < MaxLog
     /\ denied < MaxLog
     /\ denied' = denied + 1
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied>>
+    /\ UNCHANGED <<registered, authority, fib, fibCore1, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied>>
 
 \* Modelling stutter: the system can always idle, so a terminal
 \* configuration is not a deadlock.
@@ -367,6 +382,7 @@ Next ==
     \/ \E c \in Clients, m \in Nat6Rules: ForwardNat6(c, m)
     \/ \E c \in Clients, s \in Srv6Sids: ForwardSrv6Sid(c, s)
     \/ \E c \in Clients, d \in RedirectRules: ForwardRedirect(c, d)
+    \/ PropagateFib
     \/ BootInstall
     \/ \E c \in Clients: DenyDirect(c)
 
@@ -423,6 +439,16 @@ Srv6SidBounded ==
 \* The redirect table is fixed-size and never overflows.
 RedirectBounded ==
     Cardinality(redirect) <= MaxRedirect
+
+\* The per-core FIB copy is bounded by the same table capacity.
+FibCopyBounded ==
+    Cardinality(fibCore1) <= MaxRoutes
+
+\* The per-core copy never contains a route the authority did not
+\* install: propagation copies, cores never inject. This is the
+\* single-writer property extended across the sharded dataplane.
+FibCopyAuthorized ==
+    fibCore1 \subseteq fib
 
 \* Every installed route lives in a declared VRF — no route can be
 \* stranded in a domain that the control wire cannot name.
