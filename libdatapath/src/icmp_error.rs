@@ -24,6 +24,10 @@ pub struct DropCounters {
     /// IPv6 hop limit reached zero. Counted and dropped instead of
     /// answered with an ICMPv6 time exceeded.
     pub v6_hop_limit: u64,
+    /// Frames cross-connected by a redirect rule (SYNTHOS-079). Not a
+    /// drop — the packet was steered, not discarded — but this is the
+    /// per-condition stats home.
+    pub redirected: u64,
 }
 
 impl DropCounters {
@@ -40,6 +44,7 @@ impl DropCounters {
             hook_dropped: 0,
             v6_unreachable: 0,
             v6_hop_limit: 0,
+            redirected: 0,
         }
     }
 

@@ -35,6 +35,7 @@ pub mod nat6;
 pub mod ndp;
 pub mod srv6;
 pub mod rate_limit;
+pub mod redirect;
 pub mod rewrite;
 pub mod router;
 pub mod vlan;

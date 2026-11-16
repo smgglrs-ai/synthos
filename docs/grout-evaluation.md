@@ -203,7 +203,12 @@ burst hand-off to clients does not cross the kernel per packet either.
 What remains genuinely open is multi-core scaling (grout runs one graph
 clone per lcore; the XDP-informed design for our version — redirect
 verdict, per-core table sharding, hardware metadata at the hook — is
-captured in SYNTHOS-079). The SynthOS answer will be one router instance per
+captured in SYNTHOS-079). The redirect verdict and the hardware
+metadata hook are now implemented (SYNTHOS-079 slices 1-2: the NIC's
+RSS hash lands in PacketMeta, and a control-plane-mutable hash-class
+table cross-connects matching frames out a configured port — the
+runtime-configurable generalization of End.X); per-core sharding is
+the remaining slice. The SynthOS answer will be one router instance per
 net-driver process or per core, sharing nothing — which is also the only
 answer compatible with proving the dataplane. A `process_burst` API over
 `&mut [&mut [u8]]` is a mechanical, verification-preserving extension when

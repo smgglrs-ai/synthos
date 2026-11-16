@@ -52,6 +52,8 @@ pub const CMD_NAT6_ADD: u8 = 0x2E;
 pub const CMD_NAT6_DEL: u8 = 0x2F;
 pub const CMD_SRV6_SID_ADD: u8 = 0x30;
 pub const CMD_SRV6_SID_DEL: u8 = 0x31;
+pub const CMD_REDIRECT_ADD: u8 = 0x32;
+pub const CMD_REDIRECT_DEL: u8 = 0x33;
 
 /// Reply status bytes.
 pub const STATUS_OK: u8 = 0;
@@ -97,6 +99,14 @@ pub enum ConfigOp {
     Nat6Del(crate::nat6::Nat6Rule),
     Srv6SidAdd(crate::srv6::Srv6Sid),
     Srv6SidDel([u8; 16]),
+    RedirectAdd(crate::redirect::RedirectRule),
+    /// Identity is `(mask, value, vrf)`; the target fields of the
+    /// removed rule are irrelevant to the delete.
+    RedirectDel {
+        mask: u32,
+        value: u32,
+        vrf: u8,
+    },
 }
 
 /// Why a configuration request could not be applied.
@@ -442,6 +452,43 @@ pub fn decode_srv6_sid(data: &[u8]) -> Result<crate::srv6::Srv6Sid, ConfigError>
     Ok(crate::srv6::Srv6Sid { sid, flavor })
 }
 
+/// Decode a redirect rule: `[mask:4][value:4][port:1][queue:1][vrf:1]`
+/// (11 bytes, little-endian). Non-canonical rules (value bits outside
+/// the mask, or an out-of-range VRF) are rejected rather than
+/// installed invisible.
+pub fn decode_redirect(data: &[u8]) -> Result<crate::redirect::RedirectRule, ConfigError> {
+    if data.len() < 11 {
+        return Err(ConfigError::Malformed);
+    }
+    let rule = crate::redirect::RedirectRule {
+        mask: u32::from_le_bytes([data[0], data[1], data[2], data[3]]),
+        value: u32::from_le_bytes([data[4], data[5], data[6], data[7]]),
+        port: data[8],
+        queue: data[9],
+        vrf: data[10],
+    };
+    if !crate::redirect::is_canonical_rule(&rule) {
+        return Err(ConfigError::Malformed);
+    }
+    Ok(rule)
+}
+
+/// Decode a redirect delete: `[mask:4][value:4][vrf:1]` (9 bytes).
+pub fn decode_redirect_del(data: &[u8]) -> Result<ConfigOp, ConfigError> {
+    if data.len() < 9 {
+        return Err(ConfigError::Malformed);
+    }
+    let mask = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    let value = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
+    let vrf = data[8];
+    // The identity must itself be canonical, or the delete could name
+    // a rule that can never have been installed.
+    if value & !mask != 0 || vrf >= crate::fib::MAX_VRFS as u8 {
+        return Err(ConfigError::Malformed);
+    }
+    Ok(ConfigOp::RedirectDel { mask, value, vrf })
+}
+
 /// Decode a complete control command from its opcode and payload.
 pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
     match cmd {
@@ -481,6 +528,8 @@ pub fn decode(cmd: u8, payload: &[u8]) -> Result<ConfigOp, ConfigError> {
         CMD_NAT6_DEL => decode_nat6(payload).map(ConfigOp::Nat6Del),
         CMD_SRV6_SID_ADD => decode_srv6_sid(payload).map(ConfigOp::Srv6SidAdd),
         CMD_SRV6_SID_DEL => decode_srv6_sid(payload).map(|sid| ConfigOp::Srv6SidDel(sid.sid)),
+        CMD_REDIRECT_ADD => decode_redirect(payload).map(ConfigOp::RedirectAdd),
+        CMD_REDIRECT_DEL => decode_redirect_del(payload),
         _ => Err(ConfigError::Malformed),
     }
 }
@@ -984,5 +1033,45 @@ mod verification {
             }
             _ => panic!("decode failed"),
         }
+    }
+
+    #[kani::proof]
+    fn verify_decode_redirect_roundtrip() {
+        // mask=0x0000000F, value=0x00000002, port=1, queue=3, vrf=0
+        let payload = [0x0F, 0, 0, 0, 0x02, 0, 0, 0, 1, 3, 0];
+        match decode(CMD_REDIRECT_ADD, &payload) {
+            Ok(ConfigOp::RedirectAdd(rule)) => {
+                assert!(rule.mask == 0x0F);
+                assert!(rule.value == 0x02);
+                assert!(rule.port == 1);
+                assert!(rule.queue == 3);
+                assert!(rule.vrf == 0);
+            }
+            _ => panic!("decode failed"),
+        }
+        // Delete by identity: [mask:4][value:4][vrf:1].
+        let del = [0x0F, 0, 0, 0, 0x02, 0, 0, 0, 0];
+        match decode(CMD_REDIRECT_DEL, &del) {
+            Ok(ConfigOp::RedirectDel { mask, value, vrf }) => {
+                assert!(mask == 0x0F && value == 0x02 && vrf == 0);
+            }
+            _ => panic!("decode failed"),
+        }
+    }
+
+    #[kani::proof]
+    fn verify_decode_redirect_rejects_malformed() {
+        // Short payload.
+        assert!(decode(CMD_REDIRECT_ADD, &[0; 10]) == Err(ConfigError::Malformed));
+        assert!(decode(CMD_REDIRECT_DEL, &[0; 8]) == Err(ConfigError::Malformed));
+        // Value with bits outside the mask can never match.
+        let bad_value = [0x0F, 0, 0, 0, 0x20, 0, 0, 0, 0, 0, 0];
+        assert!(decode(CMD_REDIRECT_ADD, &bad_value) == Err(ConfigError::Malformed));
+        // Out-of-range VRF.
+        let bad_vrf = [0x0F, 0, 0, 0, 0x02, 0, 0, 0, 0, 0, 16];
+        assert!(decode(CMD_REDIRECT_ADD, &bad_vrf) == Err(ConfigError::Malformed));
+        // Non-canonical delete identity.
+        let bad_del = [0x0F, 0, 0, 0, 0x20, 0, 0, 0, 0];
+        assert!(decode(CMD_REDIRECT_DEL, &bad_del) == Err(ConfigError::Malformed));
     }
 }

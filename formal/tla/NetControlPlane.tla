@@ -70,6 +70,7 @@ CONSTANTS
     VxlanRules,     \* VXLAN tunnel operations (opaque values)
     Nat6Rules,      \* IPv6 NAT operations (opaque values)
     Srv6Sids,       \* SRv6 local SIDs (opaque values)
+    RedirectRules,  \* redirect steering rules (opaque values)
     MaxRoutes,      \* total FIB capacity
     MaxRoutes6,     \* IPv6 FIB capacity
     MaxNapt,        \* NAPT table capacity
@@ -78,6 +79,7 @@ CONSTANTS
     MaxVxlan,       \* VXLAN table capacity
     MaxNat6,        \* IPv6 NAT table capacity
     MaxSrv6,        \* SRv6 SID table capacity
+    MaxRedirect,    \* redirect table capacity
     MaxLog          \* bound on the observation log (keeps TLC finite)
 
 VARIABLES
@@ -91,10 +93,11 @@ VARIABLES
     vxlan,          \* set of installed VXLAN tunnel rules
     nat6,           \* set of installed IPv6 NAT rules
     srv6sids,       \* set of configured SRv6 local SIDs
+    redirect,       \* set of installed redirect steering rules
     applied,        \* sequence of applied operations and their provenance
     denied          \* number of rejected requests
 
-vars == <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, applied, denied>>
+vars == <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 VRFs == {0, 1}
 VrfRoutes == <<Routes0, Routes1>>
@@ -111,7 +114,8 @@ EntryType ==
      wasMember: BOOLEAN,
      origin: {"forward", "boot"},
      op: Routes \cup {BootRoute} \cup Routes6 \cup NaptRules \cup VlanRules
-     \cup TunnelRules \cup VxlanRules \cup Nat6Rules \cup Srv6Sids]
+     \cup TunnelRules \cup VxlanRules \cup Nat6Rules \cup Srv6Sids
+     \cup RedirectRules]
 
 TypeOK ==
     /\ registered \in BOOLEAN
@@ -126,6 +130,7 @@ TypeOK ==
     /\ vxlan \subseteq VxlanRules
     /\ nat6 \subseteq Nat6Rules
     /\ srv6sids \subseteq Srv6Sids
+    /\ redirect \subseteq RedirectRules
     /\ applied \in Seq(EntryType)
     /\ denied \in 0..MaxLog
 
@@ -140,6 +145,7 @@ Init ==
     /\ vxlan = {}
     /\ nat6 = {}
     /\ srv6sids = {}
+    /\ redirect = {}
     /\ applied = <<>>
     /\ denied = 0
 
@@ -148,7 +154,7 @@ Authenticate(c) ==
     /\ c \in Clients
     /\ registered
     /\ authority' = authority \cup {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* The session owner (acting through the policy server) ends the
 \* session. Every member of that session loses configuration authority.
@@ -156,14 +162,14 @@ Terminate(c) ==
     /\ c \in authority
     /\ registered
     /\ authority' = authority \ {c}
-    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, applied, denied>>
+    /\ UNCHANGED <<registered, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* Policy server exits. The kernel clears the registered PID.
 PolicyExit ==
     /\ registered
     /\ registered' = FALSE
     /\ authority' = {}
-    /\ UNCHANGED <<fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, applied, denied>>
+    /\ UNCHANGED <<fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied, denied>>
 
 \* A session member asks the policy server for a route. The server
 \* authenticates the caller from its own table, then the driver
@@ -182,7 +188,7 @@ ForwardRoute(c, r) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r])
-    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for IPv6 route additions. The v6 table is a
 \* distinct bounded table: an operation here never touches `fib`.
@@ -199,7 +205,7 @@ ForwardRoute6(c, r6) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> r6])
-    /\ UNCHANGED <<registered, authority, fib, napt, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for NAPT additions.
 ForwardNapt(c, n) ==
@@ -215,7 +221,7 @@ ForwardNapt(c, n) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> n])
-    /\ UNCHANGED <<registered, authority, fib, fib6, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, vlan, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for VLAN membership changes.
 ForwardVlan(c, w) ==
@@ -231,7 +237,7 @@ ForwardVlan(c, w) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> w])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for IP-in-IP tunnel additions. Like the VLAN
 \* table, a distinct bounded table mutated only through the authority
@@ -249,7 +255,7 @@ ForwardTunnel(c, t) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> t])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for VXLAN additions.
 ForwardVxlan(c, x) ==
@@ -265,7 +271,7 @@ ForwardVxlan(c, x) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> x])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, nat6, srv6sids, redirect, denied>>
 
 \* Same authority chain for IPv6 NAT additions.
 ForwardNat6(c, m) ==
@@ -281,7 +287,7 @@ ForwardNat6(c, m) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> m])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, srv6sids, redirect, denied>>
 
 \* Same authority chain for SRv6 local-SID configuration.
 ForwardSrv6Sid(c, s) ==
@@ -297,7 +303,26 @@ ForwardSrv6Sid(c, s) ==
     /\ applied' = Append(applied,
          [client |-> c, sender |-> Policy, policyUp |-> registered,
           wasMember |-> c \in authority, origin |-> "forward", op |-> s])
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, denied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, redirect, denied>>
+
+\* Same authority chain for redirect steering rules (SYNTHOS-079).
+\* The redirect table is the runtime-configurable cross-connect: the
+\* dataplane resolves verdicts through it, and it is mutated only
+\* through the authority chain like every other table.
+ForwardRedirect(c, d) ==
+    /\ c \in authority
+    /\ registered
+    /\ d \in RedirectRules
+    /\ Len(applied) < MaxLog
+    /\ \/ /\ d \notin redirect
+          /\ Cardinality(redirect) < MaxRedirect
+          /\ redirect' = redirect \cup {d}
+       \/ /\ d \in redirect
+          /\ redirect' = redirect
+    /\ applied' = Append(applied,
+         [client |-> c, sender |-> Policy, policyUp |-> registered,
+          wasMember |-> c \in authority, origin |-> "forward", op |-> d])
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, denied>>
 
 \* The policy server installs deployment boot policy when net0
 \* announces readiness. This is still a policy-originated command.
@@ -312,7 +337,7 @@ BootInstall ==
     /\ applied' = Append(applied,
          [client |-> Login, sender |-> Policy, policyUp |-> registered,
           wasMember |-> FALSE, origin |-> "boot", op |-> BootRoute])
-    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, tunnel, vxlan, nat6, srv6sids, denied>>
+    /\ UNCHANGED <<registered, authority, napt, vlan, fib6, tunnel, vxlan, nat6, srv6sids, redirect, denied>>
 
 \* A client that does not hold session authority tries to configure
 \* the router directly. The driver's kernel-attested check rejects it.
@@ -322,7 +347,7 @@ DenyDirect(c) ==
     /\ Len(applied) < MaxLog
     /\ denied < MaxLog
     /\ denied' = denied + 1
-    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, applied>>
+    /\ UNCHANGED <<registered, authority, fib, fib6, napt, vlan, tunnel, vxlan, nat6, srv6sids, redirect, applied>>
 
 \* Modelling stutter: the system can always idle, so a terminal
 \* configuration is not a deadlock.
@@ -341,6 +366,7 @@ Next ==
     \/ \E c \in Clients, x \in VxlanRules: ForwardVxlan(c, x)
     \/ \E c \in Clients, m \in Nat6Rules: ForwardNat6(c, m)
     \/ \E c \in Clients, s \in Srv6Sids: ForwardSrv6Sid(c, s)
+    \/ \E c \in Clients, d \in RedirectRules: ForwardRedirect(c, d)
     \/ BootInstall
     \/ \E c \in Clients: DenyDirect(c)
 
@@ -393,6 +419,10 @@ Nat6Bounded ==
 \* The SRv6 SID table is fixed-size and never overflows.
 Srv6SidBounded ==
     Cardinality(srv6sids) <= MaxSrv6
+
+\* The redirect table is fixed-size and never overflows.
+RedirectBounded ==
+    Cardinality(redirect) <= MaxRedirect
 
 \* Every installed route lives in a declared VRF — no route can be
 \* stranded in a domain that the control wire cannot name.

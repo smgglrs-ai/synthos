@@ -261,6 +261,8 @@ const CMD_NAT6_ADD: u8 = 0x2E;
 const CMD_NAT6_DEL: u8 = 0x2F;
 const CMD_SRV6_SID_ADD: u8 = 0x30;
 const CMD_SRV6_SID_DEL: u8 = 0x31;
+const CMD_REDIRECT_ADD: u8 = 0x32;
+const CMD_REDIRECT_DEL: u8 = 0x33;
 
 /// Policy-server forwarding command (policy endpoint, not net0).
 const POLICY_CMD_NET_CONFIG: u8 = 0x30;
@@ -513,6 +515,42 @@ fn encode_srv6_sid(cmd: u8, rule: &Srv6SidConfig) -> [u8; 19] {
     buf
 }
 
+/// One redirect steering rule (SYNTHOS-079): frames whose receive
+/// hash satisfies `(hash & mask) == value` in `vrf` are
+/// cross-connected out `port` toward `queue` without traversing the
+/// L3 pipeline. `mask == 0` matches every packet in the VRF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedirectConfig {
+    pub mask: u32,
+    pub value: u32,
+    pub port: u8,
+    pub queue: u8,
+    pub vrf: u8,
+}
+
+/// Redirect add wire layout: `[mask:4][value:4][port:1][queue:1][vrf:1]`.
+fn encode_redirect_add(cmd: u8, rule: &RedirectConfig) -> [u8; 12] {
+    let mut buf = [0u8; 12];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&rule.mask.to_le_bytes());
+    buf[5..9].copy_from_slice(&rule.value.to_le_bytes());
+    buf[9] = rule.port;
+    buf[10] = rule.queue;
+    buf[11] = rule.vrf;
+    buf
+}
+
+/// Redirect delete wire layout: `[mask:4][value:4][vrf:1]` (the target
+/// fields are irrelevant to the delete).
+fn encode_redirect_del(cmd: u8, mask: u32, value: u32, vrf: u8) -> [u8; 10] {
+    let mut buf = [0u8; 10];
+    buf[0] = cmd;
+    buf[1..5].copy_from_slice(&mask.to_le_bytes());
+    buf[5..9].copy_from_slice(&value.to_le_bytes());
+    buf[9] = vrf;
+    buf
+}
+
 /// Direct control client for the `net0` driver.
 ///
 /// The driver accepts these commands only from the kernel-registered
@@ -660,6 +698,16 @@ impl NetControl {
             CMD_SRV6_SID_DEL,
             &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
         ))
+    }
+
+    /// Install a redirect steering rule (SYNTHOS-079).
+    pub fn redirect_add(&self, rule: &RedirectConfig) -> Result<(), ControlError> {
+        self.call(&encode_redirect_add(CMD_REDIRECT_ADD, rule))
+    }
+
+    /// Remove a redirect rule by its `(mask, value, vrf)` identity.
+    pub fn redirect_del(&self, mask: u32, value: u32, vrf: u8) -> Result<(), ControlError> {
+        self.call(&encode_redirect_del(CMD_REDIRECT_DEL, mask, value, vrf))
     }
 }
 
@@ -825,6 +873,16 @@ impl NetConfig {
             CMD_SRV6_SID_DEL,
             &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
         ))
+    }
+
+    /// Install a redirect steering rule (SYNTHOS-079).
+    pub fn redirect_add(&self, rule: &RedirectConfig) -> Result<(), ControlError> {
+        self.call(&encode_redirect_add(CMD_REDIRECT_ADD, rule))
+    }
+
+    /// Remove a redirect rule by its `(mask, value, vrf)` identity.
+    pub fn redirect_del(&self, mask: u32, value: u32, vrf: u8) -> Result<(), ControlError> {
+        self.call(&encode_redirect_del(CMD_REDIRECT_DEL, mask, value, vrf))
     }
 }
 

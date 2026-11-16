@@ -1,6 +1,7 @@
 #!/bin/bash
-# Multi-queue RSS steering validation for the net-driver in the
-# SynthOS VM (QEMU igb emulation) — SYNTHOS-079 slice 1.
+# Multi-queue RSS steering + redirect-verdict validation for the
+# net-driver in the SynthOS VM (QEMU igb emulation) — SYNTHOS-079
+# slices 1 and 2.
 #
 # Boots the same image test-catalyst-boot.sh uses. The net-driver's
 # boot-time self-tests print:
@@ -9,11 +10,15 @@
 #   [NET] MQ replies: total <t> | q0: <a> | q1: <b>
 #   [NET] MQ hash sample: 0x<hash>
 #   [NET] MQ self-test PASSED (spread across <k> queues)
-# This script greps for the pass/fail marker. The spoofed-source ICMP
-# exchange exercises the full steering contract: MRQC/RETA/RSSRK
-# programming, Toeplitz hashing in the NIC model, per-queue
-# descriptor writeback, and the RSS hash landing in the writeback
-# descriptor.
+#   [NET] REDIRECT self-test: hash-class steering
+#   [NET] REDIRECT verdicts: <r> redirected, <f> forwarded
+#   [NET] REDIRECT self-test PASSED
+# This script greps for the pass/fail markers. The spoofed-source ICMP
+# exchange exercises the full steering contract (MRQC/RETA/RSSRK
+# programming, Toeplitz hashing in the NIC model, per-queue descriptor
+# writeback, and the RSS hash landing in the writeback descriptor);
+# the redirect self-test exercises the control-plane-installed
+# hash-class cross-connect verdict end to end.
 #
 # Usage: ./scripts/test-net-multiqueue.sh
 set -e
@@ -70,9 +75,9 @@ qemu-system-x86_64 \
 
 QEMU_PID=$!
 
-echo "Waiting for the multi-queue self-test markers..."
+echo "Waiting for the multi-queue and redirect self-test markers..."
 for _ in $(seq 1 120); do
-    grep -q "MQ self-test PASSED\|MQ self-test FAILED\|MQ self-test SKIPPED" "$TMPDIR/serial.log" 2>/dev/null && break
+    grep -q "REDIRECT self-test PASSED\|REDIRECT self-test FAILED" "$TMPDIR/serial.log" 2>/dev/null && break
     sleep 1
 done
 

@@ -42,6 +42,8 @@ const NET_CMD_NAT_ADD: u8 = dp_config::CMD_NAT_ADD;
 const NET_CMD_NAT_DEL: u8 = dp_config::CMD_NAT_DEL;
 const NET_CMD_VLAN_ADD: u8 = dp_config::CMD_VLAN_ADD;
 const NET_CMD_VLAN_DEL: u8 = dp_config::CMD_VLAN_DEL;
+const NET_CMD_REDIRECT_ADD: u8 = dp_config::CMD_REDIRECT_ADD;
+const NET_CMD_REDIRECT_DEL: u8 = dp_config::CMD_REDIRECT_DEL;
 
 /// Asynchronous "net0 is ready for configuration" notification sent to
 /// the policy server after service registration.
@@ -256,6 +258,114 @@ fn validate_tx_offload(nic: &mut igb::IgbNic) {
 /// steering contract (MRQC/RETA/RSSRK/writeback hash) against QEMU's
 /// 82576 model. Non-IP traffic (the ARP self-test) is not classified
 /// and always lands on queue 0 — that is the contract, not a failure.
+/// Redirect-verdict self-test (SYNTHOS-079 slice 2) — deterministic,
+/// in the style of the router benchmark rather than the slirp
+/// exchange: install a rule through the control plane, then push
+/// synthetic transit frames with controlled receive hashes through
+/// the router and check the verdicts.
+///
+/// A rule matching hash class `(hash & 0x0F) == 0x05` in VRF 0 must
+/// cross-connect exactly those frames (Redirect action, frame
+/// byte-for-byte unchanged, redirected counter incremented) while
+/// every other class continues through the pipeline (Transmit with a
+/// decremented TTL). Sixty-four controlled hashes cover four full
+/// class periods; the expected split is 4 redirected / 60 forwarded.
+fn redirect_self_test(router: &mut Router) {
+    print::str(b"[NET] REDIRECT self-test: hash-class steering\n");
+
+    let rule = dp_config::ConfigOp::RedirectAdd(libdatapath::redirect::RedirectRule {
+        mask: 0x0F,
+        value: 0x05,
+        port: 0,
+        queue: 7,
+        vrf: 0,
+    });
+    if router.apply_config(rule) != Ok(()) {
+        print::str(b"[NET] REDIRECT self-test FAIL: rule install\n");
+        return;
+    }
+
+    // A default route so non-redirected classes forward (the same
+    // frame the benchmark uses).
+    let _ = router.fib.add_route(libdatapath::fib::Route {
+        network: [0, 0, 0, 0],
+        prefix_len: 0,
+        next_hop: [10, 0, 2, 2],
+        port: 0,
+        vrf: 0,
+    });
+
+    let mut redirected = 0usize;
+    let mut forwarded = 0usize;
+    let mut frame_ok = true;
+    for h in 0..64u32 {
+        let mut frame = [0u8; 128];
+        frame[12] = 0x08;
+        frame[13] = 0x00;
+        frame[14] = 0x45;
+        frame[16] = 0x00;
+        frame[17] = 28;
+        frame[22] = 64;
+        frame[23] = 6;
+        frame[26..30].copy_from_slice(&[192, 168, 1, 10]);
+        frame[30..34].copy_from_slice(&[8, 8, 8, 8]);
+        frame[34] = 0xC0;
+        frame[35] = 0x01;
+        frame[36] = 0x00;
+        frame[37] = 0x50;
+        let c = libdatapath::ipv4::checksum(&frame[14..34]);
+        frame[24] = (c >> 8) as u8;
+        frame[25] = c as u8;
+
+        let action = router.process_frame_in_vrf_with_hash(
+            &mut frame, 42, 0, 0, h,
+        );
+        if h & 0x0F == 0x05 {
+            if action != (RouterAction::Redirect { port: 0, queue: 7 }) {
+                redirected = usize::MAX;
+                break;
+            }
+            // Cross-connect: byte-for-byte unchanged, TTL intact.
+            if frame[22] != 64 {
+                frame_ok = false;
+            }
+            redirected += 1;
+        } else {
+            if action != (RouterAction::Transmit { port: 0 }) {
+                forwarded = usize::MAX;
+                break;
+            }
+            if frame[22] != 63 {
+                frame_ok = false;
+            }
+            forwarded += 1;
+        }
+    }
+
+    // Clean up: remove the rule and the route so the service loop
+    // starts from the policy server's view of the world.
+    let _ = router.apply_config(dp_config::ConfigOp::RedirectDel {
+        mask: 0x0F,
+        value: 0x05,
+        vrf: 0,
+    });
+    router.fib.remove_route(&[0, 0, 0, 0], 0, 0);
+
+    print::str(b"[NET] REDIRECT verdicts: ");
+    print::u64(redirected as u64);
+    print::str(b" redirected, ");
+    print::u64(forwarded as u64);
+    print::str(b" forwarded\n");
+
+    if redirected == 4 && forwarded == 60 && frame_ok
+        && router.counters.redirected == 4
+    {
+        print::str(b"[NET] REDIRECT self-test PASSED\n");
+    } else {
+        print::str(b"[NET] REDIRECT self-test FAILED\n");
+    }
+}
+
 fn multiqueue_self_test(nic: &mut igb::IgbNic, router: &Router) {
     print::str(b"[NET] MQ self-test: RSS steering across ");
     print::u64(igb::NUM_RX_QUEUES as u64);
@@ -481,6 +591,16 @@ fn process_rx_frame(
             nic.send(&router.out_buffer()[..len as usize]).ok();
             return;
         }
+        RouterAction::Redirect { port, queue: _ } => {
+            // Cross-connect: the frame is unchanged (a redirect rule
+            // matched its hash class before the pipeline ran). The
+            // queue target is the multi-core fabric's (SYNTHOS-079
+            // slice 3); the single-instance driver transmits out the
+            // port — port 0 here, the only NIC.
+            let _ = port;
+            nic.send(&frame[..frame_len]).ok();
+            return;
+        }
         RouterAction::Local => {}
     }
 
@@ -606,6 +726,7 @@ pub extern "C" fn _start() -> ! {
     benchmark_router(&mut router);
     validate_tx_offload(&mut nic);
     multiqueue_self_test(&mut nic, &router);
+    redirect_self_test(&mut router);
 
     let mut clients = [
         ClientRing::empty(), ClientRing::empty(),
@@ -792,6 +913,12 @@ pub extern "C" fn _start() -> ! {
                             | RouterAction::IcmpError { len }
                             | RouterAction::Icmpv6Error { len } => {
                                 nic.send(&router.out_buffer()[..len as usize]).ok();
+                            }
+                            // Cross-connect: the unchanged frame goes
+                            // back out (then still counts as a
+                            // delivered RX for the polling client).
+                            RouterAction::Redirect { .. } => {
+                                nic.send(&rx_buf[..out_len]).ok();
                             }
                             RouterAction::Local => {}
                         }
@@ -1028,7 +1155,8 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_ROUTE_ADD | NET_CMD_ROUTE_DEL
             | NET_CMD_NAPT_ADD | NET_CMD_NAPT_DEL
             | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL
-            | NET_CMD_VLAN_ADD | NET_CMD_VLAN_DEL => {
+            | NET_CMD_VLAN_ADD | NET_CMD_VLAN_DEL
+            | NET_CMD_REDIRECT_ADD | NET_CMD_REDIRECT_DEL => {
                 let status = if !is_control_authority(msg.from) {
                     dp_config::STATUS_DENIED
                 } else if msg.len < 2 {

@@ -60,11 +60,17 @@ pub const NODE_FWD6: NodeId = NodeId(13);
 pub const NODE_TUNNEL: NodeId = NodeId(14);
 pub const NODE_NAT6: NodeId = NodeId(15);
 pub const NODE_SRV6: NodeId = NodeId(16);
+/// Redirect steering (SYNTHOS-079 slice 2): the earliest node after
+/// RX, before VLAN ingress — an XDP-style hook that cross-connects a
+/// hash class out a configured port without running the L3 pipeline.
+pub const NODE_REDIRECT: NodeId = NodeId(17);
 
 // --- Edge ids (per node; edge 0 is the reserved drop/stop edge) ---
 
 // RX
-const EDGE_TO_VLAN: EdgeId = EdgeId(1);
+const EDGE_TO_REDIRECT: EdgeId = EdgeId(1);
+// Redirect steering: no rule matched — continue into the pipeline
+const EDGE_REDIRECT_PASS: EdgeId = EdgeId(1);
 // VLAN ingress: classify the (now untagged) inner frame
 const EDGE_TO_ARP: EdgeId = EdgeId(1);
 const EDGE_TO_IP: EdgeId = EdgeId(2);
@@ -156,6 +162,13 @@ pub enum RouterAction {
     /// no IPv6 address configured or the offending destination was
     /// multicast.
     Icmpv6Error { len: u16 },
+    /// Cross-connect the frame out `port` toward `queue`, unchanged —
+    /// the XDP-REDIRECT analogue (SYNTHOS-079). The frame did not
+    /// traverse the L3 pipeline; a redirect rule matched its receive
+    /// hash class. `queue` selects the target router instance in the
+    /// multi-core fabric (slice 3); the single-instance driver
+    /// transmits out `port`.
+    Redirect { port: u8, queue: u8 },
 }
 
 /// Size of the buffer for generated frames (ARP replies, ICMP errors,
@@ -177,6 +190,7 @@ pub struct Router {
     pub srv6: crate::srv6::Srv6Table,
     pub tunnel: crate::ipip::TunnelTable,
     pub vxlan: crate::vxlan::VxlanTable,
+    pub redirect: crate::redirect::RedirectTable,
     pub our_mac: [u8; 6],
     pub our_ip: [u8; 4],
     pub our_ip6: [u8; 16],
@@ -204,6 +218,7 @@ impl Router {
             srv6: crate::srv6::Srv6Table::new(),
             tunnel: crate::ipip::TunnelTable::new(),
             vxlan: crate::vxlan::VxlanTable::new(),
+            redirect: crate::redirect::RedirectTable::new(),
             our_mac,
             our_ip,
             our_ip6,
@@ -378,6 +393,20 @@ impl Router {
                     Err(ConfigError::NotFound)
                 }
             }
+            ConfigOp::RedirectAdd(rule) => {
+                if self.redirect.add_rule(rule) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::TableFull)
+                }
+            }
+            ConfigOp::RedirectDel { mask, value, vrf } => {
+                if self.redirect.remove_rule(mask, value, vrf) {
+                    Ok(())
+                } else {
+                    Err(ConfigError::NotFound)
+                }
+            }
         }
     }
 
@@ -404,8 +433,10 @@ impl Router {
         let tunnel = g.add_node();
         let nat6 = g.add_node();
         let srv6 = g.add_node();
+        let redirect = g.add_node();
 
-        g.wire(rx, EDGE_TO_VLAN, vlan_in);
+        g.wire(rx, EDGE_TO_REDIRECT, redirect);
+        g.wire(redirect, EDGE_REDIRECT_PASS, vlan_in);
         g.wire(vlan_in, EDGE_TO_ARP, arp);
         g.wire(vlan_in, EDGE_TO_IP, ip);
         g.wire(vlan_in, EDGE_TO_IPV6, ip6);
@@ -520,6 +551,31 @@ impl Router {
         count
     }
 
+    /// [`Router::process_burst`], carrying a per-frame receive hash —
+    /// the RSS values the descriptors delivered with the burst, which
+    /// redirect steering (SYNTHOS-079 slice 2) classifies on. Each
+    /// frame is processed exactly as
+    /// [`Router::process_frame_in_vrf_with_hash`] would.
+    pub fn process_burst_with_hashes(
+        &mut self,
+        bufs: &mut [&mut [u8]],
+        lens: &[u16],
+        input_port: u8,
+        vrf: u8,
+        hashes: &[u32],
+        actions: &mut [RouterAction],
+    ) -> usize {
+        let count = bufs.len().min(lens.len()).min(actions.len()).min(hashes.len());
+        let mut i = 0;
+        while i < count {
+            actions[i] = self.process_frame_in_vrf_with_hash(
+                bufs[i], lens[i], input_port, vrf, hashes[i],
+            );
+            i += 1;
+        }
+        count
+    }
+
     /// Finish an action whose payload lives in `out_buf`: apply egress
     /// VLAN tagging to the generated frame. Replies and ICMP errors go
     /// back out the port the triggering frame arrived on; an ARP request
@@ -598,15 +654,40 @@ impl NodeSet for Router {
             NODE_TUNNEL => self.node_tunnel(pkt, meta),
             NODE_NAT6 => self.node_nat6(pkt, meta),
             NODE_SRV6 => self.node_srv6(pkt, meta),
+            NODE_REDIRECT => self.node_redirect(meta),
             _ => EDGE_DROP,
         }
     }
 }
 
 impl Router {
-    /// Entry node: hand the raw frame to VLAN ingress classification.
+    /// Entry node: hand the raw frame to redirect steering.
     fn node_rx(&mut self, _pkt: &[u8]) -> EdgeId {
-        EDGE_TO_VLAN
+        EDGE_TO_REDIRECT
+    }
+
+    /// Redirect steering (SYNTHOS-079 slice 2) — the XDP-style early
+    /// hook.
+    ///
+    /// A rule whose hash class matches `meta.rx_hash` (landed by the
+    /// driver from the NIC's RSS writeback; `mask == 0` matches every
+    /// packet in the rule's VRF) cross-connects the frame out the
+    /// configured port toward the configured queue, byte-for-byte
+    /// unchanged — no VLAN classification, no L3 pipeline. This is
+    /// the runtime-configurable generalization of End.X's static
+    /// cross-connect, resolved through a table rather than a code
+    /// path. `queue` is carried for the multi-core fabric; the
+    /// single-instance driver transmits out `port`.
+    fn node_redirect(&mut self, meta: &mut PacketMeta) -> EdgeId {
+        if let Some(rule) = self.redirect.lookup(meta.rx_hash, meta.vrf) {
+            self.counters.redirected += 1;
+            self.action = RouterAction::Redirect {
+                port: rule.port,
+                queue: rule.queue,
+            };
+            return EDGE_DROP;
+        }
+        EDGE_REDIRECT_PASS
     }
 
     /// VLAN ingress.
@@ -3708,5 +3789,176 @@ mod verification {
         assert!(b1[OFF_DST..OFF_DST + 16] == ref1[OFF_DST..OFF_DST + 16]);
         assert!(b2[OFF_HOP_LIMIT] == ref2[OFF_HOP_LIMIT]);
         assert!(b2[OFF_DST..OFF_DST + 16] == ref2[OFF_DST..OFF_DST + 16]);
+    }
+
+    // --- Redirect steering (SYNTHOS-079 slice 2) ---
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_redirect_hash_class_is_cross_connected() {
+        let mut router = make_router();
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0xFF,
+                value: 0x42,
+                port: 0,
+                queue: 5,
+                vrf: 0,
+            }
+        )) == Ok(()));
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let pristine = frame;
+        // 0x142 & 0xFF == 0x42: the hash class matches.
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x142);
+        assert!(action == RouterAction::Redirect { port: 0, queue: 5 });
+        // Cross-connect: the frame is unchanged (no TTL decrement, no
+        // L2 rewrite, no checksum update — it never entered the
+        // pipeline). Field-wise comparison: whole-array equality
+        // compiles to a memcmp needing >63 unwind iterations (the
+        // documented slice-8 lesson).
+        assert!(frame[22] == 64);
+        assert!(frame[0..6] == pristine[0..6]);
+        assert!(frame[6..12] == pristine[6..12]);
+        assert!(frame[24..26] == pristine[24..26]);
+        assert!(router.counters.redirected == 1);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_redirect_miss_continues_pipeline() {
+        let mut router = make_router();
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0xFF,
+                value: 0x42,
+                port: 0,
+                queue: 5,
+                vrf: 0,
+            }
+        )) == Ok(()));
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        // 0x143 & 0xFF == 0x43: no match — ordinary forwarding.
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x143);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(frame[22] == 63);
+        assert!(router.counters.redirected == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_redirect_match_all_catches_zero_hash() {
+        let mut router = make_router();
+        // mask 0 / value 0: every packet in VRF 0 — including the
+        // zero hash of unclassified (non-IP) traffic.
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0,
+                value: 0,
+                port: 1,
+                queue: 0,
+                vrf: 0,
+            }
+        )) == Ok(()));
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0);
+        assert!(action == RouterAction::Redirect { port: 1, queue: 0 });
+        assert!(frame[22] == 64);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_redirect_vrf_scoped() {
+        let mut router = make_router();
+        // The rule lives in VRF 1; the packet is in VRF 0.
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0,
+                value: 0,
+                port: 0,
+                queue: 0,
+                vrf: 1,
+            }
+        )) == Ok(()));
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x142);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        assert!(router.counters.redirected == 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_redirect_delete_stops_steering() {
+        let mut router = make_router();
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0,
+                value: 0,
+                port: 0,
+                queue: 0,
+                vrf: 0,
+            }
+        )) == Ok(()));
+        assert!(router.apply_config(ConfigOp::RedirectDel {
+            mask: 0,
+            value: 0,
+            vrf: 0
+        }) == Ok(()));
+        let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x142);
+        assert!(action == RouterAction::Transmit { port: 0 });
+        // Deleting a rule that is no longer installed is NotFound.
+        assert!(router.apply_config(ConfigOp::RedirectDel {
+            mask: 0,
+            value: 0,
+            vrf: 0
+        }) == Err(ConfigError::NotFound));
+    }
+
+    /// A burst with mixed redirect/forward verdicts — the RX fast path
+    /// slice 2 installs: hash-matched frames cross-connect, the rest
+    /// traverse the pipeline. Uses `process_burst_with_hashes`, the
+    /// burst API that carries the descriptors' per-frame RSS values
+    /// (redirect classes on them; plain `process_burst` sees hash 0).
+    /// Burst-equals-sequential is already proven by the dedicated
+    /// burst-equivalence harness; this one pins the mixed-verdict
+    /// behavior directly (a sequential reference run would double the
+    /// traversals and push the formula into the >64G class).
+    #[kani::proof]
+    #[kani::unwind(20)]
+    fn verify_burst_with_redirect_mixed() {
+        let mut router = make_router();
+        assert!(router.apply_config(ConfigOp::RedirectAdd(
+            crate::redirect::RedirectRule {
+                mask: 0x1,
+                value: 0x1,
+                port: 0,
+                queue: 3,
+                vrf: 0,
+            }
+        )) == Ok(()));
+        let mut c1 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
+        let mut c2 = make_ipv4_frame(64, [192, 168, 1, 11], [8, 8, 8, 8]);
+        let ref1 = c1;
+        let ref2 = c2;
+
+        // Odd hash -> redirect; even hash -> forward.
+        let mut bufs: [&mut [u8]; 2] = [&mut c1, &mut c2];
+        let mut actions = [RouterAction::Drop; 2];
+        let count = router.process_burst_with_hashes(
+            &mut bufs, &[70, 70], 0, 0, &[0x11, 0x10], &mut actions,
+        );
+        assert!(count == 2);
+        assert!(actions[0] == RouterAction::Redirect { port: 0, queue: 3 });
+        assert!(actions[1] == RouterAction::Transmit { port: 0 });
+        // The redirected frame is unchanged (no TTL decrement, no L2
+        // rewrite); the forwarded frame had its TTL decremented.
+        // (Field-wise, per the memcmp-unwind lesson.)
+        assert!(c1[22] == ref1[22]);
+        assert!(c1[0..6] == ref1[0..6]);
+        assert!(c1[6..12] == ref1[6..12]);
+        assert!(c2[22] == ref2[22] - 1);
+        assert!(ref1[22] == 64);
+        // One frame steered, one forwarded.
+        assert!(router.counters.redirected == 1);
     }
 }

@@ -80,10 +80,10 @@ description: |
 
   Slice plan (2026-11-15):
   - Slice 1 — driver multi-queue: enable RX queues 1+, per-queue
-    MSI-X vectors, RSS hash into PacketMeta (QEMU-validated).
+    MSI-X vectors, RSS hash into PacketMeta (QEMU-validated). DONE.
   - Slice 2 — redirect verdict: table-resolved RouterAction variant,
     the runtime-configurable generalization of End.X's static
-    cross-connect (CPUMAP/DEVMAP analogue).
+    cross-connect (CPUMAP/DEVMAP analogue). DONE.
   - Slice 3 — per-core instances + control-plane propagation: one
     Router per core sharing nothing, the policy server as single
     writer propagating to per-core table copies; TLA propagation
@@ -137,3 +137,58 @@ notes: |
     toolchain's bin first in PATH or build-monomers.sh fails with
     ".json target specs require -Zjson-target-spec" while leaving the
     stale .poly in place.
+  - 2026-11-15: slice 2 — the redirect verdict — complete. A pure
+    libdatapath::redirect module owns a first-match-wins
+    RedirectTable of (mask, value -> port, queue, vrf) rules; a new
+    REDIRECT node (node 17) sits between RX and VLAN ingress, matching
+    on meta.rx_hash (hardware classification consumed as data — the
+    slice-1 hook). A matching frame cross-connects byte-for-byte
+    unchanged out the configured port: RouterAction::Redirect
+    { port, queue }, the runtime-configurable generalization of End.X
+    and the XDP REDIRECT/DEVMAP/CPUMAP analogue. mask == 0 matches
+    every packet in its VRF (the zero hash of unclassified traffic
+    included). queue is carried for the slice-3 per-core fabric; the
+    single-instance driver transmits out port. Control wire:
+    REDIRECT_ADD/DEL (0x32/0x33, 11-byte add [mask:4][value:4][port:1]
+    [queue:1][vrf:1], 9-byte delete by (mask, value, vrf) identity);
+    the policy server forwards 0x20..=0x33; libsynthos grows
+    RedirectConfig + redirect_add/del on both clients (verified by
+    compile, per the slice-5 lesson). Canonical-form validation: a
+    value with bits outside the mask can never match and is rejected,
+    as is an out-of-range VRF.
+    Verification: 8 table harnesses + 2 decoder harnesses (local,
+    default cap); 6 router-level harnesses on fishtank
+    (cross-connected-unchanged, match-all/zero-hash, VRF scoping,
+    miss-continues-pipeline, delete-stops-steering, and a mixed
+    redirect/forward burst at a 64G cap — the double-traversal
+    class). Writing the burst harness exposed an API gap:
+    process_burst hardcodes hash 0, so redirect classes can never
+    match inside a burst — the RX fast path receives bursts WITH
+    per-frame hashes from the descriptors. Added
+    Router::process_burst_with_hashes (same loop discipline, hashes
+    carried per frame); the mixed harness pins its verdicts directly
+    (burst-equals-sequential itself stays proven by the existing
+    equivalence harness — the with_hashes loop is the same
+    delegation). Regression: transit and local harnesses pass through
+    the new node.
+    NetControlPlane.tla grows the redirect table as an eighth bounded
+    set (RedirectBounded); TLC passes 13,797,025 distinct states /
+    64,161,266 generated, 0 violations. First TLC run was vacuous for
+    redirect — a scripted UNCHANGED-list edit had added `redirect` to
+    ForwardRedirect's own UNCHANGED, silently disabling the new
+    transitions (TLC warned); fixed and re-run.
+    Driver validation (test-net-multiqueue.sh, extended): a
+    deterministic in-router self-test installs a (hash & 0x0F) == 0x05
+    rule over the control plane and pushes 64 synthetic transit
+    frames with controlled hashes: 4 redirected (frame unchanged,
+    Redirect{port 0, queue 7}), 60 forwarded (TTL decremented),
+    redirected counter == 4. Two self-test bugs found on the way
+    (hash shifted left so the class could never match; expected
+    split arithmetic) — both test-side, the dataplane was correct.
+    Full boot test green.
+    Harness lessons: (1) plain cargo is blind to the new harness code
+    (#[cfg(kani)]) — the first fishtank run failed to compile because
+    redirect.rs was untracked and git diff does not carry untracked
+    files; sync new files explicitly. (2) The memcmp-unwind lesson
+    recurred: whole-frame array equality in a harness fails at
+    unwind 20 — compare the fields the pipeline rewrites.

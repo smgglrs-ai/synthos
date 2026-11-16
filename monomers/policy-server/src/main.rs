@@ -55,7 +55,7 @@ fn read_u64(bytes: &[u8]) -> u64 {
 /// forwarded opcode keeps the policy server a configuration broker
 /// rather than a general proxy for the driver's command surface.
 fn is_config_opcode(cmd: u8) -> bool {
-    matches!(cmd, 0x20..=0x31)
+    matches!(cmd, 0x20..=0x33)
 }
 
 fn send_status(caller: libsynthos::ProcessId, status: u8) {

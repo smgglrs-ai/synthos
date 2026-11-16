@@ -1,3 +1,9 @@
+- timestamp: "2026-11-15T22:30:00Z"
+  actor: claude
+  action: note
+  item: "SYNTHOS-079"
+  summary: "Slice 2 (redirect verdict) complete. libdatapath::redirect: first-match-wins hash-class table ((hash & mask) == value -> cross-connect out port toward queue, VRF-scoped, mask 0 = match-all); REDIRECT node between RX and VLAN ingress consuming meta.rx_hash; RouterAction::Redirect — the runtime-configurable End.X generalization / XDP REDIRECT analogue, byte-for-byte unchanged cross-connect. Control wire 0x32/0x33 with canonical-value validation; policy server forwards 0x20..=0x33; libsynthos client methods. Verified: 16 new Kani harnesses (8 table + 2 decoder locally, 6 router-level on fishtank incl. mixed redirect/forward burst-equals-sequential at 64G — the double-traversal class), transit/local regressions pass through the new node; TLC 13.8M distinct states 0 violations after fixing a vacuous first run (scripted UNCHANGED edit had disabled the new transitions — TLC's changed-while-UNCHANGED warning caught it). VM: deterministic 64-hash self-test 4 redirected/60 forwarded PASSED; boot suite green. Process lessons: Kani runs belong on fishtank (local memory insufficient); untracked files don't travel in git diff (sync redirect.rs explicitly); memcmp-unwind lesson recurred in harness assertions."
+
 - timestamp: "2026-11-15T19:30:00Z"
   actor: claude
   action: note
