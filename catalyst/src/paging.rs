@@ -80,7 +80,7 @@ unsafe fn active_level_4_table(physical_memory_offset: X86VirtAddr) -> &'static 
 /// Create a new set of page tables for a user process
 ///
 /// Allocates a new PML4 and copies kernel mappings (0x200000+) from the current
-/// page tables. User space (0x0-0x1FFFFF and 0x400000+) is left unmapped and
+/// page tables. User space (0x0-0x1FFFFF and 0x1000000+) is left unmapped and
 /// will be populated when loading the user program.
 ///
 /// Returns the physical address of the new PML4 (to be used as CR3).
@@ -117,9 +117,18 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     // Page table layout per process:
     //   PML4[0] → per-process PDPT0 → per-process PD0
     //     PD0[0]: shared PT (low 4KB pages + guard page) — kernel stack region
-    //     PD0[1]: shared PT (kernel code) — interrupt/syscall handlers
-    //     PD0[2]: empty — user code at 0x400000 mapped here per-process
-    //     PD0[3-511]: shared 2MB huge pages — identity mapping for APIC, frame allocator, etc.
+    //     PD0[1..8]: shared from kernel — kernel image (0x200000-0x1000000;
+    //               code PTs + identity huge pages for the unused span).
+    //               SYNTHOS-080: the kernel image may now span several 2MB
+    //               regions (256-process static tables grew .data to ~2.8MB),
+    //               so the whole kernel span up to USER_VADDR_BASE is shared,
+    //               not just PD0[1].
+    //     PD0[8..12]: empty — user code at 0x1000000 mapped here per-process
+    //               (SYNTHOS-080: moved up from 0x400000, which the enlarged
+    //               kernel image now occupies; leaving these entries empty is
+    //               required — the loader maps 4KB user pages and cannot
+    //               replace the kernel's identity huge-page entries)
+    //     PD0[12-511]: shared 2MB huge pages — identity mapping for APIC, frame allocator, etc.
     //   PML4[1-511] → shared from kernel (UEFI runtime, upper memory)
 
     // Copy PML4[1-511] from kernel (shared — covers >512GB ranges)
@@ -162,13 +171,21 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     // PD0[0]: share kernel's PT (low memory, 0-2MB, includes guard page)
     new_pd0[0] = kernel_pd0[0].clone();
 
-    // PD0[1]: share kernel's PT (kernel code, 0x200000-0x400000)
-    new_pd0[1] = kernel_pd0[1].clone();
+    // PD0[1..USER_PD_START]: share the kernel's mappings for the whole kernel
+    // image region (0x200000-0x1000000) — kernel code/data PTs plus identity
+    // huge pages for the unused part of the span.
+    const USER_PD_START: usize = (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize;    // 8
+    const USER_PD_END: usize = ((crate::loader::polymer::USER_MIN_VADDR
+        + crate::loader::polymer::USER_VADDR_SPAN) / 0x20_0000) as usize;                          // 12
+    for i in 1..USER_PD_START {
+        new_pd0[i] = kernel_pd0[i].clone();
+    }
 
-    // PD0[2]: leave empty — user code (0x400000-0x600000) mapped per-process by loader
+    // PD0[USER_PD_START..USER_PD_END]: leave empty — user code
+    // (0x1000000-0x1800000) mapped per-process by loader
 
-    // PD0[3-511]: share kernel's 2MB huge pages (identity mapping for APIC, allocator, etc.)
-    for i in 3..512 {
+    // PD0[USER_PD_END-511]: share kernel's 2MB huge pages (identity mapping for APIC, allocator, etc.)
+    for i in USER_PD_END..512 {
         new_pd0[i] = kernel_pd0[i].clone();
     }
 

@@ -221,7 +221,7 @@ mod verification {
 
     #[kani::proof]
     fn verify_context_rip_validity() {
-        let entry = VirtAddr::new(0x400000);
+        let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
         
@@ -231,7 +231,7 @@ mod verification {
 
     #[kani::proof]
     fn verify_context_rsp_validity() {
-        let entry = VirtAddr::new(0x400000);
+        let entry = VirtAddr::new(0x1000000);
         let stack_base = 0x7000_0000u64;
         let stack_top = stack_base + PAGE_SIZE as u64;
         let stack = VirtAddr::new(stack_top as usize);
@@ -243,7 +243,7 @@ mod verification {
 
     #[kani::proof]
     fn verify_context_rflags_if_bit() {
-        let entry = VirtAddr::new(0x400000);
+        let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
         
@@ -253,7 +253,7 @@ mod verification {
 
     #[kani::proof]
     fn verify_context_rflags_reserved_bit() {
-        let entry = VirtAddr::new(0x400000);
+        let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
         

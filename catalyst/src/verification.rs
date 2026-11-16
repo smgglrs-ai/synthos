@@ -665,11 +665,12 @@ fn verify_interrupt_handler_memory_access_bounds() {
     // Symbolic memory access address from interrupt handler
     let access_addr: usize = kani::any();
 
-    // Kernel memory regions (simplified)
+    // Kernel memory regions (simplified; SYNTHOS-080: kernel may span
+    // 0x200000-0x1000000, user code starts at 0x1000000)
     const KERNEL_CODE_START: usize = 0x200000;
-    const KERNEL_CODE_END: usize = 0x400000;
-    const KERNEL_DATA_START: usize = 0x400000;
-    const KERNEL_DATA_END: usize = 0x600000;
+    const KERNEL_CODE_END: usize = 0x600000;
+    const KERNEL_DATA_START: usize = 0x600000;
+    const KERNEL_DATA_END: usize = 0x1000000;
 
     // Assume interrupt handler only accesses kernel regions
     kani::assume(
@@ -1604,7 +1605,7 @@ fn verify_end_to_end_syscall_context_preservation() {
     let user_rflags: u64 = kani::any();
 
     // Reasonable assumptions about user state
-    kani::assume(user_rip >= 0x400000); // User code segment
+    kani::assume(user_rip >= 0x1000000); // User code segment
     kani::assume(user_rip < 0x800000); // Reasonable user code range
     kani::assume(user_rflags & 0x200 != 0); // IF flag set (interrupts enabled)
 
@@ -1630,6 +1631,6 @@ fn verify_end_to_end_syscall_context_preservation() {
     assert!(restored_rflags == user_rflags);
 
     // Property: No corruption of user state
-    assert!(restored_rip >= 0x400000);
+    assert!(restored_rip >= 0x1000000);
     assert!(restored_rip < 0x800000);
 }

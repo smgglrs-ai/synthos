@@ -310,11 +310,12 @@ else
         # Check serial output for test results
         kill $QEMU_PID 2>/dev/null
         wait $QEMU_PID 2>/dev/null
-        # SYNTHOS-080: assume success only if the kernel actually booted
-        # and no fatal marker appears in the serial log. A regression that
-        # kills the kernel before/around entry must fail the test, not
-        # ride the timeout to a false PASS.
+        # SYNTHOS-080: assume success only if the kernel AND user space
+        # actually booted ([PRIMER] Starting is the first user-process
+        # output — its absence caught a real regression where the kernel
+        # booted but every user process died) and no fatal marker appears.
         if grep -q "SynthOS Catalyst Microkernel" "$TMPDIR/serial.log" \
+           && grep -q "\[PRIMER\] Starting" "$TMPDIR/serial.log" \
            && ! grep -qE "X64 Exception|ERROR:|Can't find image|PANIC" "$TMPDIR/serial.log"; then
             QEMU_EXIT=33  # Serial confirms a healthy boot
         else

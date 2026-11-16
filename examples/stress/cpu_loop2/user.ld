@@ -1,5 +1,5 @@
 /* Linker script for cpu_loop2
- * Base address: 0x400000 (same as cpu_loop1)
+ * Base address: 0x1000000 (same as cpu_loop1)
  * Per-process page tables (Phase 8) isolate each program's virtual address space
  */
 
@@ -7,7 +7,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x400000;
+    . = 0x1000000;
 
     .text : ALIGN(4K) {
         *(.text .text.*)

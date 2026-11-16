@@ -78,7 +78,7 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
     use uefi::cstr16;
 
-    static PROGRAMS: [(u64, &CStr16, &[u8]); 34] = [
+    static PROGRAMS: [(u64, &CStr16, &[u8]); 35] = [
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY"),  b"cpu_loop1"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY"),  b"cpu_loop2"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY"),   b"mem_test"),
@@ -113,6 +113,12 @@ pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CREDS.POLY"),    b"creds"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\LOGIN.POLY"),    b"login"),
         (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\PRIMER.POLY"),     b"primer"),
+        // SYNTHOS-080 slice (a): process-limit flood test. Auto-starts
+        // as PID 2 ONLY when present on the ESP (test-process-limit.sh);
+        // the standard boot test does not copy it, so the entry is
+        // skipped there. Listed last so BootInfo indices of the other
+        // programs are unchanged.
+        (2, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FLOOD_TST.POLY"), b"floodtest"),
     ];
 
     &PROGRAMS

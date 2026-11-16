@@ -286,7 +286,7 @@ pub fn cmd_info(con: &ConsoleClient) {
     }
 }
 
-const LOAD_BUF_VADDR: u64 = 0x50_0000;
+const LOAD_BUF_VADDR: u64 = 0x110_0000;
 const LOAD_BUF_PAGES: u64 = 32;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_VADDR;
 

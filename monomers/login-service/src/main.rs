@@ -237,7 +237,7 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     wait_seconds(1);
 }
 
-const SHELL_LOAD_VADDR: u64 = 0x50_0000;
+const SHELL_LOAD_VADDR: u64 = 0x110_0000;
 const SHELL_LOAD_PAGES: u64 = 128;
 static mut SHELL_LOAD_NEXT: u64 = SHELL_LOAD_VADDR;
 

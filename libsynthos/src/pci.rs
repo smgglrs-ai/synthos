@@ -219,7 +219,7 @@ pub fn find_all_capabilities(device_index: usize, cap_id: u8, buf: &mut [(u8, u3
     count
 }
 
-static mut NEXT_BAR_VADDR: u64 = 0x50_0000;
+static mut NEXT_BAR_VADDR: u64 = 0x110_0000;
 
 /// Allocate a virtual address range for BAR mapping.
 /// Returns a page-aligned virtual address. Thread-unsafe (single-process use).

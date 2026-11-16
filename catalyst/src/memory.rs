@@ -5,7 +5,7 @@
 //! This module integrates the formally verified allocator from catalyst-verified
 //! with the kernel's runtime environment.
 
-use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr};
+use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr, PageFrame, PAGE_SIZE};
 use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
@@ -58,6 +58,34 @@ pub fn init(boot_info: &'static BootInfo) {
 
     let allocator_mut_ptr = allocator_ptr as *mut DynamicPageFrameAllocator;
     unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
+
+    // SYNTHOS-080: structurally reserve the user-code PHYSICAL range
+    // (USER_MIN_VADDR..+USER_VADDR_SPAN, 16-24MB) from the frame
+    // allocator, BEFORE any allocation (including the PT pool below).
+    //
+    // Per-process page tables leave this VIRTUAL range empty for user
+    // code (paging::clone_page_tables_for_process), and the loader
+    // touches physical frames through the identity map (PHYS_MEM_OFFSET
+    // is 0 on this platform) — a frame allocated inside this range
+    // would be unreachable while running on a process CR3. The original
+    // design had the same constraint for its 4-6MB hole and satisfied
+    // it by allocator luck (the managed region never covered it);
+    // reserving makes it structural.
+    {
+        let base = unsafe { FRAME_BASE_ADDR };
+        let user_lo = crate::loader::polymer::USER_MIN_VADDR as usize;
+        let user_hi = user_lo + crate::loader::polymer::USER_VADDR_SPAN as usize;
+        if base < user_hi {
+            let lo = if user_lo > base { (user_lo - base) / PAGE_SIZE } else { 0 };
+            let hi = (user_hi - base) / PAGE_SIZE;
+            let alloc = unsafe { &mut *allocator_mut_ptr };
+            for f in lo..hi {
+                alloc.mark_used(catalyst_verified::PageFrame::new(f));
+            }
+            log_debug!("Memory: reserved user-code phys range\n\r");
+        }
+    }
+
     *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
 
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
@@ -229,9 +257,22 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
                     Ok(PhysAddr::new(absolute_addr))
                 }
                 None => {
+                    // SYNTHOS-080: the fixed PT pool (512 frames, ~8 per
+                    // process) silently capped the system at ~64 processes
+                    // regardless of the boot-derived limit. Fall back to
+                    // the main frame allocator — safe because the user-code
+                    // physical range is structurally reserved (see init),
+                    // so main-allocator frames are reachable via the
+                    // identity map in process context.
                     let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
-                    crate::serial_println!("PT POOL EXHAUSTED after {} allocations (pool={} frames)", count, PT_POOL_FRAMES);
-                    Err(MemoryError::OutOfMemory)
+                    crate::serial_println!("PT pool exhausted after {} allocations (pool={} frames), falling back to main allocator", count, PT_POOL_FRAMES);
+                    match allocate_frame() {
+                        Ok(frame) => {
+                            let _ = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                            Ok(frame)
+                        }
+                        Err(_) => Err(MemoryError::OutOfMemory),
+                    }
                 }
             }
         }

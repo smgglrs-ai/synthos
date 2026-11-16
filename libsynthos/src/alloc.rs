@@ -16,8 +16,8 @@ use crate::memory;
 
 const PAGE_SIZE: usize = 4096;
 
-/// Heap starts at 5MB (0x500000), within the user code PD entry.
-const HEAP_START: usize = 0x50_0000;
+/// Heap starts at 0x1100000 (SYNTHOS-080 user workspace, above 16MB).
+const HEAP_START: usize = 0x110_0000;
 
 /// Page table flags: PRESENT | WRITABLE | USER_ACCESSIBLE | NO_EXECUTE
 const MAP_FLAGS: u64 = 0x8000_0000_0000_0007;

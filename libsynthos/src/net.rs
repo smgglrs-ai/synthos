@@ -48,7 +48,7 @@ const SLOT_DATA_OFFSET: usize = 16;
 const SLOT_MAX_DATA: usize = 2032;
 
 // Virtual address for the client-side ring mapping
-const NET_RING_VADDR: u64 = 0x42_0000;
+const NET_RING_VADDR: u64 = 0x102_0000;
 
 pub struct NetClient {
     server_pid: ProcessId,

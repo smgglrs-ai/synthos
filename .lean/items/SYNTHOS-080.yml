@@ -169,18 +169,80 @@ notes: |
     textual in that crate's flow and unverified until that is
     fixed; (2) no test yet SPAWNS past PID 64 — the suite runs
     ~20 processes at limit 96 without approaching it.
-  - Remaining slices: (a) spawn-past-64 self-test — design
-    settled: a flood program that embeds its sleeping child via
-    include_bytes! and libsynthos::process::spawn_data (no
-    BootInfo index coupling), spawns until failure or a cap,
-    prints the count; run at -m 1G (expect ~40 children) and
-    -m 3G (expect ~70) — the delta proves the boot-derived limit
-    governs spawning. Open question: how to start it (pid=0
-    programs are spawn-only; candidates: a shell command, a
-    BootInfo boot flag, or a dedicated test script driving the
-    shell); (b) runtime-length tables (drop the hard cap) only
-    if 256 ever binds — Verus invariants pid < self.len instead
-    of pid < CONST across the verified modules; (c) boot test
-    should assert the ESP boot-critical program set is non-empty
-    (the SYNTHOS-081 silent-skip failure mode); (d) consider a
-    boot-time log of derived vs override provenance.
+  - 2026-11-16: slice (a) — spawn-past-64 flood test — complete,
+    and it exposed the deepest bug of the whole item (see below).
+    Deliverables: examples/spawn/flood_test (auto-starts as PID 2
+    only when FLOOD_TST.POLY is on the ESP, via a new pid=2 entry
+    appended to the bootloader PROGRAMS list — absent from the
+    standard boot test's ESP, so zero impact there) embedding its
+    sleeping child (flood_child.poly via include_bytes!) and
+    spawning via process::spawn_data until refusal; and
+    scripts/test-process-limit.sh (boots at -m 1G and -m 3G with
+    the full standard environment, extracts the count, asserts the
+    delta). RESULT: 60 children at 1G (limit 64) -> 92 children at
+    3G (limit 96) — the boot-derived limit demonstrably governs
+    how many processes the system admits on larger machines.
+  - THE BIG FINDING (slice a): raising the hard cap to 256 BROKE
+    USER SPACE ENTIRELY, and the boot test did not notice. The
+    256-slot tables grew kernel .data/.bss to span 0x200000-0x536000
+    — crossing 0x400000, the historical user-program base. Per-
+    process page tables (clone_page_tables_for_process) share the
+    kernel only in PD0[1] (0x200000-0x400000) and leave PD0[2]
+    empty for user code — so kernel .data at 0x400000+ was unmapped
+    in every process address space while syscalls run on the
+    process CR3. Symptom: kernel boots, loads programs, machine
+    silently reset-loops; ZERO user-space output. The standard
+    boot test still "PASSED" — its serial criteria only required
+    the kernel banner (and the timeout fallback). The MNIST test
+    (which requires real user-space output) was the canary that
+    caught it. Two control runs were initially bogus: (1) a
+    git-stash "clean tree" that stashed nothing (the changes were
+    already committed), and (2) cargo-cached rebuilds after
+    git checkout — the "clean" run reused the modified binaries.
+    The real control (git checkout 0931b7f + forced rebuild) passed
+    MNIST and confirmed the regression was mine.
+  - The fix: user base moved 0x400000 -> 0x1000000 (16MB), giving
+    the kernel the full 0x200000-0x1000000 span (7x headroom):
+    - examples/user.ld (+4 copies) base 0x1000000; ALL fixed user
+      workspace vaddrs shifted +12MB (libsynthos: NEXT_BAR_VADDR,
+      NET_RING_VADDR, SHM_REGION_START, HEAP_START; compositor,
+      login-service, net-driver CLIENT_RING_BASE, storage-server,
+      shell, gpu-driver fb, desktop constants, isolation tests,
+      primer LOAD_BUF_BASE, mem_test) — the old 4-8MB "user
+      workspace above code" convention relocated above 16MB. High
+      PML4[222]/[223] regions (0x6D/0x6E/0x6F...) unchanged.
+    - clone_page_tables_for_process now shares PD0[1..8] (whole
+      kernel span) and empties PD0[8..12] for user code
+      (USER_MIN_VADDR/USER_VADDR_SPAN constants in loader/polymer).
+    - memory::init structurally RESERVES the physical 16-24MB range
+      from the frame allocator: with PHYS_MEM_OFFSET == 0 (identity
+      access), a frame allocated inside the user vaddr range would
+      be unreachable in process context. The original design had
+      the same constraint for its 4-6MB hole and satisfied it by
+      allocator luck; now it is structural. (Found empirically: a
+      PT frame at phys 0x1783000 faulted the loader.)
+    - memory::allocate_pt_frame falls back to the main allocator
+      when the fixed 512-frame PT pool is exhausted — the pool
+      (~8 frames/process) silently capped the system at ~64
+      processes regardless of any limit (found via the flood test:
+      3G stopped at 61 children, not ~90).
+    All 29 user programs rebuilt against the new base. Validation:
+    MNIST green (full user-space stack: primer graph-spawns all
+    monomers, disk discovery, silicon+infer, MNIST results), boot
+    test green, flood test PASS (60 -> 92).
+  - Harness hardening from slice (a): the boot test's timeout
+    fallback now also requires "[PRIMER] Starting" (user-space
+    liveness — the kernel-banner-only check missed the total
+    user-space regression); test-process-limit.sh keeps stdout
+    clean for command substitution (the mkfs.fat banner on stdout
+    polluted the captured count and crashed the arithmetic
+    assertions).
+  - Remaining slices: (b) runtime-length tables (drop the hard
+    cap) only if 256 ever binds; (c) boot test should assert the
+    ESP boot-critical program set is non-empty (SYNTHOS-081's
+    silent-skip failure mode); (d) boot-time log of derived vs
+    override provenance; (e) Kani re-run for cfg(kani)-touched
+    crates and the Verus re-run once catalyst-verified's tensor.rs
+    toolchain drift is fixed; (f) audit the PT-pool fallback's
+    lock ordering (main allocator acquired inside the PT-pool
+    lock).

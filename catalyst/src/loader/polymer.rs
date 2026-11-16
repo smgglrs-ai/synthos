@@ -12,7 +12,20 @@ use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 /// Minimum virtual address for user program sections.
 /// The kernel image and low-memory identity map occupy everything
 /// below this; user sections must not overlap them.
-pub const USER_MIN_VADDR: u64 = 0x400000;
+/// SYNTHOS-080: moved up from 0x400000 — the enlarged kernel image
+/// (256-process static tables) now spans 0x200000-0x536000, so user
+/// programs start at 16MB, leaving the kernel the full 0x200000-0x1000000
+/// span (see clone_page_tables_for_process).
+pub const USER_MIN_VADDR: u64 = 0x1000000;
+
+/// Size of the user-code virtual region starting at USER_MIN_VADDR.
+/// Per-process page tables leave this range empty for the loader, and
+/// memory::init reserves the same PHYSICAL range from the frame
+/// allocator: with PHYS_MEM_OFFSET == 0 (identity access), a frame
+/// allocated inside the user vaddr range would be unreachable in
+/// process context. Must stay in sync with USER_PD_START/END in
+/// paging.rs (span / 2MB = number of emptied PD entries).
+pub const USER_VADDR_SPAN: u64 = 8 * 1024 * 1024;
 
 /// Is this a section type that gets mapped into the address space?
 /// (Metadata sections like Manifest with vaddr 0 are excluded.)

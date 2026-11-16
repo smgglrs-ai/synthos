@@ -1,5 +1,5 @@
 /* Linker script for SynthOS user programs
- * Base address: 0x400000 (4MB)
+ * Base address: 0x1000000 (16MB; SYNTHOS-080)
  * This avoids conflicts with kernel (0x200000-0x300000)
  */
 
@@ -7,7 +7,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x400000;
+    . = 0x1000000;
 
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)

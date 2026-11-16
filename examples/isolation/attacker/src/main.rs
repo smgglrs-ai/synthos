@@ -1,6 +1,6 @@
 //! Attacker — tests memory isolation.
 //! Test 1: Read kernel memory at 0x200000 → should page fault
-//! Test 2: Write to own code at 0x400000 → should page fault (W^X)
+//! Test 2: Write to own code at 0x1000000 → should page fault (W^X)
 
 #![no_std]
 #![no_main]
