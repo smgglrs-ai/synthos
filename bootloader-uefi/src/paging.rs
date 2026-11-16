@@ -9,6 +9,7 @@
 //! - PT (Level 1)   - 512 entries, each covers 4 KB
 
 use core::ptr;
+use alloc::vec::Vec;
 use uefi::boot::AllocateType;
 use uefi::mem::memory_map::MemoryType;
 use crate::memory::{LoadedSection, PAGE_SIZE};
@@ -151,12 +152,19 @@ pub fn create_kernel_page_tables(
 
         // Map kernel sections at their expected virtual addresses using 4KB pages
         // This allows arbitrary virtual→physical mappings regardless of UEFI allocation
-        let kernel_pd_entry = if !sections.is_empty() {
-            // Allocate PT (Page Table) for kernel virtual address range
-            let pt_kernel_addr = allocate_page_table()?;
-            let pt_kernel = &mut *(pt_kernel_addr as *mut PageTable);
+        //
+        // SYNTHOS-080: the kernel image may span multiple 2MB PD regions (the
+        // 256-process static tables grew .data to ~2.8MB). One PT is now
+        // allocated per spanned 2MB region and linked into PD0. Previously a
+        // single PT was linked only at the kernel's base region; pages beyond
+        // 2MB wrapped around (pt_index = virt/4K % 512) and clobbered the
+        // Code mappings with NoExecute Data flags — the kernel faulted at
+        // entry (instruction fetch on a present page).
+        let mut kernel_pd_entries: Vec<usize> = Vec::new();
 
-            log::info!("  Allocated PT for kernel at: {:#x}", pt_kernel_addr);
+        if !sections.is_empty() {
+            // (pd_index, pt_addr) — one page table per spanned 2MB region
+            let mut pts: Vec<(usize, u64)> = Vec::new();
 
             // Map each kernel section page-by-page
             for section in sections {
@@ -210,36 +218,61 @@ pub fn create_kernel_page_tables(
                             let virt_addr = virt_page_base + (page_idx as u64 * 0x1000);
                             let phys_addr = phys_page_base + (page_idx as u64 * 0x1000);
 
+                            // Which 2MB PD region this page belongs to
+                            let pd_index = (virt_addr / 0x20_0000) as usize;
+                            if pd_index >= 512 {
+                                return Err("Section address too high - exceeds page directory");
+                            }
+
+                            // Find or allocate the PT for this 2MB region
+                            let pt_addr = match pts.iter().find(|(pd, _)| *pd == pd_index) {
+                                Some((_, addr)) => *addr,
+                                None => {
+                                    let addr = allocate_page_table()?;
+                                    pts.push((pd_index, addr));
+                                    addr
+                                }
+                            };
+                            let pt = &mut *(pt_addr as *mut PageTable);
+
                             // PT index is bits 12-20 of virtual address
                             let pt_index = ((virt_addr / 0x1000) % 512) as usize;
-                            pt_kernel.set_entry(pt_index, phys_addr, section_flags);
+
+                            // SYNTHOS-080: sections can share a 4K page (tight
+                            // packing — the Bss skip-first-page above exists for
+                            // the same reason). Union the permissions instead of
+                            // letting the later section clobber the earlier one
+                            // (a Code tail page shared with a Data section lost
+                            // execute): writable if either section needs it,
+                            // executable unless both are NoExecute. Keep the
+                            // first mapping's physical address.
+                            let old = pt.entries[pt_index];
+                            if old & PageFlags::Present as u64 != 0 {
+                                let nx = PageFlags::NoExecute as u64;
+                                let combined = ((old | section_flags) & !nx)
+                                             | ((old & section_flags) & nx);
+                                pt.entries[pt_index] = (old & 0x000F_FFFF_FFFF_F000) | combined;
+                            } else {
+                                pt.set_entry(pt_index, phys_addr, section_flags);
+                            }
                         }
                     }
                     _ => {} // Skip metadata sections
                 }
             }
 
-            // Get kernel virtual base (should be around 0x200000)
-            let kernel_virt_base = sections.iter()
-                .filter(|s| matches!(s.section_type, SectionType::Code))
-                .map(|s| s.virtual_addr)
-                .next()
-                .unwrap_or(0x200000);
-
-            // Link PT into PD0 at the kernel's virtual address range
-            let pd_index = (kernel_virt_base / 0x20_0000) as usize; // Which 2MB region
+            // Link every PT into PD0 at its 2MB region
             let pt_flags = PageFlags::Present as u64
                          | PageFlags::Writable as u64
                          | PageFlags::Accessed as u64;
-            pd0.set_entry(pd_index, pt_kernel_addr, pt_flags);
+            for (pd_index, pt_addr) in &pts {
+                pd0.set_entry(*pd_index, *pt_addr, pt_flags);
+                kernel_pd_entries.push(*pd_index);
+            }
 
-            log::info!("    ✓ Linked PT into PD0[{}] for kernel virtual range", pd_index);
+            log::info!("    ✓ Linked {} PT(s) into PD0 for kernel virtual range", pts.len());
             log::info!("    ✓ Kernel mapped with 4KB pages (allows arbitrary virt→phys)");
-
-            Some(pd_index)
-        } else {
-            None
-        };
+        }
 
         // Create identity mapping for 0-1GB using 2MB huge pages
         let huge_flags = PageFlags::Present as u64
@@ -277,19 +310,18 @@ pub fn create_kernel_page_tables(
         pd0.set_entry(0, pt_low_addr, pt_link_flags);
         log::info!("    ✓ PD0[0]: Split into 4KB pages with guard page at 0xFF000");
 
-        // Create identity mapping for 0-1GB, EXCEPT PD0[0] (already split) and kernel PT
+        // Create identity mapping for 0-1GB, EXCEPT PD0[0] (already split) and kernel PTs
         // (PD0 can cover 512 * 2MB = 1GB with huge pages)
         for i in 1..512 {  // Start at 1 — PD0[0] already handled above
-            if let Some(kernel_entry) = kernel_pd_entry {
-                if i == kernel_entry {
-                    // Skip this entry - already has PT for kernel virtual mapping
-                    continue;
-                }
+            if kernel_pd_entries.contains(&i) {
+                // Skip this entry - already has PT for kernel virtual mapping
+                continue;
             }
             let phys_addr = (i * 0x20_0000) as u64;
             pd0.set_entry(i, phys_addr, huge_flags);
         }
-        log::info!("    ✓ PD0: Mapped 2MB-1GB identity (skipped kernel PT entry)");
+        log::info!("    ✓ PD0: Mapped 2MB-1GB identity (skipped {} kernel PT entries)",
+                   kernel_pd_entries.len());
 
         // Note: PML4[1-511] are copied from UEFI (we only modified PML4[0])
     }

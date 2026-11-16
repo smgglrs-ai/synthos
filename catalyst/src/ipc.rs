@@ -116,7 +116,7 @@ impl MessageQueue {
 }
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 64;
+pub const MAX_PROCESSES: usize = 256;
 #[cfg(kani)]
 pub const MAX_PROCESSES: usize = 4;
 

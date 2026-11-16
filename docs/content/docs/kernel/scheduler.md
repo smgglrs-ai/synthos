@@ -25,8 +25,9 @@ Kani to be mutually exclusive.
 
 ## Ready queue
 
-The ready queue is a ring buffer of `ProcessId` values, sized to `MAX_PROCESSES` (64 in
-production, 4 under Kani). It matches the `ready_queue` variable in the TLA+ spec:
+The ready queue is a ring buffer of `ProcessId` values, sized to the compile-time
+hard cap `MAX_PROCESSES` (256 in production, 4 under Kani). It matches the
+`ready_queue` variable in the TLA+ spec:
 
 ```
 ReadyQueue {
@@ -91,7 +92,15 @@ entry contains:
 - Console PID -- output routing for `debug_print`
 - Session ID -- session membership for isolation
 
-The maximum process count is 64.
+## Process limit
+
+The static tables are sized by a compile-time hard cap of 256 processes, but the
+*effective* limit is a boot-time decision (SYNTHOS-080): the kernel derives it
+from managed RAM — 64 for <= 1 GB, then 64 + 32 per additional GB, capped at
+256 — or takes an explicit `max_processes` value from BootInfo (0 = derive).
+The limit is enforced at PID allocation (`scheduler::allocate_pid`) and process
+registration; a small-memory boot (including the 1 GB QEMU CI) behaves exactly
+like the historical compile-time-64 kernel.
 
 ## Formally verified properties
 

@@ -21,7 +21,7 @@ pub const MAX_PROGRAMS: usize = 64;
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
-    pub const MAX_PROCESSES: usize = 64;
+    pub const MAX_PROCESSES: usize = 256;
 }
 
 #[allow(dead_code)]
@@ -46,7 +46,9 @@ verus! {
 
 // Verus-authoritative constant — shadows the cfg-gated const from `mod consts`
 // during Verus verification, same as typed_pool.rs pattern.
-pub const MAX_PROCESSES: usize = 64;
+// SYNTHOS-080: hard cap raised 64 -> 256 (matches the non-kani cfg const;
+// the effective limit is boot-derived and clamped to this).
+pub const MAX_PROCESSES: usize = 256;
 
 // ============================================================================
 // Types
@@ -103,7 +105,7 @@ impl PidAllocator {
     {
         assert(pid_val < MAX_PROCESSES as u64);
         assert(pid_val as usize as u64 == pid_val) by (nonlinear_arith)
-            requires pid_val < 64;
+            requires pid_val < 256;
         let idx = pid_val as usize;
         self.used[idx] = true;
     }
@@ -153,7 +155,7 @@ impl PidAllocator {
         }
         assert(pid_val < MAX_PROCESSES as u64);
         assert(pid_val as usize as u64 == pid_val) by (nonlinear_arith)
-            requires pid_val < 64;
+            requires pid_val < 256;
         let idx = pid_val as usize;
         self.used[idx]
     }

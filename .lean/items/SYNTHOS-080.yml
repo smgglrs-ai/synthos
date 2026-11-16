@@ -1,0 +1,171 @@
+id: "SYNTHOS-080"
+title: "Boot-derived process limit (mkfs-style hardware sizing, two-level cap)"
+status: in_progress
+priority: medium
+effort: L
+component: kernel
+scope:
+  - 'catalyst/src/system_limits.rs'
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/ipc.rs'
+  - 'catalyst/src/vma.rs'
+  - 'catalyst/src/ramfs.rs'
+  - 'catalyst-verified/src/spawn.rs'
+  - 'catalyst-verified/src/io_capabilities.rs'
+  - 'catalyst-verified/src/ramfs.rs'
+  - 'interfaces/src/boot_info.rs'
+  - 'docs/content/docs/kernel/scheduler.md'
+description: |
+  The process limit is a compile-time constant (MAX_PROCESSES = 64)
+  re-declared independently in seven files. Running more workloads —
+  or running on a larger machine — currently requires editing every
+  copy and recompiling. This item makes the limit a boot-time
+  decision, like a filesystem creator deciding inode count from
+  volume size: the kernel discovers the hardware and makes a
+  sensible, deterministic choice, with an operator override on the
+  BootInfo channel.
+
+  Key design insight (from the SYNTHOS-079-era discussion): the
+  formal proofs do NOT need the low value. Verus is unbounded
+  (constants appear only in bounds checks), Kani already runs at 4
+  regardless, and TLA+ abstracts Process as a finite set. The proof
+  bound and the deployed bound are already decoupled; only the
+  fixed-array types want a compile-time constant. So the design is a
+  two-level limit rather than runtime-length tables:
+
+  1. HARD_MAX_PROCESSES = 256 (compile-time). Sizes every static
+     per-process table. Chosen because typed_pool::MAX_SLOTS is
+     already 256 (the pool was built with headroom the process
+     table never used), verification.rs already asserts
+     MAX_PROCESSES <= 256 as a reasonable bound, and the scheduler
+     pool's one-page invariant (SLOT_SIZE = 4096/MAX_PROCESSES =
+     16 bytes x 256 = 4096) is preserved exactly.
+  2. Effective limit (runtime, system_limits module). Derived at
+     boot from managed RAM: 64 processes for <= 1GB, then
+     64 + 32*(GB - 1), clamped to [1, 256]. The <= 1GB tier keeps
+     the 1G QEMU CI boot at exactly 64 — zero behavioral change
+     for existing tests. BootInfo.max_processes (u32, 0 = auto)
+     is the operator override (the mkfs -N equivalent); the
+     bootloader zero-allocates BootInfo so 0 is the default
+     without bootloader changes.
+
+  Enforcement is at the admission points, not scattered:
+  - scheduler::allocate_pid bounds its scan by the effective limit
+    (PID allocation is the single source of new PIDs).
+  - Scheduler::register_process / register_process_held reject
+    PID >= effective limit (defense in depth).
+  Syscall-layer hard-cap checks (ipc::MAX_PROCESSES etc.) stay as
+  memory-safety bounds — correct for any effective limit <= hard
+  cap, and the Kani harnesses that assume against them are
+  unaffected.
+
+  What is deliberately NOT in slice 1: migrating the verified
+  tables (catalyst-verified spawn/io_capabilities/ramfs) to
+  runtime-length slices. Their const changes 64 -> 256 (including
+  the Verus shadow consts and the two `requires pid_val < 64`
+  nonlinear_arith hints in spawn.rs), which keeps every proof
+  structurally identical. Runtime-length migration is the slice-2
+  escape hatch if 256 ever becomes the constraint; the hard cap is
+  the honest BSS cost of static tables (scheduler entries, VMA
+  rows, FD tables, capability tables, IPC queues — roughly 1-2MB
+  at 256 slots).
+
+  BSS/memory-layout note: raising the hard cap is a memory layout
+  change (approve-scope per project.yml autonomy rules) — this
+  item is the plan-and-discussion record for it.
+
+  Verification story:
+  - Boot test is the guard (1G QEMU must behave identically: 64).
+  - Kani: unchanged (cfg(kani) bounds stay 4).
+  - Verus: consts move 64 -> 256; proofs expected unchanged in
+    structure (bounds checks against a larger constant). Re-run
+    run-verus.sh to confirm; the two nonlinear_arith hints in
+    spawn.rs move with the constant.
+  - Sizing policy is deterministic: same hardware -> same limit.
+    This keeps boots reproducible for the verification workflow.
+
+  Future slices (not in this item's scope):
+  - Slice 2: runtime-length tables (drop the hard cap) if 256
+    binds — requires Verus invariants pid < self.len instead of
+    pid < CONST across the verified modules.
+  - A boot self-test that spawns processes past 64 on a large-memory
+    QEMU run (-m 8G) to validate the derivation end-to-end.
+notes: |
+  - Spawned from the MAX_PROCESSES discussion (2026-11-16): the
+    limit should be a deployment decision derived from hardware,
+    not a recompile decision. The two-level design keeps the
+    no-runtime-allocation axiom intact (tables remain static BSS,
+    immutable in size after boot).
+  - Discovered en route: system_limits.rs already exists with the
+    exact pattern needed (BootInfo-configurable shm/frame limits
+    with kernel-derived defaults) — max_processes slots into it.
+    typed_pool MAX_SLOTS = 256 already anticipated a larger
+    process table.
+  - 2026-11-16: slice 1 — two-level limit + bootloader multi-PT
+    fix — complete. Changes: BootInfo.max_processes (u32, 0 =
+    derive; bootloader zero-allocates BootInfo so no bootloader
+    change needed for the default path); system_limits grows
+    HARD_MAX_PROCESSES = 256, derive_max_processes() (deterministic:
+    64 at <= 1GB managed RAM, then 64 + 32/GB, clamped to 256),
+    boot override clamped to the hard cap; the seven per-file
+    MAX_PROCESSES consts bumped 64 -> 256 (catalyst scheduler/ipc/
+    vma/ramfs + catalyst-verified spawn/io_capabilities/ramfs,
+    each in both the cfg(not(kani)) and verus!{} shadow forms;
+    the two `requires pid_val < 64` nonlinear_arith hints in
+    spawn.rs moved to 256); enforcement at scheduler::allocate_pid
+    (scan bounded by the effective limit) and both
+    register_process paths (reject PID >= effective limit,
+    defense in depth). Syscall-layer hard-cap checks unchanged —
+    they are memory-safety bounds and the Kani harnesses assume
+    against them.
+  - The 256-slot tables are nonzero const-initialized (.data, not
+    .bss): kernel .data grew ~732KB -> ~2.8MB, sections now span
+    0x200000..0x536000. This exposed a REAL latent bootloader bug:
+    create_kernel_page_tables allocated ONE page table, linked at
+    the kernel base 2MB PD region, and mapped every section page
+    with pt_index = virt/4K % 512 — pages beyond 2MB WRAPPED
+    AROUND and clobbered the Code mappings with NoExecute Data
+    flags. Symptom: UEFI #PF at "Jumping to kernel..." (fetch on
+    a present page, RIP=CR2=0x21d494) — the kernel never ran. The
+    clean kernel happened to fit under 0x400000, so the bug was
+    invisible. Fixed in bootloader-uefi/src/paging.rs: one PT per
+    spanned 2MB region (Vec of (pd_index, pt_addr)), each linked
+    into PD0 and skipped in the huge-page identity loop; also
+    unioned permissions on pages shared between sections (the
+    tight packing that motivated the existing Bss skip-first-page
+    hack could let a Data section strip execute from a Code tail
+    page — writable if either needs it, executable unless both
+    are NX, first mapping's physical address kept).
+  - Harness lesson (SYNTHOS-078 class): the first "ALL TESTS
+    PASSED" after the regression was a FALSE POSITIVE. The boot
+    script's 60s-timeout fallback blindly set QEMU_EXIT=33
+    ("assume success if serial confirms it" — but nothing ever
+    checked serial). A kernel that dies at entry leaves QEMU
+    running until the kill, and the script printed PASSED.
+    Fixed: the timeout path now captures serial to a file and
+    requires the boot marker ("SynthOS Catalyst Microkernel")
+    with no fatal markers (X64 Exception / ERROR: / Can't find
+    image / PANIC). Validated both ways: healthy boot passes,
+    the would-be-regression class now fails with the marker
+    printed.
+  - Validation: boot test green at -m 1G with max_processes=64
+    derived (bit-identical policy to the old compile-time-64
+    kernel, zero exceptions, full test sequence); -m 3G/4G boots
+    show max_processes=96 (formula correct for the ~2GB the frame
+    allocator manages on those machines; UEFI reserves the rest).
+    Host unit tests pass (run-tests.sh). run-verus.sh passes
+    148/148 on the verus-verified mirror crate. Honest gaps:
+    (1) cargo-verus verify on catalyst-verified itself fails on
+    PRE-EXISTING errors in tensor.rs (nat/int toolchain drift,
+    present on a clean tree) — the spawn.rs hint changes are
+    textual in that crate's flow and unverified until that is
+    fixed; (2) full >64-processes-spawning validation is blocked
+    by a PRE-EXISTING -m >= 3G bug: the bootloader loads ZERO
+    program files ("No programs to load") — clean tree fails
+    identically, so it is not this change; needs its own item.
+  - Remaining slices: (a) end-to-end spawn-past-64 self-test on
+    a large-memory QEMU once the -m >= 3G program-loading bug is
+    fixed; (b) runtime-length tables (drop the hard cap) only if
+    256 ever binds — Verus invariants pid < self.len instead of
+    pid < CONST across the verified modules; (c) consider a
+    boot-time log of derived vs override provenance.

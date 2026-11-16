@@ -8,7 +8,7 @@ use catalyst_verified::ProcessId;
 use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 #[cfg(not(kani))]
-const MAX_PROCESSES: usize = 64;
+const MAX_PROCESSES: usize = 256;
 #[cfg(kani)]
 const MAX_PROCESSES: usize = 4;
 

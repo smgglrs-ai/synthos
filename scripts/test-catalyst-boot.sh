@@ -281,7 +281,10 @@ if [ $INJECT_KEYS -eq 1 ] && command -v socat &>/dev/null; then
     kill $INJECT_PID 2>/dev/null
     wait $INJECT_PID 2>/dev/null
 else
-    qemu-system-x86_64 "${QEMU_ARGS[@]}" &
+    # SYNTHOS-080: capture serial output so the timeout fallback below can
+    # check whether the kernel actually booted (it used to blindly assume
+    # exit 33, turning a dead kernel into a false PASS).
+    qemu-system-x86_64 "${QEMU_ARGS[@]}" > "$TMPDIR/serial.log" 2>&1 &
     QEMU_PID=$!
 
     # Wait up to 60s for QEMU to exit, then check serial for results
@@ -295,7 +298,18 @@ else
         # Check serial output for test results
         kill $QEMU_PID 2>/dev/null
         wait $QEMU_PID 2>/dev/null
-        QEMU_EXIT=33  # Assume success if serial confirms it (checked below)
+        # SYNTHOS-080: assume success only if the kernel actually booted
+        # and no fatal marker appears in the serial log. A regression that
+        # kills the kernel before/around entry must fail the test, not
+        # ride the timeout to a false PASS.
+        if grep -q "SynthOS Catalyst Microkernel" "$TMPDIR/serial.log" \
+           && ! grep -qE "X64 Exception|ERROR:|Can't find image|PANIC" "$TMPDIR/serial.log"; then
+            QEMU_EXIT=33  # Serial confirms a healthy boot
+        else
+            echo "Serial log does not confirm a healthy boot:"
+            grep -m5 -E "X64 Exception|ERROR:|Can't find image|PANIC" "$TMPDIR/serial.log" || true
+            QEMU_EXIT=1
+        fi
     else
         wait $QEMU_PID
         QEMU_EXIT=$?

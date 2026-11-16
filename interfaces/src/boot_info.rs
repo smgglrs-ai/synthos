@@ -229,6 +229,10 @@ pub struct BootInfo {
     /// Maximum physical frames per process (0 = use default 1024)
     pub max_frames_per_process: u32,
 
+    /// Maximum number of processes (0 = derive from available memory:
+    /// 64 for <= 1GB, then 64 + 32 per additional GB, capped at 256)
+    pub max_processes: u32,
+
     // ===== Framebuffer (GOP) =====
 
     /// 1 if framebuffer info is valid, 0 otherwise
@@ -269,6 +273,7 @@ impl BootInfo {
             // Runtime limits (0 = use defaults)
             max_shm_pages: 0,
             max_frames_per_process: 0,
+            max_processes: 0,
             // Framebuffer
             fb_present: 0,
             _fb_pad: [0; 7],

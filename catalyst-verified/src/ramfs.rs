@@ -21,7 +21,7 @@ mod consts {
     pub const MAX_FILES: usize = 128;
     pub const MAX_NAME_LEN: usize = 32;
     pub const MAX_FDS_PER_PROCESS: usize = 16;
-    pub const MAX_PROCESSES: usize = 64;
+    pub const MAX_PROCESSES: usize = 256;
     pub const MAX_DATA_SIZE: usize = 64;
 }
 
@@ -48,7 +48,7 @@ verus! {
 pub const MAX_FILES: usize = 128;
 pub const MAX_NAME_LEN: usize = 32;
 pub const MAX_FDS_PER_PROCESS: usize = 16;
-pub const MAX_PROCESSES: usize = 64;
+pub const MAX_PROCESSES: usize = 256;
 pub const MAX_DATA_SIZE: usize = 64;
 
 // ============================================================================

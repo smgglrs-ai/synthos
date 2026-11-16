@@ -20,9 +20,14 @@ use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 64;
+pub const MAX_PROCESSES: usize = 256;
 #[cfg(kani)]
 pub const MAX_PROCESSES: usize = 4;
+
+/// Compile-time hard cap sizing the static per-process tables.
+/// The *effective* limit is boot-derived (system_limits::max_processes,
+/// SYNTHOS-080) and clamped to this value.
+pub const HARD_MAX_PROCESSES: usize = MAX_PROCESSES;
 
 /// Default time quantum (in ticks)
 pub const DEFAULT_QUANTUM: TimeQuantum = 10;
@@ -378,6 +383,11 @@ impl Scheduler {
         if idx >= MAX_PROCESSES {
             return Err("PID out of range");
         }
+        // SYNTHOS-080: also enforce the effective boot-derived limit
+        // (defense in depth — allocate_pid is the primary gate).
+        if idx >= crate::system_limits::max_processes() {
+            return Err("Process limit reached");
+        }
         let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
         if self.pool.is_allocated(handle) && self.processes[idx].active {
             return Ok(());
@@ -400,6 +410,11 @@ impl Scheduler {
         let idx = pid.as_u64() as usize;
         if idx >= MAX_PROCESSES {
             return Err("PID out of range");
+        }
+        // SYNTHOS-080: also enforce the effective boot-derived limit
+        // (defense in depth — allocate_pid is the primary gate).
+        if idx >= crate::system_limits::max_processes() {
+            return Err("Process limit reached");
         }
         let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
         if self.pool.is_allocated(handle) && self.processes[idx].active {
@@ -833,9 +848,14 @@ pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option
 }
 
 /// Find the next available PID (not currently active)
+///
+/// SYNTHOS-080: bounded by the *effective* boot-derived process
+/// limit, not the hard cap — PID allocation is the single admission
+/// point for new processes.
 pub fn allocate_pid() -> Option<ProcessId> {
     let sched = SCHEDULER.lock();
-    for i in 1..MAX_PROCESSES {
+    let limit = crate::system_limits::max_processes();
+    for i in 1..limit.max(2) {
         let pid = ProcessId::new(i as u64);
         let in_use = sched.processes.iter().any(|e| e.active && e.pid == pid);
         if !in_use {

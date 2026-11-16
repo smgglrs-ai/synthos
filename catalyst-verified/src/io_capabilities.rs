@@ -19,7 +19,7 @@ use crate::types::ProcessId;
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
-    pub const MAX_PROCESSES: usize = 64;
+    pub const MAX_PROCESSES: usize = 256;
 }
 
 
@@ -46,7 +46,7 @@ verus! {
 // Constants for Verus verification — production values, same names as the
 // cfg-gated consts outside. Shadow the outer consts only inside verus!{}.
 pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
-pub const MAX_PROCESSES: usize = 64;
+pub const MAX_PROCESSES: usize = 256;
 
 // ============================================================================
 // Types
