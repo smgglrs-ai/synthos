@@ -237,12 +237,36 @@ notes: |
     clean for command substitution (the mkfs.fat banner on stdout
     polluted the captured count and crashed the arithmetic
     assertions).
+  - 2026-11-17: slices (d)-(f) closed. (f) PT-pool fallback restructured
+    to obey the leaf-lock discipline (FrameAllocator and
+    PtFrameAllocator are both level-0 per LOCK_ORDER.md — the pool
+    fast path is now scoped so the pool lock is released before the
+    main-allocator fallback). (d) system_limits logs provenance
+    ("derived from RAM" vs "overridden"). (c) was already done with
+    the SYNTHOS-081 harness fix. (e) Kani re-run for the touched
+    crates — on fishtank (local memory insufficient; small batches
+    under the 4G cap verified the pattern, full batches ran on
+    fishtank.home.local at 16G): all 20 harnesses in the three
+    touched catalyst-verified files (spawn, io_capabilities,
+    ramfs) were run, with old-code (0931b7f) controls for every
+    non-passing one. RESULT: 14 pass, 3 fail (the capacity_bounded
+    family — unwinding assertions, fail IDENTICALLY on the original
+    64-const code), 3 timeout/memory-cap (the data-heavy read/write
+    ramfs harnesses, >= 30-min SSA conversion at 64 too). ZERO
+    regressions from the 64 -> 256 shadow const. The pre-existing
+    failures are recorded for the verification backlog: the
+    capacity_bounded harnesses (spawn::verify_pid_allocation_bounded,
+    ramfs::verify_{file,fd}_capacity_bounded) loop to exhaustion and
+    need unwind >= MAX_PROCESSES+1; the data-heavy ramfs harnesses
+    (verify_read_returns_written_data, verify_write_respects_
+    permissions) are CBMC-intractable at the current table sizes.
+    Environment note: fishtank's clone needed git submodule update
+    --init (third_party/verus) and its .lean/activity.log dirtied
+    the tree (stash before pull).
   - Remaining slices: (b) runtime-length tables (drop the hard
-    cap) only if 256 ever binds; (c) boot test should assert the
-    ESP boot-critical program set is non-empty (SYNTHOS-081's
-    silent-skip failure mode); (d) boot-time log of derived vs
-    override provenance; (e) Kani re-run for cfg(kani)-touched
-    crates and the Verus re-run once catalyst-verified's tensor.rs
-    toolchain drift is fixed; (f) audit the PT-pool fallback's
-    lock ordering (main allocator acquired inside the PT-pool
-    lock).
+    cap) only if 256 ever binds; (g) fix or re-scope the six
+    pre-existing red/heavy harnesses found by the (e) audit
+    (unwind bounds for the capacity_bounded family; slicing or
+    case reduction for the data-heavy ramfs pair); (h) the Verus
+    re-run once catalyst-verified's tensor.rs toolchain drift is
+    fixed.
