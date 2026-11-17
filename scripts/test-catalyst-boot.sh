@@ -287,11 +287,12 @@ if [ $INJECT_KEYS -eq 1 ] && command -v socat &>/dev/null; then
     ) &
     INJECT_PID=$!
 
-    # Wait for QEMU to exit
-    wait $QEMU_PID
-    QEMU_EXIT=$?
+    # Wait for QEMU to exit (set -e: guard the wait — QEMU's nonzero
+    # exit code must be captured, not kill the script)
+    QEMU_EXIT=0
+    wait $QEMU_PID || QEMU_EXIT=$?
     kill $INJECT_PID 2>/dev/null
-    wait $INJECT_PID 2>/dev/null
+    wait $INJECT_PID 2>/dev/null || true
 else
     # SYNTHOS-080: capture serial output so the timeout fallback below can
     # check whether the kernel actually booted (it used to blindly assume
@@ -324,8 +325,8 @@ else
             QEMU_EXIT=1
         fi
     else
-        wait $QEMU_PID
-        QEMU_EXIT=$?
+        QEMU_EXIT=0
+        wait $QEMU_PID || QEMU_EXIT=$?
     fi
 fi
 
@@ -347,6 +348,12 @@ if [ $QEMU_EXIT -eq 33 ]; then
     exit 0
 else
     echo "✗ TEST FAILED (wrong exit code)"
+    # SYNTHOS-080: the serial log is the failure evidence — show it
+    # on real failure exits too, not just the timeout path
+    if [ -f "$TMPDIR/serial.log" ]; then
+        echo "--- serial tail (failure) ---"
+        tail -25 "$TMPDIR/serial.log"
+    fi
     rm -rf "$TMPDIR"
     exit 1
 fi

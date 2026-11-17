@@ -351,9 +351,63 @@ notes: |
     blend; the 8-bit lemmas live in the mirror). Kernel validation
     after the exec compositor change: workspace build, host tests
     (4 suites), boot test, and MNIST all green.
+  - 2026-11-17: slices (k) and (l) closed — the whole crate now
+    verifies. (k) tensor.rs: body replaced with the mirror's
+    verified twin (fit-strengthened well_formed, induction lemmas,
+    full exec contracts) — 39 verified, 0 errors, matching the
+    mirror exactly. The const is cfg-gated INSIDE verus! (tested:
+    cfg works there), reconciling the 4096 production size with
+    the 64 Kani harness calibration that a plain shadow const had
+    silently broken. operators_i8: same treatment written fresh
+    (fit-strengthened i8/i32_well_formed, the arithmetic lemmas,
+    requires on get/set, getter ensures) PLUS a genuinely new
+    proof: the i32 accumulation bound (|acc| <= 16384*k with
+    k <= 4096) is now DEDUCTIVELY proven where the module doc had
+    only claimed it — 29 verified, 0 errors. (l) compositor:
+    spec_alpha_blend_linear twin added, exec fn now PROVEN equal
+    to its spec, and lemma_linear_blend_zero_alpha restored on the
+    twin with corrected docs (the old "src passes through" claim
+    was false — the blend is additive with clamping) — 31/0.
+    CRATE TOTAL: 499 verified, 0 errors across all 27 modules
+    (from "internal compiler panic, zero modules" two sessions
+    ago).
+  - VALIDATION of (k) found a REAL intermittent kernel bug (the
+    boot test failed ~2 of 3 runs; MNIST kept passing because it
+    does not exercise the desktop GPU path). Symptom: KERNEL PAGE
+    FAULT at 0x187d000 in create_next_table during the GPU
+    framebuffer's SYS_SHM_CREATE (2025 pages at 0x1400000,
+    crossing the 24MB hole/identity boundary). Mechanism: with
+    PHYS_MEM_OFFSET == 0, page-table frames are accessed via the
+    identity map; the split path's unmap/re-map workaround removed
+    the identity entry for a vaddr whose PHYS happened to be the
+    new PT frame itself — the walker faulted reaching its own page
+    table. The 16-24MB user-range reservation had concentrated
+    main-allocator frames immediately after 24MB, i.e. INSIDE the
+    framebuffer's virtual range, turning an astronomically
+    unlikely collision into a likely one. FIX: the PT pool now
+    lives at a FIXED low identity range (phys 6-16MB — identity-
+    mapped in every address space via the kernel span, and
+    strictly below USER_MIN_VADDR so user mappings can never touch
+    it), sized 2560 frames (5x the old pool), and the main-
+    allocator fallback is REMOVED (any frame >= 16MB can collide;
+    exhaustion is now a clean mapping failure). Assumption
+    recorded: phys 6-16MB unused on QEMU/OVMF (all observed
+    kernel/bootloader/UEFI allocations are >= 0x3BB00000).
+    Validation: boot test 5/5 (was ~1/3), MNIST green, flood test
+    green (92 processes exercise ~700 PT frames — well within the
+    pool).
+  - Harness bugs fixed on the way: test-catalyst-boot.sh died at
+    `wait` with QEMU's exit code under set -e (errexit kills the
+    script on an unguarded wait for a nonzero-exiting job — the
+    verdict was never printed); all waits now capture safely, and
+    the serial tail is printed on real failure exits too (it was
+    timeout-path-only, hiding this bug's evidence for three runs).
   - Remaining slices: (b) runtime-length tables (drop the hard
-    cap) only if 256 ever binds; (k) port the mirror's
-    fit-strengthened well_formed + induction lemmas into
-    catalyst-verified tensor.rs and strengthen operators_i8's
-    loop invariants (closes the last two modules); (l) restore
-    lemma_linear_blend_zero_alpha via a spec-fn twin.
+    cap) only if 256 ever binds; (m) the deep design debt this
+    item keeps hitting: PHYS_MEM_OFFSET == 0 makes the identity
+    map and user virtual space THE SAME addresses — every frame
+    placement decision must avoid user-mapped ranges (three
+    distinct bugs this item: the original 4-6MB hole luck, the
+    0x1783000 PT fault, the 0x187d000 collision). A nonzero
+    physical memory offset (separate phys window) would eliminate
+    the entire class; that is a bootloader+kernel paging rework.

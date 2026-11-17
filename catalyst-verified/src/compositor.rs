@@ -456,6 +456,24 @@ pub fn format_has_alpha(format: u8) -> (result: bool)
 /// Linear-space blend for higher-precision intermediates.
 /// Inputs are in [0, 4095] (12-bit linear) to avoid u16 overflow
 /// while preserving enough precision for 10-bit color.
+/// Spec twin of alpha_blend_linear (SYNTHOS-080 slice (l)): pins the
+/// blend formula for ghost code — the exec fn cannot be called from
+/// specs. The blend is ADDITIVE with clamping:
+///   out = min(src + (dst·(4095 − alpha) + 2048)/4096, 4095)
+pub open spec fn spec_alpha_blend_linear(src: u16, dst: u16, alpha: u16) -> u16 {
+    if alpha == 4095 {
+        src
+    } else {
+        let s = src as int;
+        let d = dst as int;
+        let inv_a = 4095 - alpha as int;
+        let blend = d * inv_a;
+        let shifted = (blend + 2048) / 4096;
+        let result = s + shifted;
+        if result > 4095 { 4095u16 } else { result as u16 }
+    }
+}
+
 pub fn alpha_blend_linear(src: u16, dst: u16, alpha: u16) -> (result: u16)
     requires
         src <= 4095,
@@ -464,6 +482,7 @@ pub fn alpha_blend_linear(src: u16, dst: u16, alpha: u16) -> (result: u16)
     ensures
         result <= 4095,
         alpha == 4095 ==> result == src,
+        result == spec_alpha_blend_linear(src, dst, alpha),
 {
     if alpha == 4095 { return src; }
     let s: u32 = src as u32;
@@ -509,28 +528,21 @@ pub fn framebuffer_size_wide(width: u32, height: u32, bpp: u8) -> (size: u64)
     w * h * b
 }
 
-// lemma_linear_blend_zero_alpha — NOT UNDER VERIFICATION
-// (SYNTHOS-080 slice (h)): this lemma's ensures restates the exec
-// body of alpha_blend_linear, but Verus forbids calling exec-mode
-// fns from ghost code, and the crate's cargo-verus flow was blocked
-// before this could ever surface. The 8-bit blend lemmas that ARE
-// proven live in verus-verified/src/compositor.rs
-// (lemma_blend_opaque_replaces, lemma_blend_transparent_preserves).
-// Restoring this one requires a spec-fn twin of the 12-bit blend.
-//
-// proof fn lemma_linear_blend_zero_alpha(src: u16, dst: u16)
-//     requires src <= 4095, dst <= 4095,
-//     ensures alpha_blend_linear(src, dst, 0) == ({
-//         let d = dst as u32;
-//         let blend = d * 4095;
-//         // Toolchain drift (SYNTHOS-080 slice (h)): this Verus version has
-//         // no spec_shr for spec-promoted ints; u32 >> 12 is division by
-//         // 4096 for non-negative values, so express it as division.
-//         let shifted = (blend + 2048) / 4096;
-//         let result = src as u32 + shifted;
-//         if result > 4095 { 4095u16 } else { result as u16 }
-//     }),
-// {}
+/// Proof: the zero-alpha case of the additive blend, stated on the
+/// spec twin (restored SYNTHOS-080 slice (l); the original lemma
+/// called the exec fn from ghost code, which Verus forbids, and its
+/// doc claim "src passes through" was wrong — at alpha 0 the output
+/// is src PLUS dst scaled by 4095/4096, clamped).
+proof fn lemma_linear_blend_zero_alpha(src: u16, dst: u16)
+    requires src <= 4095, dst <= 4095,
+    ensures spec_alpha_blend_linear(src, dst, 0) == ({
+        let d = dst as int;
+        let blend = d * 4095;
+        let shifted = (blend + 2048) / 4096;
+        let result = src as int + shifted;
+        if result > 4095 { 4095u16 } else { result as u16 }
+    }),
+{}
 
 } // verus!
 

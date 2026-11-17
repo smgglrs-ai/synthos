@@ -39,10 +39,13 @@ pub use consts::*;
 
 verus! {
 
-// Verus-authoritative constant — shadows the cfg-gated const from `mod
-// consts` during Verus verification, same as typed_pool.rs/spawn.rs
-// pattern (SYNTHOS-080 slice (h): unblocking cargo-verus on this crate).
+// cfg-gated inside verus! (SYNTHOS-080 slice (k)): specs and the
+// struct must see the SAME value, and the Kani harnesses are
+// calibrated to the small (64) bound — same pattern as tensor.rs.
+#[cfg(not(kani))]
 pub const MAX_I8_ELEMS: usize = 4096;
+#[cfg(kani)]
+pub const MAX_I8_ELEMS: usize = 64;
 
 
 // ============================================================================
@@ -71,16 +74,79 @@ pub struct Int32Mat {
 // Specifications
 // ============================================================================
 
+/// FIT-STRENGTHENED (SYNTHOS-080 slice (k), ported from the
+/// tensor mirror): for rows >= 2 the last row's storage must fit,
+/// ((rows - 1) * stride + cols <= MAX). Without it the access-
+/// bounds theorem is FALSE for large strides (the exec checked
+/// constructors enforce it; the spec now documents the real
+/// invariant and makes it provable).
 pub open spec fn i8_well_formed(m: &Int8Mat) -> bool {
     &&& m.rows * m.cols <= MAX_I8_ELEMS
     &&& m.stride >= m.cols
     &&& (m.rows == 0 <==> m.cols == 0)
+    &&& (m.rows >= 2 ==> (m.rows as int - 1) * m.stride + m.cols <= MAX_I8_ELEMS)
 }
 
 pub open spec fn i32_well_formed(m: &Int32Mat) -> bool {
     &&& m.rows * m.cols <= MAX_I8_ELEMS
     &&& m.stride >= m.cols
     &&& (m.rows == 0 <==> m.cols == 0)
+    &&& (m.rows >= 2 ==> (m.rows as int - 1) * m.stride + m.cols <= MAX_I8_ELEMS)
+}
+
+// ============================================================================
+// Arithmetic lemmas (ported from the tensor mirror: this Verus
+// build's nonlinear_arith proves polynomial identities but NOT
+// order facts, so monotone multiplication goes by induction)
+// ============================================================================
+
+proof fn lemma_mul_nonneg(x: int, y: int)
+    requires x >= 0 && y >= 0
+    ensures x * y >= 0
+    decreases y
+{
+    if y == 0 {
+        assert(x * 0 == 0) by (nonlinear_arith);
+    } else {
+        lemma_mul_nonneg(x, y - 1);
+        assert(x * y == x * (y - 1) + x) by (nonlinear_arith);
+    }
+}
+
+proof fn lemma_mul_mono(a: int, b: int, c: int)
+    requires a <= c && 0 <= b
+    ensures a * b <= c * b
+{
+    lemma_mul_nonneg(c - a, b);
+    assert(c * b - a * b == (c - a) * b) by (nonlinear_arith);
+}
+
+/// The access-bounds theorem for fit-strengthened shapes: every
+/// in-shape (row, col) lands strictly inside storage.
+proof fn lemma_access_bounds(rows: usize, stride: usize, cols: usize, row: usize, col: usize)
+    requires
+        rows * cols <= MAX_I8_ELEMS,
+        stride >= cols,
+        (rows == 0 <==> cols == 0),
+        rows >= 2 ==> (rows as int - 1) * stride + cols <= MAX_I8_ELEMS,
+        row < rows,
+        col < cols,
+    ensures
+        (row as int) * (stride as int) + (col as int) < MAX_I8_ELEMS as int,
+        0 <= (row as int) * (stride as int) + (col as int),
+{
+    assert(cols >= 1);
+    assert(rows >= 1);
+    if rows <= 1 {
+        assert(row == 0);
+        assert(rows == 1);
+        lemma_mul_mono(1, cols as int, rows as int);
+        assert(1 * (cols as int) == cols as int) by (nonlinear_arith);
+    } else {
+        assert(row as int <= (rows as int - 1));
+        lemma_mul_mono(row as int, stride as int, rows as int - 1);
+        assert(0 <= col as int);
+    }
 }
 
 // ============================================================================
@@ -98,12 +164,20 @@ impl Int8Mat {
         }
     }
 
-    pub fn rows(&self) -> (res: usize) { self.rows }
-    pub fn cols(&self) -> (res: usize) { self.cols }
+    pub fn rows(&self) -> (res: usize)
+        ensures res == self.rows,
+    { self.rows }
+    pub fn cols(&self) -> (res: usize)
+        ensures res == self.cols,
+    { self.cols }
 
     pub fn get(&self, row: usize, col: usize) -> (res: Option<i8>)
+        requires i8_well_formed(self),
     {
         if row < self.rows && col < self.cols {
+            proof {
+                lemma_access_bounds(self.rows, self.stride, self.cols, row, col);
+            }
             let idx = row * self.stride + col;
             if idx < MAX_I8_ELEMS {
                 Some(self.data[idx])
@@ -116,8 +190,13 @@ impl Int8Mat {
     }
 
     pub fn set(&mut self, row: usize, col: usize, v: i8) -> (res: bool)
+        requires i8_well_formed(&*old(self)),
+        ensures i8_well_formed(&*final(self)),
     {
         if row < self.rows && col < self.cols {
+            proof {
+                lemma_access_bounds(self.rows, self.stride, self.cols, row, col);
+            }
             let idx = row * self.stride + col;
             if idx < MAX_I8_ELEMS {
                 self.data[idx] = v;
@@ -132,8 +211,12 @@ impl Int8Mat {
 }
 
 impl Int32Mat {
-    pub fn rows(&self) -> (res: usize) { self.rows }
-    pub fn cols(&self) -> (res: usize) { self.cols }
+    pub fn rows(&self) -> (res: usize)
+        ensures res == self.rows,
+    { self.rows }
+    pub fn cols(&self) -> (res: usize)
+        ensures res == self.cols,
+    { self.cols }
 
     pub fn zeros(rows: usize, cols: usize) -> (res: Option<Int32Mat>)
     {
@@ -146,8 +229,12 @@ impl Int32Mat {
     }
 
     pub fn get(&self, row: usize, col: usize) -> (res: Option<i32>)
+        requires i32_well_formed(self),
     {
         if row < self.rows && col < self.cols {
+            proof {
+                lemma_access_bounds(self.rows, self.stride, self.cols, row, col);
+            }
             let idx = row * self.stride + col;
             if idx < MAX_I8_ELEMS {
                 Some(self.data[idx])
@@ -160,8 +247,13 @@ impl Int32Mat {
     }
 
     pub fn set(&mut self, row: usize, col: usize, v: i32) -> (res: bool)
+        requires i32_well_formed(&*old(self)),
+        ensures i32_well_formed(&*final(self)),
     {
         if row < self.rows && col < self.cols {
+            proof {
+                lemma_access_bounds(self.rows, self.stride, self.cols, row, col);
+            }
             let idx = row * self.stride + col;
             if idx < MAX_I8_ELEMS {
                 self.data[idx] = v;
@@ -185,29 +277,56 @@ impl Int32Mat {
 /// k <= 4096 (see module doc); the accumulation bound is proven
 /// by Kani for bounded k.
 pub fn i8_matmul(a: &Int8Mat, b: &Int8Mat, out: &mut Int32Mat) -> (res: bool)
+    requires
+        i8_well_formed(a),
+        i8_well_formed(b),
+        i32_well_formed(&*old(out)),
+    ensures
+        i32_well_formed(&*final(out)),
 {
     if a.cols() != b.rows() || out.rows() != a.rows() || out.cols() != b.cols() {
         return false;
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows,
+        invariant
+            i <= a.rows,
+            i8_well_formed(a),
+            i8_well_formed(b),
+            i32_well_formed(out),
         decreases a.rows - i,
     {
         let mut j = 0usize;
         while j < b.cols()
-            invariant j <= b.cols,
+            invariant
+                j <= b.cols,
+                i8_well_formed(a),
+                i8_well_formed(b),
+                i32_well_formed(out),
             decreases b.cols - j,
         {
             let mut acc: i32 = 0;
             let mut k = 0usize;
             while k < a.cols()
-                invariant k <= a.cols,
+                invariant
+                    k <= a.cols,
+                    i8_well_formed(a),
+                    i8_well_formed(b),
+                    // Overflow bound (module doc): |i8 x i8| <= 16384,
+                    // k <= a.cols <= MAX_I8_ELEMS (4096), so
+                    // |acc| <= 16384 * 4096 = 67,108,864 < 2^31.
+                    acc >= -16384 * k as int && acc <= 16384 * k as int,
                 decreases a.cols - k,
             {
                 let av = a.get(i, k).unwrap_or(0);
                 let bv = b.get(k, j).unwrap_or(0);
                 // i8 × i8 widened to i32: no product overflow
+                proof {
+                    assert((av as int) * (bv as int) <= 16384) by (nonlinear_arith)
+                        requires av <= 127, av >= -128, bv <= 127, bv >= -128;
+                    assert((av as int) * (bv as int) >= -16384) by (nonlinear_arith)
+                        requires av <= 127, av >= -128, bv <= 127, bv >= -128;
+                }
                 acc += (av as i32) * (bv as i32);
                 k += 1;
             }
@@ -231,6 +350,12 @@ pub fn requantize_i8(v: i32, scale_num: i32, scale_den: i32, zero_point: i32) ->
     }
     // Fixed-point scale: v * scale_num / scale_den, round half away
     // from zero, computed in i64 to avoid intermediate overflow
+    proof {
+        // |v|, |scale_num| <= 2^31 (i32 range) => |prod| <= 2^62 < 2^63,
+        // and |prod| + scale_den/2 (<= 2^30) stays inside i64.
+        assert((v as int) * (scale_num as int) <= 4611686018427387904) by (nonlinear_arith);
+        assert((v as int) * (scale_num as int) >= -4611686018427387904) by (nonlinear_arith);
+    }
     let prod = (v as i64) * (scale_num as i64);
     let q = if prod >= 0 {
         (prod + scale_den as i64 / 2) / scale_den as i64

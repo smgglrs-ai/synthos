@@ -27,7 +27,6 @@ static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None, LockId::F
 static mut FRAME_BASE_ADDR: usize = 0;
 
 /// Number of frames reserved for page table structures
-const PT_POOL_FRAMES: usize = 512;
 
 /// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
 static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None, LockId::PtFrameAllocator);
@@ -91,25 +90,63 @@ pub fn init(boot_info: &'static BootInfo) {
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
 
     // Seed the dedicated page-table frame pool.
-    // Allocate 2 pages for the allocator struct (8KB) and PT_POOL_FRAMES
-    // contiguous frames as the backing pool. These frames are removed from
-    // the main allocator permanently — the two pools manage disjoint ranges.
+    //
+    // SYNTHOS-080 slice (k): the pool lives at a FIXED low identity
+    // range, phys 0x600000-0x1000000 (6-16MB). With PHYS_MEM_OFFSET
+    // == 0, page-table frames are accessed via the identity map, and
+    // they must therefore live at virtual addresses that (a) are
+    // identity-mapped in EVERY address space (this range is inside
+    // the kernel span PD0[1..8], cloned into all processes) and (b)
+    // can NEVER be user-mapped (it is strictly below
+    // loader::polymer::USER_MIN_VADDR). The previous scheme (pool
+    // allocated from the main allocator, whose region starts around
+    // 16MB) placed PT frames inside the identity range where user
+    // mappings (e.g. the 8MB GPU framebuffer at 0x1400000) also
+    // live — the mapping path's unmap/re-map dance then removed the
+    // very identity entry a page table needed to be reachable,
+    // faulting the kernel (observed intermittently: KERNEL PAGE
+    // FAULT at the fb's 24MB-boundary crossing).
+    //
+    // Assumption (validated on QEMU/OVMF): phys 6-16MB is unused —
+    // the kernel image, bootloader structures, and UEFI allocations
+    // all sit at high addresses (>= 0x3BB00000); low memory below
+    // 1MB is BIOS/firmware. If a future platform places something
+    // at 6-16MB, this pool must move.
+    const PT_POOL_BASE: usize = 0x600000;
+    const PT_POOL_END: usize = 0x1000000; // == loader::polymer::USER_MIN_VADDR
+    debug_assert!(PT_POOL_END > PT_POOL_BASE);
+    let pt_pool_frames = (PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE; // 2560
+
+    // The pool's allocator struct itself comes from the main allocator.
     let pt_alloc_struct = allocate_contiguous_frames(3)
         .expect("PT pool: cannot allocate allocator struct");
     let pt_alloc_ptr = pt_alloc_struct.as_usize() as *mut PageFrameAllocator;
     unsafe {
         core::ptr::write_bytes(pt_alloc_ptr, 0, 1);
-        (*pt_alloc_ptr).set_num_frames(PT_POOL_FRAMES);
+        (*pt_alloc_ptr).set_num_frames(pt_pool_frames);
     }
 
-    let pt_pool_base = allocate_contiguous_frames(PT_POOL_FRAMES)
-        .expect("PT pool: cannot reserve frames");
-    unsafe { PT_FRAME_BASE_ADDR = pt_pool_base.as_usize(); }
+    // If the main allocator's managed region overlaps the pool range,
+    // mark the pool frames used there so data allocations can never
+    // hand them out.
+    {
+        let base = unsafe { FRAME_BASE_ADDR };
+        if base < PT_POOL_END {
+            let lo = if PT_POOL_BASE > base { (PT_POOL_BASE - base) / PAGE_SIZE } else { 0 };
+            let hi = (PT_POOL_END - base) / PAGE_SIZE;
+            let alloc = unsafe { &mut *allocator_mut_ptr };
+            for f in lo..hi {
+                alloc.mark_used(PageFrame::new(f));
+            }
+        }
+    }
+
+    unsafe { PT_FRAME_BASE_ADDR = PT_POOL_BASE; }
     *PT_FRAME_ALLOCATOR.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
 
-    log_debug!("PT pool: initialized\n\r");
-    log_debug_val!("  PT pool: base=", hex pt_pool_base.as_usize() as u64);
-    log_debug_val!("  PT pool: frames=", dec PT_POOL_FRAMES as u64);
+    log_debug!("PT pool: initialized (low identity range)\n\r");
+    log_debug_val!("  PT pool: base=", hex PT_POOL_BASE as u64);
+    log_debug_val!("  PT pool: frames=", dec pt_pool_frames as u64);
 }
 
 /// Find the largest usable memory region from bootloader info
@@ -244,9 +281,9 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 static PT_ALLOC_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
-    // Fast path: the fixed PT pool. Scoped so the PT-pool lock is released
-    // before any fallback — FrameAllocator and PtFrameAllocator are both
-    // level-0 leaf locks (LOCK_ORDER.md) and must not nest.
+    // Fast path: the fixed low-identity PT pool. Scoped so the PT-pool
+    // lock is released before anything else — FrameAllocator and
+    // PtFrameAllocator are both level-0 leaf locks (LOCK_ORDER.md).
     {
         let allocator = PT_FRAME_ALLOCATOR.lock();
 
@@ -267,16 +304,16 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
         }
     } // PT-pool lock released here
 
-    // SYNTHOS-080: the fixed PT pool (512 frames, ~8 per process)
-    // silently capped the system at ~64 processes regardless of the
-    // boot-derived limit. Fall back to the main frame allocator — a
-    // separate leaf acquisition, after the pool lock is dropped. Safe
-    // because the user-code physical range is structurally reserved
-    // (see init), so main-allocator frames are reachable via the
-    // identity map in process context.
+    // SYNTHOS-080 slice (k): pool exhausted — NO main-allocator
+    // fallback. With PHYS_MEM_OFFSET == 0, PT frames are reached via
+    // the identity map, so a frame from the main allocator (whose
+    // region is >= 16MB, where user mappings live) can collide with
+    // a user mapping and fault the kernel mid-map (observed on the
+    // GPU framebuffer path). The pool is 2560 frames (5x the old
+    // 512); exhaustion is a clean mapping failure instead.
     let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
-    crate::serial_println!("PT pool exhausted after {} allocations (pool={} frames), falling back to main allocator", count, PT_POOL_FRAMES);
-    allocate_frame().map_err(|_| MemoryError::OutOfMemory)
+    crate::serial_println!("PT pool exhausted after {} allocations — mapping fails cleanly (no unsafe fallback)", count);
+    Err(MemoryError::OutOfMemory)
 }
 
 /// Allocate a page-table frame (short form)
