@@ -289,11 +289,33 @@ notes: |
     including the new one): 15 pass, 2 intractable. Boot test and
     process-limit flood test re-run green on the final kernel
     (lock-restructure commit included).
+  - 2026-11-17: slice (i) closed. The two intractable data harnesses
+    (verify_read_returns_written_data, verify_write_respects_
+    permissions) turned out to be FULLY CONCRETE — no kani::any()
+    anywhere — so Kani added no verification value over plain
+    execution while CBMC could not even complete their formula.
+    Converted to #[cfg(test)] host unit tests (ramfs::concrete_
+    tests): identical concrete coverage, microseconds instead of
+    90+ minutes. run-tests.sh: 34 catalyst-verified tests green.
+    Final fishtank run of every remaining harness in the three
+    touched files: 16/16 PASS, 0 failures (spawn 4, io_capabilities
+    4, ramfs 8 incl. the new verify_file_full_rejected). The
+    verification debt found by the SYNTHOS-080 audit is fully
+    cleared: what was 11 pass / 3 red-since-creation / 2
+    intractable is now 16 Kani-verified + 2 concrete unit tests.
+    Harness-authoring lessons recorded: (1) an unwind bound must
+    cover the loop's real iteration count — a concrete fill loop
+    to MAX needs unwind MAX+1, and a too-small bound silently
+    converts a proof into a permanent red harness (and can mask
+    harness bugs — the OOB names slice); (2) a #[kani::proof] on
+    fully-concrete inputs is a slow unit test — write #[test]
+    instead; (3) the model's fds table rides along in every SSA
+    version of RamFsModel, bounding how many API calls a harness
+    can afford (slice (j) remains: split the model if more
+    API-heavy harnesses are needed).
   - Remaining slices: (b) runtime-length tables (drop the hard
     cap) only if 256 ever binds; (h) the Verus re-run once
-    catalyst-verified's tensor.rs toolchain drift is fixed; (i)
-    re-scope the two intractable ramfs data harnesses (split the
-    model or shrink carried state); (j) consider a model-level fix
-    for the SSA bloat (the fds table riding along in every
-    RamFsModel SSA version) which would also shrink the healthy
-    harnesses' cost.
+    catalyst-verified's tensor.rs toolchain drift is fixed; (j)
+    split the RamFsModel (files vs fds) if more API-heavy Kani
+    harnesses are needed — the combined struct bounds harness
+    size via SSA cloning.
