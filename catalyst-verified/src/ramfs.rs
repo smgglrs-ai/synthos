@@ -546,7 +546,6 @@ mod verification {
         assert!(fs.fd_active(pid1, fd1));
     }
 
-    #[kani::proof]
     // SYNTHOS-080 slice (i): moved to #[cfg(test)] concrete_tests below —
     // fully concrete (no kani::any()); Kani adds no verification value
     // over plain execution, while CBMC cannot complete its formula.
@@ -570,7 +569,6 @@ mod verification {
         assert!(r == Err(FsError::InvalidFd));
     }
 
-    #[kani::proof]
     // SYNTHOS-080 slice (i): moved to #[cfg(test)] concrete_tests below —
     // this harness is fully concrete (no kani::any()), so Kani adds no
     // verification value over plain execution, while CBMC cannot complete
