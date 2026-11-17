@@ -263,7 +263,13 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    // Exhaustion loop runs MAX_PROCESSES (256, the verus! shadow
+    // const) iterations and allocate_raw's scan is also bounded by
+    // it — both concrete fill loops (the harness state is fully
+    // concrete; no symbolic forking), so the full unwind is cheap.
+    // unwind(5) starved them (pre-existing failure; SYNTHOS-080
+    // slice (g)).
+    #[kani::unwind(260)]
     fn verify_pid_allocation_bounded() {
         let mut alloc = PidAllocator::new();
         for _ in 0..MAX_PROCESSES {

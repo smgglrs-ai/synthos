@@ -470,7 +470,12 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    // The exhaustion loop runs MAX_FILES (128) iterations, and
+    // create_file's internal scan is also bounded by MAX_FILES —
+    // both are concrete fill loops (no symbolic forking), so the
+    // full unwind is cheap. unwind(5) starved them (pre-existing
+    // failure; SYNTHOS-080 slice (g)).
+    #[kani::unwind(135)]
     fn verify_file_capacity_bounded() {
         let mut fs = RamFsModel::new();
         let names: [u8; 4] = [b'A', b'B', b'C', b'D'];
@@ -572,7 +577,11 @@ mod verification {
     }
 
     #[kani::proof]
-    #[kani::unwind(5)]
+    // open_fd's exhaustion loop runs MAX_FDS_PER_PROCESS (16)
+    // iterations, but the single create_file call scans MAX_FILES
+    // (128) slots — concrete fill loops, full unwind is cheap
+    // (SYNTHOS-080 slice (g); unwind(5) starved them).
+    #[kani::unwind(135)]
     fn verify_fd_capacity_bounded() {
         let mut fs = RamFsModel::new();
         let name = make_name(0);
