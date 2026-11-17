@@ -263,10 +263,37 @@ notes: |
     Environment note: fishtank's clone needed git submodule update
     --init (third_party/verus) and its .lean/activity.log dirtied
     the tree (stash before pull).
+  - 2026-11-17: slice (g) closed for the capacity family. Root causes
+    found: (1) all three capacity_bounded harnesses were starved by
+    unwind(5) against concrete fill loops — raised to the natural
+    bounds (pid_allocation 260, fd_capacity 135); they now verify.
+    (2) verify_file_capacity_bounded had a REAL harness bug that the
+    unwind failure had masked since creation: it indexed a 4-element
+    name array with i..i+1 for i up to MAX_FILES-1 (out-of-bounds
+    slice; Kani exposed it the moment the unwinding was fixed).
+    Re-scoped into verify_file_capacity_bounded (API-level
+    fill-and-count on a 2-create sample — the tractable budget,
+    since the model carries the full fds table and every SSA
+    version of fs clones it; needs 32G) and a new
+    verify_file_full_rejected (white-box full-table prefill;
+    create_file still executes both real scans — passes at 16G).
+    Net: the exhaustion property is now VERIFIED where it was
+    previously red-since-creation. Remaining hard pair:
+    verify_read_returns_written_data and verify_write_respects_
+    permissions are CBMC-intractable at current table sizes (90 min
+    + 64G insufficient; the propositional reduction of the
+    fds-table-carrying model with symbolic data does not complete;
+    same on the original 64-const code). Re-scoping direction
+    recorded: split the model or shrink carried state in these two
+    harnesses. Tally for the three touched files (17 harnesses
+    including the new one): 15 pass, 2 intractable. Boot test and
+    process-limit flood test re-run green on the final kernel
+    (lock-restructure commit included).
   - Remaining slices: (b) runtime-length tables (drop the hard
-    cap) only if 256 ever binds; (g) fix or re-scope the five
-    pre-existing red/heavy harnesses found by the (e) audit
-    (unwind bounds for the capacity_bounded family; slicing or
-    case reduction for the data-heavy ramfs pair); (h) the Verus
-    re-run once catalyst-verified's tensor.rs toolchain drift is
-    fixed.
+    cap) only if 256 ever binds; (h) the Verus re-run once
+    catalyst-verified's tensor.rs toolchain drift is fixed; (i)
+    re-scope the two intractable ramfs data harnesses (split the
+    model or shrink carried state); (j) consider a model-level fix
+    for the SSA bloat (the fds table riding along in every
+    RamFsModel SSA version) which would also shrink the healthy
+    harnesses' cost.
