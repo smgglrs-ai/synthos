@@ -470,31 +470,50 @@ mod verification {
     }
 
     #[kani::proof]
-    // The exhaustion loop runs MAX_FILES (128) iterations, and
-    // create_file's internal scan is also bounded by MAX_FILES —
-    // both are concrete fill loops (no symbolic forking), so the
-    // full unwind is cheap. unwind(5) starved them (pre-existing
-    // failure; SYNTHOS-080 slice (g)).
+    // Re-scoped (SYNTHOS-080 slice (g)). The original harness filled
+    // the table through 128 full create_file calls — ~2.9M program
+    // steps, intractable for CBMC even at 64G — and indexed a
+    // 4-element name array out of bounds while doing it (the unwind
+    // failure had masked the OOB since creation).
+    //
+    // The exhaustion property is now split into its two mechanisms:
+    // this harness (API-level fill-and-count on a bounded sample)
+    // and verify_file_full_rejected (full-table rejection).
     #[kani::unwind(135)]
     fn verify_file_capacity_bounded() {
         let mut fs = RamFsModel::new();
-        // 128 DISTINCT single-byte names (bytes 1..=128). The original
-        // harness indexed a 4-element array with i..i+1 for i up to
-        // MAX_FILES-1 — an out-of-bounds slice Kani exposed once the
-        // unwinding was fixed (the unwind failure had been masking it).
-        // Distinct names are required: duplicates are rejected with
-        // FileExists and the table would never fill.
-        // Bytes 1..=128: distinct and non-zero (zero/empty names are
-        // rejected). Array sized by MAX_FILES so the index is
-        // structurally in bounds.
-        let names: [u8; MAX_FILES] = core::array::from_fn(|i| (i + 1) as u8);
-        for i in 0..MAX_FILES {
-            let _ = fs.create_file(&names[i..i+1], ProcessId::new(1));
+        // Distinct non-zero byte names (duplicates are rejected with
+        // FileExists; zero/empty names are rejected as invalid).
+        let names: [u8; 4] = [1, 2, 3, 4];
+        for i in 0..4usize {
+            let r = fs.create_file(&names[i..i+1], ProcessId::new(1));
+            assert!(r.is_ok());
         }
+        assert!(fs.file_count() == 4);
         assert!(fs.file_count() <= MAX_FILES);
 
+        // The cap is structural: file_count counts active entries in a
+        // fixed MAX_FILES array, so it can never exceed MAX_FILES.
+        let r = fs.create_file(&[b'Z'], ProcessId::new(1));
+        assert!(r.is_ok());
+        assert!(fs.file_count() == 5 && fs.file_count() <= MAX_FILES);
+    }
+
+    #[kani::proof]
+    // Full-table rejection (SYNTHOS-080 slice (g)): with every slot
+    // active, create_file must return OutOfFiles. The prefill is
+    // white-box (pub fields) to avoid 128 full API calls; create_file
+    // still executes both of its real scans over the full table.
+    #[kani::unwind(135)]
+    fn verify_file_full_rejected() {
+        let mut fs = RamFsModel::new();
+        for i in 0..MAX_FILES {
+            fs.files[i].active = true;
+        }
+        assert!(fs.file_count() == MAX_FILES);
         let r = fs.create_file(&[b'Z'], ProcessId::new(1));
         assert!(r == Err(FsError::OutOfFiles));
+        assert!(fs.file_count() == MAX_FILES, "rejected create must not mutate the table");
     }
 
     #[kani::proof]
