@@ -28,21 +28,23 @@ use builtin_macros::*;
 
 use crate::tensor::Tensor2;
 
-verus! {
+// NOTE (SYNTHOS-080 slice (h)): this file is NOT under verus!{} — this
+// Verus build panics on exec f32 arithmetic inside verus! blocks
+// (rust_to_vir_base get_range Float(32)). The fast kernels are the
+// unverified-by-design path (SYNTHOS-075/042); value properties are
+// covered by the Kani harnesses below.
 
 /// out = a^T. Shapes: a is m×k, out is k×m.
-pub fn transpose(a: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn transpose(a: &Tensor2, out: &mut Tensor2) -> bool
 {
     if out.rows() != a.cols() || out.cols() != a.rows() {
         return false;
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < a.cols()
-            invariant j <= a.cols(),
         {
             let av = a.get(i, j).unwrap_or(0.0);
             let _ = out.set(j, i, av);
@@ -58,24 +60,21 @@ pub fn transpose(a: &Tensor2, out: &mut Tensor2) -> (res: bool)
 ///
 /// Accumulation order over k is ascending — identical to the
 /// reference matmul — so results are bit-exact.
-pub fn matmul_fast(a: &Tensor2, b_t: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn matmul_fast(a: &Tensor2, b_t: &Tensor2, out: &mut Tensor2) -> bool
 {
     if a.cols() != b_t.cols() || out.rows() != a.rows() || out.cols() != b_t.rows() {
         return false;
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < b_t.rows()
-            invariant j <= b_t.rows(),
         {
             // Contiguous dot product: row i of a · row j of bᵗ
             let mut acc = 0.0f32;
             let mut k = 0usize;
             while k < a.cols()
-                invariant k <= a.cols(),
             {
                 let av = a.get(i, k).unwrap_or(0.0);
                 let bv = b_t.get(j, k).unwrap_or(0.0);
@@ -101,7 +100,7 @@ pub const BLOCK: usize = 2;
 /// order (tile-by-tile, ascending within tiles) starting from an
 /// explicit zero — the same order as the reference matmul — so
 /// results are bit-exact.
-pub fn matmul_blocked(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn matmul_blocked(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 {
     if a.cols() != b.rows() || out.rows() != a.rows() || out.cols() != b.cols() {
         return false;
@@ -115,30 +114,24 @@ pub fn matmul_blocked(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool
 
     let mut ii = 0usize;
     while ii < m
-        invariant ii <= m,
     {
         let i_hi = core::cmp::min(ii + BLOCK, m);
         let mut jj = 0usize;
         while jj < n
-            invariant jj <= n,
         {
             let j_hi = core::cmp::min(jj + BLOCK, n);
             let mut kk = 0usize;
             while kk < k_dim
-                invariant kk <= k_dim,
             {
                 let k_hi = core::cmp::min(kk + BLOCK, k_dim);
                 let mut i = ii;
                 while i < i_hi
-                    invariant i <= i_hi,
                 {
                     let mut j = jj;
                     while j < j_hi
-                        invariant j <= j_hi,
                     {
                         let mut k = kk;
                         while k < k_hi
-                            invariant k <= k_hi,
                         {
                             let av = a.get(i, k).unwrap_or(0.0);
                             let bv = b.get(k, j).unwrap_or(0.0);
@@ -166,7 +159,7 @@ pub fn matmul_blocked(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool
 /// element (acc from 0.0 ascending k, then prev + acc, then max
 /// with 0.0), so it is bit-exact to the composition of the
 /// reference operators.
-pub fn matmul_add_relu(prev: &Tensor2, a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn matmul_add_relu(prev: &Tensor2, a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 {
     if a.cols() != b.rows()
         || out.rows() != a.rows() || out.cols() != b.cols()
@@ -176,16 +169,13 @@ pub fn matmul_add_relu(prev: &Tensor2, a: &Tensor2, b: &Tensor2, out: &mut Tenso
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < b.cols()
-            invariant j <= b.cols(),
         {
             let mut acc = 0.0f32;
             let mut k = 0usize;
             while k < a.cols()
-                invariant k <= a.cols(),
             {
                 let av = a.get(i, k).unwrap_or(0.0);
                 let bv = b.get(k, j).unwrap_or(0.0);
@@ -202,7 +192,6 @@ pub fn matmul_add_relu(prev: &Tensor2, a: &Tensor2, b: &Tensor2, out: &mut Tenso
     true
 }
 
-} // verus!
 
 // ============================================================================
 // Kani Verification Harnesses — dual-pipeline equivalence proofs

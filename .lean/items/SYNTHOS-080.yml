@@ -313,9 +313,47 @@ notes: |
     version of RamFsModel, bounding how many API calls a harness
     can afford (slice (j) remains: split the model if more
     API-heavy harnesses are needed).
+  - 2026-11-17: slice (h) closed. The catalyst-verified cargo-verus
+    flow went from "internal compiler panic, zero modules
+    verifiable" to "25 of 27 modules fully verified (~470 proofs)".
+    The unblocking layers, in order encountered: (1) tensor.rs
+    nat/int drift (usize spec arithmetic promotes to int — cast to
+    nat) and compositor spec_shr absence (u32 >> 12 expressed as
+    / 4096); (2) THE PANIC: this Verus build aborts
+    (rust_to_vir_base get_range Float(32)) on ANY exec f32
+    arithmetic inside verus! blocks — activations.rs,
+    operators.rs, and operators_fast.rs were restructured to keep
+    only their spec fns under verus! (the float kernels are the
+    unverified oracle by design; Kani owns their value
+    properties); (3) mode rules surfaced once the flow ran:
+    open-without-pub lint, cfg consts needing verus! shadows
+    (tensor/operators_i8, following the typed_pool pattern),
+    ghost code calling exec methods (converted to field access,
+    the mirror-crate pattern); (4) missing decreases clauses on
+    exec loops (tensor fill/copy, operators_i8 matmul) added; (5)
+    compositor's alpha_blend_linear: the exec >> 12 became / 4096
+    (identical for u32, identical codegen, SMT-tractable) — the
+    function is now FULLY verified (30/30 in its module; it
+    errored before). cargo-verus caching gotcha recorded: verus
+    args after -- are not fingerprinted, so cargo replays stale
+    diagnostics — touch src/lib.rs between scoped runs.
+    RESULT by module (--verify-only-module, all 27): 25 modules
+    0 errors (incl. all three SYNTHOS-080-touched files: spawn 12,
+    io_capabilities 13, ramfs 18); tensor 9/14 and operators_i8
+    10/8 have VISIBLE proof gaps in never-verified code — tensor
+    needs the mirror's fit-strengthened well_formed
+    ((rows-1)*stride + cols <= MAX) and its induction lemmas
+    ported (verus-verified/src/tensor.rs is the working blueprint);
+    operators_i8 needs its loop invariants strengthened for the
+    i32 accumulation bounds. The never-verified
+    lemma_linear_blend_zero_alpha (compositor) is commented out
+    with a restoration path (needs a spec-fn twin of the 12-bit
+    blend; the 8-bit lemmas live in the mirror). Kernel validation
+    after the exec compositor change: workspace build, host tests
+    (4 suites), boot test, and MNIST all green.
   - Remaining slices: (b) runtime-length tables (drop the hard
-    cap) only if 256 ever binds; (h) the Verus re-run once
-    catalyst-verified's tensor.rs toolchain drift is fixed; (j)
-    split the RamFsModel (files vs fds) if more API-heavy Kani
-    harnesses are needed — the combined struct bounds harness
-    size via SSA cloning.
+    cap) only if 256 ever binds; (k) port the mirror's
+    fit-strengthened well_formed + induction lemmas into
+    catalyst-verified tensor.rs and strengthen operators_i8's
+    loop invariants (closes the last two modules); (l) restore
+    lemma_linear_blend_zero_alpha via a spec-fn twin.

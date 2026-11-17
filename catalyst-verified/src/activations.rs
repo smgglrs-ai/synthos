@@ -21,11 +21,15 @@ use builtin_macros::*;
 
 use crate::tensor::Tensor2;
 
-verus! {
-
 // ============================================================================
 // exp — range reduction + polynomial + exponent bit shift
 // ============================================================================
+//
+// NOTE (SYNTHOS-080 slice (h)): this file is NOT under verus!{} — this
+// Verus build panics on exec f32 arithmetic inside verus! blocks
+// (rust_to_vir_base get_range Float(32)). The float kernels are the
+// unverified oracle by design (SYNTHOS-075); their value properties are
+// covered by the Kani harnesses below.
 
 /// ln(2) and 1/ln(2) as f32 constants.
 const LN2: f32 = 0.693_147_2;
@@ -42,7 +46,7 @@ const INV_LN2: f32 = 1.442_695;
 ///   exponent-field bits (n + 127 in [11, 254] — always valid)
 ///
 /// exp(0) is EXACTLY 1.0 (n=0, r=0, P(0)=1, 2^0=1).
-pub fn exp_f32(x: f32) -> (res: f32)
+pub fn exp_f32(x: f32) -> f32
 {
     if x > 88.0 {
         return 33_000_000_000_000_000_000_000_000_000_000_000.0; // ~3.3e37 < f32::MAX
@@ -83,7 +87,7 @@ pub fn exp_f32(x: f32) -> (res: f32)
 /// positive f32 range used by layernorm. Deterministic — same
 /// input, same output bits — which is what verification wants.
 /// x <= 0 or NaN: returns 0.0 (documented degenerate behavior).
-pub fn inv_sqrt_f32(x: f32) -> (res: f32)
+pub fn inv_sqrt_f32(x: f32) -> f32
 {
     if !(x > 0.0) {
         return 0.0; // covers <= 0 and NaN
@@ -94,7 +98,6 @@ pub fn inv_sqrt_f32(x: f32) -> (res: f32)
     let half_x = 0.5 * x;
     let mut k = 0usize;
     while k < 4
-        invariant k <= 4,
     {
         y = y * (1.5 - half_x * y * y);
         k += 1;
@@ -111,7 +114,7 @@ pub fn inv_sqrt_f32(x: f32) -> (res: f32)
 /// out[0][j] = exp(x[0][j] - max) / Σ exp(x[0][k] - max).
 /// Uses the first `len` columns of row 0. Returns false if the
 /// shapes mismatch or len is 0 / beyond cols.
-pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
+pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
 {
     if x.rows() == 0 || out.rows() == 0 || out.cols() < x.cols() || len == 0 || len > x.cols() {
         return false;
@@ -120,7 +123,6 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     let mut max = f32::NEG_INFINITY;
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         let v = x.get(0, j).unwrap_or(f32::NEG_INFINITY);
         if v > max {
@@ -132,7 +134,6 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     let mut sum = 0.0f32;
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         let e = exp_f32(x.get(0, j).unwrap_or(0.0) - max);
         let _ = out.set(0, j, e);
@@ -145,7 +146,6 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     }
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         let e = out.get(0, j).unwrap_or(0.0);
         let _ = out.set(0, j, e / sum);
@@ -161,7 +161,7 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
 /// Layernorm the first row (len columns):
 /// out[j] = (x[j] - mean) / sqrt(var + eps), eps = 1e-5.
 /// Constant rows map to 0 (var = 0 guard).
-pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
+pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
 {
     if x.rows() == 0 || out.rows() == 0 || out.cols() < x.cols() || len == 0 || len > x.cols() {
         return false;
@@ -170,7 +170,6 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     let mut sum = 0.0f32;
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         sum += x.get(0, j).unwrap_or(0.0);
         j += 1;
@@ -180,7 +179,6 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     let mut vsum = 0.0f32;
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         let d = x.get(0, j).unwrap_or(0.0) - mean;
         vsum += d * d;
@@ -191,7 +189,6 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     if var <= 1e-12 {
         let mut j = 0usize;
         while j < len
-            invariant j <= len,
         {
             let _ = out.set(0, j, 0.0);
             j += 1;
@@ -201,7 +198,6 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     let inv = inv_sqrt_f32(var + 1e-5);
     let mut j = 0usize;
     while j < len
-        invariant j <= len,
     {
         let d = x.get(0, j).unwrap_or(0.0) - mean;
         let _ = out.set(0, j, d * inv);
@@ -209,8 +205,6 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> (res: bool)
     }
     true
 }
-
-} // verus!
 
 // ============================================================================
 // Kani Verification Harnesses

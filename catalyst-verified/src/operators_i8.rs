@@ -39,6 +39,12 @@ pub use consts::*;
 
 verus! {
 
+// Verus-authoritative constant — shadows the cfg-gated const from `mod
+// consts` during Verus verification, same as typed_pool.rs/spawn.rs
+// pattern (SYNTHOS-080 slice (h): unblocking cargo-verus on this crate).
+pub const MAX_I8_ELEMS: usize = 4096;
+
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -185,16 +191,19 @@ pub fn i8_matmul(a: &Int8Mat, b: &Int8Mat, out: &mut Int32Mat) -> (res: bool)
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
+        invariant i <= a.rows,
+        decreases a.rows - i,
     {
         let mut j = 0usize;
         while j < b.cols()
-            invariant j <= b.cols(),
+            invariant j <= b.cols,
+            decreases b.cols - j,
         {
             let mut acc: i32 = 0;
             let mut k = 0usize;
             while k < a.cols()
-                invariant k <= a.cols(),
+                invariant k <= a.cols,
+                decreases a.cols - k,
             {
                 let av = a.get(i, k).unwrap_or(0);
                 let bv = b.get(k, j).unwrap_or(0);

@@ -47,6 +47,12 @@ pub use consts::*;
 
 verus! {
 
+// Verus-authoritative constant — shadows the cfg-gated const from `mod
+// consts` during Verus verification, same as typed_pool.rs/spawn.rs
+// pattern (SYNTHOS-080 slice (h): unblocking cargo-verus on this crate).
+pub const MAX_TENSOR_ELEMS: usize = 4096;
+
+
 // ============================================================================
 // Types
 // ============================================================================
@@ -75,7 +81,10 @@ pub struct Tensor2 {
 /// Linear storage offset of element (r, c).
 pub open spec fn index_of(rows: usize, stride: usize, r: usize, c: usize) -> nat
 {
-    r * stride + c
+    // Toolchain drift (SYNTHOS-080 slice (h)): usize arithmetic in specs
+    // promotes to int in this Verus version; the operands are usize
+    // (non-negative), so the cast to nat is exact.
+    (r * stride + c) as nat
 }
 
 /// Shape/storage invariants that make every access safe.
@@ -259,6 +268,7 @@ impl Tensor2 {
             invariant
                 r <= self.rows,
                 well_formed(self),
+            decreases self.rows - r,
         {
             let mut c = 0usize;
             while c < self.cols
@@ -266,6 +276,7 @@ impl Tensor2 {
                     c <= self.cols,
                     r <= self.rows,
                     well_formed(self),
+                decreases self.cols - c,
             {
                 let idx = r * self.stride + c;
                 if idx < MAX_TENSOR_ELEMS {
@@ -291,6 +302,7 @@ impl Tensor2 {
                 r <= self.rows,
                 well_formed(self),
                 well_formed(src),
+            decreases self.rows - r,
         {
             let mut c = 0usize;
             while c < self.cols
@@ -299,6 +311,7 @@ impl Tensor2 {
                     r <= self.rows,
                     well_formed(self),
                     well_formed(src),
+                decreases self.cols - c,
             {
                 if let Some(v) = src.get(r, c) {
                     let _ok = self.set(r, c, v);

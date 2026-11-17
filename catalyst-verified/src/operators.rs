@@ -30,15 +30,15 @@ verus! {
 
 /// Shape compatibility for out = a × b.
 pub open spec fn matmul_shapes_ok(a: &Tensor2, b: &Tensor2, out: &Tensor2) -> bool {
-    &&& a.cols() == b.rows()
-    &&& out.rows() == a.rows()
-    &&& out.cols() == b.cols()
+    &&& a.cols == b.rows
+    &&& out.rows == a.rows
+    &&& out.cols == b.cols
 }
 
 /// Shape compatibility for elementwise out = a ⊕ b.
 pub open spec fn elemwise_shapes_ok(a: &Tensor2, b: &Tensor2, out: &Tensor2) -> bool {
-    &&& a.rows() == b.rows() && a.cols() == b.cols()
-    &&& out.rows() == a.rows() && out.cols() == a.cols()
+    &&& a.rows == b.rows && a.cols == b.cols
+    &&& out.rows == a.rows && out.cols == a.cols
 }
 
 // ============================================================================
@@ -46,16 +46,30 @@ pub open spec fn elemwise_shapes_ok(a: &Tensor2, b: &Tensor2, out: &Tensor2) -> 
 // ============================================================================
 
 /// Spec helper: out has the shape matmul writes.
-open spec fn well_formed_out(out: &Tensor2, a: &Tensor2) -> bool {
-    out.rows() == a.rows() && out.cols() >= 0
+/// (pub: `open` requires the symbol to be visible — surfaced by the
+/// SYNTHOS-080 slice (h) unblocking of cargo-verus on this crate)
+pub open spec fn well_formed_out(out: &Tensor2, a: &Tensor2) -> bool {
+    out.rows == a.rows && out.cols >= 0
 }
 
+} // verus!
+
+// ============================================================================
+// Exec float kernels — NOT under verus!{}
+//
+// NOTE (SYNTHOS-080 slice (h)): this Verus build panics on exec f32
+// arithmetic inside verus! blocks (rust_to_vir_base get_range
+// Float(32)). These kernels were therefore never deductively
+// verified; their value properties are covered by the Kani
+// harnesses below (dual-pipeline equivalence against the verified
+// int8 path).
+// ============================================================================
 
 /// out = a × b (naive triple loop, fixed evaluation order:
 /// accumulate over k ascending).
 ///
 /// Returns false (out untouched) on shape mismatch.
-pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 {
     // Exec form of matmul_shapes_ok (spec fns are erased, not callable)
     if a.cols() != b.rows() || out.rows() != a.rows() || out.cols() != b.cols() {
@@ -63,24 +77,13 @@ pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant
-            i <= a.rows(),
-            well_formed_out(out, a),
     {
         let mut j = 0usize;
         while j < b.cols()
-            invariant
-                j <= b.cols(),
-                i < a.rows(),
-                well_formed_out(out, a),
         {
             let mut acc = 0.0f32;
             let mut k = 0usize;
             while k < a.cols()
-                invariant
-                    k <= a.cols(),
-                    j < b.cols(),
-                    well_formed_out(out, a),
             {
                 let av = a.get(i, k).unwrap_or(0.0);
                 let bv = b.get(k, j).unwrap_or(0.0);
@@ -100,7 +103,7 @@ pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
 // ============================================================================
 
 /// out = a + b. Returns false on shape mismatch (no partial writes).
-pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 {
     // Exec form of elemwise_shapes_ok
     if a.rows() != b.rows() || a.cols() != b.cols()
@@ -109,11 +112,9 @@ pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < a.cols()
-            invariant j <= a.cols(),
         {
             let av = a.get(i, j).unwrap_or(0.0);
             let bv = b.get(i, j).unwrap_or(0.0);
@@ -126,18 +127,16 @@ pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
 }
 
 /// out = a * s.
-pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> (res: bool)
+pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> bool
 {
     if a.rows() != out.rows() || a.cols() != out.cols() {
         return false;
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < a.cols()
-            invariant j <= a.cols(),
         {
             let av = a.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av * s);
@@ -150,7 +149,7 @@ pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> (res: bool)
 
 /// out = a + s·b (axpy). The foundation the fused fast path will be
 /// checked against.
-pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> bool
 {
     // Exec form of elemwise_shapes_ok
     if a.rows() != b.rows() || a.cols() != b.cols()
@@ -159,11 +158,9 @@ pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> (res: 
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < a.cols()
-            invariant j <= a.cols(),
         {
             let av = a.get(i, j).unwrap_or(0.0);
             let bv = b.get(i, j).unwrap_or(0.0);
@@ -178,18 +175,16 @@ pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> (res: 
 /// out = max(a, 0) elementwise. f32::max ignores NaN (returns the
 /// non-NaN operand), so relu(NaN) = 0 — a deliberate, documented
 /// choice: the executor must never propagate NaN from an activation.
-pub fn relu(a: &Tensor2, out: &mut Tensor2) -> (res: bool)
+pub fn relu(a: &Tensor2, out: &mut Tensor2) -> bool
 {
     if a.rows() != out.rows() || a.cols() != out.cols() {
         return false;
     }
     let mut i = 0usize;
     while i < a.rows()
-        invariant i <= a.rows(),
     {
         let mut j = 0usize;
         while j < a.cols()
-            invariant j <= a.cols(),
         {
             let av = a.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av.max(0.0));
@@ -211,7 +206,7 @@ pub fn relu(a: &Tensor2, out: &mut Tensor2) -> (res: bool)
 /// this slice float-only; the true int8 kernel lands with the fast
 /// path, where its bit-exact equivalence to this reference is the
 /// dual-pipeline proof obligation.
-pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> (res: f32)
+pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> f32
 {
     if !(scale > 0.0) {
         // Degenerate scale: return the zero point (documented
@@ -234,12 +229,10 @@ pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> (res: f32)
 }
 
 /// Inverse of quantize_i8: (q - zero_point) * scale.
-pub fn dequantize_i8(q: f32, scale: f32, zero_point: i32) -> (res: f32)
+pub fn dequantize_i8(q: f32, scale: f32, zero_point: i32) -> f32
 {
     (q - zero_point as f32) * scale
 }
-
-} // verus!
 
 // ============================================================================
 // Kani Verification Harnesses

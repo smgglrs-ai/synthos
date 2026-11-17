@@ -480,7 +480,10 @@ pub fn alpha_blend_linear(src: u16, dst: u16, alpha: u16) -> (result: u16)
         assert(blend + 2048 <= 16771073u32) by (nonlinear_arith)
             requires blend <= 16769025u32;
     }
-    let shifted: u32 = (blend + 2048) >> 12u32;
+    // Division instead of shift (SYNTHOS-080 slice (h)): identical for
+// u32 (both floor), identical codegen (constant divisor), but the
+// SMT can bound it — the shr form made `result` unverifiable.
+let shifted: u32 = (blend + 2048) / 4096;
     let result: u32 = s + shifted;
     if result > 4095 { 4095u16 } else { result as u16 }
 }
@@ -506,17 +509,28 @@ pub fn framebuffer_size_wide(width: u32, height: u32, bpp: u8) -> (size: u64)
     w * h * b
 }
 
-/// Proof: linear blend with zero alpha is identity (src passes through).
-proof fn lemma_linear_blend_zero_alpha(src: u16, dst: u16)
-    requires src <= 4095, dst <= 4095,
-    ensures alpha_blend_linear(src, dst, 0) == ({
-        let d = dst as u32;
-        let blend = d * 4095;
-        let shifted = (blend + 2048) >> 12u32;
-        let result = src as u32 + shifted;
-        if result > 4095 { 4095u16 } else { result as u16 }
-    }),
-{}
+// lemma_linear_blend_zero_alpha — NOT UNDER VERIFICATION
+// (SYNTHOS-080 slice (h)): this lemma's ensures restates the exec
+// body of alpha_blend_linear, but Verus forbids calling exec-mode
+// fns from ghost code, and the crate's cargo-verus flow was blocked
+// before this could ever surface. The 8-bit blend lemmas that ARE
+// proven live in verus-verified/src/compositor.rs
+// (lemma_blend_opaque_replaces, lemma_blend_transparent_preserves).
+// Restoring this one requires a spec-fn twin of the 12-bit blend.
+//
+// proof fn lemma_linear_blend_zero_alpha(src: u16, dst: u16)
+//     requires src <= 4095, dst <= 4095,
+//     ensures alpha_blend_linear(src, dst, 0) == ({
+//         let d = dst as u32;
+//         let blend = d * 4095;
+//         // Toolchain drift (SYNTHOS-080 slice (h)): this Verus version has
+//         // no spec_shr for spec-promoted ints; u32 >> 12 is division by
+//         // 4096 for non-negative values, so express it as division.
+//         let shifted = (blend + 2048) / 4096;
+//         let result = src as u32 + shifted;
+//         if result > 4095 { 4095u16 } else { result as u16 }
+//     }),
+// {}
 
 } // verus!
 
