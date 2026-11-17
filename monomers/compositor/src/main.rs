@@ -120,8 +120,8 @@ impl Surface {
     }
 }
 
-const SURFACE_TABLE_VADDR: u64 = 0x110_0000;
-const Z_SORT_VADDR: u64 = 0x120_0000;
+const SURFACE_TABLE_VADDR: u64 = 0x210_0000;
+const Z_SORT_VADDR: u64 = 0x220_0000;
 
 static mut SURFACE_PTR: *mut Surface = core::ptr::null_mut();
 static mut SURFACE_CAP: usize = 0;

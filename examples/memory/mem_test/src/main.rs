@@ -13,7 +13,7 @@ use libsynthos::process;
 use libsynthos::memory;
 use libsynthos::capabilities::{self, CapabilityInfo};
 
-const USER_MAP_ADDR: u64 = 0x11F_0000;
+const USER_MAP_ADDR: u64 = 0x21F_0000;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

@@ -7,10 +7,11 @@
 use catalyst_verified::ProcessId;
 use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
+/// SYNTHOS-080 slice (b): runtime-length, sized at boot (init()).
 #[cfg(not(kani))]
-const MAX_PROCESSES: usize = 256;
+fn process_limit() -> usize { crate::system_limits::max_processes() }
 #[cfg(kani)]
-const MAX_PROCESSES: usize = 4;
+fn process_limit() -> usize { 4 }
 
 #[cfg(not(kani))]
 const MAX_VMAS_PER_PROCESS: usize = 16;
@@ -51,29 +52,48 @@ impl Vma {
 }
 
 struct VmaTableInner {
-    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
-    entries: [[Vma; MAX_VMAS_PER_PROCESS]; MAX_PROCESSES],
+    pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
+    entries: &'static mut [Vma],
 }
 
 impl VmaTableInner {
     const fn new() -> Self {
-        const SLOT_SIZE: usize = core::mem::size_of::<Vma>();
-        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
-        const INIT_VMA: Vma = Vma::empty();
-        const INIT_ROW: [Vma; MAX_VMAS_PER_PROCESS] = [INIT_VMA; MAX_VMAS_PER_PROCESS];
-        VmaTableInner {
-            pools: [EMPTY_POOL; MAX_PROCESSES],
-            entries: [INIT_ROW; MAX_PROCESSES],
-        }
+        VmaTableInner { pools: &mut [], entries: &mut [] }
     }
+
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
+        const SLOT_SIZE: usize = core::mem::size_of::<Vma>();
+        let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("vma pool region exhausted")?;
+        for pool in pools.iter_mut() {
+            *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
+        }
+        let entries: &'static mut [Vma] =
+            crate::kernel_tables::alloc_slice(limit * MAX_VMAS_PER_PROCESS)
+            .ok_or("vma entry region exhausted")?;
+        self.pools = pools;
+        self.entries = entries;
+        Ok(())
+    }
+
+    #[inline]
+    fn row(&self, pidx: usize) -> core::ops::Range<usize> {
+        pidx * MAX_VMAS_PER_PROCESS..(pidx + 1) * MAX_VMAS_PER_PROCESS
+    }
+}
+
+/// Boot allocation of the runtime-length VMA tables.
+pub fn init() {
+    VMA_TABLE.lock().alloc_tables(process_limit())
+        .expect("vma: cannot allocate tables");
 }
 
 static VMA_TABLE: Mutex<VmaTableInner> = Mutex::new(VmaTableInner::new(), LockId::VmaTable);
 
 pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
+    if idx >= process_limit() {
         return Err("PID out of range");
     }
     let frame = crate::memory::allocate_frame()
@@ -85,7 +105,7 @@ pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
 
 pub fn cleanup_vmas(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
+    if idx >= process_limit() {
         return;
     }
 
@@ -101,14 +121,15 @@ pub fn cleanup_vmas(pid: ProcessId) {
             }
         }
     }
-    for entry in &mut table.entries[idx] {
+    let row = table.row(idx);
+    for entry in &mut table.entries[row] {
         *entry = Vma::empty();
     }
 }
 
 pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_pages: u16) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
+    if idx >= process_limit() {
         return Err("PID out of range");
     }
 
@@ -120,7 +141,8 @@ pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_page
         table.pools[idx].free(handle);
         return Err("VMA table full for process");
     }
-    table.entries[idx][slot] = Vma {
+    let row = table.row(idx);
+    table.entries[row][slot] = Vma {
         start,
         end,
         vma_type,
@@ -141,12 +163,13 @@ pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_page
 /// handler holds no other lock while acquiring this one.
 pub fn find_vma(pid: ProcessId, addr: u64) -> Option<Vma> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
+    if idx >= process_limit() {
         return None;
     }
 
     let table = VMA_TABLE.lock();
-    for entry in &table.entries[idx] {
+    let row = table.row(idx);
+    for entry in &table.entries[row] {
         if entry.contains(addr) {
             return Some(*entry);
         }
@@ -163,12 +186,13 @@ pub fn find_vma(pid: ProcessId, addr: u64) -> Option<Vma> {
 /// be reported as a failure.
 pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES {
+    if idx >= process_limit() {
         return false;
     }
 
     let mut table = VMA_TABLE.lock();
-    for entry in &mut table.entries[idx] {
+    let row = table.row(idx);
+    for entry in &mut table.entries[row] {
         if entry.contains(addr) {
             if entry.mapped_pages < entry.max_pages {
                 entry.mapped_pages += 1;

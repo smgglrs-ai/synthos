@@ -25,7 +25,7 @@ const CHILD_POLY: &[u8] = include_bytes!("../../flood_child/flood_child.poly");
 
 /// Safety cap: well above the hard limit (256) minus boot processes,
 /// low enough to bound the loop if refusal somehow never happens.
-const MAX_CHILDREN: u64 = 200;
+const MAX_CHILDREN: u64 = 600;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

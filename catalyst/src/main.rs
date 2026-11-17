@@ -57,6 +57,7 @@ mod ramfs;
 mod acpi;
 mod pci;
 mod msix;
+mod kernel_tables;
 mod system_limits;
 mod per_cpu;
 #[allow(dead_code)]
@@ -266,6 +267,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     let phys_mem_offset = boot_info.physical_memory_offset.unwrap_or(0);
     unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
 
+    vma::init();
     ipc::init();
     ramfs::init();
     test_typed_pool();

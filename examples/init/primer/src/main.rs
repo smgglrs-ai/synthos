@@ -102,7 +102,7 @@ fn print_name(name: &[u8; 16]) {
 }
 
 // Virtual address for the program load buffer
-const LOAD_BUF_BASE: u64 = 0x110_0000;
+const LOAD_BUF_BASE: u64 = 0x210_0000;
 const LOAD_BUF_PAGES: u64 = 128;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
 

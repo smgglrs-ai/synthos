@@ -7,7 +7,7 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x1000000;
+    . = 0x2000000;
 
     .rodata : ALIGN(4K) {
         *(.rodata .rodata.*)

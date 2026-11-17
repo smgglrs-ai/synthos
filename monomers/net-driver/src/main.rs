@@ -62,7 +62,7 @@ const TCP_NOTIFY_DATA: u8 = 0xA0;
 
 static mut TCP_NOTIFY_PIDS: [u64; 4] = [0; 4];
 
-const CLIENT_RING_BASE: u64 = 0x114_0000;
+const CLIENT_RING_BASE: u64 = 0x214_0000;
 const MAX_CLIENTS: usize = 4;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];

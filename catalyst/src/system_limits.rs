@@ -21,13 +21,13 @@ const DEFAULT_MAX_FRAMES_PER_PROCESS: usize = 4096;
 /// Historical default — also the floor of the derivation below.
 const DEFAULT_MAX_PROCESSES: usize = 64;
 
-/// Hard upper bound on the effective process limit.
-///
-/// MUST match the compile-time table sizes (MAX_PROCESSES in
-/// catalyst scheduler/ipc/vma/ramfs and catalyst-verified
-/// spawn/io_capabilities/ramfs). The effective limit is clamped
-/// to this value so the static tables can never be overrun.
-pub const HARD_MAX_PROCESSES: usize = 256;
+/// Hard upper bound on the effective process limit: the capacity of
+/// the boot-allocated runtime-length kernel tables (SYNTHOS-080
+/// slice (b) — the compile-time cap is gone). ~7KB of tables per
+/// process in the 16MB kernel_tables region.
+pub fn hard_max_processes() -> usize {
+    crate::kernel_tables::process_capacity(7 * 1024)
+}
 
 static MAX_SHM_PAGES: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_SHM_PAGES);
 static MAX_FRAMES_PER_PROCESS: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_FRAMES_PER_PROCESS);
@@ -45,11 +45,12 @@ fn derive_max_processes() -> usize {
     let (free_frames, used_frames) = crate::memory::get_memory_stats();
     let total_bytes = (free_frames + used_frames) as u64 * catalyst_verified::PAGE_SIZE as u64;
     let gb = (total_bytes / (1024 * 1024 * 1024)) as usize;
+    let hard_max = hard_max_processes();
     if gb <= 1 {
         DEFAULT_MAX_PROCESSES
     } else {
         let derived = DEFAULT_MAX_PROCESSES + 32 * (gb - 1);
-        if derived > HARD_MAX_PROCESSES { HARD_MAX_PROCESSES } else { derived }
+        if derived > hard_max { hard_max } else { derived }
     }
 }
 
@@ -64,12 +65,14 @@ pub fn init(boot_info: &interfaces::boot_info::BootInfo) {
     // Effective process limit: BootInfo override (mkfs -N equivalent)
     // or the hardware-derived default, always clamped to the hard cap
     // so the static per-process tables can never be overrun.
+    let hard_max = hard_max_processes();
     let (limit, provenance) = if boot_info.max_processes > 0 {
         let requested = boot_info.max_processes as usize;
-        let clamped = if requested > HARD_MAX_PROCESSES { HARD_MAX_PROCESSES } else { requested };
+        let clamped = if requested > hard_max { hard_max } else { requested };
         (clamped, "overridden")
     } else {
-        (derive_max_processes(), "derived from RAM")
+        let derived = derive_max_processes();
+        (if derived > hard_max { hard_max } else { derived }, "derived from RAM")
     };
     MAX_PROCESSES.store(limit, Ordering::Relaxed);
 
@@ -98,7 +101,7 @@ pub fn max_frames_per_process() -> usize {
 /// init() return the historical default (64).
 pub fn max_processes() -> usize {
     let limit = MAX_PROCESSES.load(Ordering::Relaxed);
-    if limit == 0 || limit > HARD_MAX_PROCESSES { DEFAULT_MAX_PROCESSES } else { limit }
+    if limit == 0 { DEFAULT_MAX_PROCESSES } else { limit }
 }
 
 #[cfg(test)]
@@ -127,6 +130,7 @@ mod tests {
     #[test]
     fn default_is_historical_64() {
         assert_eq!(DEFAULT_MAX_PROCESSES, 64);
-        assert_eq!(HARD_MAX_PROCESSES, 256);
+        // Region capacity: 16MB / ~7KB per process
+        assert!(crate::kernel_tables::process_capacity(7 * 1024) > 2000);
     }
 }

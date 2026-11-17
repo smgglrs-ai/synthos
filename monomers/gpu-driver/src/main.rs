@@ -432,7 +432,7 @@ pub extern "C" fn _start() -> ! {
         // 2. ATTACH_BACKING — allocate framebuffer DMA pages
         let fb_size = dw as u64 * dh as u64 * 4;
         let fb_pages = ((fb_size + 4095) / 4096) as u64;
-        let fb_vaddr: u64 = 0x140_0000;
+        let fb_vaddr: u64 = 0x240_0000;
         let fb_buf = DmaBuffer::allocate(fb_vaddr, fb_pages)
             .unwrap_or_else(|_| {
                 print::str(b"[GPU] FAIL: fb alloc\n");

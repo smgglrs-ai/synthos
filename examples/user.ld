@@ -5,7 +5,7 @@ ENTRY(_start)
 
 SECTIONS {
     /* Base at 4MB to avoid kernel (kernel is at 0x200000) */
-    . = 0x1000000;
+    . = 0x2000000;
 
     /* Code section */
     .text : ALIGN(4K) { *(.text .text.*) }

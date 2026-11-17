@@ -632,7 +632,7 @@ pub extern "C" fn _start() -> ! {
 
                 // Map the caller's physical page into our address space
                 // Use a high user address to avoid conflicting with identity-mapped 2MB pages
-                const XFER_VADDR: u64 = 0x110_0000; // SYNTHOS-080: user workspace moved above 16MB
+                const XFER_VADDR: u64 = 0x210_0000; // SYNTHOS-080: user workspace moved above 16MB
                 let num_pages = ((max_len + 4095) / 4096) as u64;
                 let frame_idx = phys_addr / 4096;
                 let flags: u64 = 0x8000000000000007; // PRESENT | WRITABLE | USER | NO_EXECUTE

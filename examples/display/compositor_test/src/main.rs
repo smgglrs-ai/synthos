@@ -81,7 +81,7 @@ pub extern "C" fn _start() -> ! {
     let stride = buf_w * 4;
     let buf_size = stride as u64 * buf_h as u64;
     let pages = (buf_size + 4095) / 4096;
-    let buf_vaddr: u64 = 0x110_0000;
+    let buf_vaddr: u64 = 0x210_0000;
 
     let (cap_idx, _phys) = match memory::shm_create(buf_vaddr, pages) {
         Ok(r) => {

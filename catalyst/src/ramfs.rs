@@ -14,10 +14,11 @@ const MAX_FDS_PER_PROCESS: usize = 16;
 #[cfg(kani)]
 const MAX_FDS_PER_PROCESS: usize = 4;
 
+/// SYNTHOS-080 slice (b): runtime-length, sized at boot (init()).
 #[cfg(not(kani))]
-const MAX_PROCESSES: usize = 256;
+fn process_limit() -> usize { crate::system_limits::max_processes() }
 #[cfg(kani)]
-const MAX_PROCESSES: usize = 4;
+fn process_limit() -> usize { 4 }
 const PAGE_SIZE: usize = 4096;
 
 pub const O_RDONLY: u32 = 1;
@@ -238,24 +239,39 @@ impl FdEntry {
 }
 
 struct FdTable {
-    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
-    entries: [[FdEntry; MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+    pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
+    entries: &'static mut [FdEntry],
 }
 
 impl FdTable {
     const fn new() -> Self {
+        FdTable { pools: &mut [], entries: &mut [] }
+    }
+
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
         const SLOT_SIZE: usize = core::mem::size_of::<FdEntry>();
-        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
-        FdTable {
-            pools: [EMPTY_POOL; MAX_PROCESSES],
-            entries: [[FdEntry::empty(); MAX_FDS_PER_PROCESS]; MAX_PROCESSES],
+        let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("fd pool region exhausted")?;
+        for pool in pools.iter_mut() {
+            *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         }
+        let entries: &'static mut [FdEntry] =
+            crate::kernel_tables::alloc_slice(limit * MAX_FDS_PER_PROCESS)
+            .ok_or("fd entry region exhausted")?;
+        self.pools = pools;
+        self.entries = entries;
+        Ok(())
+    }
+
+    #[inline]
+    fn row(&self, pidx: usize) -> core::ops::Range<usize> {
+        pidx * MAX_FDS_PER_PROCESS..(pidx + 1) * MAX_FDS_PER_PROCESS
     }
 
     fn pid_index(pid: ProcessId) -> Option<usize> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES { None } else { Some(idx) }
+        if idx < process_limit() { Some(idx) } else { None }
     }
 
     fn init_process(&mut self, pid: ProcessId) -> Result<(), FsError> {
@@ -283,7 +299,8 @@ impl FdTable {
             }
         }
         for i in 0..MAX_FDS_PER_PROCESS {
-            self.entries[pidx][i] = FdEntry::empty();
+            let row = self.row(pidx);
+            self.entries[row][i] = FdEntry::empty();
         }
     }
 
@@ -295,7 +312,8 @@ impl FdTable {
             self.pools[pidx].free(handle);
             return Err(FsError::OutOfFds);
         }
-        self.entries[pidx][fdx] = FdEntry {
+        let row = self.row(pidx);
+        self.entries[row][fdx] = FdEntry {
             active: true,
             file_index,
             offset: 0,
@@ -314,7 +332,8 @@ impl FdTable {
         if !self.pools[pidx].is_allocated(handle) {
             return Err(FsError::InvalidFd);
         }
-        Ok(&self.entries[pidx][fdx])
+        let row = self.row(pidx);
+        Ok(&self.entries[row][fdx])
     }
 
     fn get_fd_mut(&mut self, pid: ProcessId, fd: u32) -> Result<&mut FdEntry, FsError> {
@@ -327,7 +346,8 @@ impl FdTable {
         if !self.pools[pidx].is_allocated(handle) {
             return Err(FsError::InvalidFd);
         }
-        Ok(&mut self.entries[pidx][fdx])
+        let row = self.row(pidx);
+        Ok(&mut self.entries[row][fdx])
     }
 
     fn close_fd(&mut self, pid: ProcessId, fd: u32) -> Result<(), FsError> {
@@ -341,7 +361,8 @@ impl FdTable {
             return Err(FsError::InvalidFd);
         }
         self.pools[pidx].free(handle);
-        self.entries[pidx][fdx] = FdEntry::empty();
+        let row = self.row(pidx);
+        self.entries[row][fdx] = FdEntry::empty();
         Ok(())
     }
 }
@@ -350,6 +371,10 @@ static RAMFS: Mutex<RamFs> = Mutex::new(RamFs::new(), LockId::Ramfs);
 static FD_TABLE: Mutex<FdTable> = Mutex::new(FdTable::new(), LockId::FdTable);
 
 pub fn init() {
+    // SYNTHOS-080 slice (b): boot allocation of the runtime-length
+    // FD tables (must run before the first process's init_process_fds).
+    FD_TABLE.lock().alloc_tables(process_limit())
+        .expect("ramfs: cannot allocate fd tables");
     log_info!("RamFS: Initialized (max ");
     crate::kprint::print_u64(MAX_FILES as u64);
     log_info!(" files, ");

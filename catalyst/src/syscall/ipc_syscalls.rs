@@ -30,7 +30,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
         None => return ERR_INVALID_ARGUMENT,
     };
 
-    if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -242,7 +242,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
         None => return ERR_INVALID_ARGUMENT,
     };
 
-    if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -337,7 +337,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
         None => return ERR_INVALID_ARGUMENT,
     };
 
-    if caller_pid == 0 || caller_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if caller_pid == 0 || caller_pid >= crate::ipc::process_limit() as u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -393,18 +393,18 @@ mod verification {
 
         // Property: PID 0 (kernel) is invalid
         if target_pid == 0 {
-            assert!(target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64);
+            assert!(target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: PID >= MAX_PROCESSES is invalid
-        if target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-            assert!(target_pid >= crate::ipc::MAX_PROCESSES as u64);
+        if target_pid >= crate::ipc::process_limit() as u64 {
+            assert!(target_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: Valid PIDs are in range [1, MAX_PROCESSES)
-        if target_pid > 0 && target_pid < crate::ipc::MAX_PROCESSES as u64 {
+        if target_pid > 0 && target_pid < crate::ipc::process_limit() as u64 {
             assert!(target_pid != 0);
-            assert!(target_pid < crate::ipc::MAX_PROCESSES as u64);
+            assert!(target_pid < crate::ipc::process_limit() as u64);
         }
     }
 
@@ -549,12 +549,12 @@ mod verification {
 
         // Property: PID 0 is invalid
         if target_pid == 0 {
-            assert!(target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64);
+            assert!(target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: PID >= MAX_PROCESSES is invalid
-        if target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-            assert!(target_pid >= crate::ipc::MAX_PROCESSES as u64);
+        if target_pid >= crate::ipc::process_limit() as u64 {
+            assert!(target_pid >= crate::ipc::process_limit() as u64);
         }
     }
 
@@ -564,7 +564,7 @@ mod verification {
     #[kani::proof]
     fn verify_call_validates_reply_pointer() {
         let target_pid: u64 = kani::any();
-        kani::assume(target_pid > 0 && target_pid < crate::ipc::MAX_PROCESSES as u64);
+        kani::assume(target_pid > 0 && target_pid < crate::ipc::process_limit() as u64);
 
         let reply_ptr: u64 = kani::any();
         const MSG_SIZE: usize = 24 + 64;
@@ -598,18 +598,18 @@ mod verification {
 
         // Property: PID 0 is invalid
         if caller_pid == 0 {
-            assert!(caller_pid == 0 || caller_pid >= crate::ipc::MAX_PROCESSES as u64);
+            assert!(caller_pid == 0 || caller_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: PID >= MAX_PROCESSES is invalid
-        if caller_pid >= crate::ipc::MAX_PROCESSES as u64 {
-            assert!(caller_pid >= crate::ipc::MAX_PROCESSES as u64);
+        if caller_pid >= crate::ipc::process_limit() as u64 {
+            assert!(caller_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: Valid PIDs are in range [1, MAX_PROCESSES)
-        if caller_pid > 0 && caller_pid < crate::ipc::MAX_PROCESSES as u64 {
+        if caller_pid > 0 && caller_pid < crate::ipc::process_limit() as u64 {
             assert!(caller_pid != 0);
-            assert!(caller_pid < crate::ipc::MAX_PROCESSES as u64);
+            assert!(caller_pid < crate::ipc::process_limit() as u64);
         }
     }
 

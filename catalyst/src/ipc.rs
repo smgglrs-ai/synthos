@@ -115,10 +115,12 @@ impl MessageQueue {
     }
 }
 
+/// SYNTHOS-080 slice (b): runtime-length IPC tables, sized at boot
+/// (see init()). The cfg(kani) bound remains for bounded harnesses.
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 256;
+pub fn process_limit() -> usize { crate::system_limits::max_processes() }
 #[cfg(kani)]
-pub const MAX_PROCESSES: usize = 4;
+pub fn process_limit() -> usize { 4 }
 
 #[cfg(not(kani))]
 pub const MAX_CAPABILITIES_PER_PROCESS: usize = 32;
@@ -150,24 +152,46 @@ impl ProcessEntry {
 }
 
 struct MemCapTable {
-    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
-    entries: [[Option<MemoryCapability>; MAX_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+    /// Per-process capability-slot pools (inner TypedPools keep their
+    /// fixed per-process capacity; the PROCESS dimension is a slice).
+    pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
+    /// Flattened [process][slot] rows, len = pools.len() * CAPS.
+    entries: &'static mut [Option<MemoryCapability>],
 }
 
 impl MemCapTable {
     const fn new() -> Self {
-        const SLOT_SIZE: usize = core::mem::size_of::<Option<MemoryCapability>>();
-        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         MemCapTable {
-            pools: [EMPTY_POOL; MAX_PROCESSES],
-            entries: [[None; MAX_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+            pools: &mut [],
+            entries: &mut [],
         }
+    }
+
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
+        const SLOT_SIZE: usize = core::mem::size_of::<Option<MemoryCapability>>();
+        let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("memcap pool region exhausted")?;
+        for pool in pools.iter_mut() {
+            *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
+        }
+        let entries: &'static mut [Option<MemoryCapability>] =
+            crate::kernel_tables::alloc_slice(limit * MAX_CAPABILITIES_PER_PROCESS)
+            .ok_or("memcap entry region exhausted")?;
+        self.pools = pools;
+        self.entries = entries;
+        Ok(())
+    }
+
+    #[inline]
+    fn row(&self, pidx: usize) -> core::ops::Range<usize> {
+        pidx * MAX_CAPABILITIES_PER_PROCESS
+            ..(pidx + 1) * MAX_CAPABILITIES_PER_PROCESS
     }
 
     fn pid_index(pid: ProcessId) -> Option<usize> {
         let idx = pid.as_u64() as usize;
-        if idx < MAX_PROCESSES { Some(idx) } else { None }
+        if idx < process_limit() { Some(idx) } else { None }
     }
 
     fn grant(&mut self, pid: ProcessId, cap: MemoryCapability) -> Result<usize, IpcError> {
@@ -178,7 +202,8 @@ impl MemCapTable {
             self.pools[pidx].free(handle);
             return Err(IpcError::CapabilityTableFull);
         }
-        self.entries[pidx][slot] = Some(cap);
+        let row = self.row(pidx);
+        self.entries[row].get_mut(slot).map(|e| *e = Some(cap));
         Ok(slot)
     }
 
@@ -187,7 +212,7 @@ impl MemCapTable {
         if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
             return Err(IpcError::CapabilityNotFound);
         }
-        self.entries[pidx][cap_idx].ok_or(IpcError::CapabilityNotFound)
+        self.entries[self.row(pidx)][cap_idx].ok_or(IpcError::CapabilityNotFound)
     }
 
     fn remove(&mut self, pid: ProcessId, cap_idx: usize) {
@@ -202,7 +227,8 @@ impl MemCapTable {
         if self.pools[pidx].is_allocated(handle) {
             self.pools[pidx].free(handle);
         }
-        self.entries[pidx][cap_idx] = None;
+        let row = self.row(pidx);
+        self.entries[row][cap_idx] = None;
     }
 
     fn owns_capability(&self, pid: ProcessId, cap_id: u64) -> bool {
@@ -210,21 +236,20 @@ impl MemCapTable {
             Some(idx) => idx,
             None => return false,
         };
-        self.entries[pidx].iter().any(|cap|
+        self.entries[self.row(pidx)].iter().any(|cap|
             cap.as_ref().is_some_and(|c| c.capability_id == cap_id && c.owner == pid)
         )
     }
 
     fn revoke_from_all(&mut self, cap_id: u64) {
-        for pidx in 0..MAX_PROCESSES {
+        for pidx in 0..self.pools.len() {
             for slot in 0..MAX_CAPABILITIES_PER_PROCESS {
-                if let Some(cap) = &self.entries[pidx][slot] {
+                if let Some(cap) = &self.entries[self.row(pidx)][slot] {
                     if cap.capability_id == cap_id {
-                        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(slot);
-                        if self.pools[pidx].is_allocated(handle) {
-                            self.pools[pidx].free(handle);
-                        }
-                        self.entries[pidx][slot] = None;
+                        self.pools[pidx].free(
+                            catalyst_verified::typed_pool::SlotHandle::from_index(slot));
+                        let row = self.row(pidx);
+                        self.entries[row][slot] = None;
                     }
                 }
             }
@@ -236,42 +261,41 @@ static MEM_CAP_TABLE: Mutex<MemCapTable> = Mutex::new(MemCapTable::new(), LockId
 
 /// Central IPC system
 pub struct IpcSystem {
-    pool: catalyst_verified::typed_pool::TypedPool,
-    processes: [ProcessEntry; MAX_PROCESSES],
+    slot_used: &'static mut [bool],
+    processes: &'static mut [ProcessEntry],
     revoked_capabilities: [Option<u64>; MAX_REVOKED_CAPABILITIES],
 }
 
 impl IpcSystem {
     pub const fn new() -> Self {
-        const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
-        const INIT: ProcessEntry = ProcessEntry::new();
         IpcSystem {
-            pool: catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE),
-            processes: [INIT; MAX_PROCESSES],
+            slot_used: &mut [],
+            processes: &mut [],
             revoked_capabilities: [None; MAX_REVOKED_CAPABILITIES],
         }
     }
 
-    pub fn init_pool(&mut self) {
-        if let Ok(frame) = crate::memory::allocate_frame() {
-            self.pool.add_page(frame.as_usize() as u64);
-        }
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
+        let processes: &'static mut [ProcessEntry] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("ipc process table region exhausted")?;
+        let slot_used: &'static mut [bool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("ipc slot bitmap region exhausted")?;
+        self.processes = processes;
+        self.slot_used = slot_used;
+        Ok(())
     }
 
     #[cfg(kani)]
-    pub fn init_pool_for_test(&mut self) {
-        self.pool.add_page(0x10000);
-    }
+    pub fn init_pool_for_test(&mut self) {}
 
     pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= self.processes.len() {
             return Err(IpcError::ProcessNotFound);
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if !self.pool.is_allocated(handle) {
-            self.pool.claim(idx).ok_or(IpcError::ProcessNotFound)?;
-        }
+        self.slot_used[idx] = true;
         // Always reinitialize — the slot may have stale state from a
         // dead process (PID reuse). The queue must be empty on entry.
         self.processes[idx].pid = pid;
@@ -283,11 +307,10 @@ impl IpcSystem {
 
     fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= process_limit() {
             return None;
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
+        if self.slot_used[idx] && self.processes[idx].active {
             Some(&mut self.processes[idx])
         } else {
             None
@@ -296,11 +319,10 @@ impl IpcSystem {
 
     fn find_process_ref(&self, pid: ProcessId) -> Option<&ProcessEntry> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= process_limit() {
             return None;
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
+        if self.slot_used[idx] && self.processes[idx].active {
             Some(&self.processes[idx])
         } else {
             None
@@ -481,8 +503,14 @@ static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new(), LockId::Ipc);
 
 /// Initialize IPC subsystem
 pub fn init() {
+    let limit = process_limit();
+    IPC.lock().alloc_tables(limit)
+        .expect("ipc: cannot allocate process tables");
+    MEM_CAP_TABLE.lock().alloc_tables(limit)
+        .expect("ipc: cannot allocate memcap tables");
+    IO_CAP_TABLE.lock().alloc_tables(limit)
+        .expect("ipc: cannot allocate iocap tables");
     let mut ipc = IPC.lock();
-    ipc.init_pool();
     match ipc.register_process(ProcessId::new(0)) {
         Ok(()) => {}
         Err(_) => log_error!("IPC: Failed to register kernel\n\r"),
@@ -581,7 +609,7 @@ pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
 pub fn unregister_process(pid: ProcessId) {
     let mut ipc = IPC.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES {
+    if idx < process_limit() {
         ipc.processes[idx].active = false;
         ipc.processes[idx].state = ProcessState::Dead;
     }
@@ -680,22 +708,35 @@ impl IoCapability {
 }
 
 struct IoCapTable {
-    pools: [catalyst_verified::typed_pool::TypedPool; MAX_PROCESSES],
-    entries: [[IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS]; MAX_PROCESSES],
+    pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
+    entries: &'static mut [IoCapability],
 }
 
 impl IoCapTable {
     const fn new() -> Self {
+        IoCapTable { pools: &mut [], entries: &mut [] }
+    }
+
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
         const SLOT_SIZE: usize = core::mem::size_of::<IoCapability>();
-        const EMPTY_POOL: catalyst_verified::typed_pool::TypedPool =
-            catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
-        const INIT_CAP: IoCapability = IoCapability::empty();
-        const INIT_ROW: [IoCapability; MAX_IO_CAPABILITIES_PER_PROCESS] =
-            [INIT_CAP; MAX_IO_CAPABILITIES_PER_PROCESS];
-        IoCapTable {
-            pools: [EMPTY_POOL; MAX_PROCESSES],
-            entries: [INIT_ROW; MAX_PROCESSES],
+        let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("iocap pool region exhausted")?;
+        for pool in pools.iter_mut() {
+            *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         }
+        let entries: &'static mut [IoCapability] =
+            crate::kernel_tables::alloc_slice(limit * MAX_IO_CAPABILITIES_PER_PROCESS)
+            .ok_or("iocap entry region exhausted")?;
+        self.pools = pools;
+        self.entries = entries;
+        Ok(())
+    }
+
+    #[inline]
+    fn row(&self, pidx: usize) -> core::ops::Range<usize> {
+        pidx * MAX_IO_CAPABILITIES_PER_PROCESS
+            ..(pidx + 1) * MAX_IO_CAPABILITIES_PER_PROCESS
     }
 }
 
@@ -703,7 +744,7 @@ static IO_CAP_TABLE: Mutex<IoCapTable> = Mutex::new(IoCapTable::new(), LockId::I
 
 pub fn init_process_mem_caps(pid: ProcessId) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+    if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
     let frame = crate::memory::allocate_frame()
         .map_err(|_| IpcError::OutOfMemory)?;
     let mut table = MEM_CAP_TABLE.lock();
@@ -713,7 +754,7 @@ pub fn init_process_mem_caps(pid: ProcessId) -> Result<(), IpcError> {
 
 pub fn cleanup_mem_caps(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return; }
+    if idx >= process_limit() { return; }
 
     let mut table = MEM_CAP_TABLE.lock();
     let mut pages = [0u64; 4];
@@ -727,14 +768,15 @@ pub fn cleanup_mem_caps(pid: ProcessId) {
             }
         }
     }
-    for entry in &mut table.entries[idx] {
+    let row = table.row(idx);
+    for entry in &mut table.entries[row] {
         *entry = None;
     }
 }
 
 pub fn init_process_io_caps(pid: ProcessId) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+    if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
     let frame = crate::memory::allocate_frame()
         .map_err(|_| IpcError::OutOfMemory)?;
     let mut table = IO_CAP_TABLE.lock();
@@ -744,7 +786,7 @@ pub fn init_process_io_caps(pid: ProcessId) -> Result<(), IpcError> {
 
 pub fn cleanup_io_caps(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return; }
+    if idx >= process_limit() { return; }
 
     let mut table = IO_CAP_TABLE.lock();
     let mut pages = [0u64; 4];
@@ -758,14 +800,15 @@ pub fn cleanup_io_caps(pid: ProcessId) {
             }
         }
     }
-    for entry in &mut table.entries[idx] {
+    let row = table.row(idx);
+    for entry in &mut table.entries[row] {
         *entry = IoCapability::empty();
     }
 }
 
 pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return Err(IpcError::ProcessNotFound); }
+    if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
 
     let mut table = IO_CAP_TABLE.lock();
     let handle = table.pools[idx].allocate()
@@ -775,7 +818,8 @@ pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Re
         table.pools[idx].free(handle);
         return Err(IpcError::CapabilityTableFull);
     }
-    table.entries[idx][slot] = IoCapability {
+    let row = table.row(idx);
+    table.entries[row][slot] = IoCapability {
         port_start,
         port_end,
         owner: pid,
@@ -786,10 +830,11 @@ pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Re
 
 pub fn has_io_capability(pid: ProcessId, port: u16) -> bool {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return false; }
+    if idx >= process_limit() { return false; }
 
     let table = IO_CAP_TABLE.lock();
-    for cap in &table.entries[idx] {
+    let row = table.row(idx);
+    for cap in &table.entries[row] {
         if cap.active && cap.owner == pid && port >= cap.port_start && port <= cap.port_end {
             return true;
         }

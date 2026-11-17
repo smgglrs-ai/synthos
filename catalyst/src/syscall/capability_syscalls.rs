@@ -51,7 +51,7 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
 
     // Validate target PID
     let target = ProcessId::new(target_pid);
-    if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64 {
         crate::serial_println!("SYS_CAP_DERIVE: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
     }
@@ -134,7 +134,7 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
 
     // Validate target PID
     let target = ProcessId::new(target_pid);
-    if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64 {
         crate::serial_println!("SYS_CAP_GRANT: Invalid target PID {}", target_pid);
         return ERR_INVALID_ARGUMENT;
     }

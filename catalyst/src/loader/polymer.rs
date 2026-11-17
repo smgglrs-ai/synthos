@@ -16,7 +16,14 @@ use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 /// (256-process static tables) now spans 0x200000-0x536000, so user
 /// programs start at 16MB, leaving the kernel the full 0x200000-0x1000000
 /// span (see clone_page_tables_for_process).
-pub const USER_MIN_VADDR: u64 = 0x1000000;
+/// SYNTHOS-080 slice (b): moved again to 32MB — the low identity
+/// window below the user base now hosts, in order: the kernel image
+/// (2MB+), the page-table pool (6-16MB), and the boot-allocated
+/// runtime-length process tables (16-32MB, see kernel_tables). All
+/// three must sit below the user base: with PHYS_MEM_OFFSET == 0
+/// they are reached via the identity map, which user mappings must
+/// never shadow.
+pub const USER_MIN_VADDR: u64 = 0x2000000;
 
 /// Size of the user-code virtual region starting at USER_MIN_VADDR.
 /// Per-process page tables leave this range empty for the loader, and

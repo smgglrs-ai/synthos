@@ -58,30 +58,28 @@ pub fn init(boot_info: &'static BootInfo) {
     let allocator_mut_ptr = allocator_ptr as *mut DynamicPageFrameAllocator;
     unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
 
-    // SYNTHOS-080: structurally reserve the user-code PHYSICAL range
-    // (USER_MIN_VADDR..+USER_VADDR_SPAN, 16-24MB) from the frame
-    // allocator, BEFORE any allocation (including the PT pool below).
-    //
-    // Per-process page tables leave this VIRTUAL range empty for user
-    // code (paging::clone_page_tables_for_process), and the loader
-    // touches physical frames through the identity map (PHYS_MEM_OFFSET
-    // is 0 on this platform) — a frame allocated inside this range
-    // would be unreachable while running on a process CR3. The original
-    // design had the same constraint for its 4-6MB hole and satisfied
-    // it by allocator luck (the managed region never covered it);
-    // reserving makes it structural.
+    // SYNTHOS-080 slice (b): reserve the low window above the PT pool
+    // from the main frame allocator, BEFORE any allocation. Two
+    // reasons, one contiguous range:
+    //  - 16-32MB: the boot-allocated runtime-length kernel tables
+    //    (kernel_tables module) — kernel-owned, identity-reachable.
+    //  - 32-40MB: the USER-CODE vaddr hole's physical mirror — the
+    //    loader and SHM paths write data frames via the identity map
+    //    (PHYS_MEM_OFFSET == 0), and a frame at phys 32-40MB would be
+    //    unreachable in process context (the hole is empty there).
     {
         let base = unsafe { FRAME_BASE_ADDR };
-        let user_lo = crate::loader::polymer::USER_MIN_VADDR as usize;
-        let user_hi = user_lo + crate::loader::polymer::USER_VADDR_SPAN as usize;
-        if base < user_hi {
-            let lo = if user_lo > base { (user_lo - base) / PAGE_SIZE } else { 0 };
-            let hi = (user_hi - base) / PAGE_SIZE;
+        let lo_addr = crate::kernel_tables::TABLES_BASE;
+        let hi_addr = crate::loader::polymer::USER_MIN_VADDR as usize
+            + crate::loader::polymer::USER_VADDR_SPAN as usize;
+        if base < hi_addr {
+            let lo = if lo_addr > base { (lo_addr - base) / PAGE_SIZE } else { 0 };
+            let hi = (hi_addr - base) / PAGE_SIZE;
             let alloc = unsafe { &mut *allocator_mut_ptr };
             for f in lo..hi {
                 alloc.mark_used(catalyst_verified::PageFrame::new(f));
             }
-            log_debug!("Memory: reserved user-code phys range\n\r");
+            log_debug!("Memory: reserved low window (tables + user hole)\n\r");
         }
     }
 

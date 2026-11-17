@@ -182,7 +182,7 @@ mod verification {
     #[kani::proof]
     fn verify_process_id_bounds_consistency() {
         const MAX_PROC_IPC: usize = crate::ipc::MAX_PROCESSES;
-        const MAX_PROC_SCHED: usize = crate::scheduler::MAX_PROCESSES;
+        const MAX_PROC_SCHED: usize = crate::scheduler::table_capacity();
 
         assert_eq!(MAX_PROC_IPC, MAX_PROC_SCHED);
         assert!(MAX_PROC_IPC > 0);

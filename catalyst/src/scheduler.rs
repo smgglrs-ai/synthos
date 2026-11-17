@@ -19,21 +19,29 @@ use polymer_format::ProcessManifest;
 use crate::lock_order::{TrackedMutex as Mutex, LockId};
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
+/// SYNTHOS-080 slice (b): the process table, slot bitmap, and ready
+/// queue are RUNTIME-LENGTH — sized at boot from the effective limit
+/// (system_limits::max_processes) and carved once from the
+/// kernel_tables region. The compile-time hard cap is gone; the
+/// structural cap is the table region's capacity (see system_limits).
+/// The cfg(kani) bound remains for the bounded harnesses.
 #[cfg(not(kani))]
-pub const MAX_PROCESSES: usize = 256;
+pub fn table_capacity() -> usize {
+    crate::system_limits::max_processes()
+}
 #[cfg(kani)]
-pub const MAX_PROCESSES: usize = 4;
-
-/// Compile-time hard cap sizing the static per-process tables.
-/// The *effective* limit is boot-derived (system_limits::max_processes,
-/// SYNTHOS-080) and clamped to this value.
-pub const HARD_MAX_PROCESSES: usize = MAX_PROCESSES;
+pub fn table_capacity() -> usize {
+    4
+}
 
 /// Default time quantum (in ticks)
 pub const DEFAULT_QUANTUM: TimeQuantum = 10;
 
 const USER_STACK_BASE: u64 = 0x0000_7000_0000_0000;
-const STACK_REGION_SIZE: u64 = 0x1_0000_0000; // 4GB per process
+// SYNTHOS-080 slice (b): 4MB per process (was 4GB — the sparse
+// stride crossed 512GB PML4 boundaries past 128 processes; with
+// runtime limits up to ~2000 the stride must fit one PML4 entry).
+const STACK_REGION_SIZE: u64 = 0x40_0000;
 const STACK_MAX_PAGES: usize = 256; // 1MB max stack (demand-paged)
 const STACK_INITIAL_PAGES: usize = 4; // 16KB mapped eagerly, rest on demand
 
@@ -231,7 +239,7 @@ impl ProcessEntry {
 /// Ready queue (ring buffer, no_std compatible)
 /// Matches TLA+ ready_queue variable
 struct ReadyQueue {
-    processes: [Option<ProcessId>; MAX_PROCESSES],
+    processes: &'static mut [Option<ProcessId>],
     head: usize,  // Next to dequeue
     tail: usize,  // Next to enqueue
     count: usize,
@@ -240,19 +248,35 @@ struct ReadyQueue {
 impl ReadyQueue {
     const fn new() -> Self {
         ReadyQueue {
-            processes: [None; MAX_PROCESSES],
+            processes: &mut [],
             head: 0,
             tail: 0,
             count: 0,
         }
     }
 
+    fn capacity(&self) -> usize {
+        self.processes.len()
+    }
+
     fn is_empty(&self) -> bool {
         self.count == 0
     }
 
+    /// Reset the queue, KEEPING the boot-allocated slice
+    /// (SYNTHOS-080 slice (b): ReadyQueue::new() has an empty slice —
+    /// replacing the queue wholesale would orphan the allocation).
+    fn clear(&mut self) {
+        for slot in self.processes.iter_mut() {
+            *slot = None;
+        }
+        self.head = 0;
+        self.tail = 0;
+        self.count = 0;
+    }
+
     fn is_full(&self) -> bool {
-        self.count == MAX_PROCESSES
+        self.count == self.capacity()
     }
 
     /// Enqueue a process (add to tail)
@@ -262,7 +286,7 @@ impl ReadyQueue {
         }
 
         self.processes[self.tail] = Some(pid);
-        self.tail = (self.tail + 1) % MAX_PROCESSES;
+        self.tail = (self.tail + 1) % self.capacity();
         self.count += 1;
         Ok(())
     }
@@ -274,7 +298,7 @@ impl ReadyQueue {
         }
 
         let pid = self.processes[self.head].take();
-        self.head = (self.head + 1) % MAX_PROCESSES;
+        self.head = (self.head + 1) % self.capacity();
         self.count -= 1;
         pid
     }
@@ -282,18 +306,18 @@ impl ReadyQueue {
     /// Remove a specific process from the queue (for blocking a Runnable process)
     fn remove(&mut self, pid: ProcessId) -> bool {
         for i in 0..self.count {
-            let idx = (self.head + i) % MAX_PROCESSES;
+            let idx = (self.head + i) % self.capacity();
             if self.processes[idx] == Some(pid) {
                 self.processes[idx] = None;
                 // Compact: shift remaining entries
                 for j in i..self.count - 1 {
-                    let from = (self.head + j + 1) % MAX_PROCESSES;
-                    let to = (self.head + j) % MAX_PROCESSES;
+                    let from = (self.head + j + 1) % self.capacity();
+                    let to = (self.head + j) % self.capacity();
                     self.processes[to] = self.processes[from];
                     self.processes[from] = None;
                 }
                 self.count -= 1;
-                self.tail = (self.head + self.count) % MAX_PROCESSES;
+                self.tail = (self.head + self.count) % self.capacity();
                 return true;
             }
         }
@@ -304,7 +328,7 @@ impl ReadyQueue {
     #[allow(dead_code)]
     fn contains(&self, pid: ProcessId) -> bool {
         for i in 0..self.count {
-            let idx = (self.head + i) % MAX_PROCESSES;
+            let idx = (self.head + i) % self.capacity();
             if let Some(p) = self.processes[idx] {
                 if p == pid {
                     return true;
@@ -318,8 +342,11 @@ impl ReadyQueue {
 /// Scheduler state
 /// Matches TLA+ specification variables (extended for SMP)
 pub struct Scheduler {
-    pool: catalyst_verified::typed_pool::TypedPool,
-    processes: [ProcessEntry; MAX_PROCESSES],
+    /// Process-slot bitmap (replaces the fixed 256-slot TypedPool —
+    /// SYNTHOS-080 slice (b): the verified TypedPool's MAX_SLOTS=256
+    /// was a second silent cap; the bitmap is runtime-length).
+    slot_used: &'static mut [bool],
+    processes: &'static mut [ProcessEntry],
     ready_queue: ReadyQueue,
     per_cpu_current: [Option<ProcessId>; crate::acpi::MAX_CPUS],
     per_cpu_quantum: [TimeQuantum; crate::acpi::MAX_CPUS],
@@ -328,11 +355,9 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub const fn new() -> Self {
-        const SLOT_SIZE: usize = 4096 / MAX_PROCESSES;
-        const INIT: ProcessEntry = ProcessEntry::new();
         Scheduler {
-            pool: catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE),
-            processes: [INIT; MAX_PROCESSES],
+            slot_used: &mut [],
+            processes: &mut [],
             ready_queue: ReadyQueue::new(),
             per_cpu_current: [None; crate::acpi::MAX_CPUS],
             per_cpu_quantum: [0; crate::acpi::MAX_CPUS],
@@ -340,10 +365,31 @@ impl Scheduler {
         }
     }
 
-    pub fn init_pool(&mut self) {
-        if let Ok(frame) = crate::memory::allocate_frame() {
-            self.pool.add_page(frame.as_usize() as u64);
-        }
+    /// Boot allocation of the runtime-length tables. Called once from
+    /// init(); the slices are immutable in length afterwards.
+    fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
+        let processes: &'static mut [ProcessEntry] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("process table region exhausted")?;
+        let slot_used: &'static mut [bool] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("process table region exhausted")?;
+        let queue: &'static mut [Option<ProcessId>] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("process table region exhausted")?;
+        self.processes = processes;
+        self.slot_used = slot_used;
+        self.ready_queue.processes = queue;
+        Ok(())
+    }
+
+    /// Test/Kani constructor with a small capacity (the identity-mapped
+    /// table region does not exist outside the booted kernel).
+    #[cfg(any(test, kani))]
+    pub fn with_capacity(limit: usize) -> Self {
+        let mut s = Scheduler::new();
+        s.alloc_tables(limit).expect("test table allocation");
+        s
     }
 
     fn cpu() -> usize {
@@ -352,11 +398,10 @@ impl Scheduler {
 
     fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= self.processes.len() {
             return None;
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
+        if self.slot_used[idx] && self.processes[idx].active {
             Some(&mut self.processes[idx])
         } else {
             None
@@ -364,23 +409,20 @@ impl Scheduler {
     }
 
     pub fn clear_all_processes(&mut self) {
-        for i in 0..MAX_PROCESSES {
+        for i in 0..self.processes.len() {
             if self.processes[i].active {
-                let handle = catalyst_verified::typed_pool::SlotHandle::from_index(i);
-                if self.pool.is_allocated(handle) {
-                    self.pool.free(handle);
-                }
+                self.slot_used[i] = false;
                 self.processes[i].active = false;
             }
         }
-        self.ready_queue = ReadyQueue::new();
+        self.ready_queue.clear();
         self.per_cpu_current = [None; crate::acpi::MAX_CPUS];
         self.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     }
 
     pub fn register_process(&mut self, pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= self.processes.len() {
             return Err("PID out of range");
         }
         // SYNTHOS-080: also enforce the effective boot-derived limit
@@ -388,13 +430,15 @@ impl Scheduler {
         if idx >= crate::system_limits::max_processes() {
             return Err("Process limit reached");
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
+        if self.slot_used[idx] && self.processes[idx].active {
             return Ok(());
         }
-        if !self.pool.is_allocated(handle) {
-            self.pool.claim(idx).ok_or("Process slot already in use")?;
-        }
+        // SYNTHOS-080 slice (b): start from a FRESH entry — the slot's
+        // previous occupant may have left stale wait_events/wake state
+        // that nothing else clears (the old static tables got clean
+        // state for free at boot; PID reuse did not).
+        self.processes[idx] = ProcessEntry::new();
+        self.slot_used[idx] = true;
         self.processes[idx].pid = pid;
         self.processes[idx].state = ProcessState::Runnable;
         self.processes[idx].active = true;
@@ -408,7 +452,7 @@ impl Scheduler {
 
     pub fn register_process_held(&mut self, pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES {
+        if idx >= self.processes.len() {
             return Err("PID out of range");
         }
         // SYNTHOS-080: also enforce the effective boot-derived limit
@@ -416,13 +460,12 @@ impl Scheduler {
         if idx >= crate::system_limits::max_processes() {
             return Err("Process limit reached");
         }
-        let handle = catalyst_verified::typed_pool::SlotHandle::from_index(idx);
-        if self.pool.is_allocated(handle) && self.processes[idx].active {
+        if self.slot_used[idx] && self.processes[idx].active {
             return Ok(());
         }
-        if !self.pool.is_allocated(handle) {
-            self.pool.claim(idx).ok_or("Process slot already in use")?;
-        }
+        // SYNTHOS-080 slice (b): fresh entry (stale wait_events hazard)
+        self.processes[idx] = ProcessEntry::new();
+        self.slot_used[idx] = true;
         self.processes[idx].pid = pid;
         self.processes[idx].state = ProcessState::Blocked;
         self.processes[idx].active = true;
@@ -462,7 +505,7 @@ impl Scheduler {
         }
 
         // Wake sleeping processes whose deadline has passed
-        for entry in &mut self.processes {
+        for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
                 entry.wake_tick = 0;
                 entry.state = ProcessState::Runnable;
@@ -471,7 +514,7 @@ impl Scheduler {
         }
 
         // Age all runnable processes waiting in the ready queue
-        for entry in &mut self.processes {
+        for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Runnable {
                 let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
                 if !running_on_any {
@@ -508,7 +551,7 @@ impl Scheduler {
         }
 
         let idx = pid.as_u64() as usize;
-        if idx >= MAX_PROCESSES || !self.processes[idx].active {
+        if idx >= self.processes.len() || !self.processes[idx].active {
             return Err("Process not found");
         }
 
@@ -643,9 +686,12 @@ pub fn init() {
         );
     }
 
-    // Initialize process pool and register kernel process (PID 0)
+    // Initialize the runtime-length tables and register kernel
+    // process (PID 0)
+    init_security_labels(crate::system_limits::max_processes());
     let mut sched = SCHEDULER.lock();
-    sched.init_pool();
+    sched.alloc_tables(crate::system_limits::max_processes())
+        .expect("scheduler: cannot allocate process tables");
     let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
     drop(sched); // Explicit drop to ensure lock is released
 
@@ -664,7 +710,7 @@ pub fn reset_to_idle() {
     let mut sched = SCHEDULER.lock();
     sched.per_cpu_current = [None; crate::acpi::MAX_CPUS];
     sched.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
-    sched.ready_queue = ReadyQueue::new();
+    sched.ready_queue.clear();
 }
 
 /// Get ready queue count (for debugging)
@@ -682,7 +728,7 @@ pub fn get_quantum_remaining() -> usize {
 /// on the spawning process's kernel stack, not the dead process's.
 pub fn reclaim_dead_slot(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES { return; }
+    if idx >= table_capacity() { return; }
 
     let sched = SCHEDULER.lock();
     let entry = &sched.processes[idx];
@@ -901,7 +947,7 @@ pub fn active_process_count() -> usize {
 /// Blocked processes count as alive — they may resume when a reply arrives.
 pub fn only_idle_remain() -> bool {
     let sched = SCHEDULER.lock();
-    for entry in &sched.processes {
+    for entry in sched.processes.iter() {
         if !entry.active { continue; }
         if entry.pid.as_u64() == 0 || entry.pid.as_u64() == 1 { continue; }
         if entry.state == ProcessState::Dead { continue; }
@@ -924,11 +970,12 @@ pub fn mark_dead(pid: ProcessId) {
         entry.reply_from = 0;
         entry.security_label = 0;
         entry.console_pid = 0;
+        // SYNTHOS-080 slice (b): clear wait state — a stale fired event
+        // on a reused PID caused a null result_ptr write (kernel panic)
+        entry.waiting_on_events = false;
+        entry.wait_events = WaitEventsState::new();
         // Clear the lock-free label array used by check_ifc
-        let idx = pid.as_u64() as usize;
-        if idx < MAX_PROCESSES {
-            unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], 0); }
-        }
+        label_write(pid.as_u64() as usize, 0);
     }
 }
 
@@ -936,7 +983,7 @@ pub fn mark_dead(pid: ProcessId) {
 pub fn is_active(pid: ProcessId) -> bool {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    idx < MAX_PROCESSES && sched.processes[idx].active
+    idx < table_capacity() && sched.processes[idx].active
 }
 
 /// Store a manifest for a process
@@ -951,16 +998,13 @@ pub fn set_manifest(pid: ProcessId, manifest: ProcessManifest) {
 /// The label is a bitfield: each bit represents a security category.
 /// IPC enforcement: sender.label & ~receiver.label == 0 (no write-down).
 pub fn set_security_label(pid: ProcessId, label: u64) {
-    let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES {
-        unsafe { core::ptr::write_volatile(&mut SECURITY_LABELS[idx], label); }
-    }
+    label_write(pid.as_u64() as usize, label);
 }
 
 pub fn set_reply_from(pid: ProcessId, from: u64) {
     let mut sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].reply_from = from;
     }
 }
@@ -968,7 +1012,7 @@ pub fn set_reply_from(pid: ProcessId, from: u64) {
 pub fn get_reply_from(pid: ProcessId) -> u64 {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].reply_from
     } else {
         0
@@ -978,7 +1022,7 @@ pub fn get_reply_from(pid: ProcessId) -> u64 {
 pub fn get_process_state(pid: ProcessId) -> Option<ProcessState> {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         Some(sched.processes[idx].state)
     } else {
         None
@@ -987,8 +1031,8 @@ pub fn get_process_state(pid: ProcessId) -> Option<ProcessState> {
 
 pub fn get_security_label(pid: ProcessId) -> u64 {
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES {
-        unsafe { core::ptr::read_volatile(&SECURITY_LABELS[idx]) }
+    if let Some(l) = label_read(idx) {
+        l
     } else {
         0
     }
@@ -997,7 +1041,7 @@ pub fn get_security_label(pid: ProcessId) -> u64 {
 pub fn set_console_pid(pid: ProcessId, console: u64) {
     let mut sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].console_pid = console;
     }
 }
@@ -1005,7 +1049,7 @@ pub fn set_console_pid(pid: ProcessId, console: u64) {
 pub fn get_console_pid(pid: ProcessId) -> u64 {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].console_pid
     } else {
         0
@@ -1022,24 +1066,56 @@ pub fn get_console_pid(pid: ProcessId) -> u64 {
 /// Separate label storage — accessed lock-free from IPC hot path.
 /// Labels are set by the PolicyServer (or at spawn) and read on every IPC send.
 /// Using a separate array avoids taking the SCHEDULER lock.
-static mut SECURITY_LABELS: [u64; MAX_PROCESSES] = [0; MAX_PROCESSES];
+/// SYNTHOS-080 slice (b): runtime-length, allocated in init().
+static mut SECURITY_LABELS_PTR: *mut u64 = core::ptr::null_mut();
+static mut SECURITY_LABELS_LEN: usize = 0;
+
+/// Initialize the security-label array (called from init()).
+pub fn init_security_labels(limit: usize) {
+    let labels: &'static mut [u64] =
+        crate::kernel_tables::alloc_slice(limit).expect("security labels");
+    unsafe {
+        SECURITY_LABELS_PTR = labels.as_mut_ptr();
+        SECURITY_LABELS_LEN = labels.len();
+    }
+}
+
+#[inline]
+fn label_read(idx: usize) -> Option<u64> {
+    unsafe {
+        if idx < SECURITY_LABELS_LEN {
+            Some(core::ptr::read_volatile(SECURITY_LABELS_PTR.add(idx)))
+        } else {
+            None
+        }
+    }
+}
+
+#[inline]
+fn label_write(idx: usize, val: u64) {
+    unsafe {
+        if idx < SECURITY_LABELS_LEN {
+            core::ptr::write_volatile(SECURITY_LABELS_PTR.add(idx), val);
+        }
+    }
+}
 
 pub fn check_ifc(sender: ProcessId, receiver: ProcessId) -> bool {
     let s_idx = sender.as_u64() as usize;
     let r_idx = receiver.as_u64() as usize;
-    if s_idx >= MAX_PROCESSES || r_idx >= MAX_PROCESSES {
-        return false;
+    let s_label = label_read(s_idx);
+    let r_label = label_read(r_idx);
+    match (s_label, r_label) {
+        (Some(s), Some(r)) => (s & !r) == 0,
+        _ => false,
     }
-    let s_label = unsafe { core::ptr::read_volatile(&SECURITY_LABELS[s_idx]) };
-    let r_label = unsafe { core::ptr::read_volatile(&SECURITY_LABELS[r_idx]) };
-    (s_label & !r_label) == 0
 }
 
 /// Get a process's manifest (None = unrestricted)
 pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].manifest
     } else {
         None
@@ -1050,7 +1126,7 @@ pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
 pub fn set_held_for_policy(pid: ProcessId, held: bool) {
     let mut sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].held_for_policy = held;
     }
 }
@@ -1059,7 +1135,7 @@ pub fn set_held_for_policy(pid: ProcessId, held: bool) {
 pub fn is_held_for_policy(pid: ProcessId) -> bool {
     let sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].held_for_policy
     } else {
         false
@@ -1072,7 +1148,7 @@ pub fn is_held_for_policy(pid: ProcessId) -> bool {
 pub fn install_wait_and_block(pid: ProcessId, state: WaitEventsState) -> Result<(), &'static str> {
     let mut sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx >= MAX_PROCESSES || !sched.processes[idx].active {
+    if idx >= table_capacity() || !sched.processes[idx].active {
         return Err("Process not found");
     }
     sched.processes[idx].wait_events = state;
@@ -1085,7 +1161,7 @@ pub fn install_wait_and_block(pid: ProcessId, state: WaitEventsState) -> Result<
 pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
     let mut sched = SCHEDULER.lock();
     let idx = pid.as_u64() as usize;
-    if idx < MAX_PROCESSES && sched.processes[idx].active {
+    if idx < table_capacity() && sched.processes[idx].active {
         let result_ptr = sched.processes[idx].wait_events.result_ptr;
         sched.processes[idx].wait_events.fired.take().map(|r| (r, result_ptr))
     } else {
@@ -1096,7 +1172,7 @@ pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
 /// Resume all processes held for PolicyServer (graceful degradation on PolicyServer exit)
 pub fn resume_all_held_for_policy() {
     let mut sched = SCHEDULER.lock();
-    for i in 0..MAX_PROCESSES {
+    for i in 0..table_capacity() {
         if sched.processes[i].active && sched.processes[i].held_for_policy {
             sched.processes[i].held_for_policy = false;
             if sched.processes[i].state.is_blocked() {
@@ -1358,7 +1434,7 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
     let pid_val = pid.as_u64();
-    if pid_val == 0 || pid_val >= MAX_PROCESSES as u64 {
+    if pid_val == 0 || pid_val >= table_capacity() as u64 {
         return Err("Invalid PID for user stack");
     }
 
@@ -1596,14 +1672,14 @@ mod verification {
         let mut queue = ReadyQueue::new();
 
         // Fill queue to capacity
-        for i in 0..MAX_PROCESSES {
+        for i in 0..table_capacity() {
             let pid = ProcessId::new(i as u64);
             assert!(queue.enqueue(pid).is_ok());
         }
 
         // Property: Queue is now full
         assert!(queue.is_full());
-        assert_eq!(queue.count, MAX_PROCESSES);
+        assert_eq!(queue.count, table_capacity());
 
         // Property: Cannot enqueue when full
         let overflow = ProcessId::new(999);
@@ -1615,24 +1691,24 @@ mod verification {
     fn verify_ready_queue_wraparound() {
         let mut queue = ReadyQueue::new();
 
-        // Add MAX_PROCESSES items
-        for i in 0..MAX_PROCESSES {
+        // Add table_capacity() items
+        for i in 0..table_capacity() {
             assert!(queue.enqueue(ProcessId::new(i as u64)).is_ok());
         }
 
         // Remove half
-        for _ in 0..MAX_PROCESSES/2 {
+        for _ in 0..table_capacity()/2 {
             assert!(queue.dequeue().is_some());
         }
 
         // Add more to force wraparound
-        for i in 0..MAX_PROCESSES/2 {
+        for i in 0..table_capacity()/2 {
             assert!(queue.enqueue(ProcessId::new(100 + i as u64)).is_ok());
         }
 
         // Property: Queue is full again
         assert!(queue.is_full());
-        assert_eq!(queue.count, MAX_PROCESSES);
+        assert_eq!(queue.count, table_capacity());
     }
 
     /// Property: ReadyQueue contains() detects membership
@@ -1686,13 +1762,13 @@ mod verification {
         assert!(!sched.ready_queue.is_empty());
     }
 
-    /// Property: Cannot register more than MAX_PROCESSES
+    /// Property: Cannot register more than table_capacity()
     #[kani::proof]
     fn verify_max_processes_limit() {
         let mut sched = Scheduler::new();
 
-        // Register MAX_PROCESSES processes
-        for i in 0..MAX_PROCESSES {
+        // Register table_capacity() processes
+        for i in 0..table_capacity() {
             let pid = ProcessId::new(i as u64 + 1);
             assert!(sched.register_process(pid, 0).is_ok());
         }
@@ -2028,19 +2104,19 @@ mod verification {
 
         // Fill and drain multiple times
         for _ in 0..3 {
-            for i in 0..MAX_PROCESSES {
+            for i in 0..table_capacity() {
                 let pid = ProcessId::new(i as u64 + 1);
                 assert!(queue.enqueue(pid).is_ok());
             }
 
-            for _ in 0..MAX_PROCESSES {
+            for _ in 0..table_capacity() {
                 assert!(queue.dequeue().is_some());
             }
         }
 
-        // Property: Indices are always < MAX_PROCESSES
-        assert!(queue.head < MAX_PROCESSES);
-        assert!(queue.tail < MAX_PROCESSES);
+        // Property: Indices are always < table_capacity()
+        assert!(queue.head < table_capacity());
+        assert!(queue.tail < table_capacity());
     }
 
     /// Property: contains() doesn't find dequeued process
@@ -2078,14 +2154,14 @@ mod verification {
         assert!(DEFAULT_QUANTUM > 0);
     }
 
-    /// Property: MAX_PROCESSES has expected value
+    /// Property: table_capacity() has expected value
     #[kani::proof]
     fn verify_max_processes_value() {
-        // Property: MAX_PROCESSES is 16
-        assert_eq!(MAX_PROCESSES, 16);
+        // Property: table_capacity() is 16
+        assert_eq!(table_capacity(), 16);
 
-        // Property: MAX_PROCESSES is power of 2 (efficient modulo)
-        assert_eq!(MAX_PROCESSES & (MAX_PROCESSES - 1), 0);
+        // Property: table_capacity() is power of 2 (efficient modulo)
+        assert_eq!(table_capacity() & (table_capacity() - 1), 0);
     }
 
     // ========================================================================
@@ -2480,26 +2556,26 @@ mod verification {
         let pid = 0u64;
 
         // PID 0 should fail validation
-        assert!(pid == 0 || pid >= MAX_PROCESSES as u64);
+        assert!(pid == 0 || pid >= table_capacity() as u64);
     }
 
-    /// Property: PIDs >= MAX_PROCESSES are rejected
+    /// Property: PIDs >= table_capacity() are rejected
     #[kani::proof]
     fn verify_stack_rejects_invalid_pid() {
-        let pid = MAX_PROCESSES as u64;
+        let pid = table_capacity() as u64;
 
-        // PID >= MAX_PROCESSES should fail
-        assert!(pid >= MAX_PROCESSES as u64);
+        // PID >= table_capacity() should fail
+        assert!(pid >= table_capacity() as u64);
     }
 
-    /// Property: Valid PIDs (1..MAX_PROCESSES-1) pass validation
+    /// Property: Valid PIDs (1..table_capacity()-1) pass validation
     #[kani::proof]
     fn verify_stack_accepts_valid_pids() {
         let pid: u64 = kani::any();
-        kani::assume(pid > 0 && pid < MAX_PROCESSES as u64);
+        kani::assume(pid > 0 && pid < table_capacity() as u64);
 
         // Valid PID should pass checks
-        assert!(!(pid == 0 || pid >= MAX_PROCESSES as u64));
+        assert!(!(pid == 0 || pid >= table_capacity() as u64));
     }
 
     /// Property: ProcessEntry with stack has Some(stack_base)
@@ -2555,7 +2631,7 @@ mod verification {
         const USER_SPACE_MAX: u64 = 0x0000_7FFF_FFFF_FFFF;
 
         let pid: u64 = kani::any();
-        kani::assume(pid > 0 && pid < MAX_PROCESSES as u64);
+        kani::assume(pid > 0 && pid < table_capacity() as u64);
 
         let stack_base = USER_STACK_BASE - (pid * STACK_REGION_SIZE);
         let stack_top = stack_base + PAGE_SIZE as u64;

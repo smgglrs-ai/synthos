@@ -14,7 +14,7 @@ const BLK_CMD_DMA_WRITE: u8 = 7;
 const BLK_CMD_GET_BUF: u8 = 8;
 
 // Virtual address where we map the NVMe driver's DMA buffer
-const SHARED_BUF_VADDR: u64 = 0x120_0000;
+const SHARED_BUF_VADDR: u64 = 0x220_0000;
 
 pub struct BlockIO {
     server: ProcessId,

@@ -6,7 +6,7 @@
 use crate::types::SyscallError;
 use crate::{ipc, memory, process, services, ProcessId};
 
-const SHM_REGION_START: usize = 0x140_0000;
+const SHM_REGION_START: usize = 0x240_0000;
 const PAGE_SIZE: usize = 4096;
 const MAX_SHM_ATTACHMENTS: usize = 8;
 

@@ -12,7 +12,7 @@ pub extern "C" fn _start() -> ! {
     process::debug_print(b"[VICTIM] Running\n").ok();
 
     // Read own code at 0x1000000 — should succeed
-    let own_code = 0x1000000 as *const u8;
+    let own_code = 0x2000000 as *const u8;
     let byte = unsafe { core::ptr::read_volatile(own_code) };
     if byte != 0 {
         process::debug_print(b"[VICTIM] Read own code OK\n").ok();

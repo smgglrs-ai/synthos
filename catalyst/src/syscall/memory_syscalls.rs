@@ -316,7 +316,7 @@ pub fn sys_grant(target_pid: u64, cap_idx: u64) -> u64 {
     };
 
     // Validate target PID
-    if target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64 {
+    if target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64 {
         crate::serial_println!("SYS_GRANT: Invalid target PID");
         return ERR_INVALID_ARGUMENT;
     }
@@ -625,18 +625,18 @@ mod verification {
 
         // Property: PID 0 is invalid
         if target_pid == 0 {
-            assert!(target_pid == 0 || target_pid >= crate::ipc::MAX_PROCESSES as u64);
+            assert!(target_pid == 0 || target_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: PID >= MAX_PROCESSES is invalid
-        if target_pid >= crate::ipc::MAX_PROCESSES as u64 {
-            assert!(target_pid >= crate::ipc::MAX_PROCESSES as u64);
+        if target_pid >= crate::ipc::process_limit() as u64 {
+            assert!(target_pid >= crate::ipc::process_limit() as u64);
         }
 
         // Property: Valid PIDs are in range [1, MAX_PROCESSES)
-        if target_pid > 0 && target_pid < crate::ipc::MAX_PROCESSES as u64 {
+        if target_pid > 0 && target_pid < crate::ipc::process_limit() as u64 {
             assert!(target_pid != 0);
-            assert!(target_pid < crate::ipc::MAX_PROCESSES as u64);
+            assert!(target_pid < crate::ipc::process_limit() as u64);
         }
     }
 

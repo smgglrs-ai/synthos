@@ -374,12 +374,12 @@ fn cleanup_process(pid: catalyst_verified::ProcessId) {
 }
 
 fn shutdown_all_processes(init_pid: catalyst_verified::ProcessId) {
-    use crate::scheduler::MAX_PROCESSES;
+    use crate::scheduler::table_capacity;
 
     // Mark all processes dead so APs stop scheduling them.
     // Don't free page tables — an AP may still be executing in them.
     // The QEMU exit that follows makes cleanup unnecessary.
-    for i in 1..MAX_PROCESSES {
+    for i in 1..table_capacity() {
         let pid = catalyst_verified::ProcessId::new(i as u64);
         if pid == init_pid { continue; }
         if !crate::scheduler::is_active(pid) { continue; }
@@ -719,6 +719,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
                     return ERR_PERMISSION_DENIED;
                 }
             }
+
             match crate::ipc::register_policy_server(pid) {
                 Ok(()) => {
                     crate::serial_println!("SYS_GET_INFO: PID {} registered as PolicyServer", pid.as_u64());

@@ -402,12 +402,54 @@ notes: |
     verdict was never printed); all waits now capture safely, and
     the serial tail is printed on real failure exits too (it was
     timeout-path-only, hiding this bug's evidence for three runs).
-  - Remaining slices: (b) runtime-length tables (drop the hard
-    cap) only if 256 ever binds; (m) the deep design debt this
-    item keeps hitting: PHYS_MEM_OFFSET == 0 makes the identity
-    map and user virtual space THE SAME addresses — every frame
-    placement decision must avoid user-mapped ranges (three
-    distinct bugs this item: the original 4-6MB hole luck, the
-    0x1783000 PT fault, the 0x187d000 collision). A nonzero
-    physical memory offset (separate phys window) would eliminate
-    the entire class; that is a bootloader+kernel paging rework.
+  - 2026-11-17: slice (b) CLOSED — the compile-time hard cap is gone;
+    the tables are runtime-length. Design: the low identity window
+    below the user base now hosts, in order, the kernel image (2MB+),
+    the PT pool (6-16MB, unchanged), and a new boot-time bump-allocated
+    table region (16-32MB, kernel_tables module — no-runtime-allocation
+    axiom preserved: everything is carved once before the first
+    process). USER_MIN_VADDR moved 16MB -> 32MB; all 29 user programs
+    rebuilt at the new base. Converted to boot-allocated slices: the
+    scheduler process table + slot bitmap + ready queue (the verified
+    TypedPool's MAX_SLOTS=256 was a second silent cap — replaced by a
+    runtime bitmap), the security-label array, IPC's three tables
+    (inner per-process TypedPools kept — they carry real SHM backing
+    pages), VMA, and ramfs FD tables (flattened per-process rows).
+    STACK_REGION_SIZE 4GB -> 4MB (the sparse stride crossed 512GB PML4
+    boundaries past 128 pids). system_limits' HARD_MAX const replaced
+    by the region capacity (~2300 processes at ~7KB each). catalyst-
+    verified untouched — the verified modules are reference models
+    (the kernel never used them for its tables); the proof-bound vs
+    deployed-bound decoupling from the original design holds.
+    DEMONSTRATION (-m 16G): max_processes=384 derived, 315 concurrent
+    processes spawned by the flood — past the old 256 cap, impossible
+    before this slice. The governing resource is now the PT pool
+    (2560 frames, ~8-10 per process): exhaustion fails CLEANLY
+    ("mapping fails cleanly (no unsafe fallback)") — a documented,
+    non-crashing bound at ~315.
+    Bugs found and fixed on the way: (1) reset_to_idle and
+    clear_all_processes REPLACED the ReadyQueue wholesale — with
+    runtime slices, ReadyQueue::new() is empty, so the boot allocation
+    was orphaned and every enqueue silently failed ("0 processes");
+    they now clear in place. (2) Stale wait_events across PID reuse:
+    register paths now start from a fresh ProcessEntry and mark_dead
+    clears the wait state — a latent hazard the runtime tables exposed
+    as a null result_ptr kernel panic. (3) MY OWN rebuild loop dropped
+    the monomers' --manifest flags (bare polymer-link link instead of
+    build-monomers.sh), producing EMPTY manifest sections — worse than
+    none: policy registered as unprivileged and was denied. Lesson:
+    always rebuild user programs through build-monomers.sh (or pass
+    --manifest explicitly); the empty-manifest failure mode is silent
+    at build time.
+  - Remaining slices: (m) the deep design debt this item keeps
+    hitting: PHYS_MEM_OFFSET == 0 makes the identity map and user
+    virtual space THE SAME addresses — every frame placement
+    decision must avoid user-mapped ranges (three distinct bugs
+    this item: the original 4-6MB hole luck, the 0x1783000 PT
+    fault, the 0x187d000 collision). A nonzero physical memory
+    offset (separate phys window) would eliminate the entire
+    class; that is a bootloader+kernel paging rework. (n) the PT
+    pool (~315 processes at 8-10 frames each) is the next binding
+    resource past the table region's ~2300 — either grow the low
+    window or free PT frames on process exit (they are currently
+    leaked per process).
