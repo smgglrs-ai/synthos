@@ -29,6 +29,24 @@ pub static mut PHYS_MEM_OFFSET: u64 = 0;
 /// kernel's only path to physical memory (SYNTHOS-080 slice (m)).
 pub const PHYS_WINDOW_BASE: u64 = 0xFFFF_8000_0000_0000; // PML4[256], canonical upper half
 
+/// SYNTHOS-080 slice (m) regression fix: user mappings are confined to
+/// [USER_MIN_VADDR, USER_MAX_VADDR) — the low workspace (code, heap,
+/// BARs, SHM, the 8MB GPU framebuffer tops out at ~44MB) — plus the
+/// high per-process MMIO/stack regions at [USER_HIGH_BASE,
+/// PHYS_WINDOW_BASE). Everything in [USER_MAX_VADDR, USER_HIGH_BASE)
+/// is kernel-only identity territory: kernel stacks and main-allocator
+/// frames live there, and a user mapping over them would alias live
+/// kernel state in process context (the observed regression: kernel
+/// stacks at ~40MB aliased to framebuffer data, corrupting contexts).
+pub const USER_MAX_VADDR: u64 = 0x3000_0000;         // 48MB
+pub const USER_HIGH_BASE: u64 = 0x5000_0000_0000;    // PML4[160]+
+
+/// Is this vaddr a legal USER mapping target? (SYNTHOS-080 slice (m))
+pub fn user_vaddr_valid(vaddr: u64) -> bool {
+    (vaddr >= crate::loader::polymer::USER_MIN_VADDR && vaddr < USER_MAX_VADDR)
+        || (vaddr >= USER_HIGH_BASE && vaddr < PHYS_WINDOW_BASE)
+}
+
 /// SYNTHOS-080 slice (m): translate a physical address to the kernel's
 /// virtual window (PML4[256] in the bootloader's tables). ALL kernel
 /// physical-memory access goes through this — never through the

@@ -157,8 +157,13 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
         );
     }
 
+    // NOTE (SYNTHOS-080 slice (m) regression fix): phys_base here is a
+    // USER VIRTUAL address (the caller's buffer), NOT a physical one —
+    // pre-(m) it worked via the identity coincidence (offset 0); do NOT
+    // window it. The kernel reads the caller's memory through the
+    // current CR3, where the vaddr is valid.
     let program_data = unsafe {
-        core::slice::from_raw_parts(crate::paging::phys_to_virt(phys_base as usize) as *const u8, len)
+        core::slice::from_raw_parts(phys_base as *const u8, len)
     };
 
     let result = spawn_from_bytes(program_data);

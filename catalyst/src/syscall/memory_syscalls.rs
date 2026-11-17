@@ -59,11 +59,11 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
         crate::serial_println!("SYS_MAP:Rejected kernel-range vaddr {:#x}", virt_addr);
         return ERR_INVALID_ARGUMENT;
     }
-    // SYNTHOS-080 slice (m): and strictly below the physical memory
-    // window — the kernel's ONLY path to physical memory. Mapping
-    // into it would shadow kernel phys access.
-    if virt_addr >= crate::paging::PHYS_WINDOW_BASE {
-        crate::serial_println!("SYS_MAP:Rejected window-range vaddr {:#x}", virt_addr);
+    // SYNTHOS-080 slice (m): user mappings are confined to the low
+    // workspace or the high MMIO regions — the identity range between
+    // them is kernel-only (kernel stacks and frames live there).
+    if !crate::paging::user_vaddr_valid(virt_addr) {
+        crate::serial_println!("SYS_MAP:Rejected kernel-identity-range vaddr {:#x}", virt_addr);
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -448,10 +448,8 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
         crate::serial_println!("SYS_SHM_CREATE: Unaligned virtual address");
         return ERR_INVALID_ARGUMENT;
     }
-    // SYNTHOS-080 slice (m): SHM mappings stay in user space — below
-    // the kernel window, above the kernel image range.
-    if virt_addr < crate::loader::polymer::USER_MIN_VADDR
-        || virt_addr >= crate::paging::PHYS_WINDOW_BASE {
+    // SYNTHOS-080 slice (m): SHM mappings stay in legal user space.
+    if !crate::paging::user_vaddr_valid(virt_addr) {
         crate::serial_println!("SYS_SHM_CREATE: vaddr outside user range {:#x}", virt_addr);
         return ERR_INVALID_ARGUMENT;
     }

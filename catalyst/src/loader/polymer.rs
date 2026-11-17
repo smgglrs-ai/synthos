@@ -564,7 +564,7 @@ fn allocate_and_map_section_at(
             paging::map_page_current_cr3(page, frame, flags, &mut frame_alloc)
                 .map_err(|_| LoadError::MappingFailed)?;
 
-            // Zero the entire page first (phys window — slice (m))
+            // Zero the entire page first (phys window)
             let dest = crate::paging::phys_to_virt(phys_addr.as_usize()) as *mut u8;
             for i in 0..PAGE_SIZE {
                 core::ptr::write_volatile(dest.add(i), 0);

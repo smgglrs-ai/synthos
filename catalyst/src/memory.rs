@@ -54,8 +54,8 @@ pub fn init(boot_info: &'static BootInfo) {
     if let Some(off) = boot_info.physical_memory_offset {
         crate::paging::set_phys_mem_offset(off);
     }
-    let allocator_ptr = crate::paging::phys_to_virt(
-        boot_info.frame_allocator_addr as usize) as *const DynamicPageFrameAllocator;
+    // BISECT: identity
+    let allocator_ptr = boot_info.frame_allocator_addr as *const DynamicPageFrameAllocator;
     if allocator_ptr.is_null() {
         log_error!("No allocator from bootloader!\n\r");
         loop { core::hint::spin_loop(); }
@@ -124,7 +124,13 @@ pub fn init(boot_info: &'static BootInfo) {
     // The pool's allocator struct itself comes from the main allocator.
     let pt_alloc_struct = allocate_contiguous_frames(3)
         .expect("PT pool: cannot allocate allocator struct");
-    let pt_alloc_ptr = crate::paging::phys_to_virt(pt_alloc_struct.as_usize()) as *mut PageFrameAllocator;
+    // SYNTHOS-080 slice (m): kept at identity. The pool struct lives
+    // in main-allocator frames (>= 48MB), which the user-map bounds
+    // (paging::user_vaddr_valid) exclude from user mappings — identity
+    // is safe here. The windowed form of this access was the source
+    // of an intermittent corruption (bisect trail in the item); root
+    // cause not fully diagnosed — see SYNTHOS-080 notes.
+    let pt_alloc_ptr = pt_alloc_struct.as_usize() as *mut PageFrameAllocator;
     unsafe {
         core::ptr::write_bytes(pt_alloc_ptr as *mut u8, 0, core::mem::size_of::<PageFrameAllocator>());
         (*pt_alloc_ptr).set_num_frames(pt_pool_frames);
@@ -299,9 +305,7 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
                         let _count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
                         let offset_addr = frame.to_phys_addr().as_usize();
                         let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
-                        // zero via the phys window, not identity
-                        let virt = crate::paging::phys_to_virt(absolute_addr);
-                        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, 4096); }
+                        unsafe { core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096); }
                         return Ok(PhysAddr::new(absolute_addr));
                     }
                     None => {}
