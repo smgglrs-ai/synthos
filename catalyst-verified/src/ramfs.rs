@@ -478,7 +478,16 @@ mod verification {
     #[kani::unwind(135)]
     fn verify_file_capacity_bounded() {
         let mut fs = RamFsModel::new();
-        let names: [u8; 4] = [b'A', b'B', b'C', b'D'];
+        // 128 DISTINCT single-byte names (bytes 1..=128). The original
+        // harness indexed a 4-element array with i..i+1 for i up to
+        // MAX_FILES-1 — an out-of-bounds slice Kani exposed once the
+        // unwinding was fixed (the unwind failure had been masking it).
+        // Distinct names are required: duplicates are rejected with
+        // FileExists and the table would never fill.
+        // Bytes 1..=128: distinct and non-zero (zero/empty names are
+        // rejected). Array sized by MAX_FILES so the index is
+        // structurally in bounds.
+        let names: [u8; MAX_FILES] = core::array::from_fn(|i| (i + 1) as u8);
         for i in 0..MAX_FILES {
             let _ = fs.create_file(&names[i..i+1], ProcessId::new(1));
         }
