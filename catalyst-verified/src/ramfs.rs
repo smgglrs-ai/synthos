@@ -547,25 +547,9 @@ mod verification {
     }
 
     #[kani::proof]
-    fn verify_read_returns_written_data() {
-        let mut fs = RamFsModel::new();
-        let name = make_name(0);
-        let fidx = fs.create_file(&name[..2], ProcessId::new(1)).unwrap();
-
-        let pid = ProcessId::new(1);
-        let wfd = fs.open_fd(pid, fidx, true).unwrap();
-        let data = [0xAA, 0xBB, 0xCC, 0xDD];
-        let written = fs.write_data(pid, wfd, &data).unwrap();
-        assert_eq!(written, 4);
-        fs.close_fd(pid, wfd).unwrap();
-
-        // Re-open for reading (offset resets to 0)
-        let rfd = fs.open_fd(pid, fidx, false).unwrap();
-        let mut buf = [0u8; 4];
-        let read = fs.read_data(pid, rfd, &mut buf).unwrap();
-        assert_eq!(read, 4);
-        assert_eq!(buf, data);
-    }
+    // SYNTHOS-080 slice (i): moved to #[cfg(test)] concrete_tests below —
+    // fully concrete (no kani::any()); Kani adds no verification value
+    // over plain execution, while CBMC cannot complete its formula.
 
     #[kani::proof]
     fn verify_close_invalidates_fd() {
@@ -587,18 +571,11 @@ mod verification {
     }
 
     #[kani::proof]
-    fn verify_write_respects_permissions() {
-        let mut fs = RamFsModel::new();
-        let name = make_name(0);
-        let fidx = fs.create_file(&name[..2], ProcessId::new(1)).unwrap();
-
-        let pid = ProcessId::new(1);
-        // Open read-only
-        let fd = fs.open_fd(pid, fidx, false).unwrap();
-        let data = [0xAA];
-        let r = fs.write_data(pid, fd, &data);
-        assert!(r == Err(FsError::PermissionDenied));
-    }
+    // SYNTHOS-080 slice (i): moved to #[cfg(test)] concrete_tests below —
+    // this harness is fully concrete (no kani::any()), so Kani adds no
+    // verification value over plain execution, while CBMC cannot complete
+    // its formula (90 min + 64G insufficient — the model's fds table rides
+    // along in every SSA version).
 
     #[kani::proof]
     fn verify_empty_name_rejected() {
@@ -624,5 +601,60 @@ mod verification {
         }
         let r = fs.open_fd(pid, fidx, true);
         assert!(r == Err(FsError::OutOfFds));
+    }
+}
+
+/// Concrete behavioral tests (SYNTHOS-080 slice (i)).
+///
+/// These two were #[kani::proof] harnesses, but they are fully
+/// concrete (no symbolic inputs) — Kani on concrete inputs is just
+/// slow execution, and CBMC could not even complete the formula
+/// (90 min + 64G: the model's fds table rides along in every SSA
+/// version). As host unit tests they run in microseconds with
+/// identical coverage of the concrete behavior.
+#[cfg(test)]
+mod concrete_tests {
+    use super::*;
+
+    fn make_name(id: u8) -> [u8; 32] {
+        let mut name = [0u8; 32];
+        name[0] = b'f';
+        name[1] = b'0' + id;
+        name
+    }
+
+    #[test]
+    fn read_returns_written_data() {
+        let mut fs = RamFsModel::new();
+        let name = make_name(0);
+        let fidx = fs.create_file(&name[..2], ProcessId::new(1)).unwrap();
+
+        let pid = ProcessId::new(1);
+        let wfd = fs.open_fd(pid, fidx, true).unwrap();
+        let data = [0xAA, 0xBB, 0xCC, 0xDD];
+        let written = fs.write_data(pid, wfd, &data).unwrap();
+        assert_eq!(written, 4);
+        fs.close_fd(pid, wfd).unwrap();
+
+        // Re-open for reading (offset resets to 0)
+        let rfd = fs.open_fd(pid, fidx, false).unwrap();
+        let mut buf = [0u8; 4];
+        let read = fs.read_data(pid, rfd, &mut buf).unwrap();
+        assert_eq!(read, 4);
+        assert_eq!(buf, data);
+    }
+
+    #[test]
+    fn write_respects_permissions() {
+        let mut fs = RamFsModel::new();
+        let name = make_name(0);
+        let fidx = fs.create_file(&name[..2], ProcessId::new(1)).unwrap();
+
+        let pid = ProcessId::new(1);
+        // Open read-only
+        let fd = fs.open_fd(pid, fidx, false).unwrap();
+        let data = [0xAA];
+        let r = fs.write_data(pid, fd, &data);
+        assert!(r == Err(FsError::PermissionDenied));
     }
 }
