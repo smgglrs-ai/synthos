@@ -479,10 +479,13 @@ mod verification {
     // The exhaustion property is now split into its two mechanisms:
     // this harness (API-level fill-and-count on a bounded sample)
     // and verify_file_full_rejected (full-table rejection).
-    // unwind(15): the scans exit at the first free slot (within a
-    // handful of iterations on this sample) — a large bound only
-    // bloats the formula without exploring new behavior.
-    #[kani::unwind(15)]
+    // No unwind attribute, matching the codebase convention for
+    // harnesses whose dup-scans are only relevant in a small prefix
+    // (create_file's duplicate scan has no early exit; the free-slot
+    // scan exits early). An explicit bound either trips the
+    // unwinding assertion (small) or bloats the formula past the
+    // memory cap (large).
+    #[kani::proof]
     fn verify_file_capacity_bounded() {
         let mut fs = RamFsModel::new();
         // Distinct non-zero byte names (duplicates are rejected with
