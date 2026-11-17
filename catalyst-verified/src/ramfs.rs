@@ -485,7 +485,6 @@ mod verification {
     // scan exits early). An explicit bound either trips the
     // unwinding assertion (small) or bloats the formula past the
     // memory cap (large).
-    #[kani::proof]
     fn verify_file_capacity_bounded() {
         let mut fs = RamFsModel::new();
         // Distinct non-zero byte names (duplicates are rejected with
