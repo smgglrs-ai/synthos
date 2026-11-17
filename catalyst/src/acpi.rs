@@ -78,7 +78,9 @@ pub fn init(rsdp_addr: u64) {
     crate::kprint::print_hex(rsdp_addr);
     log_info!("\n\r");
 
-    unsafe { parse_rsdp(rsdp_addr); }
+    // SYNTHOS-080 slice (m): ACPI tables are physical — parse through
+    // the kernel's phys window, not the identity map.
+    unsafe { parse_rsdp(crate::paging::phys_to_virt(rsdp_addr as usize) as u64); }
 
     log_info!("ACPI: Found ");
     crate::kprint::print_u64(unsafe { ACPI_INFO.cpu_count } as u64);

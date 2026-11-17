@@ -287,7 +287,9 @@ fn efi_main() -> Status {
 
         // Populate BootInfo
         (*bi).acpi_rsdp_addr = rsdp_addr;
-        (*bi).physical_memory_offset = Some(0);
+        // SYNTHOS-080 slice (m): the kernel's physical memory window
+        // (mapped at PML4[256] in create_kernel_page_tables).
+        (*bi).physical_memory_offset = Some(0xFFFF_8000_0000_0000);
         (*bi).memory_regions = interfaces::boot_info::MemoryRegions::from_raw(
             regions_ptr as *const memory::MemoryRegion, region_count);
         (*bi).frame_allocator_addr = allocator_ptr as u64;

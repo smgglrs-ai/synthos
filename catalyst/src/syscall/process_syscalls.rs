@@ -97,7 +97,7 @@ pub fn sys_spawn(program_index: u64) -> u64 {
 
     let program_data = unsafe {
         core::slice::from_raw_parts(
-            program_info.phys_addr as *const u8,
+            crate::paging::phys_to_virt(program_info.phys_addr as usize) as *const u8,
             program_info.size as usize,
         )
     };
@@ -158,7 +158,7 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     }
 
     let program_data = unsafe {
-        core::slice::from_raw_parts(phys_base as *const u8, len)
+        core::slice::from_raw_parts(crate::paging::phys_to_virt(phys_base as usize) as *const u8, len)
     };
 
     let result = spawn_from_bytes(program_data);

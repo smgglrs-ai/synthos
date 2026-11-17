@@ -85,7 +85,9 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
         NEXT_OFFSET.store(new, Ordering::Relaxed);
         ALLOCATED.fetch_add(size, Ordering::Relaxed);
 
-        let ptr = (TABLES_BASE + aligned) as *mut T;
+        // SYNTHOS-080 slice (m): the region is physical; access via the
+        // kernel's phys window (set by memory::init before any alloc).
+        let ptr = crate::paging::phys_to_virt(TABLES_BASE + aligned) as *mut T;
         // The region is identity-mapped present|writable in every address
         // space (kernel-span shared entries).
         unsafe {

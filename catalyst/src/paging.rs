@@ -24,6 +24,26 @@ static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None, Lo
 /// Physical memory offset (set during initialization)
 pub static mut PHYS_MEM_OFFSET: u64 = 0;
 
+/// Base of the physical memory window (PML4[256]).
+/// User mappings must stay strictly below this — the window is the
+/// kernel's only path to physical memory (SYNTHOS-080 slice (m)).
+pub const PHYS_WINDOW_BASE: u64 = 0xFFFF_8000_0000_0000; // PML4[256], canonical upper half
+
+/// SYNTHOS-080 slice (m): translate a physical address to the kernel's
+/// virtual window (PML4[256] in the bootloader's tables). ALL kernel
+/// physical-memory access goes through this — never through the
+/// identity map, which user mappings may shadow.
+#[inline]
+pub fn phys_to_virt(phys: usize) -> usize {
+    unsafe { PHYS_MEM_OFFSET as usize + phys }
+}
+
+/// Early initialization for users that run before paging::init
+/// (e.g. memory::init touching the bootloader's frame allocator).
+pub fn set_phys_mem_offset(offset: u64) {
+    unsafe { PHYS_MEM_OFFSET = offset; }
+}
+
 /// Page table error types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PagingError {
@@ -53,6 +73,8 @@ pub enum PagingError {
 /// after the bootloader has set up identity mapping for physical memory.
 pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
     PHYS_MEM_OFFSET = physical_memory_offset.as_u64();
+
+    log_debug_val!("  Paging: PHYS_MEM_OFFSET(window)=", hex PHYS_MEM_OFFSET);
 
     log_debug_val!("  Paging: PHYS_MEM_OFFSET=", hex PHYS_MEM_OFFSET);
 
@@ -657,9 +679,12 @@ where
     let _new_pt_virt = offset + new_pt_frame.start_address().as_u64();
     print_str("\n\r");
 
-    // Use identity mapping to access the new PT (offset might be 0 in Polymer format)
-    // Since bootloader identity-maps 0-1GB, we can access frame directly
-    let new_pt_ptr = new_pt_frame.start_address().as_u64() as *mut u8;
+    // SYNTHOS-080 slice (m): access the new PT through the physical
+    // memory window — NEVER the identity map (user mappings may
+    // shadow identity vaddrs; this exact access was the 0x187d000
+    // kernel fault).
+    let new_pt_ptr = phys_to_virt(
+        new_pt_frame.start_address().as_u64() as usize) as *mut u8;
 
     // Manual zeroing using pointer writes (avoid function pointers)
     for i in 0usize..4096 {

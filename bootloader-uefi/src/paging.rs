@@ -323,6 +323,47 @@ pub fn create_kernel_page_tables(
         log::info!("    ✓ PD0: Mapped 2MB-1GB identity (skipped {} kernel PT entries)",
                    kernel_pd_entries.len());
 
+        // SYNTHOS-080 slice (m): PHYSICAL MEMORY WINDOW at PML4[256]
+        // (0x8000_0000_0000). The kernel accesses ALL physical memory
+        // through this window (PHYS_MEM_OFFSET), so user mappings at
+        // identity vaddrs can never corrupt kernel phys accesses —
+        // eliminating the identity-aliasing bug class (three distinct
+        // bugs in SYNTHOS-080: the 4-6MB hole luck, the 0x1783000 PT
+        // fault, the 0x187d000 collision).
+        //
+        // Mapped with 1GB huge pages over phys 0..64GB (QEMU's
+        // practical maximum; entries beyond installed RAM are present
+        // but harmless while untouched). The window is shared into
+        // every address space via PML4 — clone_page_tables_for_
+        // process copies PML4[1-511] wholesale, which includes it.
+        {
+            const PHYS_WINDOW_PML4: usize = 256; // 0xFFFF_8000_0000_0000
+            const PHYS_WINDOW_GB: usize = 64;
+
+            // 1GB pages live at the PDPT level (PS bit on a PDPT entry);
+            // the first version put HugePage on PD entries — which are
+            // 2MB pages — so only the first 2MB of the window worked.
+            let pdpt_win_addr = allocate_page_table()?;
+            let pdpt_win = &mut *(pdpt_win_addr as *mut PageTable);
+
+            let win_flags = PageFlags::Present as u64
+                          | PageFlags::Writable as u64
+                          | PageFlags::Accessed as u64
+                          | PageFlags::Dirty as u64
+                          | PageFlags::HugePage as u64;
+            for i in 0..PHYS_WINDOW_GB {
+                pdpt_win.set_entry(i, (i as u64) * 0x4000_0000, win_flags);
+            }
+            let link_flags = PageFlags::Present as u64
+                           | PageFlags::Writable as u64
+                           | PageFlags::Accessed as u64;
+            pml4.set_entry(PHYS_WINDOW_PML4, pdpt_win_addr, link_flags);
+            let rb_pml4 = pml4.entries[PHYS_WINDOW_PML4];
+            log::info!("    ✓ PML4[256]: physical memory window (64GB, 1GB pages)");
+            log::info!("    ✓ window readback: pml4[256]={:#x} pdpt[0]={:#x}",
+                       rb_pml4, pdpt_win.entries[0]);
+        }
+
         // Note: PML4[1-511] are copied from UEFI (we only modified PML4[0])
     }
 

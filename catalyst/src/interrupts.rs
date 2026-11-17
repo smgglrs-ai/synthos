@@ -675,8 +675,8 @@ fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate:
         Err(_) => return false,
     };
 
-    // Zero-fill the frame
-    let frame_ptr = phys.as_usize() as *mut u8;
+    // Zero-fill the frame (through the phys window — SYNTHOS-080 slice (m))
+    let frame_ptr = crate::paging::phys_to_virt(phys.as_usize()) as *mut u8;
     unsafe {
         core::ptr::write_bytes(frame_ptr, 0, 4096);
     }

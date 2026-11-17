@@ -489,7 +489,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         // This works in kernel's CR3 which has full memory access
         let program_data = unsafe {
             core::slice::from_raw_parts(
-                program_info.phys_addr as *const u8,
+                crate::paging::phys_to_virt(program_info.phys_addr as usize) as *const u8,
                 program_info.size as usize,
             )
         };

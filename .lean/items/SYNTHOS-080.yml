@@ -441,15 +441,33 @@ notes: |
     always rebuild user programs through build-monomers.sh (or pass
     --manifest explicitly); the empty-manifest failure mode is silent
     at build time.
-  - Remaining slices: (m) the deep design debt this item keeps
-    hitting: PHYS_MEM_OFFSET == 0 makes the identity map and user
-    virtual space THE SAME addresses — every frame placement
-    decision must avoid user-mapped ranges (three distinct bugs
-    this item: the original 4-6MB hole luck, the 0x1783000 PT
-    fault, the 0x187d000 collision). A nonzero physical memory
-    offset (separate phys window) would eliminate the entire
-    class; that is a bootloader+kernel paging rework. (n) the PT
-    pool (~315 processes at 8-10 frames each) is the next binding
-    resource past the table region's ~2300 — either grow the low
-    window or free PT frames on process exit (they are currently
-    leaked per process).
+  - Remaining slices: (m) IN PROGRESS — the physical memory window
+    is implemented and the core is sound: the bootloader maps phys
+    0-64GB at PML4[256] (0xFFFF_8000_0000_0000) with 1GB pages,
+    BootInfo carries the offset, and every kernel raw-phys access
+    now goes through paging::phys_to_virt (frame allocator struct,
+    PT pool zeroing, table region, loader frame zero/copy, demand-
+    page zero, ACPI tables, program buffers, split-huge PT access);
+    user mappings are bounded to [USER_MIN_VADDR, PHYS_WINDOW_BASE)
+    in sys_map and sys_shm_create. Boot, MNIST, and the flood test
+    pass single runs. TWO bugs found en route, both fixed: the
+    window base 0x8000_0000_0000 is NON-CANONICAL (#GP — PML4[256]'s
+    canonical form is 0xFFFF_8000_0000_0000), and the "1GB" pages
+    were initially placed at the PD level where PS=1 means 2MB
+    (only the first 2MB of the window worked; 1GB pages live at the
+    PDPT level). OPEN REGRESSION (blocking): an intermittent desktop
+    crash (~2 of 4 boots) — a user process (desktop_session) faults
+    at rip=0, followed by a kernel fault in switch_context on a
+    corrupted context (-7). CONTROL: the pre-(m) tree passes 4/4 —
+    the regression is (m)'s. Prime suspect: the split-huge-page
+    workaround's use of the STATIC (kernel-CR3) PAGE_TABLE mapper
+    while the split itself operates on the per-process CR3 — the
+    fb mapping (36-44MB, spanning the 40MB hole/identity boundary)
+    diverges between the kernel's and the process's PD0, and the
+    window changes which side of that divergence the retry lands
+    on. Next step: make the split's post-split unmap/retry use a
+    mapper over the CURRENT CR3 (like map_page_current_cr3 already
+    does), not the static one. (n) the PT pool (~315 processes at
+    8-10 frames each) is the next binding resource past the table
+    region's ~2300 — either grow the low window or free PT frames
+    on process exit (they are currently leaked per process).
