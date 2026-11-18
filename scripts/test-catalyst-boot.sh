@@ -1,6 +1,8 @@
 #!/bin/bash
 # Test UEFI bootloader with full Catalyst kernel
 # Usage: ./test-catalyst-boot.sh [--no-build] [--headless]
+#   BOOT_PORT_A / BOOT_PORT_B (env): host-forward ports (default
+#   17777/17778) — override when another session is booting concurrently.
 
 set -e
 
@@ -234,7 +236,7 @@ QEMU_ARGS=(
     -device nvme,serial=synthos0,drive=disk0
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none
     -device igb,netdev=net0
-    -netdev user,id=net0,hostfwd=tcp::17777-:7777,hostfwd=tcp::17778-:7778
+    -netdev user,id=net0,hostfwd=tcp::${BOOT_PORT_A:-17777}-:7777,hostfwd=tcp::${BOOT_PORT_B:-17778}-:7778
     -vga none
     -device virtio-keyboard-pci
     -device virtio-tablet-pci
@@ -341,6 +343,7 @@ if [ $QEMU_EXIT -eq 33 ]; then
     # SYNTHOS-080: show the serial tail as evidence (the full log lives in
     # $TMPDIR/serial.log, which is removed below)
     if [ -f "$TMPDIR/serial.log" ]; then
+        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial.log
         echo "--- serial tail ---"
         tail -10 "$TMPDIR/serial.log"
     fi
@@ -351,6 +354,7 @@ else
     # SYNTHOS-080: the serial log is the failure evidence — show it
     # on real failure exits too, not just the timeout path
     if [ -f "$TMPDIR/serial.log" ]; then
+        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial-fail.log
         echo "--- serial tail (failure) ---"
         tail -25 "$TMPDIR/serial.log"
     fi

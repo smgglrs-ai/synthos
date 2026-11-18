@@ -34,6 +34,29 @@ static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None, L
 /// Base address of the page-table frame pool
 static mut PT_FRAME_BASE_ADDR: usize = 0;
 
+/// SYNTHOS-080 slice (o) diagnostics: phys + windowed pointer of the
+/// pool struct, for identity-vs-window readback comparison.
+static mut PT_ALLOC_STRUCT_PHYS: usize = 0;
+static mut PT_ALLOC_WINDOW_PTR: usize = 0;
+static mut PT_CANARY_LO: usize = 0;
+static mut PT_CANARY_HI: usize = 0;
+
+/// FNV-1a checksum of the live portion of the pool bitmap, read via a
+/// raw pointer (identity or window — caller chooses the view).
+unsafe fn pt_bitmap_checksum(ptr: *const u8) -> u64 {
+    let num_frames = (ptr as *const PageFrameAllocator).read_volatile().num_frames;
+    // Clamp: a corrupted view may report a garbage num_frames.
+    let words = (num_frames / 64 + 1).min(catalyst_verified::allocator::BITMAP_WORDS);
+    let bitmap_ptr = ptr.add(core::mem::offset_of!(PageFrameAllocator, bitmap));
+    let mut h: u64 = 0xcbf29ce484222325;
+    for w in 0..words {
+        let v = (bitmap_ptr as *const u64).add(w).read_volatile();
+        h ^= v;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 /// Memory management error types
 #[derive(Debug)]
 pub enum MemoryError {
@@ -116,21 +139,30 @@ pub fn init(boot_info: &'static BootInfo) {
     // all sit at high addresses (>= 0x3BB00000); low memory below
     // 1MB is BIOS/firmware. If a future platform places something
     // at 6-16MB, this pool must move.
-    const PT_POOL_BASE: usize = 0x600000;
-    const PT_POOL_END: usize = 0x1000000; // == loader::polymer::USER_MIN_VADDR
     debug_assert!(PT_POOL_END > PT_POOL_BASE);
     let pt_pool_frames = (PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE; // 2560
 
     // The pool's allocator struct itself comes from the main allocator.
-    let pt_alloc_struct = allocate_contiguous_frames(3)
+    // SYNTHOS-080 slice (o): 5 contiguous frames — struct in the middle
+    // 3, canary patterns in the outer 2, to detect external writers.
+    let pt_alloc_block = allocate_contiguous_frames(5)
         .expect("PT pool: cannot allocate allocator struct");
-    // SYNTHOS-080 slice (m): kept at identity. The pool struct lives
-    // in main-allocator frames (>= 48MB), which the user-map bounds
-    // (paging::user_vaddr_valid) exclude from user mappings — identity
-    // is safe here. The windowed form of this access was the source
-    // of an intermittent corruption (bisect trail in the item); root
-    // cause not fully diagnosed — see SYNTHOS-080 notes.
+    let pt_alloc_struct = PhysAddr::new(pt_alloc_block.as_usize() + 4096);
+    // SYNTHOS-080 slice (o): WINDOWED (under investigation). The pool
+    // struct lives in main-allocator frames, reached through the phys
+    // window. Identity form: pt_alloc_struct.as_usize().
+    // TEMPORARILY AT IDENTITY (slice (n) validation): the windowed form
+    // is the known-intermittent-corruption config (bisect: 2/4); slice
+    // (n) boot validation must not run on top of it. Flip back for the
+    // slice (o) investigation.
     let pt_alloc_ptr = pt_alloc_struct.as_usize() as *mut PageFrameAllocator;
+    unsafe {
+        PT_ALLOC_STRUCT_PHYS = pt_alloc_struct.as_usize();
+        // Always record the WINDOW view (computed), even when the
+        // allocator itself uses the identity pointer — the readback
+        // check compares the two views.
+        PT_ALLOC_WINDOW_PTR = crate::paging::phys_to_virt(pt_alloc_struct.as_usize());
+    }
     unsafe {
         core::ptr::write_bytes(pt_alloc_ptr as *mut u8, 0, core::mem::size_of::<PageFrameAllocator>());
         (*pt_alloc_ptr).set_num_frames(pt_pool_frames);
@@ -153,6 +185,26 @@ pub fn init(boot_info: &'static BootInfo) {
 
     unsafe { PT_FRAME_BASE_ADDR = PT_POOL_BASE; }
     *PT_FRAME_ALLOCATOR.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
+
+    // SYNTHOS-080 slice (o) diagnostics: canaries around the struct
+    unsafe {
+        let lo = pt_alloc_block.as_usize() as *mut u64;
+        let hi = (pt_alloc_block.as_usize() + 4 * 4096) as *mut u64;
+        for i in 0..512 {
+            *lo.add(i) = 0xC0FFEE_0000_0000 | i as u64;
+            *hi.add(i) = 0xDEADBEEF_0000_0000 | i as u64;
+        }
+        PT_CANARY_LO = pt_alloc_block.as_usize();
+        PT_CANARY_HI = pt_alloc_block.as_usize() + 4 * 4096;
+    }
+
+    // SYNTHOS-080 slice (o) diagnostics
+    crate::serial_println!(
+        "PTSTRUCT init: phys={:#x} win_ptr={:#x} offset={:#x}",
+        unsafe { PT_ALLOC_STRUCT_PHYS }, unsafe { PT_ALLOC_WINDOW_PTR },
+        unsafe { crate::paging::PHYS_MEM_OFFSET }
+    );
+    pt_struct_check("init");
 
     log_debug!("PT pool: initialized (low identity range)\n\r");
     log_debug_val!("  PT pool: base=", hex PT_POOL_BASE as u64);
@@ -290,6 +342,99 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 /// Allocate a physical page frame from the page-table pool
 static PT_ALLOC_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// SYNTHOS-080 slice (n): the fixed low-identity PT-pool range
+/// (phys 6-16MB). Every frame `allocate_pt_frame` has ever handed out
+/// lies in [PT_POOL_BASE, PT_POOL_END); conversely, every page-table
+/// frame shared with the kernel (bootloader tables, the kernel_tables
+/// bump region) lies OUTSIDE it. Pool-range membership is therefore
+/// the precise discriminator for "per-process, safe to recycle" in
+/// paging::free_process_page_tables.
+pub const PT_POOL_BASE: usize = 0x600000;
+pub const PT_POOL_END: usize = 0x1000000; // == loader::polymer::USER_MIN_VADDR
+
+/// Is this physical address a page-table pool frame?
+/// (Aligned, and inside the fixed pool range.)
+pub fn is_pt_pool_frame(phys: u64) -> bool {
+    let p = phys as usize;
+    p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0
+}
+
+/// SYNTHOS-080 slice (o): compare the pool struct as seen through the
+/// identity map vs the physical window. Any mismatch means the two
+/// paths do not alias the same physical memory (or an external writer
+/// is corrupting one of them). Returns (identity_free, window_free,
+/// identity_alloc, window_alloc).
+pub fn pt_struct_readback() -> (usize, usize, usize, usize) {
+    let allocator = PT_FRAME_ALLOCATOR.lock();
+    if let Some(FixedAllocatorPtr(ptr)) = allocator.as_ref() {
+        let win = unsafe { &**ptr };
+        let id_ptr = unsafe { PT_ALLOC_STRUCT_PHYS } as *const PageFrameAllocator;
+        let id = unsafe { &*id_ptr };
+        return (id.free_count(), win.free_count(), id.allocated_count(), win.allocated_count());
+    }
+    (0, 0, 0, 0)
+}
+
+/// SYNTHOS-080 slice (o): loud check — (1) identity vs window checksum
+/// of the pool bitmap, (2) page-table-walk translation of the windowed
+/// pointer must equal the struct's phys, (3) canaries around the struct
+/// must be intact (read via both views). Prints and returns false on
+/// the first failure.
+pub fn pt_struct_check(tag: &str) -> bool {
+    let phys = unsafe { PT_ALLOC_STRUCT_PHYS };
+    let win = unsafe { PT_ALLOC_WINDOW_PTR };
+    let ok = true;
+
+    // (1) identity vs window bitmap checksum
+    let id_sum = unsafe { pt_bitmap_checksum(phys as *const u8) };
+    let win_sum = unsafe { pt_bitmap_checksum(win as *const u8) };
+    if id_sum != win_sum {
+        crate::serial_println!(
+            "PTSTRUCT MISMATCH [{}]: bitmap checksum id={:#x} win={:#x} phys={:#x} win_ptr={:#x}",
+            tag, id_sum, win_sum, phys, win
+        );
+        return false;
+    }
+
+    // (2) translate the windowed pointer through the active page tables
+    if let Some(translated) = unsafe {
+        crate::paging::translate_current_cr3(x86_64::VirtAddr::new(win as u64))
+    } {
+        if translated.as_u64() as usize != phys {
+            crate::serial_println!(
+                "PTSTRUCT BADMAP [{}]: win_ptr={:#x} translates to phys={:#x}, expected {:#x}",
+                tag, win, translated.as_u64(), phys
+            );
+            return false;
+        }
+    } else {
+        crate::serial_println!("PTSTRUCT UNMAPPED [{}]: win_ptr={:#x} not mapped", tag, win);
+        return false;
+    }
+
+    // (3) canaries
+    for (base, magic) in [(unsafe { PT_CANARY_LO }, 0xC0FFEE_0000_0000u64), (unsafe { PT_CANARY_HI }, 0xDEADBEEF_0000_0000u64)] {
+        for (view_name, view) in [
+            ("id", base),
+            ("win", win.wrapping_add(base.wrapping_sub(phys))),
+        ] {
+            let p = view as *const u64;
+            for i in 0..512 {
+                let v = unsafe { p.add(i).read_volatile() };
+                if v != magic | i as u64 {
+                    crate::serial_println!(
+                        "PTSTRUCT CANARY [{}]: {} view {:#x} word {} = {:#x} (expected {:#x})",
+                        tag, view_name, view, i, v, magic | i as u64
+                    );
+                    return false;
+                }
+            }
+        }
+    }
+
+    ok
+}
+
 pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     // Fast path: the fixed low-identity PT pool. Scoped so the PT-pool
     // lock is released before anything else — FrameAllocator and
@@ -310,6 +455,7 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
                     }
                     None => {}
                 }
+                let _ = pt_struct_check("alloc");
             }
             None => return Err(MemoryError::AllocatorNotInitialized),
         }
@@ -347,6 +493,7 @@ pub unsafe fn free_pt_frame(addr: PhysAddr) {
         let offset_addr = absolute_addr - PT_FRAME_BASE_ADDR;
         let frame = PhysAddr::new(offset_addr).to_page_frame();
         alloc.free(frame);
+        let _ = pt_struct_check("free");
     }
 }
 

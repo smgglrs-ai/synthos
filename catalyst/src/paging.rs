@@ -29,7 +29,7 @@ pub static mut PHYS_MEM_OFFSET: u64 = 0;
 /// kernel's only path to physical memory (SYNTHOS-080 slice (m)).
 pub const PHYS_WINDOW_BASE: u64 = 0xFFFF_8000_0000_0000; // PML4[256], canonical upper half
 
-/// SYNTHOS-080 slice (m) regression fix: user mappings are confined to
+/// SYNTHOS-080 slice (m)/(o): user mappings are confined to
 /// [USER_MIN_VADDR, USER_MAX_VADDR) — the low workspace (code, heap,
 /// BARs, SHM, the 8MB GPU framebuffer tops out at ~44MB) — plus the
 /// high per-process MMIO/stack regions at [USER_HIGH_BASE,
@@ -38,7 +38,14 @@ pub const PHYS_WINDOW_BASE: u64 = 0xFFFF_8000_0000_0000; // PML4[256], canonical
 /// frames live there, and a user mapping over them would alias live
 /// kernel state in process context (the observed regression: kernel
 /// stacks at ~40MB aliased to framebuffer data, corrupting contexts).
-pub const USER_MAX_VADDR: u64 = 0x3000_0000;         // 48MB
+///
+/// SYNTHOS-080 slice (o): this was 0x3000_0000 (768MB) — a hex-digit
+/// typo for the intended 0x300_0000 (48MB). The typo let the fb's SHM
+/// mapping at vaddr 0x2400000..0x2BE9000 ([36MB, 44MB)) extend past
+/// 40MB into the kernel identity territory where main-allocator frames
+/// (kernel stacks, the PT-pool struct) live — see the memory.rs
+/// low-window reservation, which must cover exactly this range.
+pub const USER_MAX_VADDR: u64 = 0x300_0000;          // 48MB
 pub const USER_HIGH_BASE: u64 = 0x5000_0000_0000;    // PML4[160]+
 
 /// Is this vaddr a legal USER mapping target? (SYNTHOS-080 slice (m))
@@ -299,51 +306,89 @@ pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAd
     }
 }
 
-/// Free per-process page table frames (PML4, PDPT0, PD0)
+/// Free ALL per-process page-table frames owned by a dying process
 ///
-/// Walks the process's page table chain and frees the 3 per-process
-/// frames. Does NOT free shared kernel entries or user page tables
-/// (those are freed separately via user stack cleanup).
+/// SYNTHOS-080 slice (n): walks the process's entire page-table tree
+/// and returns every pool frame to the PT pool — not just the 4 frames
+/// the clone set up (PML4, PDPT0, PD0, stack PDPT), but also the MMIO
+/// PDPT (PML4[222]), the loader-created user-code PTs (PD0[16..20]),
+/// stack PD/PT under PML4[223], high-region tables (USER_HIGH_BASE..),
+/// and split/demand-paged tables. Previously these were leaked per
+/// process, capping the system at ~315 concurrent processes (pool
+/// 2560 frames / ~8 per process).
+///
+/// The discriminator for "per-process, safe to free" is pool-range
+/// membership itself: every frame the pool has ever handed out lies
+/// in [PT_POOL_BASE, PT_POOL_END) (phys 6-16MB, reserved from the
+/// main allocator), while every table shared with the kernel — the
+/// bootloader trees, the kernel_tables bump region, the window
+/// PML4[256] — lies outside it. The walk therefore recurses ONLY
+/// through pool-range table frames and never follows an entry into a
+/// non-pool table. A pool PT linked under a shared kernel table
+/// (boot-time APIC mapping, kernel-test mappings — see
+/// interrupts::init_apic / kernel_tests) is shared live state and is
+/// deliberately left untouched.
+///
+/// Level semantics: at levels 4/3/2 (PML4/PDPT/PD) a present non-huge
+/// entry points at a table; at level 1 (PT) entries point at DATA
+/// frames, which are never freed here (user stack/data frames are
+/// reclaimed separately, and the pool range is reserved from the main
+/// allocator so no data frame can lie inside it anyway).
 ///
 /// # Safety
-/// - cr3 must be a valid physical address of a process PML4
-/// - The process must no longer be running (CR3 must not be active)
+/// - cr3 must be a valid physical address of a process PML4 allocated
+///   by clone_page_tables_for_process (pool-range — checked; anything
+///   else, e.g. cr3 0 from test registrations, is a no-op)
+/// - The process must no longer be running on ANY cpu (its CR3 must
+///   not be active) — see scheduler::reclaim_dead_slot for the
+///   lifetime argument
 /// - Must not be called for the kernel's own page tables
 pub unsafe fn free_process_page_tables(cr3: u64) {
-    // Read PML4[0] to find per-process PDPT0
-    let pml4_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + cr3);
-    let pml4: &PageTable = &*pml4_virt.as_ptr();
-
-    if pml4[0].flags().contains(PageTableFlags::PRESENT) {
-        let pdpt0_phys = pml4[0].addr().as_u64();
-
-        // Read PDPT0[0] to find per-process PD0
-        let pdpt0_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + pdpt0_phys);
-        let pdpt0: &PageTable = &*pdpt0_virt.as_ptr();
-
-        if pdpt0[0].flags().contains(PageTableFlags::PRESENT) {
-            let pd0_phys = pdpt0[0].addr().as_u64();
-            // Free PD0
-            crate::memory::free_pt_frame(PhysAddr::new(pd0_phys as usize));
-        }
-
-        // Free PDPT0
-        crate::memory::free_pt_frame(PhysAddr::new(pdpt0_phys as usize));
+    // Defensive: only reclaim trees we own. The kernel PML4 and test
+    // registrations (cr3 = 0) are outside the pool — a hard no-op.
+    if !crate::memory::is_pt_pool_frame(cr3) {
+        return;
     }
 
-    // Free per-process stack PDPT at PML4[223]
-    const STACK_PML4_INDEX: usize = 223;
-    if pml4[STACK_PML4_INDEX].flags().contains(PageTableFlags::PRESENT) {
-        let stack_pdpt_phys = pml4[STACK_PML4_INDEX].addr().as_u64();
-        crate::memory::free_pt_frame(PhysAddr::new(stack_pdpt_phys as usize));
-    }
-
-    // Free PML4
+    reclaim_pool_tables(cr3, 4);
     crate::memory::free_pt_frame(PhysAddr::new(cr3 as usize));
 
     // Flush TLB on all CPUs — other CPUs may have cached translations
     // from when they previously ran this process
     tlb::flush_all();
+}
+
+/// Recursively free every pool-range table frame reachable from
+/// `table_phys` (a pool frame at page-table level `level`, 4 = PML4).
+///
+/// Non-pool children are shared kernel tables: not freed, not
+/// recursed into. Huge-page entries are leaves, not tables: skipped.
+unsafe fn reclaim_pool_tables(table_phys: u64, level: u32) {
+    let table_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + table_phys);
+    let table: &PageTable = &*table_virt.as_ptr();
+
+    if level > 1 {
+        for entry in table.iter() {
+            let flags = entry.flags();
+            if !flags.contains(PageTableFlags::PRESENT) {
+                continue;
+            }
+            if flags.contains(PageTableFlags::HUGE_PAGE) {
+                continue; // 1GB/2MB leaf, not a table
+            }
+            let child = entry.addr().as_u64();
+            if crate::memory::is_pt_pool_frame(child) {
+                // Per-process table (loader PT, split PT, high-region
+                // PDPT/PD/PT, MMIO/stack subtree) — reclaim it.
+                reclaim_pool_tables(child, level - 1);
+                crate::memory::free_pt_frame(PhysAddr::new(child as usize));
+            }
+            // else: shared kernel table — leave it (and everything
+            // under it, including any pool PT a boot-time kernel
+            // mapping linked there) strictly alone.
+        }
+    }
+    // level == 1 (PT): entries map data frames; nothing to reclaim.
 }
 
 /// Translate a virtual address to physical address

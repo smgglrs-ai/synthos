@@ -730,16 +730,28 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
     if idx >= table_capacity() { return; }
 
-    let sched = SCHEDULER.lock();
-    let entry = &sched.processes[idx];
+    // Claim the stale resources under the lock: null them in the entry
+    // BEFORE freeing, so a concurrent reclaim of the same slot (two
+    // CPUs racing allocate_pid -> register on the same dead PID) can
+    // never double-free the same frames (SYNTHOS-080 slice (n): the
+    // freed set is now the process's whole PT tree — a double free
+    // would hand live tables to the next clone).
+    let (old_cr3, old_kstack_base, old_stack_base) = {
+        let mut sched = SCHEDULER.lock();
+        let entry = &mut sched.processes[idx];
 
-    // Only reclaim if the slot is inactive (dead process) with stale resources
-    if entry.active { return; }
-
-    let old_cr3 = entry.cr3;
-    let old_kstack_base = entry.kernel_stack_base;
-    let old_stack_base = entry.stack_base;
-    drop(sched);
+        // Only reclaim if the slot is inactive (dead process) with stale resources
+        if !entry.active {
+            let claimed = (entry.cr3, entry.kernel_stack_base, entry.stack_base);
+            entry.cr3 = None;
+            entry.kernel_stack_base = None;
+            entry.kernel_stack_top = None;
+            entry.stack_base = None;
+            claimed
+        } else {
+            return;
+        }
+    };
 
     // Free ALL user stack frames (initial + demand-paged) via the dead process's page tables
     if let (Some(sb), Some(process_cr3)) = (old_stack_base, old_cr3) {
@@ -763,18 +775,17 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
         }
     }
 
-    // Free per-process page tables (PML4, PDPT0, PD0)
+    // Free the process's ENTIRE page-table tree (PML4, PDPT0, PD0,
+    // MMIO/stack PDPTs, loader/split/demand-paged PTs — every
+    // pool-range frame reachable from the PML4; SYNTHOS-080 slice (n)).
+    // Safe here: reclaim runs on the spawning process's kernel stack
+    // and CR3, and a Dead process is never scheduled again — no CPU
+    // can still be executing on these tables (the tiny residual race
+    // against the page-fault killer's mark_dead -> context-switch
+    // window predates this slice and is unchanged by it).
     if let Some(process_cr3) = old_cr3 {
         unsafe { crate::paging::free_process_page_tables(process_cr3); }
     }
-
-    // Clear stale resource pointers
-    let mut sched = SCHEDULER.lock();
-    let entry = &mut sched.processes[idx];
-    entry.cr3 = None;
-    entry.kernel_stack_base = None;
-    entry.kernel_stack_top = None;
-    entry.stack_base = None;
 }
 
 /// Register a process with its page table root (CR3)
