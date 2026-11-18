@@ -479,3 +479,79 @@ notes: |
     pool (~315 processes at 8-10 frames each) is the next binding
     resource past the table region's ~2300 — free PT frames on
     process exit (currently leaked per process).
+  - 2026-11-18: slice (o) CLOSED — mechanism PROVEN, fixed, and the
+    pool struct is now WINDOWED (the principled config). The bug was
+    never in the windowed access itself; it was a user-mapping alias
+    over kernel identity territory that the two struct-pointer
+    configs exposed differently.
+    THE MECHANISM (every step instrumented/observed on serial):
+    (1) The desktop GPU driver's SYS_SHM_CREATE maps the 8MB fb
+    (2025 pages) at vaddr 0x2400000..0x2BE9000 — [36MB, 44MB) —
+    crossing 40MB into what should be kernel-only identity
+    territory. (2) In failing boots the main allocator's region
+    starts at FRAME_BASE = 0x2800000 (40MB — UEFI layout varies per
+    boot; other boots start near 1GB, which is the ~50%
+    intermittence), so the PT-pool struct (0x2801000), kernel
+    stacks, and early data frames all land at identity [40MB,44MB).
+    (3) The fb mapping splits the process's shared PD0 2MB entries
+    and remaps those vaddrs to the fb backing — on the GPU process's
+    CR3, every identity vaddr in [40MB,44MB) now IS fb memory.
+    (4) WINDOWED struct: the fb creation completes (pool reads stay
+    correct through the window), the alias persists, and the kernel
+    running on that CR3 has its kernel stacks silently redirected to
+    fb backing — contexts fill with pixel data (kernel PF at
+    0xfffffffffffffff9 in switch_context; desktop_session rip=0).
+    (5) IDENTITY struct: the alias covers the struct's own vaddr at
+    fb page 1025; the next PT split (PD0[21], fb page 1536) reads
+    the pool through the alias, gets fb garbage, and the mapping
+    fails cleanly + rolls back — REMOVING the alias. Identity
+    "passed" 4/4 as a FALSE POSITIVE: those boots print
+    "[GPU] FAIL: fb alloc" and have no working desktop fb; the
+    windowed config was the honest one all along.
+    Instrumentation used (then removed): identity-vs-window FNV
+    checksum of the pool bitmap + canary frames around the struct +
+    current-CR3 translation check on every pool alloc/free. The
+    decisive serial evidence (identity config, PASSING boot):
+    "PTSTRUCT MISMATCH [alloc]: bitmap checksum id=... win=..."
+    followed by "PT pool exhausted after 140 allocations" and
+    "SYS_SHM_CREATE: map_page error at vaddr 0x2a00000 (page 1536
+    of 2025)".
+    TWO GAPS ALLOWED THE ALIAS (both fixed in e839c24 + d12f287):
+    (1) paging::USER_MAX_VADDR was 0x3000_0000 (768MB) — a
+    hex-digit typo for the intended 0x300_0000 (48MB) its own
+    comment documented; user_vaddr_valid therefore accepted SHM
+    mappings far past the 48MB boundary. (2) memory::init's
+    low-window reservation stopped at USER_MIN_VADDR +
+    USER_VADDR_SPAN (32+8 = 40MB, the user-code hole end) instead of
+    USER_MAX_VADDR, so main-allocator frames landed at identity
+    [40MB,48MB) — inside the legal user-mapping range. Fix: the
+    constant is 0x300_0000 and the reservation covers the FULL
+    user-mappable identity range [16MB, USER_MAX_VADDR); allocator
+    frames can no longer land under user vaddrs, and user mappings
+    cannot extend past 48MB (the fb tops at 43.9MB).
+    VALIDATION (windowed struct + fix, with slice (n) recycling in
+    the tree): boot 6/6 with the fb creation now SUCCEEDING and the
+    desktop fully rendering (wallpaper/taskbar/cursor — silently
+    broken in every previous "identity pass"); MNIST green (12/12,
+    one flake of test-mnist.sh's 2s post-result window under TCG,
+    immediate rerun green — pre-existing harness timing, not a
+    kernel issue); process-limit flood PASS (58 @ 1G -> 90 @ 3G).
+    Kani: BLOCKED pre-existing, with a control — the catalyst crate
+    has not compiled under cargo-kani since the slice (b) runtime-
+    tables refactor (23 cfg(kani) errors: KernelAddresses/MemoryRegion
+    moved, Scheduler::init_pool removed, ProcessEntry fields,
+    ipc::MAX_PROCESSES, timer_interrupt_handler, non-const
+    table_capacity in a const). Verified IDENTICAL on d12f287 (this
+    commit's parent, fixed run-kani.sh) — my diff touches only
+    runtime init() code and comments, zero cfg(kani) paths in
+    memory.rs/paging.rs. Harness restoration is the in-flight slice
+    (n) follow-up (run-kani.sh itself gained two fixes en route,
+    found while running this: `-p catalyst` matched the standalone
+    list via grep -qw word-boundary on the '-' in catalyst-verified
+    and ran `cd catalyst && cargo kani` under catalyst/.cargo/
+    config.toml's build-std -> E0152 duplicate lang item; and the
+    systemd-run --user scope wrapper corrupts Kani's sysroot
+    resolution the same way — KANI_NO_CAP=1 bypass added).
+    Harness lesson: test-catalyst-boot.sh now preserves the full
+    serial log at /tmp/opencode/last-serial{,-fail}.log — without it
+    the PTSTRUCT evidence was being deleted by the script's cleanup.
