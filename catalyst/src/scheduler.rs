@@ -404,8 +404,20 @@ impl Scheduler {
         s
     }
 
+    #[cfg(not(kani))]
     fn cpu() -> usize {
         crate::per_cpu::current_cpu_id() as usize
+    }
+
+    /// Kani model: the harnesses run on the BSP. The real cpu() reads
+    /// the per-CPU GS slot via inline asm, which Kani cannot execute —
+    /// the value comes back symbolic and every per_cpu_current[cpu]
+    /// index becomes a potential out-of-bounds. Pinning CPU 0 under
+    /// kani matches what the harnesses already assume (they index
+    /// per_cpu_current[0] directly).
+    #[cfg(kani)]
+    fn cpu() -> usize {
+        0
     }
 
     fn find_process(&mut self, pid: ProcessId) -> Option<&mut ProcessEntry> {
