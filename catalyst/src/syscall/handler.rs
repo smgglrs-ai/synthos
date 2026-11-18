@@ -1068,7 +1068,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
 #[cfg(kani)]
 fn handle_syscall(syscall_num: u64, _a1: u64, _a2: u64, _a3: u64, _a4: u64, _a5: u64, _a6: u64) -> u64 {
     match syscall_num {
-        SYS_EXIT | SYS_YIELD | SYS_GET_PID | SYS_SPAWN |
+        SYS_EXIT | SYS_YIELD | SYS_SLEEP | SYS_GET_PID | SYS_SPAWN |
         SYS_DEBUG_PRINT | SYS_SEND | SYS_RECEIVE | SYS_CALL | SYS_REPLY |
         SYS_MAP | SYS_UNMAP | SYS_GRANT | SYS_REVOKE | SYS_SHM_CREATE |
         SYS_CAP_DERIVE | SYS_CAP_GRANT | SYS_CAP_REVOKE | SYS_CAP_IDENTIFY |
@@ -1272,11 +1272,13 @@ mod verification {
         const MAX_MESSAGE_LEN: u64 = 4096;
 
         // Test oversized message - should return ERR_INVALID_ARGUMENT
-        let result = handle_syscall(SYS_DEBUG_PRINT, 0x1000, MAX_MESSAGE_LEN + 1, 0, 0, 0, 0);
+        // (calls sys_debug_print directly — the cfg(kani) handle_syscall
+        // stub cannot model argument-dependent returns)
+        let result = sys_debug_print(0x1000, MAX_MESSAGE_LEN + 1);
         assert_eq!(result, ERR_INVALID_ARGUMENT);
 
         // Test zero-length message - should succeed
-        let result = handle_syscall(SYS_DEBUG_PRINT, 0x1000, 0, 0, 0, 0, 0);
+        let result = sys_debug_print(0x1000, 0);
         assert_eq!(result, 0);
     }
 
@@ -1286,7 +1288,9 @@ mod verification {
     #[kani::proof]
     fn verify_debug_print_null_pointer() {
         // Test null pointer with non-zero length - should return ERR_INVALID_ARGUMENT
-        let result = handle_syscall(SYS_DEBUG_PRINT, 0, 100, 0, 0, 0, 0);
+        // (calls sys_debug_print directly — the cfg(kani) handle_syscall
+        // stub cannot model argument-dependent returns)
+        let result = sys_debug_print(0, 100);
         assert_eq!(result, ERR_INVALID_ARGUMENT);
     }
 

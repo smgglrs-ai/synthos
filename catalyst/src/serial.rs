@@ -79,7 +79,15 @@ macro_rules! serial_print {
 
 #[macro_export]
 macro_rules! serial_println {
-    () => ($crate::serial_print!("\n"));
+    // Kani: diagnostics are erased — the formatting machinery
+    // (SerialWriter write_str loops, fmt::rt) drowns the solver in
+    // unwinding iterations even with write_byte stubbed.
+    () => {
+        #[cfg(kani)]
+        {}
+        #[cfg(not(kani))]
+        $crate::serial_print!("\n")
+    };
     // NOTE: do NOT nest format_args! here. The old expansion
     // (`serial_print!("{}\n", format_args!(...))`) passed a nested
     // Arguments as an outer format argument, which is UB: the
@@ -87,18 +95,30 @@ macro_rules! serial_println {
     // core::fmt::write drains it (kernel panic via
     // unreachable_unchecked in fmt::rt::Argument::fmt, layout
     // dependent). Append the newline at compile time instead.
-    ($fmt:literal $(, $($arg:tt)*)?) => (
+    ($fmt:literal $(, $($arg:tt)*)?) => {
+        #[cfg(kani)]
+        { let _ = ($fmt $(, $($arg)*)?); }
+        #[cfg(not(kani))]
         $crate::serial_print!(concat!($fmt, "\n") $(, $($arg)*)?)
-    );
+    };
 }
 
 #[macro_export]
 macro_rules! println {
-    () => ($crate::serial_print!("\n"));
+    // Kani: erased (see serial_println!)
+    () => {
+        #[cfg(kani)]
+        {}
+        #[cfg(not(kani))]
+        $crate::serial_print!("\n")
+    };
     // Same fix as serial_println! (see note there)
-    ($fmt:literal $(, $($arg:tt)*)?) => (
+    ($fmt:literal $(, $($arg:tt)*)?) => {
+        #[cfg(kani)]
+        { let _ = ($fmt $(, $($arg)*)?); }
+        #[cfg(not(kani))]
         $crate::serial_print!(concat!($fmt, "\n") $(, $($arg)*)?)
-    );
+    };
 }
 
 #[macro_export]
