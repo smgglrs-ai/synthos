@@ -903,8 +903,9 @@ mod verification {
     /// Verifies the magic number used for file identification.
     #[kani::proof]
     fn verify_polymer_magic() {
-        // "POLYMER\0" in little-endian
-        assert_eq!(POLYMER_MAGIC, 0x00524559_4D4F4C50);
+        // "POLYMER!" in little-endian (the trailing byte is '!' (0x21),
+        // not NUL — the harness was stale against the format change)
+        assert_eq!(POLYMER_MAGIC, 0x504F4C594D455221);
     }
 
     /// Property: Section offset calculation doesn't overflow

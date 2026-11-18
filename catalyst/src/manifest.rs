@@ -80,8 +80,15 @@ pub fn check_cap_type(manifest: &ProcessManifest, cap_type: u8, requested_perms:
 
     let count = manifest.cap_type_count as usize;
 
+    // A PRESENT but empty manifest denies everything (SPEC axiom 4:
+    // intent manifests). "Unrestricted" is the ABSENT-manifest policy,
+    // handled by callers before consulting the manifest — the old
+    // `count == 0 -> true` applied it at the wrong layer (caught by
+    // verify_empty_manifest_denies_all_caps; note check_cap_type has
+    // no production callers today — semantics fixed for when it is
+    // wired in).
     if count == 0 {
-        return true;
+        return false;
     }
 
     for i in 0..count {
