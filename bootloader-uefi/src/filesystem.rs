@@ -78,7 +78,7 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
     use uefi::cstr16;
 
-    static PROGRAMS: [(u64, &CStr16, &[u8]); 35] = [
+    static PROGRAMS: [(u64, &CStr16, &[u8]); 36] = [
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY"),  b"cpu_loop1"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY"),  b"cpu_loop2"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY"),   b"mem_test"),
@@ -119,6 +119,15 @@ pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
         // skipped there. Listed last so BootInfo indices of the other
         // programs are unchanged.
         (2, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FLOOD_TST.POLY"), b"floodtest"),
+        // SYNTHOS-080 slice (n): PT-recycling churn test. Same PID-2
+        // auto-start slot as the flood test (only one of the two is
+        // ever on an ESP); skipped when absent.
+        // SYNTHOS-080 slice (n): PT-recycling churn test. Takes the
+        // PID-1 (init) slot: on the churn ESP there is no primer, and
+        // children spawned by the churn parent must never receive PID 1
+        // (its exit is special-cased as system shutdown). Skipped when
+        // absent, like the flood entry.
+        (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FLOOD_CHR.POLY"), b"churn_tst"),
     ];
 
     &PROGRAMS

@@ -215,7 +215,12 @@ mod verification {
     fn verify_option_context_layout() {
         let size = core::mem::size_of::<Option<ProcessContext>>();
         let align = core::mem::align_of::<Option<ProcessContext>>();
-        assert_eq!(size, 160);
+        // 18 u64 fields (144B) + user_mode bool (niche for the Option)
+        // = 152B. SYNTHOS-078 added rcx/r11 (this assertion said 160
+        // before them and went stale — the catalyst kani suite has not
+        // been runnable since the slice (b) runtime-tables change, so
+        // the drift was invisible).
+        assert_eq!(size, 152);
         assert_eq!(align, 8);
     }
 
