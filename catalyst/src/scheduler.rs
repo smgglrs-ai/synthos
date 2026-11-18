@@ -2238,7 +2238,7 @@ mod verification {
     #[kani::proof]
     fn verify_max_processes_value() {
         // Property: table_capacity() is the kani bound (4 — see
-        # table_capacity's cfg(kani) arm; was 16 in an earlier era)
+        // table_capacity's cfg(kani) arm; was 16 in an earlier era)
         assert_eq!(table_capacity(), 4);
 
         // Property: table_capacity() is power of 2 (efficient modulo)
