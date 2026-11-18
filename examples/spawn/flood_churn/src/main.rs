@@ -48,9 +48,17 @@ pub extern "C" fn _start() -> ! {
             }
             Err(_) => {
                 // A churn loop can transiently fail while many children
-                // are mid-flight (PID slots busy); yield (NOT sleep —
-                // see the child's note) and retry. Persistent refusal
-                // ends the loop.
+                // are mid-flight (PID slots busy). Yield alone is not
+                // enough: pure-yield retries burn through in
+                // milliseconds while each sleeping child holds its PID
+                // for ~200ms, so the retry budget expires before a
+                // single slot drains (observed: loop stalled at the
+                // process limit under the full desktop). Sleep(1) per
+                // failure — safe since the bug (a) fix preserves the
+                // sleeper's identity — gives children time to exit and
+                // recycle their PIDs. Persistent refusal still ends
+                // the loop.
+                process::sleep(1);
                 consecutive_failures += 1;
                 if consecutive_failures >= 1000 {
                     break;

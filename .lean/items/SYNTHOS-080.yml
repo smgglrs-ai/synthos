@@ -787,3 +787,27 @@ notes: |
     triage); the scheduler change is additive (new pub fn) and the
     harness-covered behaviors are untouched. Bug (b) (spawn-loop
     child starvation / policy-notify starvation) remains open.
+
+  - 2026-11-18: bug (b) RESOLVED AS NOT-REPRODUCIBLE (test-design
+    fix). Reproduced the (n) agent's scenario on the current kernel
+    (bug (a) fixed, recycling fixed): the churn test under the FULL
+    desktop stalled at 34 children — but the serial shows the policy
+    server draining SPAWN_NOTIFYs throughout (91 notifies, every one
+    resumed, PIDs cycling 7-20 = live recycling DURING the loop).
+    Children were never "held forever" — the stall was the churn
+    test's retry budget: 1000 pure-yield retries burn through in
+    milliseconds while each sleeping child holds its PID ~200ms, so
+    the budget expired before a single slot drained. The agent's
+    original "held forever" observation was most likely bug (a)
+    corrupting the policy path — its controls ran on kernels where
+    (a) was present, so they could not separate the two. FIX
+    (test-side): the churn retry path now sleeps(1) per failure —
+    safe precisely because bug (a) is fixed (the parent resumes with
+    its identity intact). RESULT: 5000 children complete under the
+    FULL desktop environment (was 34), zero blank-PID exits, zero
+    panics; boot gauntlet 4/4 with the churn program on the standard
+    boot disk; MNIST and flood green. Remaining kernel-fairness
+    note (not a bug, by design): a tight spawn loop in kernel-mode
+    syscalls is not preemptible; the aging mechanism (50 ticks)
+    bounds the monopoly, and the scheduler's notify-wake path works
+    — the children cycle as fast as their lifecycles allow.
