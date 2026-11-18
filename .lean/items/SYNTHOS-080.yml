@@ -727,3 +727,32 @@ notes: |
     real functions — the atomic wrappers themselves are
     uninterpreted under Kani, which is why the protocol core is
     extracted as pure fns (note_count/release_count).
+
+  - 2026-11-18: reconciliation + regression closed. The (n) recycler's
+    first cut had a ~15% boot flake my gauntlet caught (3/20) that
+    both agents' smaller samples missed (4/4 and 6/6 have 48%/33%
+    pass odds at that rate — the sample-size lesson AGAIN). Root
+    cause (agent-confirmed, two vectors, one mechanism): the reclaim
+    walk's pool-range-only ownership discriminator freed SHARED pool
+    frames reachable via the clone's by-value copies of kernel
+    PDPT0/PD0 entries — (1) boot-time split PTs linked under the
+    kernel's tables (low-memory/guard/test maps), and (2) the
+    desktop's PML4[218] high-region subtrees inherited by every
+    spawned child — a child's death freed the desktop's live tables
+    (the [FS] PANIC and the primer's infinite SYS_UNMAP storm at
+    LOAD_BUF were both downstream of storage-server state corruption).
+    FIX (13b85a7): walk-time equality against the kernel's live
+    tables (copied-shared entries are skipped) + per-pool-frame
+    share counts (AtomicU16 x 2560) for PML4[1..511] subtrees —
+    shared subtrees free only at last reference. New Kani harness
+    verify_pml4_share_count_protocol covers the protocol's decision
+    core. Validation: 24/24 boots (agent) + 6/6 (reconciliation),
+    MNIST, flood 58->90, 16G churn 5000 clean, 16G concurrent 315
+    with recycling signature. Pushed as the slice (n)+(o) close-out.
+  - Environment note for future agent fan-outs (from the fishtank
+    review): Kani/TLC/heavy-QEMU runs belong on fishtank (memory-
+    bound); large boot-test gauntlets should ALSO be parallelized
+    on fishtank (125GB runs ~6 QEMUs concurrently — the sequential
+    local gauntlets cost hours); 16G QEMU tests work locally only
+    via lazy allocation — if a future test touches most of a large
+    guest, fishtank by design.
