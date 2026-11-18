@@ -25,6 +25,16 @@ pub fn init() {
 
 #[inline(never)]
 pub fn write_byte(b: u8) {
+    // Kani stub: the port I/O is inline asm (unsupported by Kani), and
+    // the serial diagnostics added during SYNTHOS-080 debugging are
+    // reachable from many harness paths — without this stub every
+    // harness touching a serial_println! fails on the asm construct.
+    #[cfg(kani)]
+    {
+        let _ = b;
+        return;
+    }
+    #[cfg(not(kani))]
     unsafe {
         core::arch::asm!(
             "out dx, al",
