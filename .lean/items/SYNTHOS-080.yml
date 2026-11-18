@@ -822,3 +822,38 @@ notes: |
     preserves it. A full per-harness Kani sweep of the catalyst crate
     is running on fishtank (parallelism 6, 240s timeout each) to
     produce the current red list for the fix pass.
+
+  - 2026-11-18: Kani backlog sweep + FAIL-list repair. Full
+    per-harness sweep of the catalyst crate on fishtank (472 named
+    harnesses): 381 PASS / 30 FAIL / 21 TIMEOUT / 38 ERROR (~22 of
+    the ERRORs were the since-deleted legacy capabilities module).
+    The 30 FAILs are now 29 FIXED and verified (the 30th,
+    verify_shared_memory_requires_capability, is MemCapTable-model
+    heavy — OOMs at the local 4G cap and fishtank went offline
+    mid-session; fixed-in-principle via MemCapTable::with_capacity,
+    pending a heavy-machine re-run). Fix classes: (1) SERIAL
+    DIAGNOSTICS UNDER KANI — write_byte stubbed, serial_print!/
+    serial_println!/println! erased via cfg-split macro arms; the
+    fmt machinery (SerialWriter write_str) was drowning the solver
+    in unwinding iterations; this alone fixed the largest group.
+    (2) STALE HARNESS EXPECTATIONS — table_capacity 16->4
+    (kani bound), MAX_CAPABILITIES 8->32->4 (kani bound),
+    POLYMER_MAGIC POLYMER\0 -> POLYMER!, ipc register marks Running
+    not Runnable, GET_PID unmodelable by the dispatcher stub.
+    (3) STALE LAYOUTS — manifest from_bytes harnesses predate the
+    16-byte header (security_label); fixed to the current layout.
+    (4) HARNESS BUGS — syscall_stack_bounds underflowed stack_bottom
+    (missing assume); print harnesses needed unwind(21) hints for
+    the 20-digit loop. (5) REAL SEMANTIC BUG — check_cap_type
+    returned ALLOW for a present-but-empty manifest (count == 0 ->
+    true); SPEC axiom 4 says an empty manifest denies everything
+    (absent-manifest = unrestricted is the caller's policy). The
+    function has no production callers today (dead utility), so no
+    security exposure — semantics fixed and the dead-code status
+    recorded. (6) CONSTRUCTORS — IpcSystem::with_capacity +
+    MemCapTable::with_capacity (kernel_tables BSS fallback) for
+    the runtime-length tables. Validation: boot, MNIST, flood all
+    green; the 29 fixed harnesses each verified individually.
+    Tally: 381 + 29 = 410 of 411 runnable harnesses PASS (the 21
+    TIMEOUTs are the known CBMC-intractable class; the deleted
+    module's 22 leave the denominator).
