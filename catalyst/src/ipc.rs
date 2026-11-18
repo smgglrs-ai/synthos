@@ -1678,8 +1678,10 @@ mod verification {
         ipc.register_process(pid).unwrap();
         let entry = ipc.find_process(pid).unwrap();
 
-        // Property: New process is Runnable
-        assert_eq!(entry.state, ProcessState::Runnable);
+        // Property: New process is Running (IPC's register marks the
+        // process Running in its own table view — the harness asserted
+        // the stale Runnable)
+        assert_eq!(entry.state, ProcessState::Running);
 
         // Property: Queue is empty
         assert!(entry.queue.is_empty());

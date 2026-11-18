@@ -238,29 +238,37 @@ mod verification {
     /// Property: from_bytes parses header-only manifest correctly
     #[kani::proof]
     fn verify_from_bytes_header_only() {
-        let mut data = [0u8; 8];
+        // MANIFEST_HEADER_SIZE is 16 (8 base + 8 security_label — the
+        // label field was added with IFC; the old 8-byte harness was
+        // stale and from_bytes correctly rejected it)
+        let mut data = [0u8; 16];
         data[0] = 1; data[1] = 0; // version = 1
         data[2] = 0x01; data[3] = 0x00; // flags = PRIVILEGED
         data[4] = 0; // ipc_target_count = 0
         data[5] = 0; // cap_type_count = 0
         data[6] = 0; // service_count = 0
+        // data[8..16] = security_label = 0 (unclassified)
 
         let parsed = ProcessManifest::from_bytes(&data).unwrap();
         assert_eq!(parsed.version, 1);
         assert_eq!(parsed.flags, MANIFEST_FLAG_PRIVILEGED);
         assert_eq!(parsed.ipc_target_count, 0);
+        assert_eq!(parsed.security_label, 0);
         assert!(parsed.is_privileged());
     }
 
     /// Property: from_bytes parses one IPC target correctly
     #[kani::proof]
     fn verify_from_bytes_one_target() {
-        let mut data = [0u8; 28]; // 8 header + 20 IPC target
+        // 16-byte header + 20-byte IPC target (target starts at
+        // MANIFEST_HEADER_SIZE = 16; the old 8-header offsets were stale)
+        let mut data = [0u8; 36];
         data[0] = 1; // version
         data[4] = 1; // ipc_target_count = 1
-        // IPC target at offset 8: name=[0;16], pid=42 (LE), dir=0x03
-        data[24] = 42; data[25] = 0; // target_pid = 42
-        data[26] = 0x03; // direction = BOTH
+        // IPC target at offset 16: name=[0;16] (16..32),
+        // pid=42 LE (32..34), dir=0x03 (34)
+        data[32] = 42; data[33] = 0; // target_pid = 42
+        data[34] = 0x03; // direction = BOTH
 
         let parsed = ProcessManifest::from_bytes(&data).unwrap();
         assert_eq!(parsed.ipc_target_count, 1);

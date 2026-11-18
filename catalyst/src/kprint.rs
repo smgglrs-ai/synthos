@@ -237,6 +237,7 @@ mod verification {
 
     /// Property: print_u64 handles all powers of 10
     #[kani::proof]
+    #[kani::unwind(21)]
     fn verify_print_u64_powers_of_ten() {
         // Test powers of 10: 1, 10, 100, 1000, ...
         let exponent: u8 = kani::any();
@@ -428,6 +429,7 @@ mod verification {
 
     /// Property: ProcessId printing is well-formed
     #[kani::proof]
+    #[kani::unwind(21)]
     fn verify_process_id_printing() {
         use catalyst_verified::ProcessId;
 
@@ -445,6 +447,7 @@ mod verification {
 
     /// Property: SchedulerDecision printing is well-formed
     #[kani::proof]
+    #[kani::unwind(21)]
     fn verify_scheduler_decision_printing() {
         use catalyst_verified::{SchedulerDecision, ProcessId};
 
