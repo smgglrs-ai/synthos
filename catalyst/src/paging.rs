@@ -179,8 +179,23 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     //   PML4[1-511] → shared from kernel (UEFI runtime, upper memory)
 
     // Copy PML4[1-511] from kernel (shared — covers >512GB ranges)
+    // SYNTHOS-080 slice (n) regression fix: every present pool-pointing
+    // entry copied here makes the subtree SHARED with the parent —
+    // note it in the pool's share counts so the recycler frees it only
+    // when the last referencing tree dies. PML4[222]/[223] are replaced
+    // with fresh per-process PDPTs below, so they are excluded.
+    const MMIO_PML4_INDEX_REC: usize = 222;
+    const STACK_PML4_INDEX_REC: usize = 223;
     for i in 1..512 {
         new_pml4[i] = kernel_pml4[i].clone();
+        if i != MMIO_PML4_INDEX_REC && i != STACK_PML4_INDEX_REC {
+            let flags = kernel_pml4[i].flags();
+            if flags.contains(PageTableFlags::PRESENT)
+                && !flags.contains(PageTableFlags::HUGE_PAGE)
+            {
+                crate::memory::note_pml4_entry_cloned(kernel_pml4[i].addr().as_u64());
+            }
+        }
     }
 
     // Build isolated PML4[0] → PDPT0 → PD0
@@ -306,42 +321,58 @@ pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAd
     }
 }
 
-/// Free ALL per-process page-table frames owned by a dying process
+/// Free ALL process-private page-table frames owned by a dying process
 ///
-/// SYNTHOS-080 slice (n): walks the process's entire page-table tree
-/// and returns every pool frame to the PT pool — not just the 4 frames
-/// the clone set up (PML4, PDPT0, PD0, stack PDPT), but also the MMIO
-/// PDPT (PML4[222]), the loader-created user-code PTs (PD0[16..20]),
-/// stack PD/PT under PML4[223], high-region tables (USER_HIGH_BASE..),
-/// and split/demand-paged tables. Previously these were leaked per
-/// process, capping the system at ~315 concurrent processes (pool
-/// 2560 frames / ~8 per process).
+/// SYNTHOS-080 slice (n), regression-fixed: walks the process's
+/// page-table tree and returns every PRIVATE pool frame to the PT
+/// pool — the clone-allocated skeleton (PML4, PDPT0, PD0, MMIO PDPT
+/// PML4[222], stack PDPT PML4[223]), the loader/split/demand-paged
+/// PTs in the regions the clone leaves empty (user hole PD0[16..20],
+/// the fresh [222]/[223] subtrees), privately-split identity entries,
+/// and high-region subtrees the process itself created.
 ///
-/// The discriminator for "per-process, safe to free" is pool-range
-/// membership itself: every frame the pool has ever handed out lies
-/// in [PT_POOL_BASE, PT_POOL_END) (phys 6-16MB, reserved from the
-/// main allocator), while every table shared with the kernel — the
-/// bootloader trees, the kernel_tables bump region, the window
-/// PML4[256] — lies outside it. The walk therefore recurses ONLY
-/// through pool-range table frames and never follows an entry into a
-/// non-pool table. A pool PT linked under a shared kernel table
-/// (boot-time APIC mapping, kernel-test mappings — see
-/// interrupts::init_apic / kernel_tests) is shared live state and is
-/// deliberately left untouched.
+/// SHARED frames are excluded by TWO discriminators (the original
+/// slice-(n) walk used only pool-range membership, which wrongly
+/// freed kernel-installed and parent-inherited pool PTs — the
+/// ~15% boot flake, see the lean item):
 ///
-/// Level semantics: at levels 4/3/2 (PML4/PDPT/PD) a present non-huge
-/// entry points at a table; at level 1 (PT) entries point at DATA
-/// frames, which are never freed here (user stack/data frames are
-/// reclaimed separately, and the pool range is reserved from the main
-/// allocator so no data frame can lie inside it anyway).
+/// 1. KERNEL-INSTALLED pool PTs: the clone copies the kernel's
+///    PDPT0[1..511], PD0[*] and PML4[1..511] entries BY VALUE into
+///    the process's own pool-range tables, so kernel-installed pool
+///    frames (boot-time splits of identity huge pages — the low
+///    memory/guard-page PT, kernel-test maps) are reachable without
+///    crossing a non-pool table. At walk time each entry is compared
+///    against the kernel's LIVE table: same target frame = a copied
+///    entry = kernel-referenced = SKIP. A differing entry was made by
+///    this process (user-hole PT, private split of a copied huge
+///    entry — e.g. the GPU framebuffer in the identity-shared
+///    [40,48)MB window) = private = free.
+///
+/// 2. PARENT-INHERITED subtrees: PML4[1..511] entries present in the
+///    spawning parent are copied to every descendant (e.g.
+///    desktop-session's PML4[218] LOAD_BUF region, inherited by the
+///    programs it spawns from disk). The pool keeps a per-frame share
+///    count (memory::note_pml4_entry_cloned / release_pml4_entry_ref):
+///    the first clone of an entry counts creator + child, further
+///    clones add one, and a dying tree frees the subtree only when it
+///    holds the last reference — correct for both child-dies-first
+///    (the observed regression) and creator-dies-first.
+///
+/// PML4[222]/[223] are always clone-fresh (fully private). PML4[256]
+/// (the phys window) and all bootloader/kernel_tables frames are
+/// non-pool and skipped by the range check. A cr3 outside the pool
+/// (kernel PML4, test registrations with cr3 0) is a hard no-op.
+///
+/// Level semantics: at levels 4/3/2 a present non-huge entry points
+/// at a table; at level 1 (PT) entries point at DATA frames, which
+/// are never freed here (user stack/data frames are reclaimed
+/// separately, and the pool range is reserved from the main allocator
+/// so no data frame can lie inside it anyway).
 ///
 /// # Safety
-/// - cr3 must be a valid physical address of a process PML4 allocated
-///   by clone_page_tables_for_process (pool-range — checked; anything
-///   else, e.g. cr3 0 from test registrations, is a no-op)
-/// - The process must no longer be running on ANY cpu (its CR3 must
-///   not be active) — see scheduler::reclaim_dead_slot for the
-///   lifetime argument
+/// - cr3 must be a valid process PML4 from clone_page_tables_for_process
+/// - The process must no longer be running on ANY cpu — see
+///   scheduler::reclaim_dead_slot for the lifetime argument
 /// - Must not be called for the kernel's own page tables
 pub unsafe fn free_process_page_tables(cr3: u64) {
     // Defensive: only reclaim trees we own. The kernel PML4 and test
@@ -350,7 +381,84 @@ pub unsafe fn free_process_page_tables(cr3: u64) {
         return;
     }
 
-    reclaim_pool_tables(cr3, 4);
+    // The kernel's live top-level tables, for the shared-copy
+    // comparison (discriminator 1). The kernel tree is static after
+    // boot — no runtime path maps into it.
+    let kernel_cr3 = crate::scheduler::get_kernel_cr3();
+    let k_pml4: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_cr3).as_ptr();
+    let k_pdpt0_phys = k_pml4[0].addr().as_u64();
+    let k_pdpt0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + k_pdpt0_phys).as_ptr();
+    let k_pd0_phys = k_pdpt0[0].addr().as_u64();
+    let k_pd0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + k_pd0_phys).as_ptr();
+
+    let pml4: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + cr3).as_ptr();
+
+    const MMIO_PML4_INDEX: usize = 222;
+    const STACK_PML4_INDEX: usize = 223;
+
+    // PML4[0] -> clone-fresh PDPT0 -> clone-fresh PD0: private
+    // skeleton, but their COPIED entries need the kernel comparison.
+    if entry_points_at_pool(&pml4[0]) {
+        let pdpt0_phys = pml4[0].addr().as_u64();
+        let pdpt0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + pdpt0_phys).as_ptr();
+
+        // PDPT0[0] -> clone-fresh PD0
+        if entry_points_at_pool(&pdpt0[0]) {
+            let pd0_phys = pdpt0[0].addr().as_u64();
+            let pd0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + pd0_phys).as_ptr();
+            // Every PD0 entry equal to the kernel's is a copied
+            // shared table (bootloader or kernel-installed pool PT);
+            // a differing present pool entry is this process's own
+            // (user hole [16..20], private split).
+            for i in 0..512 {
+                if entry_points_at_pool(&pd0[i]) && pd0[i].addr().as_u64() != k_pd0[i].addr().as_u64() {
+                    let child = pd0[i].addr().as_u64();
+                    crate::memory::free_pt_frame(PhysAddr::new(child as usize));
+                }
+            }
+            crate::memory::free_pt_frame(PhysAddr::new(pd0_phys as usize));
+        }
+
+        // PDPT0[1..511]: copied from the kernel's PDPT0 — same rule.
+        for i in 1..512 {
+            if entry_points_at_pool(&pdpt0[i])
+                && pdpt0[i].addr().as_u64() != k_pdpt0[i].addr().as_u64()
+            {
+                reclaim_private_subtree(pdpt0[i].addr().as_u64(), 2);
+            }
+        }
+        crate::memory::free_pt_frame(PhysAddr::new(pdpt0_phys as usize));
+    }
+
+    // PML4[222]/[223]: clone-fresh PDPTs, contents start empty —
+    // everything under them is process-created. Fully private.
+    for i in [MMIO_PML4_INDEX, STACK_PML4_INDEX] {
+        if entry_points_at_pool(&pml4[i]) {
+            reclaim_private_subtree(pml4[i].addr().as_u64(), 3);
+        }
+    }
+
+    // PML4[1..511] (except 222/223): skip kernel-shared copies
+    // (discriminator 1); for the rest, the pool's share counts decide
+    // (discriminator 2) — free only when this is the last referencing
+    // tree (creator-dies-first and child-dies-first both correct).
+    for i in 1..512 {
+        if i == MMIO_PML4_INDEX || i == STACK_PML4_INDEX {
+            continue;
+        }
+        if !entry_points_at_pool(&pml4[i]) {
+            continue;
+        }
+        if pml4[i].addr().as_u64() == k_pml4[i].addr().as_u64() {
+            continue; // kernel-referenced copy
+        }
+        let child = pml4[i].addr().as_u64();
+        if crate::memory::release_pml4_entry_ref(child) {
+            reclaim_private_subtree(child, 3);
+        }
+    }
+
+    // Free the PML4 itself
     crate::memory::free_pt_frame(PhysAddr::new(cr3 as usize));
 
     // Flush TLB on all CPUs — other CPUs may have cached translations
@@ -358,37 +466,35 @@ pub unsafe fn free_process_page_tables(cr3: u64) {
     tlb::flush_all();
 }
 
-/// Recursively free every pool-range table frame reachable from
-/// `table_phys` (a pool frame at page-table level `level`, 4 = PML4).
-///
-/// Non-pool children are shared kernel tables: not freed, not
-/// recursed into. Huge-page entries are leaves, not tables: skipped.
-unsafe fn reclaim_pool_tables(table_phys: u64, level: u32) {
-    let table_virt = X86VirtAddr::new(PHYS_MEM_OFFSET + table_phys);
-    let table: &PageTable = &*table_virt.as_ptr();
+/// Does this (present, non-huge) entry point at a page-table pool
+/// frame — i.e. a table this process's recycler may consider?
+#[inline]
+fn entry_points_at_pool(entry: &x86_64::structures::paging::page_table::PageTableEntry) -> bool {
+    let flags = entry.flags();
+    flags.contains(PageTableFlags::PRESENT)
+        && !flags.contains(PageTableFlags::HUGE_PAGE)
+        && crate::memory::is_pt_pool_frame(entry.addr().as_u64())
+}
 
+/// Recursively free every pool table frame in a FULLY-PRIVATE subtree
+/// (everything under a clone-fresh PDPT or a process-created high
+/// subtree — no shared entries can appear inside).
+unsafe fn reclaim_private_subtree(table_phys: u64, level: u32) {
+    let table: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + table_phys).as_ptr();
     if level > 1 {
         for entry in table.iter() {
-            let flags = entry.flags();
-            if !flags.contains(PageTableFlags::PRESENT) {
-                continue;
+            if entry_points_at_pool(entry) {
+                reclaim_private_subtree(entry.addr().as_u64(), level - 1);
+                crate::memory::free_pt_frame(PhysAddr::new(entry.addr().as_u64() as usize));
             }
-            if flags.contains(PageTableFlags::HUGE_PAGE) {
-                continue; // 1GB/2MB leaf, not a table
-            }
-            let child = entry.addr().as_u64();
-            if crate::memory::is_pt_pool_frame(child) {
-                // Per-process table (loader PT, split PT, high-region
-                // PDPT/PD/PT, MMIO/stack subtree) — reclaim it.
-                reclaim_pool_tables(child, level - 1);
-                crate::memory::free_pt_frame(PhysAddr::new(child as usize));
-            }
-            // else: shared kernel table — leave it (and everything
-            // under it, including any pool PT a boot-time kernel
-            // mapping linked there) strictly alone.
+            // Non-pool children inside a private subtree: bootloader
+            // tables copied into high entries (e.g. the window
+            // PML4[256] chain under a parent-inherited region) —
+            // shared, never freed.
         }
     }
     // level == 1 (PT): entries map data frames; nothing to reclaim.
+    crate::memory::free_pt_frame(PhysAddr::new(table_phys as usize));
 }
 
 /// Translate a virtual address to physical address

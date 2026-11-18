@@ -666,3 +666,64 @@ notes: |
     lever is growing the low identity window, a memory-layout change
     (approve-scope). For process GENERATIONS there is no bound below
     5000 (time-bounded only).
+  - 2026-11-18 (later): slice (n) REGRESSION found by the parent
+    session's reconciliation gauntlet and root-caused/fixed. SYMPTOM:
+    ~15% boot-test flake (3/20 on main; pre-(n) e887eeb clean 6/6) in
+    two signatures — [FS] PANIC! in the storage server during desktop
+    disk-program churn, and an infinite SYS_UNMAP storm at the
+    primer's LOAD_BUF (a garbage unmap-loop bound from corrupted
+    server state). My 4/4 + the sibling's 6/6 were too-small samples;
+    6 more pre-fix runs here also passed (38% chance of zero hits in
+    6 at 15% — the gauntlet bar of >=12 exists for a reason).
+    MECHANISM (the parent's theory, verified by code walk): the
+    slice-(n) recycler's ownership discriminator — pool-range
+    membership — was INSUFFICIENT. clone_page_tables_for_process
+    copies the kernel's PDPT0[1..511]/PD0[*] and the parent's
+    PML4[1..511] entries BY VALUE into the process's OWN pool-range
+    frames, so SHARED pool frames are reachable from a dying process's
+    tree WITHOUT crossing a non-pool table:
+    (1) KERNEL-INSTALLED pool PTs — boot-time splits of identity huge
+    pages (low-memory/guard PT, kernel-test maps) linked under the
+    kernel's PD0 — are copied into every process's fresh PD0; the old
+    walk freed them on ANY process death, and the recycled frame
+    (zeroed on reallocation) broke low-memory/APIC translations for
+    every address space -> cascading corruption with a random victim.
+    (2) PARENT-INHERITED subtrees — desktop-session maps PML4[218]
+    (wallpaper/taskbar/LOAD_BUF at 0x6D0x/0x6D10_0000_0000) AND spawns
+    disk programs; every child inherits that pool subtree, and a
+    child's death freed the desktop's LIVE tables. The 5000-generation
+    churn test missed both: its minimal ESP has no desktop (no high
+    mappings to inherit) and its children map only the low private
+    hole + stack region. FIX (paging.rs + memory.rs): the walk now
+    uses TWO discriminators. (a) Walk-time EQUALITY against the
+    kernel's live tables: any entry whose target frame equals the
+    kernel's corresponding entry is a copied shared table — skipped;
+    a differing present pool entry is the process's own (user hole,
+    private split) — freed. (b) Per-pool-frame SHARE COUNTS for
+    PML4[1..511] subtrees (AtomicU16 x 2560, 5KB BSS): the clone notes
+    every present pool-pointing PML4[1..511] entry it copies (first
+    clone counts creator+child = 2, further clones +1); a dying tree
+    frees such a subtree only when it holds the last reference —
+    correct for child-dies-first (the observed regression) AND
+    creator-dies-first (desktop exits while its programs live).
+    PML4[222]/[223] remain structurally private (clone-fresh). The
+    pre-clone reclaim ordering and the claim-under-lock double-free
+    hardening are unchanged.
+    VALIDATION of the regression fix: boot gauntlet 20/20 green (14 +
+    6, plus 4 more on the final relinked binary = 24/24 — the bar was
+    >=12; P(24/24 | 15% flake) ~ 2%), MNIST green (12/12; one
+    test-mnist.sh exit-code flake of the known 2s-post-result-window
+    class, immediate rerun rc=0), flood 1G/3G PASS (58 -> 90), 16G
+    churn 5000 children with clean system shutdown (the runner
+    script's grep raced QEMU's self-exit — the serial is the
+    evidence), 16G concurrent flood 315 with the recycling signature
+    intact (exhaustion counter 2560 -> 2568 -> 2576, +8 per exited
+    process). Kani: the touched-file harnesses re-verified (pt-pool
+    family, paging capability/flags/bounds family) plus a NEW harness
+    verify_pml4_share_count_protocol verifying the counting protocol's
+    pure decision core (private-at-0 freed by its single owner; first
+    clone = creator+child; +1 per further clone; free exactly at the
+    last reference; monotonicity) and the non-pool no-op through the
+    real functions — the atomic wrappers themselves are
+    uninterpreted under Kani, which is why the protocol core is
+    extracted as pure fns (note_count/release_count).

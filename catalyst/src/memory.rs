@@ -321,6 +321,93 @@ pub fn is_pt_pool_frame(phys: u64) -> bool {
     p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0
 }
 
+/// SYNTHOS-080 slice (n) REGRESSION FIX: per-pool-frame share counts
+/// for PML4[1..511] subtrees. clone_page_tables_for_process copies
+/// PML4[1..511] from the spawning parent BY VALUE, so a parent's
+/// private high-region subtrees (e.g. desktop-session's PML4[218]
+/// LOAD_BUF region at 0x6D10_0000_0000, inherited by every program it
+/// spawns from disk) are referenced from every descendant tree. The
+/// recycler must free such a subtree exactly once — when the LAST
+/// referencing tree dies.
+///
+/// Counting protocol (only PML4-level entries are ever copied, so
+/// counting at that granularity is complete):
+/// - a process-created subtree starts at 0 (uncounted creator ref)
+/// - the FIRST clone that copies the entry sets the count to 2
+///   (creator's ref becomes counted + the child's)
+/// - every further clone adds 1
+/// - a dying tree's walk: count <= 1 -> this is the last reference,
+///   free the subtree; count > 1 -> decrement and skip
+/// This handles both orders: child-dies-first (observed regression:
+/// disk programs freed desktop-session's live LOAD_BUF tables) and
+/// creator-dies-first (desktop exits while its spawned programs still
+/// hold the inherited mappings).
+static SHARE_COUNTS: [core::sync::atomic::AtomicU16; (PT_POOL_END - PT_POOL_BASE) / 4096] = {
+    const INIT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
+    [INIT; (PT_POOL_END - PT_POOL_BASE) / 4096]
+};
+
+fn pool_frame_index(phys: u64) -> Option<usize> {
+    let p = phys as usize;
+    if p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0 {
+        Some((p - PT_POOL_BASE) / 4096)
+    } else {
+        None
+    }
+}
+
+/// Pure decision core of the counting protocol (Kani-verifiable —
+/// the atomic wrappers themselves are uninterpreted under Kani).
+/// note: first clone counts creator + child; further clones add one.
+#[inline]
+fn note_count(n: u16) -> u16 {
+    if n == 0 { 2 } else { n + 1 }
+}
+
+/// release: None = this is the last reference (free the subtree);
+/// Some(n-1) = other trees still reference it (decrement, skip).
+#[inline]
+fn release_count(n: u16) -> Option<u16> {
+    if n <= 1 { None } else { Some(n - 1) }
+}
+
+/// Called by clone_page_tables_for_process for every present
+/// pool-pointing PML4[1..511] entry it copies from the parent.
+pub fn note_pml4_entry_cloned(subtree_root_phys: u64) {
+    use core::sync::atomic::Ordering;
+    if let Some(idx) = pool_frame_index(subtree_root_phys) {
+        // First clone counts creator + child (0 -> 2); every further
+        // clone adds one more referencing tree.
+        if SHARE_COUNTS[idx]
+            .compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            SHARE_COUNTS[idx].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Called by the recycler for a PML4[1..511] subtree it is about to
+/// consider freeing. Returns true if this is the last reference (the
+/// caller may free the subtree); otherwise decrements and returns
+/// false (other trees still reference it).
+pub fn release_pml4_entry_ref(subtree_root_phys: u64) -> bool {
+    use core::sync::atomic::Ordering;
+    match pool_frame_index(subtree_root_phys) {
+        Some(idx) => {
+            let n = SHARE_COUNTS[idx].load(Ordering::Relaxed);
+            match release_count(n) {
+                None => true,
+                Some(_) => {
+                    SHARE_COUNTS[idx].fetch_sub(1, Ordering::Relaxed);
+                    false
+                }
+            }
+        }
+        None => false,
+    }
+}
+
 pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     // Fast path: the fixed low-identity PT pool. Scoped so the PT-pool
     // lock is released before anything else — FrameAllocator and
@@ -467,7 +554,59 @@ mod tests {
 
 #[cfg(kani)]
 mod verification {
+    use super::*;
     use catalyst_verified::{PhysAddr, PageFrame, PAGE_SIZE};
+
+    /// SYNTHOS-080 slice (n) regression fix: the PML4-subtree share
+    /// counting protocol frees a shared subtree exactly once — at the
+    /// LAST referencing tree's death — and never frees a non-pool
+    /// frame or an unshared (private) one early. (The atomic wrappers
+    /// are uninterpreted under Kani, so the protocol is verified at
+    /// its pure decision core; the non-pool no-op is verified through
+    /// the real functions.)
+    #[kani::proof]
+    fn verify_pml4_share_count_protocol() {
+        let phys: u64 = kani::any();
+
+        if !is_pt_pool_frame(phys) {
+            // Non-pool subtree roots are never the recycler's to free,
+            // and noting them is a no-op.
+            assert!(!release_pml4_entry_ref(phys));
+            note_pml4_entry_cloned(phys);
+            assert!(!release_pml4_entry_ref(phys));
+            return;
+        }
+
+        // Pure protocol core over a symbolic count.
+        let n: u16 = kani::any();
+        kani::assume(n < 1000); // far below u16 and any real process count
+
+        // A private subtree starts at 0: creator's release frees it.
+        assert!(release_count(0).is_none());
+
+        // Creator clones twice: count = creator + child + grandchild.
+        let after_two_clones = note_count(note_count(0));
+        assert_eq!(after_two_clones, 3);
+
+        // Two of the three trees die: not the last reference -> skip,
+        // count decrements exactly once per death.
+        let r1 = release_count(after_two_clones);
+        assert_eq!(r1, Some(2));
+        let r2 = release_count(r1.unwrap());
+        assert_eq!(r2, Some(1));
+
+        // The last tree dies: freed exactly once (None = free), and a
+        // count that reaches the decision floor never yields a skip.
+        assert!(release_count(r2.unwrap()).is_none());
+        assert!(release_count(1).is_none());
+
+        // Monotonicity: noting never decreases, releasing never
+        // increases, for any count.
+        assert!(note_count(n) >= n);
+        if let Some(m) = release_count(n) {
+            assert!(m < n);
+        }
+    }
 
     /// Verify that base + offset address calculation doesn't overflow
     /// and can be reversed correctly.
