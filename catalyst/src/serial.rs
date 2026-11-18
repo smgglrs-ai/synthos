@@ -70,11 +70,18 @@ impl core::fmt::Write for SerialWriter {
 
 #[macro_export]
 macro_rules! serial_print {
-    ($($arg:tt)*) => {{
-        use core::fmt::Write;
-        let mut writer = $crate::serial::SerialWriter;
-        let _ = write!(writer, $($arg)*);
-    }};
+    // Kani: erased — the fmt machinery (SerialWriter write_str loops)
+    // drowns the solver in unwinding iterations (see serial_println!).
+    ($($arg:tt)*) => {
+        #[cfg(kani)]
+        {}
+        #[cfg(not(kani))]
+        {
+            use core::fmt::Write;
+            let mut writer = $crate::serial::SerialWriter;
+            let _ = write!(writer, $($arg)*);
+        }
+    };
 }
 
 #[macro_export]
