@@ -630,16 +630,38 @@ notes: |
     PROCESSES-era harness rewrites); run-kani.sh -p catalyst was
     also broken (grep -qw word-boundary matched 'catalyst' in
     'catalyst-verified' and ran cargo kani inside catalyst/ under
-    build-std -> E0152; see the (o) note). RESULT: 106/110 harnesses
-    pass; the 3 failures are pre-existing red-since-(b) in untouched
-    files (ipc::verify_capability_table_capacity — the known
-    capacity_bounded/unwind family; ipc::verify_registered_process_
-    initial_state — Kani cannot model the static-region slices the
-    runtime tables use; context::verify_option_context_layout —
-    stale 160B constant, FIXED here to 152B). Full-suite re-run on
-    the final tree in flight; the touched-file harnesses (paging,
-    scheduler, memory pt-pool family) all verified locally and on
-    fishtank. NEXT BINDING RESOURCE: for CONCURRENT processes the
+    build-std -> E0152; see the (o) note). RESULT (fishtank 16G
+    where heavy, workstation for the rest; cbmc 6.10 locally vs 6.8
+    on fishtank makes some harnesses 10-100x slower there): 384 of
+    471 named harnesses verified PASS; the remainder triage as
+    (a) 22 dead-module harnesses (capabilities.rs et al. are
+    commented out of the build — "no harnesses matched"), (b) ~25
+    red-since-(b) harnesses in UNTOUCHED modules (kprint print_u64,
+    manifest from_bytes, polymer magic, error-enum exhaustiveness,
+    ipc capability-table/registered-process — the last two plus the
+    CBMC-intractable ipc receive_with_message carry the runtime-
+    table static-region slices Kani cannot model), (c) ~26 CBMC-
+    intractable-at-current-sizes harnesses (the cpu-path scheduler
+    family and the memory contiguous-allocator models — 10-25+ min
+    solver times, the same class the ramfs data-heavy pair hit in
+    slice (i); the Scheduler's slice-backed tables blow up CBMC's
+    pointer reasoning). En-route harness fixes beyond the compile
+    set: Scheduler::cpu is pinned to the BSP under cfg(kani) (the
+    GS-slot inline asm returns a symbolic CPU id, making every
+    per_cpu_current[cpu] index a potential OOB), ReadyQueue/IpcSystem
+    test constructors now back their slices from the kernel_tables
+    BSS fallback, verify_ready_queue_initial_empty uses a real-
+    capacity queue (zero-capacity is trivially "full" since (b)),
+    and context::verify_option_context_layout's stale 160B constant
+    updated to 152B. TOUCHED-FILE status: paging 33/33 PASS, memory
+    PASS except the two contiguous-allocator TIMEOUTs (class (c)),
+    scheduler light/medium harnesses PASS (process_registration,
+    register_process_held_state, schedule_switches, block_removes_
+    current, schedule_empty_queue, ready_queue family, held-for-
+    policy family) with the cpu-path family in class (c) — recorded
+    for the verification backlog with the slice-(i) precedent
+    (concrete unit tests or model splitting) as the re-scoping
+    direction. NEXT BINDING RESOURCE: for CONCURRENT processes the
     pool itself (2560 frames / ~8 per alive process ~= 315) — the
     lever is growing the low identity window, a memory-layout change
     (approve-scope). For process GENERATIONS there is no bound below

@@ -1673,7 +1673,10 @@ mod verification {
     /// Property: ReadyQueue starts empty
     #[kani::proof]
     fn verify_ready_queue_initial_empty() {
-        let queue = ReadyQueue::new();
+        // SYNTHOS-080 slice (b): ReadyQueue::new() has an empty slice
+        // (runtime-length tables) — a zero-capacity queue is trivially
+        // "full". The property is about a real boot-allocated queue.
+        let queue = ReadyQueue::with_capacity(table_capacity());
 
         // Property: New queue is empty
         assert!(queue.is_empty());
