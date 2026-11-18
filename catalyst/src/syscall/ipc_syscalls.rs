@@ -154,7 +154,7 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
                 catalyst_verified::SchedulerDecision::SwitchTo(next) => {
                     unsafe { crate::scheduler::perform_context_switch(None, next) }
                 }
-                _ => ERR_OUT_OF_RESOURCES,
+                _ => crate::scheduler::idle_wait_for_switch(),
             }
         }
         Err(_) => ERR_INVALID_ARGUMENT,
@@ -308,9 +308,10 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
-        _ => {
-            loop { x86_64::instructions::hlt(); }
-        }
+        // SYNTHOS-080 bug (a): the plain hlt loop never re-checked
+        // schedule() — the timer handler does not preempt in kernel
+        // mode, so a CPU reaching this arm would never have resumed.
+        _ => crate::scheduler::idle_wait_for_switch(),
     }
 }
 

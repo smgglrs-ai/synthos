@@ -8,12 +8,14 @@
 //! process) after ~315 total spawns; with recycling the loop sustains
 //! arbitrary process churn.
 //!
-//! NOTE: the child deliberately does NOT sleep — the sleep/wake
-//! resume path loses the process's per_cpu_current entry (pre-existing
-//! bug, reproduced identically on the pre-(n) kernel: a process that
-//! sleeps and resumes finds current() == None, its exit then skips
-//! cleanup and falls through to the panic handler). Immediate exit
-//! takes the clean path.
+//! The child SLEEPS before exiting — the sleep/wake resume path used
+//! to lose the process's per_cpu_current entry (SYNTHOS-080 bug (a),
+//! fixed via scheduler::idle_wait_for_switch): a process that slept
+//! while no other process was Runnable returned to user mode
+//! unscheduled, its exit then skipped cleanup and fell through to the
+//! panic handler (blank-PID "Process exited" serial lines). The sleep
+//! here is the regression test for that fix: every child must wake
+//! with its identity intact and exit through the clean path.
 
 #![no_std]
 #![no_main]
@@ -22,6 +24,10 @@ use libsynthos::process;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
+    // Sleep first: exercises the block-then-schedule path (and the
+    // Idle arm when the parent is momentarily blocked in its own
+    // spawn syscall), then the wake-with-identity path.
+    process::sleep(2);
     process::exit(0);
 }
 

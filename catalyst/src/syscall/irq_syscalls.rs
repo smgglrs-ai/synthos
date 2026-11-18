@@ -73,6 +73,6 @@ pub fn sys_irq_wait() -> u64 {
         catalyst_verified::SchedulerDecision::SwitchTo(next) => {
             unsafe { crate::scheduler::perform_context_switch(None, next) }
         }
-        _ => ERR_OUT_OF_RESOURCES,
+        _ => crate::scheduler::idle_wait_for_switch(),
     }
 }

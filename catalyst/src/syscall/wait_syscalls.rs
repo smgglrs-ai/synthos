@@ -93,7 +93,7 @@ pub fn sys_wait_events(src_ptr: u64, count: u64, mode: u64, result_ptr: u64) -> 
         catalyst_verified::SchedulerDecision::SwitchTo(next) => {
             unsafe { crate::scheduler::perform_context_switch(None, next) }
         }
-        _ => ERR_OUT_OF_RESOURCES,
+        _ => crate::scheduler::idle_wait_for_switch(),
     }
 }
 

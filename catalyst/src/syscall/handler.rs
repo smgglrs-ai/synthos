@@ -495,7 +495,7 @@ fn sys_yield() -> u64 {
             }
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
-        _ => 0,
+        _ => crate::scheduler::idle_wait_for_switch(),
     }
 }
 
@@ -518,7 +518,7 @@ fn sys_sleep(ticks: u64) -> u64 {
             }
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
-        _ => 0,
+        _ => crate::scheduler::idle_wait_for_switch(),
     }
 }
 

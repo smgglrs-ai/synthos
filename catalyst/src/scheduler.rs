@@ -1315,6 +1315,38 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
 /// 4. If new process has no context: Start for first time (start_process)
 ///
 /// This function never returns normally - it transfers control to the new process.
+/// Block-then-idle wait for block-then-schedule syscall paths.
+///
+/// SYNTHOS-080 bug (a) fix: when a syscall blocks the current process
+/// and no other process is Runnable, the call sites used to return to
+/// user mode (or hlt without re-checking). The process then kept
+/// executing with per_cpu_current cleared — double-scheduled when the
+/// timer wake enqueued it, its subsequent syscalls found current() ==
+/// None (sleep no-oped, exit skipped cleanup), manifesting as blank-PID
+/// "Process exited" lines and panic-handler fallthrough.
+///
+/// Correct behavior: enable interrupts and hlt; every timer tick wakes
+/// this CPU (the handler's preempt path does not fire in kernel mode,
+/// so WE must re-check), and once any process — typically the caller,
+/// woken by the timer or an IPC reply — becomes Runnable, switch to
+/// it. Never returns: the switch restores the target's saved context.
+pub fn idle_wait_for_switch() -> ! {
+    x86_64::instructions::interrupts::enable();
+    loop {
+        x86_64::instructions::hlt();
+        let next = {
+            let mut sched = SCHEDULER.lock();
+            match sched.schedule() {
+                SchedulerDecision::SwitchTo(next) => Some(next),
+                _ => None,
+            }
+        }; // guard released before perform_context_switch takes the lock
+        if let Some(next) = next {
+            unsafe { perform_context_switch(None, next) }
+        }
+    }
+}
+
 pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: ProcessId) -> ! {
     let mut sched = SCHEDULER.lock();
 
