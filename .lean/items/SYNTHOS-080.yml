@@ -864,3 +864,27 @@ notes: |
     Tally: 381 + 29 = 410 of 411 runnable harnesses PASS (the 21
     TIMEOUTs are the known CBMC-intractable class; the deleted
     module's 22 leave the denominator).
+
+  - 2026-11-18: fishtank CBMC updated 6.1.1 -> 6.10.0. Root cause
+    of the (n) agent's 'fishtank is 10-100x slower' observation:
+    Kani resolves the CBMC toolchain (cbmc, goto-cc, goto-instrument,
+    goto-analyzer) from PATH, NOT from its bundled ~/.kani/bin — so
+    the effective versions were the PATH ones (local /usr/bin 6.10.0
+    vs fishtank ~/.cargo/bin 6.1.1; the bundled 6.8.0s were never
+    used). Fixed: the local Fedora-45 binaries copied to fishtank's
+    ~/.local/bin (which precedes ~/.cargo/bin in PATH), rpath-
+    patched to $ORIGIN with libminisat.so.2 alongside (fishtank
+    lacked it). ~/.cargo on fishtank is owned by a foreign uid
+    (525287, read-only) — the old 6.1.1 binaries remain untouched
+    there; the update is fully reversible by deleting the five
+    files in ~/.local/bin. Verified functional: the re-scoped
+    verify_shared_memory_requires_capability completed and VERIFIED
+    on fishtank under the new toolchain. Performance validation of
+    the TIMEOUT class is INCONCLUSIVE for now — the box was at load
+    5-6 from other agents during testing (the completed harness took
+    ~3h wall vs ~10min locally, consistent with contention
+    dominating). Re-benchmark the 21 TIMEOUTs one-by-one on an
+    UNCONTENDED fishtank (or compare against local 6.10 timings)
+    before doing any re-scoping work — some may simply pass now.
+    Footprint cleanup done: sweep worktree, scripts, and result
+    dirs removed; repo checkout returned to main.
