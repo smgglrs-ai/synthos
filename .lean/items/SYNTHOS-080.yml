@@ -811,3 +811,14 @@ notes: |
     syscalls is not preemptible; the aging mechanism (50 ticks)
     bounds the monopoly, and the scheduler's notify-wake path works
     — the children cycle as fast as their lifecycles allow.
+
+  - 2026-11-18: Kani-backlog sweep launched + dead-module cleanup.
+    Deleted catalyst/src/capabilities.rs (832 lines of pre-no-alloc
+    legacy: BTreeMap/Vec heap types, the old interfaces::Capability
+    API, sha2, println!) — it was commented out of main.rs when the
+    kernel moved to the static/verified capability system and its 22
+    cfg(kani) harnesses have been unrunnable since (the 'dead-module'
+    22 of the (n) agent's 471-harness denominator). Git history
+    preserves it. A full per-harness Kani sweep of the catalyst crate
+    is running on fishtank (parallelism 6, 240s timeout each) to
+    produce the current red list for the fix pass.
