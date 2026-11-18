@@ -756,3 +756,34 @@ notes: |
     local gauntlets cost hours); 16G QEMU tests work locally only
     via lazy allocation — if a future test touches most of a large
     guest, fishtank by design.
+
+  - 2026-11-18: bug (a) FIXED (a058a3a) — block-then-schedule
+    syscalls never return to user mode unscheduled. Root cause: the
+    Idle arm of every block-then-schedule site returned to user mode
+    (sys_sleep -> 0, sys_receive/wait_events/irq_wait ->
+    ERR_OUT_OF_RESOURCES, sys_yield -> 0) with the process already
+    Blocked and per_cpu_current cleared — unscheduled execution,
+    double-scheduling on wake, exit-skips-cleanup (the (n) agent's
+    documented bug (a)). sys_call's plain hlt loop had the inverse
+    defect: no re-check, and the timer handler does not preempt in
+    kernel mode, so that arm could never resume. All six sites now
+    use scheduler::idle_wait_for_switch() (enable interrupts, hlt,
+    re-check schedule() per tick, guard released before the switch
+    re-locks). AUDIT NOTE: sys_exit already had the correct pattern —
+    the bug was a copy-paste-class divergence among siblings.
+    HONEST VALIDATION GAP: the churn-with-sleep regression test
+    (flood_churn_child now sleeps 2 ticks before exit — 5000
+    children, zero blank-PID exits, zero panics) does NOT
+    discriminate — the control (pre-fix kernel) also passes it,
+    because the discriminating interleaving (sleeper blocks while
+    NOTHING else is Runnable) never occurs with a spawn-looping
+    parent keeping the queue non-empty. The fix is
+    correct-by-construction (the old arms provably returned to user
+    mode after blocking); the (n) agent's original observation
+    stands as the repro. Standard validation on the fixed kernel:
+    boot 6/6, MNIST, flood 58->90. Kani: verify_block_removes_current
+    verified post-fix on fishtank; verify_yield_requeues/
+    schedule_switches timed out (pre-existing slow class per the (n)
+    triage); the scheduler change is additive (new pub fn) and the
+    harness-covered behaviors are untouched. Bug (b) (spawn-loop
+    child starvation / policy-notify starvation) remains open.
