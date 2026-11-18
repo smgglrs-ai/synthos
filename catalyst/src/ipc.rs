@@ -194,6 +194,16 @@ impl MemCapTable {
         if idx < process_limit() { Some(idx) } else { None }
     }
 
+    /// Test/Kani constructor with real table capacity (kernel_tables
+    /// BSS fallback) — MemCapTable::new() has empty slices, so grant()
+    /// would index out of bounds.
+    #[cfg(any(test, kani))]
+    fn with_capacity(limit: usize) -> Self {
+        let mut t = MemCapTable::new();
+        t.alloc_tables(limit).expect("memcap test table allocation");
+        t
+    }
+
     fn grant(&mut self, pid: ProcessId, cap: MemoryCapability) -> Result<usize, IpcError> {
         let pidx = Self::pid_index(pid).ok_or(IpcError::ProcessNotFound)?;
         let handle = self.pools[pidx].allocate().ok_or(IpcError::CapabilityTableFull)?;
@@ -295,6 +305,15 @@ impl IpcSystem {
         // tables from the BSS fallback region, like the scheduler's
         // with_capacity().
         let _ = self.alloc_tables(crate::scheduler::table_capacity() + 1);
+    }
+
+    /// Test/Kani constructor with real table capacity, backed by the
+    /// kernel_tables BSS fallback (same pattern as Scheduler).
+    #[cfg(any(test, kani))]
+    pub fn with_capacity(limit: usize) -> Self {
+        let mut s = IpcSystem::new();
+        s.alloc_tables(limit).expect("ipc test table allocation");
+        s
     }
 
     pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
@@ -1029,7 +1048,7 @@ mod tests {
 
     #[test]
     fn test_ipc_system_send_receive() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let p1 = ProcessId::new(1);
         let p2 = ProcessId::new(2);
 
@@ -1072,7 +1091,7 @@ mod verification {
     /// have valid IDs.
     #[kani::proof]
     fn verify_shared_memory_requires_capability() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
 
         // Use concrete processes with symbolic capability_id for tractability
         let sender = ProcessId::new(1);
@@ -1095,7 +1114,7 @@ mod verification {
         let cap = MemoryCapability::new(region, sender, Permissions::READ_WRITE, cap_id);
 
         // Grant capability to sender via MemCapTable
-        let mut cap_table = MemCapTable::new();
+        let mut cap_table = MemCapTable::with_capacity(4);
         if let Ok(idx) = cap_table.grant(sender, cap) {
             // Verify: Retrieved capability has the same valid ID
             if let Ok(retrieved_cap) = cap_table.get(sender, idx) {
@@ -1154,7 +1173,7 @@ mod verification {
     /// TLA+ spec (line 278-279): "Receiver MUST check IsValidCap() before using"
     #[kani::proof]
     fn verify_revoked_capability_validation() {
-        let mut cap_table = MemCapTable::new();
+        let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);
 
         let cap_id: u64 = kani::any();
@@ -1186,7 +1205,7 @@ mod verification {
     /// This verifies that revoke_capability() enforces ownership checks.
     #[kani::proof]
     fn verify_revocation_requires_ownership() {
-        let mut cap_table = MemCapTable::new();
+        let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);
         let attacker = ProcessId::new(2);
 
@@ -1253,7 +1272,7 @@ mod verification {
     /// Rationale: Only scheduler can set state to Running
     #[kani::proof]
     fn verify_send_unblocks_to_runnable_not_running() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let sender = ProcessId::new(1);
         let receiver = ProcessId::new(2);
 
@@ -1285,7 +1304,7 @@ mod verification {
     /// queue check and scheduler::block call.
     #[kani::proof]
     fn verify_receive_returns_none_on_empty_queue() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let pid = ProcessId::new(1);
 
         kani::assume(ipc.register_process(pid).is_ok());
@@ -1310,7 +1329,7 @@ mod verification {
     /// Note: We verify IPC side; scheduler side verified separately
     #[kani::proof]
     fn verify_blocked_process_not_runnable() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let pid = ProcessId::new(1);
 
         kani::assume(ipc.register_process(pid).is_ok());
@@ -1349,7 +1368,7 @@ mod verification {
     /// TLA+ property: Receive(p) ∧ Len(queue[p])>0 => state'[p]=state[p] ∧ returns message
     #[kani::proof]
     fn verify_receive_with_message_doesnt_block() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let sender = ProcessId::new(1);
         let receiver = ProcessId::new(2);
 
@@ -1628,7 +1647,7 @@ mod verification {
     /// Property: IpcSystem starts with no processes
     #[kani::proof]
     fn verify_ipc_system_initial_empty() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
 
         // Property: No processes initially
         let p1 = ProcessId::new(1);
@@ -1638,7 +1657,7 @@ mod verification {
     /// Property: Process registration adds to system
     #[kani::proof]
     fn verify_process_registration_adds() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let pid = ProcessId::new(1);
 
         let result = ipc.register_process(pid);
@@ -1653,7 +1672,7 @@ mod verification {
     /// Property: Registered process starts in Runnable state
     #[kani::proof]
     fn verify_registered_process_initial_state() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let pid = ProcessId::new(1);
 
         ipc.register_process(pid).unwrap();
@@ -1673,7 +1692,7 @@ mod verification {
     /// Property: Send to non-existent process fails
     #[kani::proof]
     fn verify_send_to_nonexistent() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let sender = ProcessId::new(1);
         let fake_receiver = ProcessId::new(999);
 
@@ -1692,7 +1711,7 @@ mod verification {
     /// Property: Receive on empty queue returns None without changing state
     #[kani::proof]
     fn verify_receive_empty_returns_none() {
-        let mut ipc = { let mut s = IpcSystem::new(); s.init_pool_for_test(); s };
+        let mut ipc = IpcSystem::with_capacity(4);
         let receiver = ProcessId::new(1);
 
         ipc.register_process(receiver).unwrap();
@@ -1716,7 +1735,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(10)]
     fn verify_capability_table_capacity() {
-        let mut cap_table = MemCapTable::new();
+        let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);
 
         // Without a backing page, pool has 0 capacity — grant fails immediately

@@ -1038,7 +1038,7 @@ fn verify_ipc_error_revocation_during_inflight() {
     use crate::ipc::IpcSystem;
     use catalyst_verified::ProcessId;
 
-    let mut ipc = IpcSystem::new();
+    let mut ipc = crate::ipc::IpcSystem::with_capacity(4);
     let sender = ProcessId::new(1);
     let receiver = ProcessId::new(2);
 
@@ -1453,7 +1453,7 @@ fn verify_end_to_end_syscall_ipc_workflow() {
     assert!(syscall_number == SYSCALL_IPC_SEND);
 
     // === STEP 4: Kernel operation (IPC send) ===
-    let mut ipc = IpcSystem::new();
+    let mut ipc = crate::ipc::IpcSystem::with_capacity(4);
 
     // Register both processes
     kani::assume(ipc.register_process(user_pid).is_ok());
