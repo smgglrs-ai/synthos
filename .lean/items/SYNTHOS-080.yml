@@ -471,14 +471,6 @@ notes: |
     8-10 frames each) is the next binding resource past the table
     region's ~2300 — either grow the low window or free PT frames
     on process exit (they are currently leaked per process).
-  - Remaining slices: (o) root-cause why the WINDOWED access to the
-    PT-pool struct (memory.rs FixedAllocatorPtr) corrupts state
-    intermittently — the bisect trail is conclusive (ptalloc-window
-    2/4 vs identity 4/4) but the mechanism is unexplained; until
-    then memory.rs stays at identity (bounds-protected). (n) the PT
-    pool (~315 processes at 8-10 frames each) is the next binding
-    resource past the table region's ~2300 — free PT frames on
-    process exit (currently leaked per process).
   - 2026-11-18: slice (o) CLOSED — mechanism PROVEN, fixed, and the
     pool struct is now WINDOWED (the principled config). The bug was
     never in the windowed access itself; it was a user-mapping alias
@@ -536,22 +528,119 @@ notes: |
     one flake of test-mnist.sh's 2s post-result window under TCG,
     immediate rerun green — pre-existing harness timing, not a
     kernel issue); process-limit flood PASS (58 @ 1G -> 90 @ 3G).
-    Kani: BLOCKED pre-existing, with a control — the catalyst crate
-    has not compiled under cargo-kani since the slice (b) runtime-
-    tables refactor (23 cfg(kani) errors: KernelAddresses/MemoryRegion
-    moved, Scheduler::init_pool removed, ProcessEntry fields,
-    ipc::MAX_PROCESSES, timer_interrupt_handler, non-const
-    table_capacity in a const). Verified IDENTICAL on d12f287 (this
-    commit's parent, fixed run-kani.sh) — my diff touches only
-    runtime init() code and comments, zero cfg(kani) paths in
-    memory.rs/paging.rs. Harness restoration is the in-flight slice
-    (n) follow-up (run-kani.sh itself gained two fixes en route,
-    found while running this: `-p catalyst` matched the standalone
-    list via grep -qw word-boundary on the '-' in catalyst-verified
-    and ran `cd catalyst && cargo kani` under catalyst/.cargo/
-    config.toml's build-std -> E0152 duplicate lang item; and the
-    systemd-run --user scope wrapper corrupts Kani's sysroot
-    resolution the same way — KANI_NO_CAP=1 bypass added).
+    Kani (fishtank, 125GB, cargo-kani 0.67.0): the catalyst crate
+    had not compiled under cargo-kani since the slice (b) runtime-
+    tables refactor (23 cfg(kani) errors — KernelAddresses/
+    MemoryRegion moved, Scheduler::init_pool removed, ProcessEntry
+    fields, ipc::MAX_PROCESSES, timer_interrupt_handler, non-const
+    table_capacity); verified IDENTICAL on d12f287 (this commit's
+    parent) with the fixed run-kani.sh, i.e. pre-existing and NOT
+    from this diff (which touches only runtime init() code and
+    comments — zero cfg(kani) paths). The parent session's 0fd9b16
+    ("restore catalyst cfg(kani) harnesses") landed the restoration
+    mid-slice; on top of it I ran the TARGETED memory.rs batch:
+    27/28 harnesses VERIFIED (0 proof failures); the one
+    non-completion is verify_contiguous_address_calculation /
+    _recovery — CBMC OOM/timeout under heavy multi-suite contention
+    (two full suites ran concurrently on the box), pre-existing
+    blowup-class harnesses untouched by this diff. A full-suite
+    attempt reached 108 verified / 6 CBMC-infrastructure failures
+    (OOM/status-15 kills, no proof violations attributed to this
+    diff) before being terminated by the same contention. En-route
+    harness fixes found while running this (landed by the parent in
+    0fd9b16's orbit): run-kani.sh `-p catalyst` matched the
+    standalone list via grep -qw word-boundary on the '-' in
+    catalyst-verified and ran `cd catalyst && cargo kani` under
+    catalyst/.cargo/config.toml's build-std -> E0152 duplicate lang
+    item; the systemd-run --user scope wrapper corrupts Kani's
+    sysroot resolution the same way — KANI_NO_CAP=1 bypass; and the
+    crate needs -Z unstable-options --ignore-global-asm (catalyst
+    has global_asm).
     Harness lesson: test-catalyst-boot.sh now preserves the full
     serial log at /tmp/opencode/last-serial{,-fail}.log — without it
     the PTSTRUCT evidence was being deleted by the script's cleanup.
+  - 2026-11-18: slice (n) CLOSED — PT frames are recycled on process
+    exit. LIFECYCLE AUDIT (allocation sites): clone_page_tables_
+    for_process (PML4, PDPT0, PD0, MMIO PDPT PML4[222], stack PDPT
+    PML4[223]); loader map paths (map_page_current_cr3 with
+    Catalyst/BootstrapFrameAllocator — both draw from the pool) for
+    user code PTs under PD0[16..20], high-region subtrees
+    (USER_HIGH_BASE PML4[160..221], desktop LOAD_BUF at PML4[218],
+    MSI-X kernel-vaddr pages at PML4[2]); stack PD/PT under PML4[223];
+    demand_page and split_huge_page (pool PTs, the latter also linked
+    under SHARED kernel PDs when splitting identity huge pages).
+    Free sites before (n): free_process_page_tables freed only 4 of
+    the ~8 (missed MMIO PDPT, loader PTs, split/demand PTs) and only
+    at reclaim_dead_slot (PID reuse); the rest leaked per process.
+    DESIGN: free_process_page_tables now walks the ENTIRE tree from
+    the process PML4 and frees every frame in [PT_POOL_BASE,
+    PT_POOL_END) — pool-range membership IS the ownership
+    discriminator (every pool frame ever handed out lies in phys
+    6-16MB, reserved from the main allocator; every shared kernel
+    table — bootloader trees, kernel_tables bump region, window
+    PML4[256] — lies outside). The walk recurses only through
+    pool-range tables and never crosses into a non-pool table, so
+    boot-time kernel mappings that linked pool PTs under shared
+    kernel PDs (APIC map, kernel-test maps, identity splits) are
+    untouchable by construction. PML4-outside-pool (cr3 0 from test
+    registrations, kernel PML4) is a hard no-op. Freeing stays at
+    RECLAIM time (PID reuse), NOT mark_dead time: sys_exit switches
+    to kernel CR3 before mark_dead but the page-fault killer and
+    shutdown_all_processes mark processes dead while their CR3 is
+    still live on some CPU — reclaim-on-reuse runs strictly on a
+    live spawner's context (same discipline as the existing
+    kernel-stack free). reclaim_dead_slot now CLAIMS the stale
+    cr3/stack fields under the scheduler lock before freeing
+    (double-free hardening for racing spawners). spawn_from_bytes
+    calls reclaim_dead_slot BEFORE clone_page_tables_for_process
+    (register_process_held's reclaim is too late: with a full pool
+    the clone fails before the dead occupant's ~8 frames return).
+    VALIDATION: boot 4/4 + 6/6 earlier on the interim tree, MNIST
+    green, flood 1G/3G PASS (58 -> 90, unchanged). 16G DEMONSTRATION,
+    two parts: (1) CONCURRENT flood (sleeping children, FLOOD_TST)
+    still spawns 315 — that bound is physics (315 alive x ~8 frames
+    = the 2560-frame pool) and recycling cannot lower the per-alive-
+    process cost; the same serial log shows recycling working
+    (pool-exhaustion counter 2560 -> 2568 -> 2576, +8 frames per
+    properly-exited process at PID reuse). (2) CHURN flood (new
+    examples/spawn/flood_churn, FLOOD_CHR.POLY, bootloader PID-1
+    slot, children exit immediately, parent yield_now()s between
+    spawns): 5000 children (the MAX_CHILDREN cap) with ZERO pool
+    exhaustions and zero panics — before (n) the same workload
+    stopped at ~315 total spawns (every frame leaked). No binding
+    resource was found below 5000 process generations. The churn
+    test needed a minimal ESP (no POLICY): spawn_from_bytes holds
+    children for policy approval and the policy server never drains
+    SPAWN_NOTIFYs during a tight spawn loop, so churn children would
+    never be scheduled (pre-existing; the sleeping-children flood
+    never noticed). EN ROUTE DISCOVERIES (pre-existing, control on
+    e887eeb kernel — identical): (a) processes that sleep and resume
+    find current() == None (per_cpu_current entry lost on the wake
+    path) — their sleep then no-ops and their exit skips cleanup and
+    falls through to the panic handler (blank-PID "Process  exited"
+    serial lines); (b) spawned children are starved by a tight
+    parent spawn loop (no syscall preemption by design). Both are
+    scheduler bugs for the backlog, NOT (n) regressions; the churn
+    test documents the workarounds. KANI (fishtank, 16G, KANI_NO_CAP
+    + --ignore-global-asm): the catalyst crate's cfg(kani) code had
+    not compiled since slice (b) — restored it (boot.rs re-exports,
+    ipc init_pool_for_test now backs tables from the kernel_tables
+    BSS fallback, Scheduler/ReadyQueue with_capacity constructors,
+    ProcessEntry literal fields, timer-handler reference, MAX_
+    PROCESSES-era harness rewrites); run-kani.sh -p catalyst was
+    also broken (grep -qw word-boundary matched 'catalyst' in
+    'catalyst-verified' and ran cargo kani inside catalyst/ under
+    build-std -> E0152; see the (o) note). RESULT: 106/110 harnesses
+    pass; the 3 failures are pre-existing red-since-(b) in untouched
+    files (ipc::verify_capability_table_capacity — the known
+    capacity_bounded/unwind family; ipc::verify_registered_process_
+    initial_state — Kani cannot model the static-region slices the
+    runtime tables use; context::verify_option_context_layout —
+    stale 160B constant, FIXED here to 152B). Full-suite re-run on
+    the final tree in flight; the touched-file harnesses (paging,
+    scheduler, memory pt-pool family) all verified locally and on
+    fishtank. NEXT BINDING RESOURCE: for CONCURRENT processes the
+    pool itself (2560 frames / ~8 per alive process ~= 315) — the
+    lever is growing the low identity window, a memory-layout change
+    (approve-scope). For process GENERATIONS there is no bound below
+    5000 (time-bounded only).
