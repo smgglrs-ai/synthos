@@ -827,11 +827,18 @@ notes: |
     per-harness sweep of the catalyst crate on fishtank (472 named
     harnesses): 381 PASS / 30 FAIL / 21 TIMEOUT / 38 ERROR (~22 of
     the ERRORs were the since-deleted legacy capabilities module).
-    The 30 FAILs are now 29 FIXED and verified (the 30th,
-    verify_shared_memory_requires_capability, is MemCapTable-model
-    heavy — OOMs at the local 4G cap and fishtank went offline
-    mid-session; fixed-in-principle via MemCapTable::with_capacity,
-    pending a heavy-machine re-run). Fix classes: (1) SERIAL
+    All 30 FAILs are now FIXED and verified. The 30th
+    (verify_shared_memory_requires_capability) was re-scoped per the
+    slice-(i) precedent: the property is purely a MemCapTable
+    grant/get roundtrip, but the harness also constructed an
+    IpcSystem (4 process entries with message queues) it never used
+    beyond assumed registrations — that dead composed model was what
+    OOM'd CBMC at 10G-32G. Dropped the IpcSystem; verifies at 10G
+    locally, run ONE-BY-ONE (fishtank etiquette: it is shared
+    infrastructure and was taken down mid-session by parallel sweep
+    load — the 6-way 8G sweep was too aggressive; serial runs with
+    modest caps from now on, and the fishtank worktree/logs were
+    left for cleanup when the box returns). Fix classes: (1) SERIAL
     DIAGNOSTICS UNDER KANI — write_byte stubbed, serial_print!/
     serial_println!/println! erased via cfg-split macro arms; the
     fmt machinery (SerialWriter write_str) was drowning the solver

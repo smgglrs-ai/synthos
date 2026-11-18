@@ -1091,15 +1091,12 @@ mod verification {
     /// have valid IDs.
     #[kani::proof]
     fn verify_shared_memory_requires_capability() {
-        let mut ipc = IpcSystem::with_capacity(4);
-
-        // Use concrete processes with symbolic capability_id for tractability
+        // RE-SCOPED (slice-(i) precedent): the property is purely a
+        // MemCapTable grant/get roundtrip — the original harness also
+        // constructed an IpcSystem (4 process entries with message
+        // queues) that it never used beyond assumed registrations; that
+        // dead composed model was what made CBMC OOM at 10G+.
         let sender = ProcessId::new(1);
-        let receiver = ProcessId::new(2);
-
-        // Register processes
-        kani::assume(ipc.register_process(sender).is_ok());
-        kani::assume(ipc.register_process(receiver).is_ok());
 
         // Create a capability with symbolic capability_id (this is the key property to verify)
         let cap_id: u64 = kani::any();
