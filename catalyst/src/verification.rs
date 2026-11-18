@@ -1214,23 +1214,26 @@ fn verify_scheduler_error_invalid_state_transition() {
 /// Verifies behavior at the maximum process limit.
 #[kani::proof]
 fn verify_edge_case_max_processes_boundary() {
-    use crate::ipc::MAX_PROCESSES;
+    // SYNTHOS-080 slice (b)/(n): the compile-time ipc::MAX_PROCESSES is
+    // gone — the table bound under Kani is scheduler::table_capacity()
+    // (cfg(kani) = 4; the booted kernel derives it from RAM).
+    let max_processes = crate::scheduler::table_capacity();
 
-    // Property: MAX_PROCESSES is a reasonable value
-    assert!(MAX_PROCESSES > 0);
-    assert!(MAX_PROCESSES <= 256); // Reasonable upper bound
+    // Property: the limit is a reasonable value
+    assert!(max_processes > 0);
+    assert!(max_processes <= 256); // Reasonable upper bound
 
     // Symbolic process index
     let process_idx: usize = kani::any();
-    kani::assume(process_idx < MAX_PROCESSES);
+    kani::assume(process_idx < max_processes);
 
     // Property: Index is always in bounds
-    assert!(process_idx < MAX_PROCESSES);
+    assert!(process_idx < max_processes);
 
-    // Property: Last valid index is MAX_PROCESSES - 1
-    if process_idx == MAX_PROCESSES - 1 {
-        assert!(process_idx == MAX_PROCESSES - 1);
-        assert!(process_idx < MAX_PROCESSES);
+    // Property: Last valid index is max_processes - 1
+    if process_idx == max_processes - 1 {
+        assert!(process_idx == max_processes - 1);
+        assert!(process_idx < max_processes);
     }
 }
 

@@ -288,7 +288,14 @@ impl IpcSystem {
     }
 
     #[cfg(kani)]
-    pub fn init_pool_for_test(&mut self) {}
+    pub fn init_pool_for_test(&mut self) {
+        // SYNTHOS-080 slice (n) harness restoration: this was hollowed
+        // out when the tables became runtime-length (slice (b)) — every
+        // ipc harness then failed on the empty process slice. Back the
+        // tables from the BSS fallback region, like the scheduler's
+        // with_capacity().
+        let _ = self.alloc_tables(crate::scheduler::table_capacity() + 1);
+    }
 
     pub fn register_process(&mut self, pid: ProcessId) -> Result<(), IpcError> {
         let idx = pid.as_u64() as usize;

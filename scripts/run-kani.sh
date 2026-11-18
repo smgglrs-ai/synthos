@@ -15,8 +15,19 @@ EXPECTED_KANI_VERSION="0.67.0"
 MEM_LIMIT="${KANI_MEM_LIMIT:-4G}"
 
 # Wrap a command in a memory-limited, niced scope if possible
+#
+# KANI_NO_CAP=1 bypasses systemd-run entirely (nice only). The
+# systemd-run --user --scope wrapper CORRUPTS KANI BUILDS on some
+# hosts: cargo resolves TWO cores (target/kani's kani-core and the
+# sysroot libcore) and every crate fails E0152 duplicate lang item —
+# observed identically on workstation and fishtank, while the exact
+# same command run directly compiles clean (mechanism unrecorded;
+# suspected environment filtering in the scope unit changing sysroot
+# resolution). Use the bypass with care on the big-RAM host.
 run_capped() {
-    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope true >/dev/null 2>&1; then
+    if [ "${KANI_NO_CAP:-0}" == "1" ]; then
+        nice -n 19 "$@"
+    elif command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope true >/dev/null 2>&1; then
         systemd-run --user --scope -p MemoryMax="$MEM_LIMIT" -p MemorySwapMax=0 \
             nice -n 19 "$@"
     else
@@ -91,10 +102,23 @@ else
     args=("$@")
     pkg=""
     for ((i=0; i<${#args[@]}-1; i++)); do
-        if [ "${args[$i]}" == "-p" ] && echo "$standalone_pkgs" | grep -qw "${args[$((i+1))]}"; then
-            pkg="${args[$((i+1))]}"
-            unset 'args[i]' 'args[i+1]'
-            break
+        if [ "${args[$i]}" == "-p" ]; then
+            requested="${args[$((i+1))]}"
+            # EXACT token match. The old `grep -qw "$requested"` against
+            # the standalone list treated the '-' in 'catalyst-verified'
+            # as a word boundary, so `-p catalyst` (a workspace member!)
+            # matched and the script ran `cd catalyst && cargo kani` —
+            # where catalyst/.cargo/config.toml (build-std) applies and
+            # every crate fails E0152 duplicate lang item against Kani's
+            # own libcore (SYNTHOS-080 slice (n) harness restoration).
+            for spkg in $standalone_pkgs; do
+                if [ "$spkg" == "$requested" ]; then
+                    pkg="$requested"
+                    unset 'args[i]' 'args[i+1]'
+                    break
+                fi
+            done
+            [ -n "$pkg" ] && break
         fi
     done
     if [ -n "$pkg" ]; then

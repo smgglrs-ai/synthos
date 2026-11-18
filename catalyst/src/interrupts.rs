@@ -1472,15 +1472,18 @@ mod kani_verification {
     #[kani::proof]
     fn verify_interrupt_handler_lock_free() {
         // Verify that timer interrupt handler exists and compiles
-        let _timer_handler = super::timer_interrupt_handler as
-            extern "x86-interrupt" fn(x86_64::structures::idt::InterruptStackFrame);
+        // (SYNTHOS-080 slice (n) harness fix: the timer ISR is now a
+        // naked trampoline + inner handler; the cast target is the
+        // inner handler's signature)
+        let _timer_inner = super::timer_interrupt_inner as
+            extern "C" fn(&super::SavedRegs, &x86_64::structures::idt::InterruptStackFrame);
 
         // Verify that keyboard interrupt handler exists and compiles
         let _keyboard_handler = super::keyboard_interrupt_handler as
             extern "x86-interrupt" fn(x86_64::structures::idt::InterruptStackFrame);
 
         // Property: Handler function pointers are non-null
-        assert!(_timer_handler as usize != 0);
+        assert!(_timer_inner as usize != 0);
         assert!(_keyboard_handler as usize != 0);
 
         // Note: Actual lock-free verification would require analyzing handler bodies,
