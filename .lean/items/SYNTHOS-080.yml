@@ -888,3 +888,22 @@ notes: |
     before doing any re-scoping work — some may simply pass now.
     Footprint cleanup done: sweep worktree, scripts, and result
     dirs removed; repo checkout returned to main.
+
+  - 2026-11-19: TIMEOUT-class triage on CBMC 6.10.0 (fishtank,
+    one-by-one per etiquette, 10G cap, 1800s each): the version
+    bump alone FIXED 6 of 21 — block_clears_current (961s),
+    block_removes_current (858s), block_sets_state (646s),
+    clear_resets_per_cpu (646s), smp_block_clears_per_cpu (963s),
+    unblock_adds_to_queue (664s) — all single-transition
+    block/unblock harnesses. The remaining 15: 13 time-bound
+    (tick family x5, yield/scheduling family x4, drain_ordering,
+    contiguous-allocator pair x2) and 2 MEMORY-bound (OOM at 10G:
+    round_robin_fairness blew through in 212s — a fast memory
+    explosion, not slowness — and receive_with_message at 1702s).
+    The pattern confirms the re-scoping analysis: single state
+    transitions verify; the tick family (full ProcessEntry-table
+    iteration) and composed transitions do not. ESCALATION PASS
+    launched (5400s / 16G, most-likely-to-pass first, allocator
+    pair last): separates "slow under contention" from "genuinely
+    intractable" — the 30-min first pass was acknowledged as
+    possibly too low for the complex ones under nice-19 at load ~6.
