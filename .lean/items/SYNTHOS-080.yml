@@ -930,6 +930,98 @@ notes: |
     concrete tests; (d) fairness/receive composed models — drop
     the unused side of the composition (the shared_memory lesson).
     Catalyst crate final: 421 of 432 runnable harnesses PASS.
+
+  - 2026-11-20 (later): the tick/yield re-scoping slice — 7 of the 11
+    proven-intractable harnesses re-scoped, all 7 now VERIFIED. The
+    per-harness treatments (diagnoses from the escalation logs +
+    local reproduction before the no-local-Kani directive):
+    (1,2) verify_tick_stops_at_zero + verify_tick_no_underflow —
+    CORE EXTRACTION (the verify_pml4_share_count_protocol
+    precedent): tick()'s quantum bookkeeping extracted as the pure
+    #[inline] const fn tick_quantum_step(has_current, quantum);
+    tick() delegates to it (behavior identical — the wake/aging/
+    drain logic is untouched). The harnesses now verify the core
+    SYMBOLICALLY over (has_current, quantum): saturation at zero +
+    step idempotence (stops_at_zero); monotonicity + exact decrement
+    semantics, i.e. a naive `quantum - 1` at zero would wrap to
+    MAX (no_underflow). PASS on fishtank in 24s / 2s (were 5400s
+    time-bound: symex completed at 80K VCCs but the solver never
+    finished — the carried ProcessEntry tables, not the property).
+    The multi-tick concrete scenarios were NOT converted to unit
+    tests: catalyst's #[cfg(test)] mod has NO runner (cargo test
+    -p catalyst fails E0152 panic_impl-vs-std on host, and the
+    cargo-test kernel itself does not build — serde_core/build-std
+    duplicate-core conflict; kernel_tests::run_scheduler_test is
+    dead code, never invoked) — a pre-existing gap, recorded here.
+    Coverage instead: the passing single-tick
+    verify_tick_decrements_quantum anchors the delegation
+    end-to-end through the REAL tick(), and the boot gauntlet
+    exercises real multi-tick quantum exhaustion on every run.
+    (3) verify_should_yield — the method is ALREADY the pure
+    predicate (two per-CPU fields, no table iteration; nothing to
+    extract); the 16G OOM came from the harness composing ten
+    concrete tick() calls. Re-scoped to verify the REAL method with
+    a SYMBOLIC quantum and both current-arms. PASS in 71s.
+    (4,5) verify_no_double_scheduling + verify_smp_yield_returns_
+    to_queue — ROOT CAUSE FOUND, and it was NOT table iteration:
+    ReadyQueue::contains' `for i in 0..self.count` loop. CBMC
+    cannot bound `count` in the Scheduler context (a symbolic phi
+    through the raw-parts-backed queue; the direct-queue harness
+    verify_ready_queue_contains folds the identical loop in 2s), so
+    the unwinder ran away — 3300+ iterations at 5400s on fishtank,
+    reproduced locally at 1197+ iterations in 20 min with zero VCCs
+    generated. Rewritten with equivalent LOOP-FREE observables:
+    after schedule/yield the queue is drained and its single entry
+    asserted to be the OTHER / the yielded process — an exhaustive
+    characterization of the 1-entry queue (stronger than contains:
+    identity, not just membership). Both PASS at 16G
+    (14.7 min / 19 min; the SSA conversion is memory-heavy —
+    >4G local, >10G fishtank OOM — cadical required).
+    (6) verify_drain_ordering (trace.rs) — pure ordering predicate;
+    the old body looped `for i in 0..count` over a SYMBOLIC count
+    (unwinder runaway, 10.8K+ iterations, no VCCs). Re-quantified
+    over an arbitrary drain step (total_writes AND step index i
+    symbolic): every step lands in the ring and consecutive steps
+    read consecutive slots, wrapping at the boundary — strictly
+    stronger than the concrete loop, no unwinding at all. PASS in
+    2s.
+    (7) verify_shutdown_skips_init (syscall/handler.rs) — slice-(g)
+    class: a symbolic-bound loop (process_count 1..=8) missing its
+    unwind annotation; CBMC's unwinder cannot infer the bound from
+    the assume and unwound 13.5K+ iterations. #[kani::unwind(9)]
+    (= MAX+1, the natural bound) makes the unwinding assertion
+    provable from the assume. PASS in 1s.
+    REGRESSION NET (all PASS, fishtank, serial, 6.8.0+cadical):
+    block_clears_current 15m, block_removes_current 18m,
+    block_sets_state 19m, clear_resets_per_cpu 19m,
+    smp_block_clears_per_cpu 21m, unblock_adds_to_queue 18m,
+    send_unblocks_to_runnable_not_running 30m, quantum_one 50m
+    (16G), tick_decrements_quantum 53m (16G — this one runs the
+    refactored tick() delegation end-to-end), tick_per_cpu_
+    isolation 55m (16G). Plus the three core harnesses also
+    verified locally (2s/2s/2s class) before the no-local-Kani
+    directive. Kernel validation on the refactored tick path:
+    boot gauntlet 4/4, MNIST green (one rerun — the first attempt
+    timed out mid-boot while a local CBMC run saturated a core
+    under TCG; serial showed healthy progress, no crash), flood
+    PASS.
+    FISHTANK TOOLCHAIN FINDING (corrects the 2026-11-18 note):
+    kani-driver resolves its bundled ~/.kani/kani-0.67.0/bin
+    toolchain REGARDLESS of PATH — the "Kani uses PATH" belief was
+    wrong, and the 2026-11-19/20 triage + escalation runs therefore
+    executed on CBMC 6.8.0+cadical, not 6.10.0 (the escalation logs
+    say 6.8.0; ~/.kani/bin is a different, stale dir). Empirically
+    6.8.0+cadical is the config the whole TIMEOUT-class data was
+    collected on, and the Fedora 6.10.0 build lacks cadical
+    ("solver not available" → minisat2 fallback — materially slower
+    on this family: smp_yield ground 48+ min without finishing on
+    6.10.0+minisat2 vs 19 min PASS on 6.8.0+cadical). The bundled
+    6.8.0 tools were left in place; a future 6.10.0 upgrade must
+    swap ~/.kani/kani-0.67.0/bin (with a cadical-enabled build) to
+    take effect. ALSO: fishtank REBOOTED mid-session (~13:35,
+    memory pressure under multi-agent load; /tmp wiped — the
+    escalation logs at /tmp/kani-escalate are GONE, this session's
+    result logs survive at ~/kani-resched/).
   - 2026-11-20: contiguous-allocator pair RE-SCOPED and verified (the
     escalation backlog's family (c)). Both harnesses were already pure
     arithmetic over base/count but put their asserts inside
