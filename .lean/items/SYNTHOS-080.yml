@@ -1169,3 +1169,18 @@ notes: |
     a stale system_limits HARD_MAX_PROCESSES reference) — the new
     cfg(test) conversions compile but cannot run; recorded for
     repair.
+
+  - 2026-11-20: CORRECTION — the bundled Kani tools on fishtank are
+    now CBMC 6.10.0 (user directive: WE MUST USE 6.10). The Fedora
+    6.10.0 binaries (cbmc, goto-cc, goto-instrument, goto-analyzer)
+    are deployed INSIDE ~/.kani/kani-0.67.0/bin/ — the directory
+    kani-driver actually invokes regardless of PATH — with
+    libminisat.so.2 alongside (rpath $ORIGIN). The original 6.8.0
+    binaries are preserved as *.orig-68 in the same directory;
+    reversal = copy them back. Verified: harnesses verify green
+    through run-kani.sh on the 6.10 bundle. Earlier cleanup
+    removed the PATH-side installs (~/.local/bin 6.10, ~/.cargo/bin
+    6.1.1, kani-0.66.0 bundle) — the bundle is now the single
+    CBMC installation. Caveat recorded: the Fedora 6.10 build has
+    no cadical (minisat2 is the bundled solver); if any harness
+    regresses on solver time, that is the first suspect.
