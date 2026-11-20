@@ -965,3 +965,68 @@ notes: |
     VALIDATION: all 30 memory.rs harnesses PASS (28 regression + the 2
     re-scoped); kernel rebuilt + relinked, boot test green (exit 33,
     full test sequence, zero exceptions).
+
+  - 2026-11-20: the two MEMORY-bound composed-model harnesses
+    re-scoped (escalation backlog family (d), the shared_memory
+    lesson applied all the way down); both now VERIFY on fishtank
+    (CBMC 6.10.0 confirmed in the run logs) in 0.17s and 0.29s.
+    Tally: 423 of 432 runnable harnesses.
+    BISECTION EVIDENCE (fishtank, serial, 10G RSS watchdogs on the
+    raw cbmc processes): reductions that kept the REAL kernel paths
+    through the runtime tables were still CBMC-intractable —
+    round_robin at a 2-entry table with ONE tick() (concrete AND
+    symbolic waiting counts, find_process AND direct-index writes:
+    every combination) ballooned past 10G in SSA conversion under
+    cadical AND minisat2 (11.3G in 50s); receive at a fully-concrete
+    2-slot IpcSystem (asserted register + asserted enqueue, sender
+    registration dropped) ballooned to 17.3G under cadical and 10.9G
+    under minisat2 (33 min). The shared trigger: real-code paths
+    through the kernel_tables BSS-backed slices that NO passing
+    harness executes — tick()'s AGING loop body (the passing tick
+    family's only process is Running, so the branch is skipped) and
+    dequeue-non-empty through the IPC table (the passing empty-queue
+    harness assumes the queue empty; the fifo harness uses a local
+    queue). The intractable core is exactly the property content in
+    both cases, not dead composition — extraction/decomposition was
+    the only honest fix, same conclusion as family (a)/(c).
+    RE-SCOPES: (1) scheduler verify_round_robin_fairness ->
+    verify_aging_forces_preemption: the concrete p1->p2->p1 cycle is
+    now #[cfg(test)] test_scheduler_round_robin (extended to close
+    the loop); TLA+ Scheduler.tla proves StarvationFreedom; the Kani
+    harness verifies the aging DECISION CORE symbolically via a
+    verification-mod pure twin aging_step_core (mirrors tick()'s
+    aging branch: biconditional preemption at AGING_THRESHOLD,
+    minimal-quantum protection, saturating monotonicity) — the
+    verify_pml4_share_count_protocol / tick_quantum_step precedent;
+    it should switch to a kernel-side aging-step extraction when the
+    scheduler core-extraction work grows one. (2) ipc
+    verify_receive_with_message_doesnt_block: decomposed — the
+    IpcSystem wrapper is verified by the passing empty-queue
+    harness, the block path by the block/unblock family, TLA+
+    proves the composed Receive action; the Kani harness now
+    verifies the queue-non-empty branch through the REAL
+    MessageQueue code on a local queue with SYMBOLIC message
+    identity (whatever is enqueued is returned intact, drains to
+    empty), and the concrete IpcSystem-level composition is the new
+    host unit test test_receive_with_message_doesnt_block (ipc
+    tests mod). ENVIRONMENT findings (fishtank): (a) the box
+    REBOOTED mid-session (~13:34, /tmp wiped — the /tmp/kani-escalate
+    logs are gone; their content was already summarized in the
+    entries above); (b) systemd-run --user scopes are being SIGTERMed
+    by the environment under box-wide memory pressure — run-kani.sh's
+    "Terminated systemd-run" signature can be an oomd kill, NOT a
+    real harness OOM, so parts of the 11-19 "16G OOM" classification
+    were confounded; direct /proc RSS watchdog measurement is the
+    reliable signal, and KANI_NO_CAP=1 + an external RSS watchdog is
+    the honest setup on the current box; (c) CBMC 6.10 rejects
+    --sat-solver kissat ("unknown solver") though Kani advertises it.
+    HYGIENE: an intermediate commit accidentally swept the concurrent
+    scheduler agent's in-flight tick_quantum_step refactor into mine
+    (file-level git add on the shared tree); surgically re-committed
+    so the final commit contains only the harness edits — their work
+    is preserved as uncommitted working-tree changes for their own
+    commit. The two cfg(test) additions compile clean but are blocked
+    on the PRE-EXISTING catalyst host-test target breakage
+    (system_limits.rs HARD_MAX_PROCESSES E0425 + verus lang-item
+    conflicts, confirmed on a clean tree) — recorded for repair;
+    Kani-side coverage is unaffected.
