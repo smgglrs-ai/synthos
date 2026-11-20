@@ -351,6 +351,28 @@ impl ReadyQueue {
     }
 }
 
+/// Pure decision core of tick()'s quantum bookkeeping: a saturating
+/// decrement of the calling CPU's remaining quantum.
+///
+/// SYNTHOS-080 verification backlog (2026-11-20 re-scope): extracted
+/// per the verify_pml4_share_count_protocol precedent (memory.rs) —
+/// tick() iterates the whole runtime-length process table twice
+/// (wake + aging loops, ~700-byte ProcessEntry each), which CBMC
+/// cannot symex within 90min/16G; the quantum properties
+/// (stops-at-zero, no-underflow) live entirely in this one-line
+/// predicate. Scheduler::tick delegates here — the end-to-end
+/// delegation is anchored by the passing single-tick harness
+/// verify_tick_decrements_quantum, and the concrete multi-tick
+/// exhaustion scenarios are host unit tests (tests::test_tick_...).
+#[inline]
+const fn tick_quantum_step(has_current: bool, quantum: TimeQuantum) -> TimeQuantum {
+    if has_current && quantum > 0 {
+        quantum - 1
+    } else {
+        quantum
+    }
+}
+
 /// Scheduler state
 /// Matches TLA+ specification variables (extended for SMP)
 pub struct Scheduler {
@@ -524,9 +546,10 @@ impl Scheduler {
         let cpu = Self::cpu();
         let now = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
-        if self.per_cpu_current[cpu].is_some() && self.per_cpu_quantum[cpu] > 0 {
-            self.per_cpu_quantum[cpu] -= 1;
-        }
+        self.per_cpu_quantum[cpu] = tick_quantum_step(
+            self.per_cpu_current[cpu].is_some(),
+            self.per_cpu_quantum[cpu],
+        );
 
         // Wake sleeping processes whose deadline has passed
         for entry in self.processes.iter_mut() {
@@ -1911,47 +1934,75 @@ mod verification {
         assert_eq!(sched.per_cpu_quantum[0], initial_quantum - 1);
     }
 
-    /// Property: Tick stops at zero
+    /// Property: Tick stops at zero (quantum saturation)
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// original harness ran DEFAULT_QUANTUM+1 concrete tick() calls —
+    /// each tick() iterates the whole runtime-length process table,
+    /// and CBMC could not complete the symex (5400s escalation
+    /// timeout; 80K VCCs generated, solver never finished). The
+    /// property lives entirely in tick's quantum step, extracted as
+    /// the pure fn tick_quantum_step — tick() delegates to it (see
+    /// the delegation note there). This harness verifies the core
+    /// SYMBOLICALLY over (has_current, quantum): coverage of every
+    /// quantum value, not just DEFAULT_QUANTUM. The end-to-end
+    /// single-tick delegation is anchored by the passing
+    /// verify_tick_decrements_quantum; the multi-tick exhaustion
+    /// scenario adds only repetition of that same delegation (each
+    /// tick applies the identical step), so it is not preserved
+    /// separately — the boot gauntlet exercises real multi-tick
+    /// quantum exhaustion on every run.
     #[kani::proof]
     fn verify_tick_stops_at_zero() {
-        let mut sched = Scheduler::with_capacity(8);
-        let pid = ProcessId::new(1);
+        let has_current: bool = kani::any();
+        let quantum: TimeQuantum = kani::any();
 
-        sched.register_process(pid, 0).unwrap();
-        sched.schedule();
+        // At zero the step is a no-op, however many times applied.
+        assert_eq!(tick_quantum_step(has_current, 0), 0);
 
-        // Exhaust quantum
-        for _ in 0..DEFAULT_QUANTUM {
-            sched.tick();
+        // Saturation under repetition: the step is non-increasing and
+        // idempotent at zero (this plus induction covers any number
+        // of consecutive ticks, which is what the old loop checked).
+        let once = tick_quantum_step(has_current, quantum);
+        let twice = tick_quantum_step(has_current, once);
+        assert!(twice <= once);
+        if once == 0 {
+            assert_eq!(twice, 0);
         }
-
-        // Property: Quantum is now zero
-        assert_eq!(sched.per_cpu_quantum[0], 0);
-
-        // Additional tick doesn't go negative
-        sched.tick();
-        assert_eq!(sched.per_cpu_quantum[0], 0);
     }
 
     /// Property: should_yield detects exhausted quantum
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// original harness exhausted the quantum with DEFAULT_QUANTUM
+    /// concrete tick() calls — composing the table-iterating tick()
+    /// ten times is what OOM'd CBMC at 16G after 85 min (doubly
+    /// stuck). should_yield itself is already the pure decision
+    /// predicate over (per_cpu_current, per_cpu_quantum) — no table
+    /// iteration, nothing to extract — so the property is verified
+    /// through the REAL method with a symbolic quantum (every value,
+    /// not just the exhaustion path) and both current arms. The
+    /// concrete exhaustion scenario is not preserved separately: the
+    /// symbolic quantum subsumes it, the single-tick quantum
+    /// semantics are anchored by the passing
+    /// verify_tick_decrements_quantum, and the boot gauntlet
+    /// exercises real quantum exhaustion on every run.
     #[kani::proof]
     fn verify_should_yield() {
         let mut sched = Scheduler::with_capacity(8);
         let pid = ProcessId::new(1);
 
         sched.register_process(pid, 0).unwrap();
-        sched.schedule();
+        sched.schedule(); // per_cpu_current[0] = Some(pid) (BSP under Kani)
 
-        // Property: Should not yield with quantum remaining
+        // Symbolic quantum: the predicate must be exactly "exhausted".
+        let quantum: TimeQuantum = kani::any();
+        sched.per_cpu_quantum[0] = quantum;
+        assert_eq!(sched.should_yield(), quantum == 0);
+
+        // No current process: never yield, at any quantum.
+        sched.per_cpu_current[0] = None;
         assert!(!sched.should_yield());
-
-        // Exhaust quantum
-        for _ in 0..DEFAULT_QUANTUM {
-            sched.tick();
-        }
-
-        // Property: Should yield when quantum exhausted
-        assert!(sched.should_yield());
     }
 
     /// Property: Yield moves process back to ready queue
@@ -2487,21 +2538,33 @@ mod verification {
     }
 
     /// Property: Tick doesn't underflow
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// original harness ran DEFAULT_QUANTUM+5 concrete tick() calls
+    /// (same table-iteration blowup as verify_tick_stops_at_zero —
+    /// 5400s escalation timeout). The underflow property is the
+    /// monotonicity of tick's quantum step, extracted as the pure fn
+    /// tick_quantum_step: a naive `quantum - 1` at zero would wrap to
+    /// TimeQuantum::MAX. Verified symbolically over (has_current,
+    /// quantum); the over-tick scenario is not preserved separately
+    /// (repetition of the anchored single-tick delegation; the boot
+    /// gauntlet exercises real over-ticking between schedules).
     #[kani::proof]
     fn verify_tick_no_underflow() {
-        let mut sched = Scheduler::with_capacity(8);
-        let pid = ProcessId::new(1);
+        let has_current: bool = kani::any();
+        let quantum: TimeQuantum = kani::any();
 
-        sched.register_process(pid, 0).unwrap();
-        sched.schedule();
+        // Never wraps: the step is non-increasing for any input.
+        let stepped = tick_quantum_step(has_current, quantum);
+        assert!(stepped <= quantum);
 
-        // Exhaust quantum plus extra ticks
-        for _ in 0..(DEFAULT_QUANTUM + 5) {
-            sched.tick();
+        // Exact semantics: decrements iff a current process exists and
+        // the quantum is positive; otherwise the value is unchanged.
+        if has_current && quantum > 0 {
+            assert_eq!(stepped, quantum - 1);
+        } else {
+            assert_eq!(stepped, quantum);
         }
-
-        // Property: Quantum stays at zero (doesn't underflow)
-        assert_eq!(sched.per_cpu_quantum[0], 0);
     }
 
     /// Property: Multiple processes can be registered
@@ -2822,6 +2885,22 @@ mod verification {
     }
 
     /// Property: No process runs on two CPUs simultaneously
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// original body asserted via ReadyQueue::contains — its
+    /// `for i in 0..self.count` loop iterates a count that CBMC
+    /// cannot bound in the Scheduler context (a symbolic phi through
+    /// the raw-parts-backed queue; the direct-queue harness
+    /// verify_ready_queue_contains folds the same loop fine), so the
+    /// unwinder ran away — 3300+ iterations at 5400s on fishtank,
+    /// 1197+ in 20 min locally, zero VCCs ever generated. The
+    /// property is restated with equivalent, LOOP-FREE queue
+    /// observables: with p1/p2 registered and p1 scheduled on CPU 0,
+    /// the queue holds exactly one entry and draining it yields the
+    /// OTHER process — an exhaustive characterization of the
+    /// 1-entry queue, so the scheduled process is provably not in
+    /// it (dequeue-before-current). ReadyQueue::contains itself
+    /// stays covered by the passing verify_ready_queue_contains.
     #[kani::proof]
     fn verify_no_double_scheduling() {
         let mut sched = Scheduler::with_capacity(8);
@@ -2830,17 +2909,25 @@ mod verification {
         sched.register_process(p1, 0).unwrap();
         sched.register_process(p2, 0).unwrap();
 
-        // Schedule on CPU 0
+        // Schedule on CPU 0 (FIFO: p1 was registered first)
         sched.schedule();
-        let cpu0_current = sched.per_cpu_current[0];
+        assert_eq!(sched.per_cpu_current[0], Some(p1));
 
-        // A process scheduled on CPU 0 should NOT be in the ready queue
-        if let Some(pid) = cpu0_current {
-            assert!(!sched.ready_queue.contains(pid));
-        }
+        // The queue holds exactly the other process — p1 (the
+        // scheduled one) is not in it.
+        assert_eq!(sched.ready_queue.count, 1);
+        assert_eq!(sched.ready_queue.dequeue(), Some(p2));
+        assert!(sched.ready_queue.is_empty());
     }
 
     /// Property: Yield returns process to ready queue
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): same
+    /// contains-loop runaway as verify_no_double_scheduling (see
+    /// there). Restated with loop-free observables that are
+    /// STRONGER than the old contains check: after yield, the CPU
+    /// slot is empty and the queue's single entry IS the yielded
+    /// process (identity, not just membership).
     #[kani::proof]
     fn verify_smp_yield_returns_to_queue() {
         let mut sched = Scheduler::with_capacity(8);
@@ -2852,7 +2939,9 @@ mod verification {
 
         sched.yield_current();
         assert_eq!(sched.per_cpu_current[0], None);
-        assert!(sched.ready_queue.contains(pid));
+        assert_eq!(sched.ready_queue.count, 1);
+        assert_eq!(sched.ready_queue.dequeue(), Some(pid));
+        assert!(sched.ready_queue.is_empty());
     }
 
     /// Property: clear_all_processes resets all per-CPU state

@@ -335,6 +335,21 @@ mod verification {
         assert!(BUFFER_SIZE.is_power_of_two());
     }
 
+    /// Property: draining the trace ring buffer stays in bounds and
+    /// visits entries in ring order.
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// original harness looped `for i in 0..count` with a SYMBOLIC
+    /// count (<= BUFFER_SIZE) — CBMC's unwinder cannot infer the loop
+    /// bound from the assumes alone and unwound past 10,000
+    /// iterations without completing (5400s escalation timeout; no
+    /// VCCs were ever generated). The property is a pure ordering
+    /// predicate, so it is quantified over an arbitrary drain step
+    /// instead of iterated: for ANY total_writes and ANY step i of
+    /// the drain, the index is inside the ring and consecutive steps
+    /// read consecutive ring slots (oldest-to-newest). This covers
+    /// every step of every drain run — strictly more than the
+    /// concrete loop checked — with no unwinding at all.
     #[kani::proof]
     fn verify_drain_ordering() {
         let total_writes: usize = kani::any();
@@ -349,9 +364,22 @@ mod verification {
         };
 
         assert!(count <= BUFFER_SIZE);
-        for i in 0..count {
-            let idx = (start + i) % BUFFER_SIZE;
-            assert!(idx < BUFFER_SIZE);
+
+        // An arbitrary drain step lands inside the ring buffer.
+        let i: usize = kani::any();
+        kani::assume(i < count);
+        let idx = (start + i) % BUFFER_SIZE;
+        assert!(idx < BUFFER_SIZE);
+
+        // Ring ordering: the next drain step reads the next slot,
+        // wrapping to slot 0 at the ring boundary.
+        if i + 1 < count {
+            let next_idx = (start + i + 1) % BUFFER_SIZE;
+            if idx + 1 < BUFFER_SIZE {
+                assert_eq!(next_idx, idx + 1);
+            } else {
+                assert_eq!(next_idx, 0);
+            }
         }
     }
 

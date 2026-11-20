@@ -1699,7 +1699,22 @@ mod verification {
     }
 
     /// Property: Shutdown terminates all active non-init processes
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20): the
+    /// loop runs a SYMBOLIC process_count iterations (1..=8) and had
+    /// no unwind bound — CBMC's unwinder cannot infer the bound from
+    /// the assume alone and unwound past 13,000 iterations without
+    /// completing (5400s escalation timeout; no VCCs generated). The
+    /// slice-(g) lesson: an unwind bound must cover the loop's real
+    /// iteration count — process_count <= 8, so unwind(9) = MAX + 1
+    /// makes the unwinding assertion provable from the assume and
+    /// the proof completes. (The harness models the shutdown
+    /// iteration policy — skip PID 1 — over a symbolic process count;
+    /// the real shutdown_all_processes iterates the runtime-length
+    /// process table and is CBMC-intractable, per the tick-family
+    /// analysis.)
     #[kani::proof]
+    #[kani::unwind(9)] // process_count <= 8, +1 for safety
     fn verify_shutdown_skips_init() {
         let init_pid = 1u64;
         let process_count: usize = kani::any();
