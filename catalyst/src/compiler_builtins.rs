@@ -1,8 +1,16 @@
 //! Compiler builtins for no_std environment
 //! Provides mem* functions required by LLVM
 
+// Host test builds link std, whose LLVM expects the PLATFORM mem*
+// builtins — the custom ones here override them and segfault when the
+// host test harness's own machinery (thread stacks, unwinding) calls
+// through them mid-operation. Bare-metal only.
+#![cfg(not(test))]
+
+#[cfg(not(test))]
 use core::ffi::c_void;
 
+#[cfg(not(test))]
 #[no_mangle]
 pub unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize) -> *mut c_void {
     let dest_bytes = dest as *mut u8;
@@ -13,6 +21,7 @@ pub unsafe extern "C" fn memcpy(dest: *mut c_void, src: *const c_void, n: usize)
     dest
 }
 
+#[cfg(not(test))]
 #[no_mangle]
 pub unsafe extern "C" fn memset(dest: *mut c_void, c: i32, n: usize) -> *mut c_void {
     let dest_bytes = dest as *mut u8;
@@ -23,6 +32,7 @@ pub unsafe extern "C" fn memset(dest: *mut c_void, c: i32, n: usize) -> *mut c_v
     dest
 }
 
+#[cfg(not(test))]
 #[no_mangle]
 pub unsafe extern "C" fn memcmp(s1: *const c_void, s2: *const c_void, n: usize) -> i32 {
     let a = s1 as *const u8;

@@ -1,6 +1,6 @@
 id: "SYNTHOS-080"
 title: "Boot-derived process limit (mkfs-style hardware sizing, two-level cap)"
-status: in_progress
+status: done
 priority: medium
 effort: L
 component: kernel
@@ -1184,3 +1184,35 @@ notes: |
     CBMC installation. Caveat recorded: the Fedora 6.10 build has
     no cadical (minisat2 is the bundled solver); if any harness
     regresses on solver time, that is the first suspect.
+
+  - 2026-11-20: HOST-TEST TARGET REPAIRED + item CLOSED. The catalyst
+    crate's `cargo test` path had been broken since slice (b): the
+    crate's own .cargo/config.toml forces the bare-metal target
+    (host build died on JSON target specs / duplicate core), and
+    under a host build the kernel's no_std infrastructure (custom
+    panic_handler, DummyAllocator, #[no_mangle] _start, custom
+    mem* builtins, GS-based cpu()) clashed with std's harness.
+    Fixes (all cfg(test)-gated, zero kernel behavior change): the
+    crate gates no_std/no_main/test_runner/_start/allocator/builtins
+    to not(test); kernel_tests.rs (the custom-framework list) is
+    not(test); interrupts' #[test_case] items become #[test] under
+    host; Scheduler::cpu() pins BSP under test (same as the kani
+    model); the stale HARD_MAX_PROCESSES test reference replaced
+    with hard_max_processes(). TWO REAL BUGS FOUND via the host
+    runner (the slice-(i) pattern again — the host runner is now a
+    bug-finding tool, not just regression coverage): (1)
+    kernel_tables::alloc_slice used align.max(size_of) as the
+    alignment — non-pow2 "alignments" for large entries (~6KB
+    ProcessEntry) made the mask math produce misaligned pointers
+    (host: from_raw_parts_mut precondition abort; kernel path:
+    latent UB survived by x86 misalignment tolerance and
+    round-up-ish behavior). Fixed to align_of only. (2) The
+    FALLBACK_REGION static was immutable -> placed in .rodata ->
+    host writes SIGSEGV (and 1-aligned, so even aligned offsets
+    gave misaligned T pointers). Fixed with static mut +
+    #[repr(align(64))] wrapper. Kani's memory model enforced
+    neither (no section permissions, no alignment faults) — every
+    harness passed over both bugs. run-tests.sh now runs catalyst
+    (34+5+1+15 = 55 host tests, all green). Validation: kernel
+    build unchanged, boot green, MNIST green, flood green,
+    re-scoped harness spot-checks green. THE ITEM IS CLOSED.

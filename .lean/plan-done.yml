@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 76 completed items
+# 77 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -492,6 +492,12 @@ Known limitations:
     status: done
     priority: low
     effort: M
+
+  - id: "SYNTHOS-080"
+    title: "Boot-derived process limit (mkfs-style hardware sizing, two-level cap)"
+    status: done
+    priority: medium
+    effort: L
 
   - id: "SYNTHOS-081"
     title: "Bootloader loads zero program files at -m >= 3G (QEMU) — NOT A BUG"

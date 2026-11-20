@@ -119,10 +119,11 @@ mod tests {
                 DEFAULT_MAX_PROCESSES
             } else {
                 let d = DEFAULT_MAX_PROCESSES + 32 * (gb - 1);
-                if d > HARD_MAX_PROCESSES { HARD_MAX_PROCESSES } else { d }
+                let cap = hard_max_processes();
+                if d > cap { cap } else { d }
             };
             let _ = frames;
-            assert!(derived <= HARD_MAX_PROCESSES);
+            assert!(derived <= hard_max_processes());
             assert!(derived >= DEFAULT_MAX_PROCESSES);
         }
     }

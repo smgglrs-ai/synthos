@@ -27,8 +27,18 @@ static NEXT_OFFSET: AtomicUsize = AtomicUsize::new(0);
 // Under Kani (and host unit tests, if ever enabled), the identity-
 // mapped region does not exist — back the allocator with a static
 // BSS region instead. Capacities there are small (bounded harnesses).
+// static MUT + forced alignment — an immutable all-zero static lands
+// in .rodata (read-only; the host-test write SIGSEGVs) and a plain
+// [u8] static are 1-aligned, so even the aligned-offset math can
+// produce misaligned T pointers (from_raw_parts_mut precondition).
+// Kani's memory model enforces neither, so every harness passed.
+// Found by the host-test repair.
 #[cfg(any(kani, test))]
-static FALLBACK_REGION: [u8; 256 * 1024] = [0; 256 * 1024];
+#[repr(align(64))]
+struct AlignedRegion([u8; 256 * 1024]);
+
+#[cfg(any(kani, test))]
+static mut FALLBACK_REGION: AlignedRegion = AlignedRegion([0; 256 * 1024]);
 #[cfg(any(kani, test))]
 static mut FALLBACK_NEXT: usize = 0;
 
@@ -55,7 +65,16 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
         return Some(&mut []);
     }
     let size = count * core::mem::size_of::<T>();
-    let align = core::mem::align_of::<T>().max(core::mem::size_of::<T>());
+    // align_of is always a power of two — REQUIRED for the mask math
+    // below. The old `.max(size_of)` invented non-pow2 "alignments"
+    // for large entries (ProcessEntry ~6KB), making
+    // `(cur + align - 1) & !(align - 1)` produce garbage offsets and
+    // overlapping allocations (host: SIGSEGV in the region write;
+    // Kani did not fault on the unaligned/overlapping writes — the
+    // harnesses passed by luck of single-allocation usage).
+    let align = core::mem::align_of::<T>();
+    debug_assert!(align.is_power_of_two());
+    let _ = align; // (mask math below)
 
     #[cfg(any(kani, test))]
     {
@@ -63,12 +82,12 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
         let cur = unsafe { FALLBACK_NEXT };
         let aligned = (cur + align - 1) & !(align - 1);
         let new = aligned + size;
-        if new > FALLBACK_REGION.len() {
+        if new > unsafe { FALLBACK_REGION.0.len() } {
             return None;
         }
         unsafe {
             FALLBACK_NEXT = new;
-            let ptr = FALLBACK_REGION.as_ptr().add(aligned) as *mut T;
+            let ptr = (&raw const FALLBACK_REGION).cast::<u8>().add(aligned) as *mut T;
             core::ptr::write_bytes(ptr as *mut u8, 0, size);
             return Some(core::slice::from_raw_parts_mut(ptr, count));
         }

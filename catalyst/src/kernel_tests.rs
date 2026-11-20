@@ -1,3 +1,6 @@
+// The in-kernel custom-framework test list — bare-metal only.
+#![cfg(not(test))]
+
 #![allow(dead_code)]
 // Kernel integration tests
 //

@@ -1217,13 +1217,15 @@ pub mod verification {
 mod tests {
     use super::*;
 
-    #[test_case]
+    #[cfg_attr(not(test), test_case)]
+    #[cfg_attr(test, test)]
     fn test_interrupt_index_conversion() {
         assert_eq!(InterruptIndex::Timer.as_u8(), PIC_1_OFFSET);
         assert_eq!(InterruptIndex::Keyboard.as_u8(), PIC_1_OFFSET + 1);
     }
 
-    #[test_case]
+    #[cfg_attr(not(test), test_case)]
+    #[cfg_attr(test, test)]
     fn test_interrupt_initialization() {
         // Test that interrupt initialization doesn't panic
         // In a real test environment, we'd verify IDT setup

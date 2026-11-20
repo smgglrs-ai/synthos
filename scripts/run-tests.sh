@@ -34,6 +34,17 @@ echo "===================================="
 cargo test --manifest-path catalyst-verified/Cargo.toml "$@"
 cargo test --manifest-path interfaces/Cargo.toml "$@"
 
+# catalyst (SYNTHOS-080 close-out): the kernel crate's own config
+# ALSO forces the bare-metal target -- move it aside for the host
+# test build (the workspace config is already moved above).
+CAT_CFG="catalyst/.cargo/config.toml"
+CAT_BAK="catalyst/.cargo/config.toml.hosttest-bak"
+if [ -f "$CAT_CFG" ]; then
+    mv "$CAT_CFG" "$CAT_BAK"
+    cargo test --manifest-path catalyst/Cargo.toml "$@"
+    mv "$CAT_BAK" "$CAT_CFG"
+fi
+
 echo ""
 echo "===================================="
 echo "All tests passed."

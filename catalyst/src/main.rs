@@ -1,17 +1,27 @@
-#![no_std]
-#![no_main]
-#![feature(custom_test_frameworks)]
+// Host builds (cargo test) link std's test harness and panic_impl;
+// the bare-metal configurations stay no_std/no_main with the custom
+// test framework.
+#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(test), no_main)]
+#![cfg_attr(test, allow(dead_code))]
 #![feature(abi_x86_interrupt)]
-#![test_runner(crate::kernel_tests::test_runner)]
-#![reexport_test_harness_main = "test_main"]
+#![feature(custom_test_frameworks)]
+#![cfg_attr(not(test), test_runner(crate::kernel_tests::test_runner))]
+#![cfg_attr(not(test), reexport_test_harness_main = "test_main")]
 
 extern crate alloc;
 
+// Host test builds use std's allocator; the bare-metal kernel uses the
+// (deliberately null) DummyAllocator — kernel heap management is explicit.
+#[cfg(not(test))]
 use alloc::alloc::{GlobalAlloc, Layout};
+#[cfg(not(test))]
 use core::ptr::null_mut;
 
+#[cfg(not(test))]
 struct DummyAllocator;
 
+#[cfg(not(test))]
 unsafe impl GlobalAlloc for DummyAllocator {
     unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
         null_mut()
@@ -21,6 +31,7 @@ unsafe impl GlobalAlloc for DummyAllocator {
     }
 }
 
+#[cfg(not(test))]
 #[global_allocator]
 static ALLOCATOR: DummyAllocator = DummyAllocator;
 
@@ -224,6 +235,7 @@ pub fn exit_qemu(exit_code: ExitCode) -> ! {
 /// UEFI uses Microsoft x64 calling convention (first arg in RCX),
 /// but we need to convert to System V (first arg in RDI) for Rust code.
 #[unsafe(naked)]
+#[cfg(not(test))]
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     core::arch::naked_asm!(
@@ -528,7 +540,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
 
 /// Panic handler - in a real kernel this would do more sophisticated error handling
 #[panic_handler]
-#[cfg(not(kani))] // Exclude when running Kani (uses std's panic_impl)
+#[cfg(all(not(kani), not(test)))] // Kani and host tests use std's panic_impl
 fn panic(_info: &PanicInfo) -> ! {
     kprint::print_str("\n\r");
     kprint::print_str("KERNEL PANIC!\n\r");
