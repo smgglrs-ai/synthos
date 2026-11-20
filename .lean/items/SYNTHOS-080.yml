@@ -930,3 +930,38 @@ notes: |
     concrete tests; (d) fairness/receive composed models — drop
     the unused side of the composition (the shared_memory lesson).
     Catalyst crate final: 421 of 432 runnable harnesses PASS.
+  - 2026-11-20: contiguous-allocator pair RE-SCOPED and verified (the
+    escalation backlog's family (c)). Both harnesses were already pure
+    arithmetic over base/count but put their asserts inside
+    `for i in 0..count` loops — the fishtank escalation logs show CBMC
+    dying at 14-15k UNWIND iterations of those tiny loops (the loop with
+    symbolic bound + in-loop asserts never terminated its unwinding at
+    90 min / 16G). Treatment, per the verify_pml4_share_count_protocol
+    pattern: (1) EXTRACTED the frame<->address arithmetic the dynamic
+    wrapper actually performs into three pure fns in memory.rs —
+    contiguous_block_addr(base, frame_index), contiguous_frame_addr(
+    block_addr, i), contiguous_frame_index(base, addr) — and
+    allocate_contiguous_frames / free_contiguous_frames now delegate to
+    them (bit-identical arithmetic; the bitmap scans stay in the
+    verified DynamicPageFrameAllocator, whose small-bounds correctness
+    is already proven in catalyst-verified). (2) REWROTE both harnesses
+    to verify the pure fns with a SYMBOLIC within-block index instead
+    of a loop — universally quantified over every frame of every block,
+    zero iterations. RESULT: verify_contiguous_address_calculation 0.12s,
+    verify_contiguous_free_address_recovery 0.20s (from 90-min
+    intractable). (3) MASKED HARNESS BUG found, ramfs-slice-(i) class:
+    the old address_calculation asserted `base + i*PAGE_SIZE` is
+    page-aligned for an ARBITRARY base — FALSE for any unaligned base
+    (e.g. base=1); the blowup had hidden it since creation. The re-scoped
+    harness assumes the real invariant (FRAME_BASE_ADDR is a frame
+    boundary -> base % PAGE_SIZE == 0) and the recovery harness proves
+    the round-trip holds for ANY base (alloc and free share the base, so
+    it cancels — the property free_contiguous_frames actually relies
+    on). Concrete scan coverage: the kernel crate cannot host-test
+    (panic_handler lang-item conflict), so the slice-(i) concrete-test
+    conversion lands as a pointer to catalyst-verified's existing
+    allocator tests (test_alloc_contiguous_basic / test_free_contiguous,
+    run by run-tests.sh) rather than dead cfg(test) code in catalyst.
+    VALIDATION: all 30 memory.rs harnesses PASS (28 regression + the 2
+    re-scoped); kernel rebuilt + relinked, boot test green (exit 33,
+    full test sequence, zero exceptions).
