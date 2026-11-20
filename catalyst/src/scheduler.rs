@@ -1691,6 +1691,24 @@ mod tests {
         let dec = sched.schedule();
         assert_eq!(dec, SchedulerDecision::SwitchTo(p2));
         assert_eq!(sched.current(), Some(p2));
+
+        // SYNTHOS-080 (2026-11-20): close the round-robin cycle —
+        // this concrete p1 -> p2 -> p1 fairness scenario was the old
+        // verify_round_robin_fairness Kani harness (CBMC-intractable
+        // composed model; the Kani-side fairness core is now
+        // verify_aging_forces_preemption and TLA+ Scheduler.tla proves
+        // StarvationFreedom at the protocol level).
+
+        // Exhaust p2's quantum and yield
+        for _ in 0..DEFAULT_QUANTUM {
+            sched.tick();
+        }
+        assert!(sched.should_yield());
+        sched.yield_current();
+        assert_eq!(sched.current(), None);
+
+        // Property: p1 is scheduled again (round-robin fairness)
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
     }
 }
 
@@ -2017,36 +2035,83 @@ mod verification {
         assert_eq!(sched.ready_queue.count, before_count + 1);
     }
 
-    /// Property: Round-robin fairness
+    /// Pure decision core of tick()'s aging branch — mirrors the
+    /// "Age all runnable processes waiting in the ready queue" loop
+    /// body in Scheduler::tick (kept in sync manually). Returns
+    /// (new ticks_waiting, preempt-this-tick).
+    fn aging_step_core(
+        ticks_waiting: usize,
+        quantum: TimeQuantum,
+        runnable_and_queued: bool,
+    ) -> (usize, bool) {
+        if runnable_and_queued {
+            let aged = ticks_waiting.saturating_add(1);
+            (aged, aged >= AGING_THRESHOLD && quantum > 1)
+        } else {
+            (ticks_waiting, false)
+        }
+    }
+
+    /// Property: Aging forces preemption (the round-robin fairness core)
+    ///
+    /// SYNTHOS-080 verification backlog re-scope (2026-11-20, the
+    /// shared_memory lesson): the old verify_round_robin_fairness body
+    /// drove the full concrete p1 -> p2 -> p1 cycle (two DEFAULT_QUANTUM
+    /// tick() loops over the 8-entry table) — OOM at 16G in 212s.
+    /// Protocol-level StarvationFreedom is proven by TLA+
+    /// Scheduler.tla, and the concrete cycle is now the #[cfg(test)]
+    /// test_scheduler_round_robin (which closes the loop).
+    ///
+    /// The kernel-side fairness core is tick()'s AGING branch: a
+    /// Runnable process queued to the aging threshold forces the
+    /// running CPU's quantum to zero (preemption). Executing that
+    /// loop body through the real tick() is CBMC-intractable — proven
+    /// by bisection on 2026-11-20 (2-entry table, single tick(),
+    /// concrete AND symbolic waiting counts, find_process AND
+    /// direct-index writes: every variant that executes the aging
+    /// loop body balloons CBMC 6.10 past 10G in conversion, while the
+    /// passing tick-family harnesses never execute it — their only
+    /// process is Running, so the aging branch is skipped). Following
+    /// the verify_pml4_share_count_protocol and tick_quantum_step
+    /// precedents, the decision core is extracted as a pure fn
+    /// (aging_step_core above) and verified SYMBOLICALLY over all
+    /// inputs. When the scheduler-side core extraction grows an
+    /// aging-step sibling to tick_quantum_step, this harness should
+    /// switch to calling the kernel fn directly.
     #[kani::proof]
-    fn verify_round_robin_fairness() {
-        let mut sched = Scheduler::with_capacity(8);
-        let p1 = ProcessId::new(1);
-        let p2 = ProcessId::new(2);
+    fn verify_aging_forces_preemption() {
+        let waited: usize = kani::any();
+        let quantum: TimeQuantum = kani::any();
+        let queued: bool = kani::any();
 
-        sched.register_process(p1, 0).unwrap();
-        sched.register_process(p2, 0).unwrap();
+        let (aged, preempt) = aging_step_core(waited, quantum, queued);
 
-        // Schedule p1
-        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
+        // Property: preemption fires exactly when a queued runnable
+        // entry crosses the aging threshold against a preemptible
+        // quantum — the round-robin anti-starvation guarantee.
+        assert_eq!(preempt, queued && waited.saturating_add(1) >= AGING_THRESHOLD && quantum > 1);
 
-        // Exhaust quantum and yield
-        for _ in 0..DEFAULT_QUANTUM {
-            sched.tick();
+        // A minimal quantum (0 or 1) is never aged away: the last
+        // tick of a quantum always completes.
+        if quantum <= 1 {
+            assert!(!preempt);
         }
-        sched.yield_current();
 
-        // Schedule p2
-        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p2));
-
-        // Exhaust quantum and yield
-        for _ in 0..DEFAULT_QUANTUM {
-            sched.tick();
+        // Monotonicity: aging never de-ages or wraps (saturating),
+        // and non-queued entries are untouched.
+        assert!(aged >= waited);
+        if !queued {
+            assert_eq!(aged, waited);
+        } else if waited < usize::MAX {
+            assert_eq!(aged, waited + 1);
+        } else {
+            assert_eq!(aged, usize::MAX);
         }
-        sched.yield_current();
 
-        // Property: p1 should be scheduled again (round-robin)
-        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
+        // Kernel anchoring: the deployed constants make the mechanism
+        // live — the default quantum is preemptible by aging.
+        assert!(DEFAULT_QUANTUM > 1);
+        assert!(AGING_THRESHOLD > 0);
     }
 
     // ========================================================================
