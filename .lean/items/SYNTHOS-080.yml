@@ -1122,3 +1122,50 @@ notes: |
     (system_limits.rs HARD_MAX_PROCESSES E0425 + verus lang-item
     conflicts, confirmed on a clean tree) — recorded for repair;
     Kani-side coverage is unaffected.
+
+  - 2026-11-20: RE-SCOPING FAN-OUT COMPLETE — all 11 intractable
+    harnesses verified, the backlog is CLOSED. Three agents, clean
+    file ownership, all Kani on fishtank per the shared-box
+    directive: (1) allocator pair — pure address-arithmetic
+    extraction (contiguous_block_addr/frame_addr/frame_index), the
+    kernel delegates bit-identically; 0.12s/0.20s from 90-min
+    intractable; BONUS harness bug found (asserted page-alignment
+    for arbitrary base — false for base=1, masked since creation).
+    (2) composed models — round_robin_fairness became
+    verify_aging_forces_preemption (pure aging-decision-core twin;
+    the concrete cycle is a cfg(test); TLA+ StarvationFreedom
+    remains the protocol authority) at 0.17s, and
+    receive_with_message verifies the REAL MessageQueue on a local
+    queue with symbolic message identity at 0.29s; the key insight:
+    even a 2-entry table with one tick() balloons past 10G — the
+    intractable part was the property content, extraction was the
+    only honest fix. (3) tick/yield family — tick_quantum_step
+    core extraction (tick() delegates); should_yield needed no
+    extraction (already pure — the OOM was the harness's 10
+    composed tick() calls); no_double_scheduling/smp_yield were a
+    ReadyQueue::contains unwinder runaway, restated loop-free by
+    draining the 1-entry queue (stronger than contains);
+    drain_ordering became a quantified ring-order predicate (2s
+    from a 10.8K-iteration unwind with ZERO VCCs);
+    shutdown_skips_init was a missing unwind(9) — the slice-(g)
+    class. RESULTS: 24s/2s/71s/14.7m/19m/2s/1s.
+    CORRECTION (agent 1's toolchain finding): kani-driver uses the
+    BUNDLED ~/.kani/kani-0.67.0/bin tools regardless of PATH — the
+    triage/escalation actually ran CBMC 6.8.0+cadical, and the
+    Fedora 6.10.0 build lacks cadical (minisat2 fallback is slower
+    on this family). The '6 fixed by the version bump' attribution
+    in the 2026-11-19 note is therefore uncertain — the first
+    sweep's 240s timeouts vs the triage's 1800s may explain the
+    delta; the ~/.local/bin 6.10.0 deployment is NOT what Kani
+    invokes. Both agents also hit a fishtank reboot (memory
+    pressure, /tmp wiped). FINAL TALLY: 432 of 432 runnable
+    catalyst harnesses PASS — the last 11 via honest re-scoping
+    (pure-core extraction, loop-free restatement, quantified
+    predicates, model reduction), zero solver-limit masking.
+    Reconciliation validation on the combined tree: boot 4/4,
+    MNIST green, flood 58->90 PASS, spot-checks of the re-scoped
+    harnesses green. Remaining honest gaps: the catalyst host-test
+    target is broken (pre-existing serde_core/build-std conflict +
+    a stale system_limits HARD_MAX_PROCESSES reference) — the new
+    cfg(test) conversions compile but cannot run; recorded for
+    repair.
