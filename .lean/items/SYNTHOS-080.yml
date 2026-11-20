@@ -907,3 +907,26 @@ notes: |
     pair last): separates "slow under contention" from "genuinely
     intractable" — the 30-min first pass was acknowledged as
     possibly too low for the complex ones under nice-19 at load ~6.
+
+  - 2026-11-20: escalation pass COMPLETE — the two-tier timeout
+    design (user's call: 30 min was too low for the complex ones)
+    paid for itself. FINAL tally of the 21 former TIMEOUTs on
+    CBMC 6.10.0: 10 of 21 (48%) fixed with ZERO re-scoping —
+    6 by the version bump alone (block/unblock single-transition
+    family, 646-963s) + 4 by patience at 90 min (quantum_one 2820s,
+    tick_decrements_quantum 3229s, tick_per_cpu_isolation 3795s,
+    send_unblocks_to_runnable_not_running 1488s). The remaining 11
+    are now PROVEN intractable with confidence (90 min AND/OR 16G
+    failed): 8 time-bound at 5400s (tick_stops_at_zero,
+    tick_no_underflow, shutdown_skips_init, no_double_scheduling,
+    smp_yield_returns_to_queue, drain_ordering, contiguous
+    allocator pair) + 3 memory-bound at 16G (should_yield — 85 min
+    then OOM, doubly stuck; round_robin_fairness — fast blowout;
+    receive_with_message_doesnt_block). Re-scoping backlog for
+    these 11, by family: (a) tick/yield composed transitions —
+    extract the per-entry decision core out of the table iteration
+    loop; (b) drain_ordering — pure ordering predicate; (c) the
+    contiguous allocator pair — pure address arithmetic, scans as
+    concrete tests; (d) fairness/receive composed models — drop
+    the unused side of the composition (the shared_memory lesson).
+    Catalyst crate final: 421 of 432 runnable harnesses PASS.
