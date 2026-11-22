@@ -101,6 +101,21 @@ description: |
     cell bring-up extends them or is explicitly declared
     gauntlet-only (decide in slice (b), record decision).
 notes: |
+  - 2026-11-22: SLICE (a) DONE (commit c7bdf43). cells.rs holds
+    the Cell struct + static registry; all five subsystem modules
+    route their former statics through cells::current() (cell 0
+    == former globals; lock IDs/order unchanged). The static-mut
+    raw values (frame bases, security-label ptr) became atomics —
+    sound mutation through &Cell (the pre-slice form was unsound
+    in principle but boot-time-only in practice). Mechanical
+    hazards hit and fixed: substring replace corrupted
+    PT_FRAME_ALLOCATOR -> PT_cell() (caught by build), dangling
+    doc comments over removed statics, unused-import cleanup.
+    Validation: build clean, 55 host tests, boot x3, MNIST,
+    flood, Kani spot-checks x3 SUCCESSFUL, Verus 39/0. Zero
+    behavior change confirmed by the gauntlet. Note for slice
+    (b): MAX_CELLS=1 and cells::current() unconditional cell 0
+    are the only two places to touch for multi-cell routing.
   - 2026-11-22: SLICE (a) STARTED — de-globalize the kernel. Global
     inventory audited: per-cell state to move into a Cell struct
     (scheduler + tick + security labels; IPC/MEM_CAP/IO_CAP/
