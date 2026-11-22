@@ -671,17 +671,18 @@ impl Scheduler {
 
     /// Drain IRQ wakeup flags — called from tick() which already holds the lock.
     fn drain_irq_wakeups(&mut self) {
-        // SYNTHOS-085 slice (b): IRQ forwards are a GLOBAL mechanism
-        // owned by cell 0 (device ownership is cell 0's this slice).
-        // A non-zero cell draining here would swap-clear
-        // wakeup_pending flags belonging to CELL-0 processes and
-        // drop the wakeups (unblock_for_event on this cell's tables
-        // finds no such PID). Gate to the owner; slice (c) moves
-        // IRQ forwards into per-cell (or protocol) ownership.
-        if crate::cells::id() != 0 {
-            return;
-        }
+        // SYNTHOS-085 slice (d): IRQ forwards are drained only by
+        // the cell that OWNS the device (per the device-ownership
+        // table). A non-owner draining would swap-clear
+        // wakeup_pending flags belonging to the owner's processes
+        // and drop the wakeups (unblock_for_event on this cell's
+        // tables finds no such PID).
         for fwd in crate::interrupts::irq_forwards_iter() {
+            if crate::cells::device_owner(fwd.vector.load(core::sync::atomic::Ordering::Relaxed) as u8)
+                != crate::cells::id()
+            {
+                continue; // not ours: leave the pending flag for the owner
+            }
             if fwd.wakeup_pending.swap(false, core::sync::atomic::Ordering::AcqRel) {
                 let pid = ProcessId::new(fwd.pid.load(core::sync::atomic::Ordering::Relaxed));
                 let vector = fwd.vector.load(core::sync::atomic::Ordering::Relaxed);
@@ -1348,6 +1349,10 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
     }
 
     drop(sched);
+
+    // SYNTHOS-085 slice (d): the authority's tick monitors the
+    // other cells' heartbeats (self-throttled; no-ops on APs).
+    crate::cells::sample_health();
 }
 
 /// Perform context switch to a process

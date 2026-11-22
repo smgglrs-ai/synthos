@@ -307,24 +307,58 @@ fn ap_schedule_loop() -> ! {
     crate::kprint::print_u64(crate::cells::id() as u64);
     log_info!(": AP online in cell context (scheduling gated)\n\r");
 
-    // SYNTHOS-085 slice (c): while gated, service the inter-cell
-    // protocol — poll this cell's command channel. Wakes on timer
-    // ticks (~10 Hz), so a round trip completes within ~100 ms.
+    // SYNTHOS-085 slice (c)/(d): while gated, service the
+    // inter-cell protocol — poll this cell's command channel.
+    // Wakes on timer ticks (~10 Hz), so a round trip completes
+    // within ~100 ms.
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
         if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
-            log_info!("CELL 1: received ping (kind=");
-            crate::kprint::print_u64(m.kind);
-            log_info!(" seq=");
-            crate::kprint::print_u64(m.seq);
-            log_info!(" payload=");
-            crate::kprint::print_hex(m.payload);
-            log_info!(")\n\r");
-            let _ = crate::cell_protocol::send(
-                crate::cell_protocol::CH_REPLIES,
-                crate::cell_protocol::KIND_ECHO,
-                m.payload,
-            );
-            log_info!("CELL 1: echo sent over cell protocol\n\r");
+            if m.kind == crate::cell_protocol::KIND_LOAD {
+                // Temporal-isolation gauntlet: go interrupt-dark
+                // (cli spin) for the requested number of this
+                // cell's tick periods. The authority's health
+                // monitor must detect the stall, and this cell
+                // must recover cleanly afterwards.
+                // Go interrupt-dark and spin until the authority
+                // releases us. Polling the (spinlock-protected)
+                // channel works with interrupts masked — no
+                // deadlock: the BSP holds the protocol lock only
+                // briefly per send. The dark duration is therefore
+                // exactly the BSP's choice — deterministic.
+                log_info!("CELL 1: load engaged (interrupts dark until release)\n\r");
+                let _ = crate::cell_protocol::send(
+                    crate::cell_protocol::CH_REPLIES,
+                    crate::cell_protocol::KIND_ECHO,
+                    m.payload,
+                );
+                x86_64::instructions::interrupts::disable();
+                loop {
+                    if let Some(r) = crate::cell_protocol::try_receive(
+                        crate::cell_protocol::CH_COMMANDS,
+                    ) {
+                        if r.kind == crate::cell_protocol::KIND_RELEASE {
+                            break;
+                        }
+                    }
+                    core::hint::spin_loop();
+                }
+                x86_64::instructions::interrupts::enable();
+                log_info!("CELL 1: load released, heartbeat resumed\n\r");
+            } else {
+                log_info!("CELL 1: received ping (kind=");
+                crate::kprint::print_u64(m.kind);
+                log_info!(" seq=");
+                crate::kprint::print_u64(m.seq);
+                log_info!(" payload=");
+                crate::kprint::print_hex(m.payload);
+                log_info!(")\n\r");
+                let _ = crate::cell_protocol::send(
+                    crate::cell_protocol::CH_REPLIES,
+                    crate::cell_protocol::KIND_ECHO,
+                    m.payload,
+                );
+                log_info!("CELL 1: echo sent over cell protocol\n\r");
+            }
         }
         x86_64::instructions::hlt();
     }

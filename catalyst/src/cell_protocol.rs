@@ -35,6 +35,13 @@ pub const CH_REPLIES: usize = 1;
 /// Message kinds (fixed protocol vocabulary this slice).
 pub const KIND_PING: u64 = 1;
 pub const KIND_ECHO: u64 = 2;
+/// Gauntlet message: the receiver goes interrupt-dark (cli) and
+/// spins — simulating an interrupt storm / SMI-dark cell for the
+/// temporal-isolation gauntlet. It stays dark until the authority
+/// sends KIND_RELEASE (deterministic; iteration-calibrated spins
+/// proved TCG-unreliable).
+pub const KIND_LOAD: u64 = 3;
+pub const KIND_RELEASE: u64 = 4;
 
 struct CellProtocolState {
     caps: [ChannelCap; catalyst_verified::cell_protocol::MAX_CHANNELS],

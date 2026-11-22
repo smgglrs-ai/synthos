@@ -387,6 +387,82 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         if !echoed {
             log_info!("CELL 0: no echo from cell 1 (timeout)\n\r");
         }
+
+        // SYNTHOS-085 slice (d): temporal-isolation gauntlet
+        // (kernel-autonomous). Cell 1 goes interrupt-dark for ~2s
+        // (simulated storm); the health monitor must declare the
+        // stall, cell 0 must keep operating, and cell 1 must
+        // recover with the channel intact.
+        let _ = cell_protocol::send(
+            cell_protocol::CH_COMMANDS,
+            cell_protocol::KIND_LOAD,
+            0,
+        );
+        // Wait for the stall declaration (bounded; monitor
+        // samples ~1/s, declares after ~3 samples).
+        let mut stalled = false;
+        for _ in 0..100 {
+            if cells::health(1) == cells::CellHealth::Stalled {
+                stalled = true;
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+        log_info!("CELL 0: gauntlet stall ");
+        if stalled {
+            log_info!("DETECTED — cell 0 unaffected (boot continues)\n\r");
+            // Release the dark cell now that the stall has been
+            // observed (deterministic dark duration).
+            let _ = cell_protocol::send(
+                cell_protocol::CH_COMMANDS,
+                cell_protocol::KIND_RELEASE,
+                0,
+            );
+        } else {
+            log_info!("NOT DETECTED (monitor too slow?)\n\r");
+            // Belt and braces: release regardless — never leave a
+            // cell dark on a monitor miss.
+            let _ = cell_protocol::send(
+                cell_protocol::CH_COMMANDS,
+                cell_protocol::KIND_RELEASE,
+                0,
+            );
+        }
+        // Wait for recovery, then re-verify the channel.
+        let mut recovered = false;
+        for _ in 0..300 {
+            if cells::health(1) == cells::CellHealth::Online {
+                recovered = true;
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+        if recovered
+            && cell_protocol::send(
+                cell_protocol::CH_COMMANDS,
+                cell_protocol::KIND_PING,
+                0xFEED_C0DE,
+            )
+            .is_ok()
+        {
+            // Drain any stale acks (e.g. the LOAD ack) and wait
+            // for THIS ping's echo — the assertion must prove the
+            // round trip, not just that some message flowed.
+            for _ in 0..100 {
+                if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
+                    if m.payload == 0xFEED_C0DE {
+                        log_info!("CELL 0: post-recovery round trip (payload=");
+                        kprint::print_hex(m.payload);
+                        log_info!(") — channel intact\n\r");
+                        break;
+                    }
+                    // stale ack — keep draining
+                }
+                x86_64::instructions::hlt();
+            }
+        } else {
+            log_info!("CELL 0: cell 1 did NOT recover — degraded but isolated\n\r");
+        }
     }
 
     log_info!("Starting scheduler (");

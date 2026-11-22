@@ -31,7 +31,7 @@ use crate::scheduler::{Scheduler, SecurityLabels};
 use crate::vma::VmaTableInner;
 use catalyst_verified::ProcessId;
 
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 /// Number of cells the static registry hosts. Slice (b): two —
 /// the BSP cell and one AP cell. Raising this is a topology
@@ -223,3 +223,149 @@ static CELL_TABLES_INIT_DONE: [AtomicBool; MAX_CELLS] = {
     const INIT: AtomicBool = AtomicBool::new(false);
     [INIT; MAX_CELLS]
 };
+
+// ============================================================================
+// Device ownership (SYNTHOS-085 slice (d))
+// ============================================================================
+
+/// IRQ-vector -> owning cell. Every device interrupt is owned by
+/// exactly ONE cell (the one whose processes can receive its
+/// wakeups). Default: cell 0 (the authority owns all devices
+/// until assignment). Assignment is authority-gated and static
+/// after boot — the same provability argument as the topology.
+static DEVICE_OWNERS: [AtomicU8; 256] = {
+    const INIT: AtomicU8 = AtomicU8::new(0);
+    [INIT; 256]
+};
+
+/// The cell that owns a device IRQ vector.
+#[inline]
+pub fn device_owner(vector: u8) -> usize {
+    DEVICE_OWNERS[vector as usize].load(Ordering::Acquire) as usize
+}
+
+/// Transfer device ownership (authority only: cell 0). Devices
+/// default to cell 0; this is the only way a device moves. A
+/// device already owned by a different cell cannot be reassigned
+/// — ownership is immutable after transfer.
+pub fn assign_device(vector: u8, cell_id: usize) -> Result<(), &'static str> {
+    if crate::cells::id() != 0 {
+        return Err("only the authority (cell 0) assigns devices");
+    }
+    if cell_id >= MAX_CELLS {
+        return Err("cell out of range");
+    }
+    let owner = DEVICE_OWNERS[vector as usize].load(Ordering::Acquire);
+    if owner != 0 && owner as usize != cell_id {
+        return Err("device owned by another cell");
+    }
+    DEVICE_OWNERS[vector as usize].store(cell_id as u8, Ordering::Release);
+    Ok(())
+}
+
+// ============================================================================
+// Cell health / heartbeat (SYNTHOS-085 slice (d))
+// ============================================================================
+
+/// Health states. `Online` = heartbeat (the cell's tick counter)
+/// is advancing; `Stalled` = it stopped advancing for longer
+/// than HEALTH_STALL_TICKS monitor samples.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellHealth {
+    NeverSeen,
+    Online,
+    Stalled,
+}
+
+/// Monitor cadence: cell 0's tick() samples other cells'
+/// heartbeats every MONITOR_EVERY ticks; a cell is declared
+/// Stalled after HEALTH_STALL_TICKS consecutive samples without
+/// heartbeat advance. At ~10 Hz: sample every ~1 s, stall
+/// declared after ~3 s of silence.
+const MONITOR_EVERY: u64 = 10;
+const HEALTH_STALL_TICKS: u64 = 3;
+
+struct HealthState {
+    status: [AtomicU8; MAX_CELLS],
+    last_seen: [AtomicU64; MAX_CELLS],
+    /// Ticks since the last heartbeat advance, in monitor samples.
+    stale_for: [AtomicU64; MAX_CELLS],
+    tick_mod: AtomicU64,
+}
+
+static HEALTH: HealthState = HealthState {
+    status: {
+        const INIT: AtomicU8 = AtomicU8::new(0); // NeverSeen
+        [INIT; MAX_CELLS]
+    },
+    last_seen: {
+        const INIT: AtomicU64 = AtomicU64::new(0);
+        [INIT; MAX_CELLS]
+    },
+    stale_for: {
+        const INIT: AtomicU64 = AtomicU64::new(0);
+        [INIT; MAX_CELLS]
+    },
+    tick_mod: AtomicU64::new(0),
+};
+
+/// Sample every cell's heartbeat. Called from cell 0's timer tick
+/// (the authority monitors); other cells' ticks skip it.
+pub fn sample_health() {
+    if id() != 0 {
+        return;
+    }
+    let n = HEALTH.tick_mod.fetch_add(1, Ordering::Relaxed);
+    if n % MONITOR_EVERY != 0 {
+        return;
+    }
+    for c in 1..MAX_CELLS {
+        let beat = CELLS[c].tick_count.load(Ordering::Acquire);
+        let prev = HEALTH.last_seen[c].swap(beat, Ordering::AcqRel);
+        let stale = HEALTH.stale_for[c].load(Ordering::Relaxed);
+        let advanced = beat != prev;
+        let new_stale = if advanced { 0 } else { stale + 1 };
+        HEALTH.stale_for[c].store(new_stale, Ordering::Relaxed);
+
+        let old_status = HEALTH.status[c].load(Ordering::Relaxed);
+        // 0 = NeverSeen, 1 = Online, 2 = Stalled
+        let new_status = if new_stale >= HEALTH_STALL_TICKS {
+            2
+        } else if old_status == 0 && advanced {
+            1
+        } else if old_status == 0 {
+            0
+        } else {
+            old_status.min(1)
+        };
+        if new_status != old_status {
+            HEALTH.status[c].store(new_status, Ordering::Relaxed);
+            match new_status {
+                1 => {
+                    log_info!("CELL ");
+                    crate::kprint::print_u64(c as u64);
+                    log_info!(" health: ONLINE (heartbeat ");
+                    crate::kprint::print_u64(beat);
+                    log_info!(")\n\r");
+                }
+                2 => {
+                    log_info!("CELL ");
+                    crate::kprint::print_u64(c as u64);
+                    log_info!(" health: STALLED (no heartbeat for ");
+                    crate::kprint::print_u64(new_stale);
+                    log_info!(" samples) — isolating\n\r");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Query a cell's health (best-effort, lock-free).
+pub fn health(cell_id: usize) -> CellHealth {
+    match HEALTH.status[cell_id].load(Ordering::Relaxed) {
+        1 => CellHealth::Online,
+        2 => CellHealth::Stalled,
+        _ => CellHealth::NeverSeen,
+    }
+}
