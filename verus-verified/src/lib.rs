@@ -18,3 +18,4 @@ pub mod memory;
 pub mod allocator;
 pub mod compositor;
 pub mod tensor;
+pub mod cell_protocol;

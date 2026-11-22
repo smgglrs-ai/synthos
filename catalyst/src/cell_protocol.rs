@@ -1,0 +1,137 @@
+//! Inter-cell protocol (SYNTHOS-085 slice (c))
+//!
+//! The kernel wrapper around the verified ring/capability core
+//! (catalyst_verified::cell_protocol — Verus-proved, Kani-checked,
+//! TLA+-specified as formal/tla/CellProtocol.tla). Channels are
+//! minted by the authority (cell 0); endpoints are capability-
+//! checked fail-closed on every send/receive.
+//!
+//! HONESTY NOTES (this slice):
+//! - The transport is LOCK-MEDIATED (one global leaf lock), not
+//!   lock-free: the verified core is single-threaded, and a lock
+//!   preserves exactly its proof obligations. Cross-cell latency
+//!   is therefore lock-mediated; a lock-free SPSC ring would need
+//!   its own memory-ordering evidence and is deferred until
+//!   measurements demand it.
+//! - The protocol state is GLOBAL (shared by all cells) — like
+//!   the frame allocator, it predates full per-cell memory
+//!   separation. Isolation this slice comes from the capability
+//!   checks (a cell can only touch its channels), not from
+//!   page-level separation.
+//! - The deployed constants are the PROOF constants (RING_SLOTS
+//!   = 8, MAX_CHANNELS = 4): no proof-bound/deployed-bound drift
+//!   in this module.
+
+use crate::lock_order::{LockId, TrackedMutex as Mutex};
+use catalyst_verified::cell_protocol::{
+    authorized_receive, authorized_send, CellMessage, CellRing, ChannelCap,
+};
+
+/// Channels: 0 = cell 0 -> cell 1 (commands), 1 = cell 1 -> cell 0
+/// (replies). (MAX_CHANNELS = 4 verified slots; two deployed.)
+pub const CH_COMMANDS: usize = 0;
+pub const CH_REPLIES: usize = 1;
+
+/// Message kinds (fixed protocol vocabulary this slice).
+pub const KIND_PING: u64 = 1;
+pub const KIND_ECHO: u64 = 2;
+
+struct CellProtocolState {
+    caps: [ChannelCap; catalyst_verified::cell_protocol::MAX_CHANNELS],
+    /// One ring per channel (the channel's direction is fixed by
+    /// its capability endpoints).
+    rings: [CellRing; catalyst_verified::cell_protocol::MAX_CHANNELS],
+    /// Per-sender seq counter — the kernel maintains the strictly
+    /// increasing discipline so callers cannot violate it.
+    next_seq: [u64; crate::cells::MAX_CELLS],
+}
+
+impl CellProtocolState {
+    const fn new() -> Self {
+        const CAP: ChannelCap = ChannelCap {
+            valid: false,
+            sender_cell: 0,
+            receiver_cell: 0,
+        };
+        CellProtocolState {
+            caps: [CAP; catalyst_verified::cell_protocol::MAX_CHANNELS],
+            rings: [
+                CellRing::new(),
+                CellRing::new(),
+                CellRing::new(),
+                CellRing::new(),
+            ],
+            next_seq: [1; crate::cells::MAX_CELLS],
+        }
+    }
+}
+
+/// The protocol state. A level-0 leaf lock: never held while
+/// taking any other lock (checked by the lock-order tracker).
+static PROTOCOL: Mutex<CellProtocolState> =
+    Mutex::new(CellProtocolState::new(), LockId::CellProtocol);
+
+/// Mint a channel capability (authority only: cell 0).
+pub fn mint(channel: usize, sender: u8, receiver: u8) -> Result<(), &'static str> {
+    if crate::cells::id() != 0 {
+        return Err("only the authority (cell 0) mints channels");
+    }
+    let mut st = PROTOCOL.lock();
+    if channel >= st.caps.len() {
+        return Err("channel out of range");
+    }
+    if st.caps[channel].valid {
+        return Err("channel already minted");
+    }
+    if sender == receiver {
+        return Err("self-channels are meaningless");
+    }
+    st.caps[channel] = ChannelCap {
+        valid: true,
+        sender_cell: sender,
+        receiver_cell: receiver,
+    };
+    Ok(())
+}
+
+/// Capability-checked send from the calling cell. The seq is
+/// assigned by the protocol (per-sender monotonic) so the
+/// verified FIFO discipline always holds.
+pub fn send(channel: usize, kind: u64, payload: u64) -> Result<(), &'static str> {
+    let cell = crate::cells::id() as u8;
+    let mut st = PROTOCOL.lock();
+    if channel >= st.caps.len() {
+        return Err("channel out of range");
+    }
+    let seq = st.next_seq[cell as usize];
+    let msg = CellMessage { kind, seq, payload };
+    // Copy the small cap table out so the ring can be borrowed
+    // mutably through the guard (field splitting doesn't apply
+    // through Deref).
+    let caps = st.caps;
+    if authorized_send(&caps, channel, cell, &mut st.rings[channel], msg) {
+        st.next_seq[cell as usize] = seq + 1;
+        Ok(())
+    } else {
+        Err("send rejected (unauthorized or ring full)")
+    }
+}
+
+/// Capability-checked receive by the calling cell (non-blocking).
+pub fn try_receive(channel: usize) -> Option<CellMessage> {
+    let cell = crate::cells::id() as u8;
+    let mut st = PROTOCOL.lock();
+    if channel >= st.caps.len() {
+        return None;
+    }
+    let caps = st.caps;
+    authorized_receive(&caps, channel, cell, &mut st.rings[channel])
+}
+
+/// Mint the default topology's two channels (called by the BSP
+/// during boot, before any AP polls).
+pub fn init_default_channels() {
+    mint(CH_COMMANDS, 0, 1).expect("mint commands channel");
+    mint(CH_REPLIES, 1, 0).expect("mint replies channel");
+    log_info!("CellProtocol: channels minted (0: cell0->cell1, 1: cell1->cell0)\n\r");
+}

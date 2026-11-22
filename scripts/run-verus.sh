@@ -94,5 +94,9 @@ echo "Verifying: src/compositor.rs (GPU framebuffer arithmetic)"
 "$VERUS_BIN" src/compositor.rs "$@"
 
 echo ""
+echo "Verifying: src/cell_protocol.rs (SYNTHOS-085 CellProtocol ring + capability checks)"
+"$VERUS_BIN" src/cell_protocol.rs "$@"
+
+echo ""
 echo "Verifying: src/tensor.rs (Silicon tensor core — access-bounds theorem)"
 "$VERUS_BIN" src/tensor.rs "$@"

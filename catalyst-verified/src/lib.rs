@@ -35,6 +35,7 @@ pub mod compositor;
 pub mod service_graph;
 pub mod input_routing;
 pub mod ctp_protocol;
+pub mod cell_protocol;
 pub mod tensor;
 pub mod operators;
 pub mod operators_fast;

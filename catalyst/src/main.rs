@@ -78,6 +78,7 @@ mod ap_trampoline;
 pub mod framebuffer;
 mod process_pools;
 mod cells;  // SYNTHOS-085: per-cell kernel state registry
+mod cell_protocol;  // SYNTHOS-085 slice (c): inter-cell transport
 mod trace;
 mod audit;
 mod compiler_builtins;
@@ -361,6 +362,32 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     scheduler::reset_to_idle();
     load_user_programs(boot_info);
+
+    // SYNTHOS-085 slice (c): cross-cell round-trip evidence. The
+    // BSP mints the two channels, pings cell 1 over the verified
+    // transport, and waits (tick-woken) for the echo.
+    cell_protocol::init_default_channels();
+    if cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, 0xC0DE_Ce11).is_ok() {
+        log_info!("CELL 0: ping sent over cell protocol\n\r");
+        let mut echoed = false;
+        for _ in 0..100 {
+            if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
+                log_info!("CELL 0: echo received (kind=");
+                kprint::print_u64(m.kind);
+                log_info!(" seq=");
+                kprint::print_u64(m.seq);
+                log_info!(" payload=");
+                kprint::print_hex(m.payload);
+                log_info!(")\n\r");
+                echoed = true;
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+        if !echoed {
+            log_info!("CELL 0: no echo from cell 1 (timeout)\n\r");
+        }
+    }
 
     log_info!("Starting scheduler (");
     kprint::print_u64(scheduler::get_ready_queue_count() as u64);

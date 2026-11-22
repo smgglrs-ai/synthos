@@ -35,6 +35,7 @@ pub enum LockId {
     ApicVirtAddr = 14,
     // Level 1
     PageTable = 15,
+    CellProtocol = 17,
     // Level 2 (highest)
     Ipc = 16,
 }
