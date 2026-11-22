@@ -101,6 +101,52 @@ description: |
     cell bring-up extends them or is explicitly declared
     gauntlet-only (decide in slice (b), record decision).
 notes: |
+  - 2026-11-22: SLICE (c) DONE (commit 20046b8). CellProtocol
+    shipped with the full three-strata stack: (1) Verus
+    (verus-verified + catalyst-verified twins, 20/0): ring
+    invariant preservation, no-mutation-on-failure, fail-closed
+    capability checks — all unbounded; (2) Kani (both new
+    harnesses SUCCESSFUL): bounded interleaving FIFO conservation
+    + symbolic-cap fail-closed; (3) TLA+ (CellProtocol.tla, TLC
+    321 states green): CapEnforced, NoLossNoReorder, RingBound,
+    RecvOrdered. Kernel wrapper is lock-mediated (leaf
+    LockId::CellProtocol, never nested), seq assigned
+    kernel-side, deployed constants == proof constants (no bound
+    drift). LIVE ROUND-TRIP EVIDENCE in the boot serial log:
+    CELL 0 ping -> CELL 1 receive+echo -> CELL 0 echo received,
+    payload 0xc0dece11 intact end-to-end.
+  - 2026-11-22: PROOF ENGINEERING NOTE: the ring's wrap
+    arithmetic is CASE-BASED (if/else), not modulo — the % form
+    starved the SMT solver (congruence facts failed even under
+    nonlinear_arith). The case form is pure linear arithmetic
+    plus four explicit lemmas (occupied injectivity, tail
+    position, pred-tail-is-last-occupant, dequeue head shift).
+    The injectivity lemma's FIRST draft claimed monotonicity —
+    FALSE (physical slots wrap: occupied(k)=S-1 then 0), caught
+    by the verifier; only disequality holds. Distrust elegance,
+    trust the tool.
+  - 2026-11-22: TLC caught a real modeling flaw during spec
+    development: Mint allowed self-channels (sender == receiver);
+    the CapEnforced invariant flagged it on the counterexample.
+    Model bound for TLC: nextSeq <= 4 state CONSTRAINT (the
+    unbounded seq counter made the state space diverge — states
+    never repeat). Standard bounded-checking practice; recorded
+    so nobody mistakes the 321-state check for exhaustive
+    unbounded coverage (that's Verus's tier).
+  - 2026-11-22: enable_scheduling DECISION (from slice (b)
+    finding): stays disabled this slice. Root cause of the
+    comment: commit a966018 (June 2026, IFC security work) —
+    'AP scheduling disabled pending lock-order hardening'.
+    Re-enabling is a separate, carefully-gauntleted change (the
+    lock-order concern predates cells and is orthogonal); NOT
+    bundled into cell work. Slice (d) revisits.
+  - 2026-11-22: HONEST GAPS after slice (c): (1) transport is
+    LOCK-MEDIATED, not lock-free — cross-cell latency includes a
+    global lock acquisition (acceptable until measured
+    otherwise); (2) protocol state is GLOBAL/shared, not
+    per-cell — isolation comes from capability checks, not page
+    separation; (3) the channel vocabulary is fixed (ping/echo);
+    user-space access to the cell protocol is future work.
   - 2026-11-22: SLICE (b) DONE (commit 6a981ae). Two-cell boot
     on the standard -smp 2 test topology: CPU 0 = cell 0 (BSP,
     devices, capability authority), CPU 1 = cell 1 (own tables,
