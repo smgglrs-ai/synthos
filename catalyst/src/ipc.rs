@@ -8,7 +8,15 @@
 //! Phase 3D: Extended with shared memory capabilities for zero-copy IPC.
 
 use catalyst_verified::{ProcessId, ProcessState, Capability, Message, MemoryCapability, MemoryRegion, Permissions, PhysAddr, PAGE_SIZE};
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
+
+/// The per-cell state this module owns (SYNTHOS-085 slice (a)):
+/// these were module-level statics before de-globalization; cell 0
+/// is the former global instance. Lock IDs (and order) unchanged.
+#[inline]
+fn cell() -> &'static crate::cells::Cell {
+    crate::cells::current()
+}
+
 
 #[cfg(not(kani))]
 pub const MAX_QUEUE_SIZE: usize = 64;
@@ -151,7 +159,7 @@ impl ProcessEntry {
     }
 }
 
-struct MemCapTable {
+pub(crate) struct MemCapTable {
     /// Per-process capability-slot pools (inner TypedPools keep their
     /// fixed per-process capacity; the PROCESS dimension is a slice).
     pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
@@ -160,7 +168,7 @@ struct MemCapTable {
 }
 
 impl MemCapTable {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         MemCapTable {
             pools: &mut [],
             entries: &mut [],
@@ -267,7 +275,6 @@ impl MemCapTable {
     }
 }
 
-static MEM_CAP_TABLE: Mutex<MemCapTable> = Mutex::new(MemCapTable::new(), LockId::MemCapTable);
 
 /// Central IPC system
 pub struct IpcSystem {
@@ -423,7 +430,7 @@ impl IpcSystem {
     /// CRITICAL: Validates that capability has not been revoked before returning it.
     /// TLA+ spec requirement (line 278-279): "Receiver MUST check IsValidCap() before using"
     pub fn get_capability(&mut self, pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
-        let cap = MEM_CAP_TABLE.lock().get(pid, cap_idx)?;
+        let cap = cell().mem_cap_table.lock().get(pid, cap_idx)?;
 
         if self.is_revoked(cap.capability_id) {
             return Err(IpcError::CapabilityNotFound);
@@ -468,7 +475,7 @@ impl IpcSystem {
             .ok_or(IpcError::NoCapability)?; // Should never fail since READ ⊂ READ_WRITE
 
         // Grant capabilities to both processes
-        let mut cap_table = MEM_CAP_TABLE.lock();
+        let mut cap_table = cell().mem_cap_table.lock();
         let sender_idx = cap_table.grant(sender, sender_cap)?;
         let receiver_idx = match cap_table.grant(receiver, receiver_cap) {
             Ok(idx) => idx,
@@ -497,7 +504,7 @@ impl IpcSystem {
     /// Preconditions (from TLA+ spec):
     /// - Owner must own the capability (OwnsCap(owner, cap_id))
     pub fn revoke_capability(&mut self, owner: ProcessId, cap_id: u64) -> Result<(), IpcError> {
-        let cap_table = MEM_CAP_TABLE.lock();
+        let cap_table = cell().mem_cap_table.lock();
         if !cap_table.owns_capability(owner, cap_id) {
             return Err(IpcError::NoCapability);
         }
@@ -516,27 +523,23 @@ impl IpcSystem {
             return Err(IpcError::CapabilityTableFull);
         }
 
-        MEM_CAP_TABLE.lock().revoke_from_all(cap_id);
+        cell().mem_cap_table.lock().revoke_from_all(cap_id);
 
         Ok(())
     }
 }
 
-/// Global IPC instance (const-initialized to avoid relocations)
-/// CRITICAL: Must use const initialization like SCHEDULER to avoid memcpy relocations!
-/// IpcSystem::new() generates runtime code with function pointer calls that need relocations.
-static IPC: Mutex<IpcSystem> = Mutex::new(IpcSystem::new(), LockId::Ipc);
-
-/// Initialize IPC subsystem
+/// Initialize IPC subsystem (SYNTHOS-085 slice (a): the instance
+/// lives in the per-cell registry, still const-initialized).
 pub fn init() {
     let limit = process_limit();
-    IPC.lock().alloc_tables(limit)
+    cell().ipc.lock().alloc_tables(limit)
         .expect("ipc: cannot allocate process tables");
-    MEM_CAP_TABLE.lock().alloc_tables(limit)
+    cell().mem_cap_table.lock().alloc_tables(limit)
         .expect("ipc: cannot allocate memcap tables");
-    IO_CAP_TABLE.lock().alloc_tables(limit)
+    cell().io_cap_table.lock().alloc_tables(limit)
         .expect("ipc: cannot allocate iocap tables");
-    let mut ipc = IPC.lock();
+    let mut ipc = cell().ipc.lock();
     match ipc.register_process(ProcessId::new(0)) {
         Ok(()) => {}
         Err(_) => log_error!("IPC: Failed to register kernel\n\r"),
@@ -547,12 +550,12 @@ pub fn init() {
 
 /// Send a message
 pub fn send(msg: Message, cap: &Capability) -> Result<(), IpcError> {
-    IPC.lock().send(msg, cap)
+    cell().ipc.lock().send(msg, cap)
 }
 
 /// Receive a message
 pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
-    IPC.lock().receive(pid)
+    cell().ipc.lock().receive(pid)
 }
 
 /// Atomic receive-or-block: check queue and block under a single IPC lock
@@ -567,7 +570,7 @@ pub fn receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
 pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
     let reply_from = crate::scheduler::get_reply_from(pid);
 
-    let mut ipc = IPC.lock();
+    let mut ipc = cell().ipc.lock();
     let process = ipc.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
 
     let msg = if reply_from != 0 {
@@ -588,14 +591,14 @@ pub fn receive_or_block(pid: ProcessId) -> Result<Option<Message>, IpcError> {
 /// Non-blocking receive: dequeue a message if available, return None if empty.
 /// Does NOT block the caller.
 pub fn try_receive(pid: ProcessId) -> Result<Option<Message>, IpcError> {
-    let mut ipc = IPC.lock();
+    let mut ipc = cell().ipc.lock();
     let process = ipc.find_process(pid).ok_or(IpcError::ProcessNotFound)?;
     Ok(process.queue.dequeue())
 }
 
 /// Check if a process has pending IPC messages (non-blocking, no dequeue).
 pub fn has_pending_message(pid: ProcessId) -> bool {
-    let ipc = IPC.lock();
+    let ipc = cell().ipc.lock();
     if let Some(process) = ipc.find_process_ref(pid) {
         !process.queue.is_empty()
     } else {
@@ -620,7 +623,7 @@ pub fn send_and_block_for_reply(
     let target = msg.to;
     crate::scheduler::set_reply_from(caller, target.as_u64());
 
-    let mut ipc = IPC.lock();
+    let mut ipc = cell().ipc.lock();
     ipc.send(msg, cap)?;
     crate::scheduler::block(caller).map_err(|_| IpcError::ProcessNotFound)?;
     Ok(())
@@ -628,12 +631,12 @@ pub fn send_and_block_for_reply(
 
 /// Register a process
 pub fn register_process(pid: ProcessId) -> Result<(), IpcError> {
-    IPC.lock().register_process(pid)
+    cell().ipc.lock().register_process(pid)
 }
 
 /// Mark a process as dead in the IPC table (PID reuse cleanup)
 pub fn unregister_process(pid: ProcessId) {
-    let mut ipc = IPC.lock();
+    let mut ipc = cell().ipc.lock();
     let idx = pid.as_u64() as usize;
     if idx < process_limit() {
         ipc.processes[idx].active = false;
@@ -651,12 +654,12 @@ pub fn share_memory(
     sender: ProcessId,
     receiver: ProcessId,
 ) -> Result<(usize, usize, PhysAddr), IpcError> {
-    IPC.lock().share_memory(sender, receiver)
+    cell().ipc.lock().share_memory(sender, receiver)
 }
 
 /// Get a memory capability from a process's capability table
 pub fn get_capability(pid: ProcessId, cap_idx: usize) -> Result<MemoryCapability, IpcError> {
-    IPC.lock().get_capability(pid, cap_idx)
+    cell().ipc.lock().get_capability(pid, cap_idx)
 }
 
 /// Grant an initial memory capability to a process (used during process creation)
@@ -680,7 +683,7 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
         frame_addr.as_usize() as u64,
     );
 
-    MEM_CAP_TABLE.lock().grant(pid, cap)?;
+    cell().mem_cap_table.lock().grant(pid, cap)?;
     Ok(frame_addr)
 }
 
@@ -689,7 +692,7 @@ pub fn grant_initial_capability(pid: ProcessId) -> Result<PhysAddr, IpcError> {
 /// Unlike share_memory() which allocates a fresh frame, this grants an existing
 /// MemoryCapability directly. Used by SYS_CAP_DERIVE and SYS_CAP_GRANT.
 pub fn grant_capability(target: ProcessId, cap: catalyst_verified::MemoryCapability) -> Result<usize, IpcError> {
-    MEM_CAP_TABLE.lock().grant(target, cap)
+    cell().mem_cap_table.lock().grant(target, cap)
 }
 
 /// Revoke a memory capability
@@ -707,7 +710,7 @@ pub fn grant_capability(target: ProcessId, cap: catalyst_verified::MemoryCapabil
 /// - Err(IpcError::NoCapability) if owner doesn't own the specified capability
 /// - Err(IpcError::CapabilityTableFull) if revoked capability table is full
 pub fn revoke_capability(owner: ProcessId, cap_id: u64) -> Result<(), IpcError> {
-    IPC.lock().revoke_capability(owner, cap_id)
+    cell().ipc.lock().revoke_capability(owner, cap_id)
 }
 
 // ============================================================================
@@ -733,13 +736,13 @@ impl IoCapability {
     }
 }
 
-struct IoCapTable {
+pub(crate) struct IoCapTable {
     pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
     entries: &'static mut [IoCapability],
 }
 
 impl IoCapTable {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         IoCapTable { pools: &mut [], entries: &mut [] }
     }
 
@@ -766,14 +769,13 @@ impl IoCapTable {
     }
 }
 
-static IO_CAP_TABLE: Mutex<IoCapTable> = Mutex::new(IoCapTable::new(), LockId::IoCapTable);
 
 pub fn init_process_mem_caps(pid: ProcessId) -> Result<(), IpcError> {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
     let frame = crate::memory::allocate_frame()
         .map_err(|_| IpcError::OutOfMemory)?;
-    let mut table = MEM_CAP_TABLE.lock();
+    let mut table = cell().mem_cap_table.lock();
     table.pools[idx].add_page(frame.as_usize() as u64);
     Ok(())
 }
@@ -782,7 +784,7 @@ pub fn cleanup_mem_caps(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() { return; }
 
-    let mut table = MEM_CAP_TABLE.lock();
+    let mut table = cell().mem_cap_table.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
     for page in pages.iter().take(count) {
@@ -805,7 +807,7 @@ pub fn init_process_io_caps(pid: ProcessId) -> Result<(), IpcError> {
     if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
     let frame = crate::memory::allocate_frame()
         .map_err(|_| IpcError::OutOfMemory)?;
-    let mut table = IO_CAP_TABLE.lock();
+    let mut table = cell().io_cap_table.lock();
     table.pools[idx].add_page(frame.as_usize() as u64);
     Ok(())
 }
@@ -814,7 +816,7 @@ pub fn cleanup_io_caps(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() { return; }
 
-    let mut table = IO_CAP_TABLE.lock();
+    let mut table = cell().io_cap_table.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
     for page in pages.iter().take(count) {
@@ -836,7 +838,7 @@ pub fn grant_io_capability(pid: ProcessId, port_start: u16, port_end: u16) -> Re
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() { return Err(IpcError::ProcessNotFound); }
 
-    let mut table = IO_CAP_TABLE.lock();
+    let mut table = cell().io_cap_table.lock();
     let handle = table.pools[idx].allocate()
         .ok_or(IpcError::CapabilityTableFull)?;
     let slot = handle.index();
@@ -858,7 +860,7 @@ pub fn has_io_capability(pid: ProcessId, port: u16) -> bool {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() { return false; }
 
-    let table = IO_CAP_TABLE.lock();
+    let table = cell().io_cap_table.lock();
     let row = table.row(idx);
     for cap in &table.entries[row] {
         if cap.active && cap.owner == pid && port >= cap.port_start && port <= cap.port_end {
@@ -897,12 +899,12 @@ impl ServiceEntry {
     }
 }
 
-struct ServiceRegistry {
+pub(crate) struct ServiceRegistry {
     services: [ServiceEntry; MAX_SERVICES],
 }
 
 impl ServiceRegistry {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         const INIT: ServiceEntry = ServiceEntry::new();
         ServiceRegistry {
             services: [INIT; MAX_SERVICES],
@@ -957,22 +959,21 @@ impl ServiceRegistry {
     }
 }
 
-static SERVICE_REGISTRY: Mutex<ServiceRegistry> = Mutex::new(ServiceRegistry::new(), LockId::ServiceRegistry);
 
 pub fn register_service(name: &[u8], pid: ProcessId) -> Result<(), IpcError> {
-    SERVICE_REGISTRY.lock().register(name, pid)
+    cell().service_registry.lock().register(name, pid)
 }
 
 pub fn lookup_service(name: &[u8]) -> Result<ProcessId, IpcError> {
-    SERVICE_REGISTRY.lock().lookup(name)
+    cell().service_registry.lock().lookup(name)
 }
 
 pub fn unregister_services_for_pid(pid: ProcessId) {
-    SERVICE_REGISTRY.lock().unregister_pid(pid);
+    cell().service_registry.lock().unregister_pid(pid);
 }
 
 pub fn has_registered_service(pid: ProcessId) -> bool {
-    let reg = SERVICE_REGISTRY.lock();
+    let reg = cell().service_registry.lock();
     for entry in &reg.services {
         if entry.active && entry.pid == pid {
             return true;
@@ -983,10 +984,9 @@ pub fn has_registered_service(pid: ProcessId) -> bool {
 
 // --- PolicyServer PID tracking ---
 
-static POLICY_SERVER_PID: Mutex<Option<ProcessId>> = Mutex::new(None, LockId::PolicyServerPid);
 
 pub fn register_policy_server(pid: ProcessId) -> Result<(), IpcError> {
-    let mut guard = POLICY_SERVER_PID.lock();
+    let mut guard = cell().policy_server_pid.lock();
     if guard.is_some() {
         return Err(IpcError::CapabilityTableFull);
     }
@@ -995,11 +995,11 @@ pub fn register_policy_server(pid: ProcessId) -> Result<(), IpcError> {
 }
 
 pub fn get_policy_server_pid() -> Option<ProcessId> {
-    *POLICY_SERVER_PID.lock()
+    *cell().policy_server_pid.lock()
 }
 
 pub fn clear_policy_server(pid: ProcessId) {
-    let mut guard = POLICY_SERVER_PID.lock();
+    let mut guard = cell().policy_server_pid.lock();
     if *guard == Some(pid) {
         *guard = None;
     }

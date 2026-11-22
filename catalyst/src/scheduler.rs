@@ -16,8 +16,7 @@
 
 use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
 use polymer_format::ProcessManifest;
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 /// SYNTHOS-080 slice (b): the process table, slot bitmap, and ready
 /// queue are RUNTIME-LENGTH — sized at boot from the effective limit
@@ -543,7 +542,7 @@ impl Scheduler {
     /// Tick: decrement calling CPU's quantum, wake sleeping processes, age waiting.
     pub fn tick(&mut self) {
         let cpu = Self::cpu();
-        let now = TICK_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+        let now = cell().tick_count.fetch_add(1, Ordering::Relaxed) + 1;
 
         self.per_cpu_quantum[cpu] = tick_quantum_step(
             self.per_cpu_current[cpu].is_some(),
@@ -703,11 +702,14 @@ impl Scheduler {
     }
 }
 
-/// Global scheduler instance
-static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new(), LockId::Scheduler);
-
-/// Monotonic tick counter — incremented every LAPIC timer tick (~10 Hz)
-static TICK_COUNT: AtomicU64 = AtomicU64::new(0);
+/// The per-cell state this module owns (SYNTHOS-085 slice (a)).
+/// These were module-level statics (`SCHEDULER`, `TICK_COUNT`)
+/// before the de-globalization; behavior and lock ordering are
+/// unchanged — cell 0 is the former global instance.
+#[inline]
+fn cell() -> &'static crate::cells::Cell {
+    crate::cells::current()
+}
 
 /// Per-CPU pending ticks — incremented when timer try_lock fails,
 /// applied on next successful acquisition (OPP-2 fix).
@@ -735,7 +737,7 @@ pub fn init() {
     // Initialize the runtime-length tables and register kernel
     // process (PID 0)
     init_security_labels(crate::system_limits::max_processes());
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     sched.alloc_tables(crate::system_limits::max_processes())
         .expect("scheduler: cannot allocate process tables");
     let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
@@ -747,13 +749,13 @@ pub fn init() {
 /// Clear all processes and reset scheduler
 /// Used to prepare for user process execution after tests
 pub fn clear_all_processes() {
-    SCHEDULER.lock().clear_all_processes()
+    cell().scheduler.lock().clear_all_processes()
 }
 
 /// Reset scheduler to idle state (no current process)
 /// Used before starting user processes after tests
 pub fn reset_to_idle() {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     sched.per_cpu_current = [None; crate::acpi::MAX_CPUS];
     sched.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     sched.ready_queue.clear();
@@ -761,12 +763,12 @@ pub fn reset_to_idle() {
 
 /// Get ready queue count (for debugging)
 pub fn get_ready_queue_count() -> usize {
-    SCHEDULER.lock().ready_queue.count
+    cell().scheduler.lock().ready_queue.count
 }
 
 /// Get quantum remaining (for debugging)
 pub fn get_quantum_remaining() -> usize {
-    SCHEDULER.lock().quantum_remaining()
+    cell().scheduler.lock().quantum_remaining()
 }
 
 /// Reclaim stale resources from a dead process that previously occupied this PID slot.
@@ -783,7 +785,7 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     // freed set is now the process's whole PT tree — a double free
     // would hand live tables to the next clone).
     let (old_cr3, old_kstack_base, old_stack_base) = {
-        let mut sched = SCHEDULER.lock();
+        let mut sched = cell().scheduler.lock();
         let entry = &mut sched.processes[idx];
 
         // Only reclaim if the slot is inactive (dead process) with stale resources
@@ -837,57 +839,57 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
 /// Register a process with its page table root (CR3)
 pub fn register_process(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
     reclaim_dead_slot(pid);
-    SCHEDULER.lock().register_process(pid, cr3)
+    cell().scheduler.lock().register_process(pid, cr3)
 }
 
 /// Register a process in Blocked+held state (not added to ready queue).
 /// Used by SYS_SPAWN when PolicyServer is active.
 pub fn register_process_held(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
     reclaim_dead_slot(pid);
-    SCHEDULER.lock().register_process_held(pid, cr3)
+    cell().scheduler.lock().register_process_held(pid, cr3)
 }
 
 /// Schedule next process
 pub fn schedule() -> SchedulerDecision {
-    SCHEDULER.lock().schedule()
+    cell().scheduler.lock().schedule()
 }
 
 /// Tick (time passes)
 pub fn tick() {
-    SCHEDULER.lock().tick()
+    cell().scheduler.lock().tick()
 }
 
 /// Try to drain IRQ wakeups from interrupt context.
 /// Uses try_lock to avoid deadlocking if the scheduler lock is held.
 pub fn try_drain_irq_wakeups() {
-    if let Some(mut sched) = SCHEDULER.try_lock() {
+    if let Some(mut sched) = cell().scheduler.try_lock() {
         sched.drain_irq_wakeups();
     }
 }
 
 /// Current process yields
 pub fn yield_current() {
-    SCHEDULER.lock().yield_current()
+    cell().scheduler.lock().yield_current()
 }
 
 /// Block a process
 pub fn block(pid: ProcessId) -> Result<(), &'static str> {
-    SCHEDULER.lock().block(pid)
+    cell().scheduler.lock().block(pid)
 }
 
 /// Unblock a process
 pub fn unblock(pid: ProcessId) -> Result<(), &'static str> {
-    SCHEDULER.lock().unblock(pid)
+    cell().scheduler.lock().unblock(pid)
 }
 
 /// Unblock a process with event-kind awareness (for wait_events support)
 pub fn unblock_for_event(pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
-    SCHEDULER.lock().unblock_for_event(pid, kind, param)
+    cell().scheduler.lock().unblock_for_event(pid, kind, param)
 }
 
 /// Get current running process
 pub fn current() -> Option<ProcessId> {
-    SCHEDULER.lock().current()
+    cell().scheduler.lock().current()
 }
 
 /// Get current running process without blocking.
@@ -898,42 +900,42 @@ pub fn current() -> Option<ProcessId> {
 /// interrupt context: handler paths call it before acquiring any other
 /// lock, and scheduler critical sections never block.
 pub fn try_current() -> Option<ProcessId> {
-    SCHEDULER.lock().current()
+    cell().scheduler.lock().current()
 }
 
 /// Get remaining quantum
 pub fn quantum_remaining() -> TimeQuantum {
-    SCHEDULER.lock().quantum_remaining()
+    cell().scheduler.lock().quantum_remaining()
 }
 
 /// Check if scheduler should run
 pub fn should_schedule() -> bool {
-    SCHEDULER.lock().should_schedule()
+    cell().scheduler.lock().should_schedule()
 }
 
 /// Check if current should yield
 pub fn should_yield() -> bool {
-    SCHEDULER.lock().should_yield()
+    cell().scheduler.lock().should_yield()
 }
 
 /// Get the monotonic tick count (~10 Hz)
 pub fn get_tick_count() -> u64 {
-    TICK_COUNT.load(Ordering::Relaxed)
+    cell().tick_count.load(Ordering::Relaxed)
 }
 
 /// Check if there are runnable processes in the ready queue
 pub fn has_ready_processes() -> bool {
-    SCHEDULER.lock().ready_queue.count > 0
+    cell().scheduler.lock().ready_queue.count > 0
 }
 
 /// Put the current process to sleep for the given number of ticks.
 /// Blocks the process and sets a wake deadline. The process is automatically
 /// unblocked in tick() when the deadline passes.
 pub fn sleep_current(ticks: u64) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let cpu = Scheduler::cpu();
     if let Some(pid) = sched.per_cpu_current[cpu] {
-        let now = TICK_COUNT.load(Ordering::Relaxed);
+        let now = cell().tick_count.load(Ordering::Relaxed);
         if let Some(entry) = sched.find_process(pid) {
             entry.wake_tick = now + ticks;
             entry.state = ProcessState::Blocked;
@@ -946,7 +948,7 @@ pub fn sleep_current(ticks: u64) {
 /// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
 #[allow(clippy::type_complexity)]
 pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>, Option<u64>)> {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top, e.kernel_stack_base))
 }
 
@@ -956,7 +958,7 @@ pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option
 /// limit, not the hard cap — PID allocation is the single admission
 /// point for new processes.
 pub fn allocate_pid() -> Option<ProcessId> {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let limit = crate::system_limits::max_processes();
     for i in 1..limit.max(2) {
         let pid = ProcessId::new(i as u64);
@@ -970,13 +972,13 @@ pub fn allocate_pid() -> Option<ProcessId> {
 
 /// Get the number of frames auto-allocated by a process via SYS_MAP
 pub fn get_allocated_frame_count(pid: ProcessId) -> usize {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     sched.find_process(pid).map(|e| e.allocated_frames).unwrap_or(0)
 }
 
 /// Increment the auto-allocated frame count for a process
 pub fn increment_allocated_frame_count(pid: ProcessId) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.allocated_frames += 1;
     }
@@ -984,12 +986,12 @@ pub fn increment_allocated_frame_count(pid: ProcessId) {
 
 /// Get kernel CR3 (PID 0's page tables, never freed)
 pub fn get_kernel_cr3() -> u64 {
-    SCHEDULER.lock().processes[0].cr3.unwrap_or(0)
+    cell().scheduler.lock().processes[0].cr3.unwrap_or(0)
 }
 
 /// Count active (non-dead) processes across all states
 pub fn active_process_count() -> usize {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     sched.processes.iter().filter(|e| e.active).count()
 }
 
@@ -1003,7 +1005,7 @@ pub fn active_process_count() -> usize {
 /// Returns true when all non-service, non-init processes are dead.
 /// Blocked processes count as alive — they may resume when a reply arrives.
 pub fn only_idle_remain() -> bool {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     for entry in sched.processes.iter() {
         if !entry.active { continue; }
         if entry.pid.as_u64() == 0 || entry.pid.as_u64() == 1 { continue; }
@@ -1015,7 +1017,7 @@ pub fn only_idle_remain() -> bool {
 }
 
 pub fn mark_dead(pid: ProcessId) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.state = ProcessState::Dead;
         entry.active = false;
@@ -1038,14 +1040,14 @@ pub fn mark_dead(pid: ProcessId) {
 
 /// Check if a process is active
 pub fn is_active(pid: ProcessId) -> bool {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     idx < table_capacity() && sched.processes[idx].active
 }
 
 /// Store a manifest for a process
 pub fn set_manifest(pid: ProcessId, manifest: ProcessManifest) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.manifest = Some(manifest);
     }
@@ -1059,7 +1061,7 @@ pub fn set_security_label(pid: ProcessId, label: u64) {
 }
 
 pub fn set_reply_from(pid: ProcessId, from: u64) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].reply_from = from;
@@ -1067,7 +1069,7 @@ pub fn set_reply_from(pid: ProcessId, from: u64) {
 }
 
 pub fn get_reply_from(pid: ProcessId) -> u64 {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].reply_from
@@ -1077,7 +1079,7 @@ pub fn get_reply_from(pid: ProcessId) -> u64 {
 }
 
 pub fn get_process_state(pid: ProcessId) -> Option<ProcessState> {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         Some(sched.processes[idx].state)
@@ -1096,7 +1098,7 @@ pub fn get_security_label(pid: ProcessId) -> u64 {
 }
 
 pub fn set_console_pid(pid: ProcessId, console: u64) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].console_pid = console;
@@ -1104,7 +1106,7 @@ pub fn set_console_pid(pid: ProcessId, console: u64) {
 }
 
 pub fn get_console_pid(pid: ProcessId) -> u64 {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].console_pid
@@ -1122,39 +1124,65 @@ pub fn get_console_pid(pid: ProcessId) -> u64 {
 /// and labels are only set at spawn time or by the PolicyServer.
 /// Separate label storage — accessed lock-free from IPC hot path.
 /// Labels are set by the PolicyServer (or at spawn) and read on every IPC send.
-/// Using a separate array avoids taking the SCHEDULER lock.
+/// Using a separate array avoids taking the scheduler lock.
 /// SYNTHOS-080 slice (b): runtime-length, allocated in init().
-static mut SECURITY_LABELS_PTR: *mut u64 = core::ptr::null_mut();
-static mut SECURITY_LABELS_LEN: usize = 0;
+/// SYNTHOS-085 slice (a): per-cell; the raw parts are atomics so
+/// mutation through &Cell is sound (pre-slice form: static mut).
+pub(crate) struct SecurityLabels {
+    ptr: AtomicUsize,
+    len: AtomicUsize,
+}
+
+impl SecurityLabels {
+    pub(crate) const fn new() -> Self {
+        SecurityLabels {
+            ptr: AtomicUsize::new(0),
+            len: AtomicUsize::new(0),
+        }
+    }
+
+    fn install(&self, labels: &mut [u64]) {
+        self.ptr.store(labels.as_mut_ptr() as usize, Ordering::Release);
+        self.len.store(labels.len(), Ordering::Release);
+    }
+
+    #[inline]
+    fn read(&self, idx: usize) -> Option<u64> {
+        let len = self.len.load(Ordering::Acquire);
+        let ptr = self.ptr.load(Ordering::Acquire) as *const u64;
+        if idx < len {
+            // Safe: idx < len and the array is leaked (immortal)
+            Some(unsafe { core::ptr::read_volatile(ptr.add(idx)) })
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn write(&self, idx: usize, val: u64) {
+        let len = self.len.load(Ordering::Acquire);
+        let ptr = self.ptr.load(Ordering::Acquire) as *mut u64;
+        if idx < len {
+            unsafe { core::ptr::write_volatile(ptr.add(idx), val) }
+        }
+    }
+}
 
 /// Initialize the security-label array (called from init()).
 pub fn init_security_labels(limit: usize) {
     let labels: &'static mut [u64] =
         crate::kernel_tables::alloc_slice(limit).expect("security labels");
-    unsafe {
-        SECURITY_LABELS_PTR = labels.as_mut_ptr();
-        SECURITY_LABELS_LEN = labels.len();
-    }
+    cell().security_labels.install(labels);
 }
 
 #[inline]
 fn label_read(idx: usize) -> Option<u64> {
-    unsafe {
-        if idx < SECURITY_LABELS_LEN {
-            Some(core::ptr::read_volatile(SECURITY_LABELS_PTR.add(idx)))
-        } else {
-            None
-        }
-    }
+    cell().security_labels.read(idx)
 }
 
 #[inline]
 fn label_write(idx: usize, val: u64) {
-    unsafe {
-        if idx < SECURITY_LABELS_LEN {
-            core::ptr::write_volatile(SECURITY_LABELS_PTR.add(idx), val);
-        }
-    }
+    cell().security_labels.write(idx, val)
 }
 
 pub fn check_ifc(sender: ProcessId, receiver: ProcessId) -> bool {
@@ -1170,7 +1198,7 @@ pub fn check_ifc(sender: ProcessId, receiver: ProcessId) -> bool {
 
 /// Get a process's manifest (None = unrestricted)
 pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].manifest
@@ -1181,7 +1209,7 @@ pub fn get_manifest(pid: ProcessId) -> Option<ProcessManifest> {
 
 /// Set whether a process is held pending PolicyServer approval
 pub fn set_held_for_policy(pid: ProcessId, held: bool) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].held_for_policy = held;
@@ -1190,7 +1218,7 @@ pub fn set_held_for_policy(pid: ProcessId, held: bool) {
 
 /// Check if a process is held pending PolicyServer approval
 pub fn is_held_for_policy(pid: ProcessId) -> bool {
-    let sched = SCHEDULER.lock();
+    let sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         sched.processes[idx].held_for_policy
@@ -1203,7 +1231,7 @@ pub fn is_held_for_policy(pid: ProcessId) -> bool {
 /// Called from sys_wait_events when no event is immediately ready.
 /// Caller must hold the context for re-entry (save registers before calling).
 pub fn install_wait_and_block(pid: ProcessId, state: WaitEventsState) -> Result<(), &'static str> {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx >= table_capacity() || !sched.processes[idx].active {
         return Err("Process not found");
@@ -1216,7 +1244,7 @@ pub fn install_wait_and_block(pid: ProcessId, state: WaitEventsState) -> Result<
 /// Get the fired event result and saved result_ptr for a process.
 /// Clears the result after reading.
 pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         let result_ptr = sched.processes[idx].wait_events.result_ptr;
@@ -1228,7 +1256,7 @@ pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
 
 /// Resume all processes held for PolicyServer (graceful degradation on PolicyServer exit)
 pub fn resume_all_held_for_policy() {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     for i in 0..table_capacity() {
         if sched.processes[i].active && sched.processes[i].held_for_policy {
             sched.processes[i].held_for_policy = false;
@@ -1246,7 +1274,7 @@ pub fn resume_all_held_for_policy() {
 
 /// Update a process's saved context (for voluntary context switch)
 pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.context = Some(ctx);
     }
@@ -1255,7 +1283,7 @@ pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
 /// Check kernel stack guard canary for the current process.
 /// Panics immediately if the canary is corrupted (stack overflow).
 fn check_stack_guard_canary() {
-    let mut sched = match SCHEDULER.try_lock() {
+    let mut sched = match cell().scheduler.try_lock() {
         Some(guard) => guard,
         None => return,
     };
@@ -1287,7 +1315,7 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
 
     let cpu = crate::per_cpu::current_cpu_id() as usize;
 
-    let mut sched = match SCHEDULER.try_lock() {
+    let mut sched = match cell().scheduler.try_lock() {
         Some(guard) => guard,
         None => {
             if cpu < crate::acpi::MAX_CPUS {
@@ -1357,7 +1385,7 @@ pub fn idle_wait_for_switch() -> ! {
     loop {
         x86_64::instructions::hlt();
         let next = {
-            let mut sched = SCHEDULER.lock();
+            let mut sched = cell().scheduler.lock();
             match sched.schedule() {
                 SchedulerDecision::SwitchTo(next) => Some(next),
                 _ => None,
@@ -1370,7 +1398,7 @@ pub fn idle_wait_for_switch() -> ! {
 }
 
 pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: ProcessId) -> ! {
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
 
     // Get mutable references to old and new process contexts
     let old_context_ptr: *mut Option<ProcessContext> = if let Some(old) = old_pid {
@@ -1535,7 +1563,7 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
         | PageTableFlags::USER_ACCESSIBLE;
 
     // Get process's CR3 so we can map stack into its page tables
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     let process_cr3 = if let Some(entry) = sched.find_process(pid) {
         entry.cr3.ok_or("Process has no CR3")?
     } else {
@@ -1623,7 +1651,7 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     let kernel_stack_top_addr = kernel_alloc_base + (KERNEL_STACK_TOTAL_PAGES as u64 * PAGE_SIZE as u64);
 
     // Update scheduler entry with stack info and context
-    let mut sched = SCHEDULER.lock();
+    let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.stack_base = Some(stack_base);
         entry.kernel_stack_top = Some(kernel_stack_top_addr);

@@ -1,5 +1,10 @@
 use catalyst_verified::ProcessId;
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
+
+/// The per-cell state this module owns (SYNTHOS-085 slice (a)).
+#[inline]
+fn cell() -> &'static crate::cells::Cell {
+    crate::cells::current()
+}
 
 #[cfg(not(kani))]
 const MAX_FILES: usize = 128;
@@ -66,12 +71,12 @@ impl FileEntry {
     }
 }
 
-struct RamFs {
+pub(crate) struct RamFs {
     files: [FileEntry; MAX_FILES],
 }
 
 impl RamFs {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         RamFs {
             files: [FileEntry::empty(); MAX_FILES],
         }
@@ -238,13 +243,13 @@ impl FdEntry {
     }
 }
 
-struct FdTable {
+pub(crate) struct FdTable {
     pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
     entries: &'static mut [FdEntry],
 }
 
 impl FdTable {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         FdTable { pools: &mut [], entries: &mut [] }
     }
 
@@ -367,13 +372,11 @@ impl FdTable {
     }
 }
 
-static RAMFS: Mutex<RamFs> = Mutex::new(RamFs::new(), LockId::Ramfs);
-static FD_TABLE: Mutex<FdTable> = Mutex::new(FdTable::new(), LockId::FdTable);
 
 pub fn init() {
     // SYNTHOS-080 slice (b): boot allocation of the runtime-length
     // FD tables (must run before the first process's init_process_fds).
-    FD_TABLE.lock().alloc_tables(process_limit())
+    cell().fd_table.lock().alloc_tables(process_limit())
         .expect("ramfs: cannot allocate fd tables");
     log_info!("RamFS: Initialized (max ");
     crate::kprint::print_u64(MAX_FILES as u64);
@@ -383,17 +386,17 @@ pub fn init() {
 }
 
 pub fn init_process_fds(pid: ProcessId) -> Result<(), FsError> {
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     fdt.init_process(pid)
 }
 
 pub fn cleanup_fds(pid: ProcessId) {
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     fdt.cleanup_process(pid);
 }
 
 pub fn open(pid: ProcessId, name: &[u8], flags: u32) -> Result<u32, FsError> {
-    let mut fs = RAMFS.lock();
+    let mut fs = cell().ramfs.lock();
     let access = flags & 0xFF;
     if access == 0 || access > O_RDWR {
         return Err(FsError::InvalidArgument);
@@ -416,12 +419,12 @@ pub fn open(pid: ProcessId, name: &[u8], flags: u32) -> Result<u32, FsError> {
 
     drop(fs);
 
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     fdt.alloc_fd(pid, file_idx, flags)
 }
 
 pub fn read(pid: ProcessId, fd: u32, buf: &mut [u8]) -> Result<usize, FsError> {
-    let fdt = FD_TABLE.lock();
+    let fdt = cell().fd_table.lock();
     let fde = fdt.get_fd(pid, fd)?;
     if fde.flags & 0xFF == O_WRONLY {
         return Err(FsError::PermissionDenied);
@@ -430,11 +433,11 @@ pub fn read(pid: ProcessId, fd: u32, buf: &mut [u8]) -> Result<usize, FsError> {
     let offset = fde.offset;
     drop(fdt);
 
-    let fs = RAMFS.lock();
+    let fs = cell().ramfs.lock();
     let bytes_read = fs.read_data(file_index, offset, buf);
     drop(fs);
 
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     if let Ok(fde) = fdt.get_fd_mut(pid, fd) {
         fde.offset += bytes_read as u64;
     }
@@ -443,7 +446,7 @@ pub fn read(pid: ProcessId, fd: u32, buf: &mut [u8]) -> Result<usize, FsError> {
 }
 
 pub fn write(pid: ProcessId, fd: u32, data: &[u8]) -> Result<usize, FsError> {
-    let fdt = FD_TABLE.lock();
+    let fdt = cell().fd_table.lock();
     let fde = fdt.get_fd(pid, fd)?;
     if fde.flags & 0xFF == O_RDONLY {
         return Err(FsError::PermissionDenied);
@@ -452,11 +455,11 @@ pub fn write(pid: ProcessId, fd: u32, data: &[u8]) -> Result<usize, FsError> {
     let offset = fde.offset;
     drop(fdt);
 
-    let mut fs = RAMFS.lock();
+    let mut fs = cell().ramfs.lock();
     let bytes_written = fs.write_data(file_index, offset, data)?;
     drop(fs);
 
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     if let Ok(fde) = fdt.get_fd_mut(pid, fd) {
         fde.offset += bytes_written as u64;
     }
@@ -465,12 +468,12 @@ pub fn write(pid: ProcessId, fd: u32, data: &[u8]) -> Result<usize, FsError> {
 }
 
 pub fn close(pid: ProcessId, fd: u32) -> Result<(), FsError> {
-    let mut fdt = FD_TABLE.lock();
+    let mut fdt = cell().fd_table.lock();
     fdt.close_fd(pid, fd)
 }
 
 pub fn stat(name: &[u8]) -> Result<(u64, u64), FsError> {
-    let fs = RAMFS.lock();
+    let fs = cell().ramfs.lock();
     match fs.find_file(name) {
         Some(idx) => Ok(fs.stat_file(idx)),
         None => Err(FsError::FileNotFound),

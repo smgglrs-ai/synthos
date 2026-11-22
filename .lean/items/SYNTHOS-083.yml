@@ -1,0 +1,96 @@
+id: "SYNTHOS-083"
+title: "Heterogeneous-core hard RT: speed-normalized admission and capability sets"
+status: planned
+priority: medium
+effort: XL
+component: catalyst scheduler + catalyst-verified + formal specs
+scope:
+  - 'catalyst/src/rt.rs'
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/topology.rs'
+  - 'catalyst-verified/src/rt_model.rs'
+  - 'formal/tla/RTScheduler.tla'
+depends_on: ['SYNTHOS-082']
+description: |
+  Extend the SYNTHOS-082 hard-RT guarantee from uniform-speed
+  SMP to heterogeneous cores: big.LITTLE-style asymmetric CPU
+  clusters, per-core clock domains, and (the hard case) DVFS.
+
+  ## Why it is a separate item, not a slice
+
+  The 082 utilization test assumes wcet/period is a single
+  number. On asymmetric cores the same task has a different
+  worst-case execution time on every CPU speed class, so:
+
+  - Utilization becomes per-(task, CPU-class): U(task, cpu) =
+    wcet(task, class_of(cpu)) / period.
+  - Admission must test the ASSIGNED cpu's class, and migration
+    between classes invalidates the arithmetic — a task admitted
+    on a fast core and demoted/migrated to a slow one can miss
+    deadlines the kernel promised. So migration of RT tasks
+    between speed classes must be either forbidden (pin to
+    class, availability loss) or treated as release-and-readmit
+    (deadline guarantee resets at the boundary — formalize what
+    is promised across the transition).
+  - DVFS is the nasty case: cpu speed is a function of time, not
+    a static class. Honest options: (1) DVFS-disabled while any
+    RT task is admitted on the core (kernel enforces; simplest
+    sound policy), (2) DVFS-aware admission with speed-change
+    latency folded into the margin (requires platform timing
+    evidence from SYNTHOS-071-class bring-up). Start with (1);
+    (2) only with measured hardware.
+
+  ## Design sketch
+
+  - topology.rs: boot-time CPU topology table (core id, speed
+    class, capacity weight), populated from CPUID/ACPI/firmware
+    on x86_64 and device tree on aarch64 (ties into SYNTHOS-084).
+  - Capability-style CPU sets: an RT admission request may
+    constrain the allowed speed classes (e.g. "fast cores only"),
+    admission picks the class; pinning then follows 082's
+    partitioned model within the class.
+  - First-fit packing from 082 generalizes to class-aware
+    first-fit; same honesty note — can reject admissible sets,
+    never admits inadmissible ones.
+
+  ## Verification stack
+
+  - catalyst-verified (Verus): speed-normalized utilization
+    arithmetic, overflow-safe, plus the migration-boundary
+    theorem (no promised deadline spans a class migration).
+  - TLA+: extend RTScheduler with per-class speed; prove the
+    deadline property per class, and the reset semantics at
+    migration boundaries.
+  - Kani: harnesses on class-aware admission and the
+    DVFS-lockout enforcement (any RT admission on a core with
+    dynamic frequency must observe the lockout).
+
+  ## Slices
+
+  - (a) topology table + speed classes, static asymmetry only
+    (no DVFS), class-aware admission.
+  - (b) Migration policy: pin-to-class vs release-and-readmit
+    (decide by gauntlet + proof cost).
+  - (c) Formal proofs for the above.
+  - (d) DVFS lockout policy, then (only with hardware evidence)
+    DVFS-aware admission.
+
+  ## Honest-gap ledger
+
+  - Real heterogeneous x86_64 dev hardware is scarce; much of
+    this lands conceptually ahead of validation. QEMU can model
+    asymmetric clusters (heterogeneous -cpu instances) —
+    validation plan must state clearly what is QEMU-modeled
+    truth vs hardware truth. Consider gating on aarch64 (084)
+    where big.LITTLE is real.
+  - Speed-class capacities are calibration numbers, not
+    theorems; like WCET they are enforced assumptions. The
+    demotion mechanism from 082 must extend to capacity
+    violations (a core that proves slower than its class
+    degrades the whole class's admissions).
+notes: |
+  - 2026-11-20: Split out of SYNTHOS-082's honest-gap ledger per
+    user directive (dedicated items for heterogeneous cores and
+    multi-arch). 082's guarantee is per-CPU-uniform-speed; this
+    item is the generalization. Do not start before 082 slice
+    (c) lands — the uniprocessor theorem is its foundation.

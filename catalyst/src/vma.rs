@@ -5,7 +5,12 @@
 //! deadlocks when the page fault handler fires during scheduler operations.
 
 use catalyst_verified::ProcessId;
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
+
+/// The per-cell state this module owns (SYNTHOS-085 slice (a)).
+#[inline]
+fn cell() -> &'static crate::cells::Cell {
+    crate::cells::current()
+}
 
 /// SYNTHOS-080 slice (b): runtime-length, sized at boot (init()).
 #[cfg(not(kani))]
@@ -51,13 +56,13 @@ impl Vma {
     }
 }
 
-struct VmaTableInner {
+pub(crate) struct VmaTableInner {
     pools: &'static mut [catalyst_verified::typed_pool::TypedPool],
     entries: &'static mut [Vma],
 }
 
 impl VmaTableInner {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         VmaTableInner { pools: &mut [], entries: &mut [] }
     }
 
@@ -85,11 +90,10 @@ impl VmaTableInner {
 
 /// Boot allocation of the runtime-length VMA tables.
 pub fn init() {
-    VMA_TABLE.lock().alloc_tables(process_limit())
+    cell().vma_table.lock().alloc_tables(process_limit())
         .expect("vma: cannot allocate tables");
 }
 
-static VMA_TABLE: Mutex<VmaTableInner> = Mutex::new(VmaTableInner::new(), LockId::VmaTable);
 
 pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
@@ -98,7 +102,7 @@ pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
     }
     let frame = crate::memory::allocate_frame()
         .map_err(|_| "VMA pool: out of memory")?;
-    let mut table = VMA_TABLE.lock();
+    let mut table = cell().vma_table.lock();
     table.pools[idx].add_page(frame.as_usize() as u64);
     Ok(())
 }
@@ -109,7 +113,7 @@ pub fn cleanup_vmas(pid: ProcessId) {
         return;
     }
 
-    let mut table = VMA_TABLE.lock();
+    let mut table = cell().vma_table.lock();
     let mut pages = [0u64; 4];
     let count = table.pools[idx].destroy(&mut pages);
     for page in pages.iter().take(count) {
@@ -133,7 +137,7 @@ pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_page
         return Err("PID out of range");
     }
 
-    let mut table = VMA_TABLE.lock();
+    let mut table = cell().vma_table.lock();
     let handle = table.pools[idx].allocate()
         .ok_or("VMA table full for process")?;
     let slot = handle.index();
@@ -167,7 +171,7 @@ pub fn find_vma(pid: ProcessId, addr: u64) -> Option<Vma> {
         return None;
     }
 
-    let table = VMA_TABLE.lock();
+    let table = cell().vma_table.lock();
     let row = table.row(idx);
     for entry in &table.entries[row] {
         if entry.contains(addr) {
@@ -190,7 +194,7 @@ pub fn record_mapped_page(pid: ProcessId, addr: u64) -> bool {
         return false;
     }
 
-    let mut table = VMA_TABLE.lock();
+    let mut table = cell().vma_table.lock();
     let row = table.row(idx);
     for entry in &mut table.entries[row] {
         if entry.contains(addr) {

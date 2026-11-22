@@ -1,0 +1,99 @@
+id: "SYNTHOS-084"
+title: "Multi-arch port: aarch64 bring-up (generic timer, GICv3, MMU)"
+status: planned
+priority: medium
+effort: XL
+component: catalyst kernel + bootloader
+scope:
+  - 'x86_64-synthos-catalyst.json'  # arch-neutral target split
+  - 'catalyst/src/arch/'
+  - 'bootloader-uefi/src/'
+  - 'scripts/'
+depends_on: ['SYNTHOS-082']
+description: |
+  Port the kernel to aarch64 so the (arch-neutral) verification
+  investment — TLA+ specs, Verus models, Kani harnesses on
+  scheduler/IPC/paging logic — covers a second architecture, and
+  so SYNTHOS-083's heterogeneous-core work has real big.LITTLE
+  hardware to target.
+
+  ## Current x86_64 coupling points (audit-first)
+
+  The kernel is not arch-abstracted today. Known couplings, in
+  bring-up dependency order:
+
+  1. Boot path: UEFI bootloader (x86_64 PE, x86 long-mode jump,
+     PML4 tables in bootloader-uefi/src/paging.rs). aarch64 UEFI
+     (AArch64 PE, EL2/EL1 drop, exception vectors) is a parallel
+     implementation, not a patch.
+  2. Interrupts: PIC + LAPIC timer + IOAPIC → GICv3 distributor/
+     redistributor + architected generic timer (CNTPS/CNTP).
+     The ~10 Hz LAPIC tick (100+ Hz after 082) maps to the
+     generic timer's CVAL/TVAL comparator.
+  3. Context switch: x86_64 frame push/pop, CR3, FXSAVE → aarch64
+     callee-saved regs, TTBR0/TTBR1, FPU/NEON save. The scheduler
+     core (tick_quantum_step, EDF run queue from 082) stays
+     untouched — that is the payoff of the 080 core-extraction
+     pattern.
+  4. Per-CPU: GS-slot inline asm → TPIDR_EL0/EL1.
+  5. Paging: PML4/PDPT/PT with the phys window at PML4[256] →
+     aarch64 48-bit VA TTBR, 1GB/2MB/4KB granule; user_vaddr_valid
+     bounds logic (48MB user base, phys window) needs
+     arch-specific address-layout constants behind an
+     arch::layer.
+  6. Serial: COM1 port I/O → PL011 (QEMU virt model).
+  7. Runtime asm: compiler_builtins are arch-fine; inline asm in
+     per_cpu, interrupts, syscall entry (syscall instruction vs
+     SVC/AArch64 exception vector) needs arch cfg-split.
+  8. Kani note: --ignore-global-asm stays; per-cpu inline-asm
+     Kani models (cpu() -> 0 pattern) already isolate the one
+     known-unsound-under-Kani read.
+
+  ## What ports for free
+
+  The entire catalyst-verified crate (pure Rust reference
+  models), the TLA+ specs, the IPC/memory policy logic, the
+  polymer loader format (arch field in manifest may be needed),
+  kernel_tables bump allocator, system_limits derivation. The
+  host-test target (55 tests, from 080 close-out) is arch-neutral
+  and is the port's first gate.
+
+  ## Slices
+
+  - (a) arch module split: extract x86_64 specifics behind
+    cfg/arch modules with trait-or-cfg boundaries chosen to keep
+    the existing Kani/Verus harness paths unchanged; full
+    gauntlet re-run on x86_64 (zero behavior change).
+  - (b) QEMU virt aarch64 boot to serial: EL2 drop, exception
+    vectors, PL011 hello, page tables, kernel heap.
+  - (c) Scheduling on aarch64: generic timer tick, context
+    switch, single user process; boot test + flood test ports.
+  - (d) IPC + polymer loader on aarch64; multi-core via PSCI.
+  - (e) big.LITTLE topology surface for SYNTHOS-083 (QEMU
+    heterogeneous -cpu clusters first, real hardware after).
+
+  ## Honest-gap ledger
+
+  - Verification does NOT transfer automatically: Kani/Verus
+    prove the arch-neutral logic, but the arch layers (context
+    switch asm, GIC handling, page-table walks) are exactly the
+    parts that get no formal proof on x86_64 today either.
+    Gauntlet coverage (boot xN, churn, deadline tests) is the
+    safety net there; say so rather than implying "proved on
+    aarch64".
+  - The TLA+ boot/interrupt specs describe the x86 flow; the
+    aarch64 exception model needs its own (or an explicit
+    decision that boot-path specs stay x86-only).
+  - Fishtank is x86_64; aarch64 runs will be QEMU-emulated
+    until real hardware exists (slow gauntlets — plan timeouts
+    accordingly, serial-only evidence at first).
+notes: |
+  - 2026-11-20: Split out of SYNTHOS-082's honest-gap ledger per
+    user directive. Priority medium: it is an enabler for 083's
+    hardware story and a forcing function for arch hygiene, but
+    082's guarantee work stands alone on x86_64.
+  - The polymer-link signing chain and monomer build
+    (build-monomers.sh) must grow per-arch target selection
+    early in slice (b) — manifest arch field, else
+    empty-manifest-style silent failures (SYNTHOS-081 lesson)
+    will recur on mixed builds.

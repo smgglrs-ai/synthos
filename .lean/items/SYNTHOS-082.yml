@@ -1,0 +1,157 @@
+id: "SYNTHOS-082"
+title: "Hard real-time scheduling: EDF with admission control and formal deadline proofs"
+status: planned
+priority: high
+effort: XL
+component: catalyst scheduler + catalyst-verified + formal specs
+scope:
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/rt.rs'
+  - 'catalyst/src/syscalls/rt.rs'
+  - 'catalyst-verified/src/rt_model.rs'
+  - 'formal/tla/RTScheduler.tla'
+  - 'scripts/test-rt-deadlines.sh'
+depends_on: ['SYNTHOS-080', 'SYNTHOS-085']
+description: |
+  Add a hard real-time scheduling policy with PROVEN deadline
+  guarantees — not "fast enough" heuristics. The kernel currently
+  runs round-robin with aging (tick_quantum_step); RT tasks get
+  no bound beyond the full round-robin cycle. This item makes the
+  bound a theorem.
+
+  ## Design (decisions up front, revisit only with evidence)
+
+  - **EDF, uniprocessor, fully preemptive at tick granularity.**
+    EDF is optimal for this model (Liu & Layland 1973; utilization
+    bound 100% vs RM's ~69.3%), which is what makes a hard
+    guarantee provable at all: admission control reduces to the
+    exact utilization test U <= 1 with deadline = period
+    (implicit deadlines, constrained system start).
+  - **Admission control is the guarantee.** A task may only become
+    RT via a new syscall (sys_rt_admit(period, wcet)); admission
+    REJECTS when U_existing + wcet/period > 1 (safety margin
+    policy-configurable, default U_max = 0.95 to bound non-RT
+    starvation of timer/kernel work). The theorem: every admitted
+    task meets every deadline, PROVIDED wcet is not exceeded —
+    enforced by demotion (see below).
+  - **Demotion on WCET overrun.** The kernel cannot verify user
+    WCET claims, but it CAN enforce them: an RT task that exceeds
+    its declared wcet in a period is demoted to round-robin for
+    that period (or permanently after N overruns — decide via
+    gauntlet). This converts the "wcet assumption" into an
+    enforced kernel invariant rather than an honest gap.
+  - **Preemption points.** RT tasks preempt at: timer tick,
+    syscall return, and IRQ-return. No mid-quantum preemption in
+    slice 1 (tick granularity = LAPIC ~10 Hz today — MUST be
+    raised for meaningful periods; see slices).
+  - **Per-CPU, but prove the BSP case first.** The existing
+    scheduler is per-CPU (per_cpu_current[]); RT tasks are pinned
+    to the admitting CPU. Slices 1-3 prove the single-CPU system;
+    multi-CPU is slice 4, which builds on the SYNTHOS-085 cell
+    architecture: RT admission is per-cell, partitioned-EDF
+    within each cell, and the hard guarantee composes across
+    cells because cell isolation (not a shared-kernel margin)
+    provides the temporal separation. Within a cell, per-CPU
+    pinning + per-CPU admission IS partitioned EDF — the
+    standard multiprocessor hard-RT scheme, chosen deliberately.
+    GLOBAL EDF (shared run queue, migratable tasks) is rejected:
+    the Dhall effect makes multiprocessor global-EDF bounds
+    strictly below m x capacity, breaking the clean guarantee.
+    Cost of partitioning: no load balancing, bin-packing onto
+    CPUs is NP-hard (first-fit heuristic at admission, noted as
+    honest gap — it can reject admissible sets, never admit
+    inadmissible ones, so the theorem is safe).
+
+  ## Verification stack (mirrors SYNTHOS-080's three strata)
+
+  1. **TLA+ (RTScheduler.tla):** the schedulability theorem as a
+     temporal property — every admitted job completes by its
+     absolute deadline, checked by TLC on bounded instances and
+     Apalache on symbolic ones. Prove the demotion path does not
+     break the invariant (a demoted task vacuously satisfies its
+     guarantee). Redundant with the model proof; both required.
+  2. **catalyst-verified (rt_model.rs, Verus):** reference model
+     of the run-queue + admission arithmetic — utilization
+     monotonically tracked, admission rejects iff U would exceed
+     U_max, deadlines ordered correctly in the EDF queue. Verus
+     proofs of the arithmetic (overflow-safe utilization sum,
+     deadline comparison totality). Proof bound may differ from
+     deployed constants (existing convention).
+  3. **Kani (catalyst/src/rt.rs):** harnesses on the deployed
+     code — admission control invariants under symbolic task
+     sets, EDF queue ordering under symbolic enqueue/dequeue
+     interleavings, demotion boundary (exactly-at-wcet does not
+     demote, wcet+1 does). Full-crate sweep discipline as in 080.
+
+  ## Slices
+
+  - **(a) Tick rate + RT core:** raise LAPIC timer to 100+ Hz
+    (boot test must stay green; MNIST perf watched), rt.rs with
+    per-CPU EDF run queue, admission, demotion. Round-robin
+    remains the policy for non-RT tasks and runs only when no RT
+    task is ready (EDF strictly above RR in the schedule path).
+  - **(b) Syscall + gauntlet:** sys_rt_admit / sys_rt_release
+    (capability-gated like sys_shm), test-rt-deadlines.sh: a user
+    program with 3 RT tasks at staggered periods asserting zero
+    missed deadlines over N periods, plus a flood of overrunning
+    tasks proving demotion protects the good citizens. Boot ×N,
+    MNIST, process-limit flood re-run.
+  - **(c) Formal proofs:** TLA+ model + TLC/Apalache checks,
+    Verus reference model, Kani harnesses. Any harness that
+    proves intractable goes through the 080 re-scoping playbook
+    (pure-core extraction, loop-free restatement, quantified
+    predicates, composed-model reduction) — NO stubbing, NO
+    solver-limit masking; honest #[cfg(test)] conversion as last
+    resort with an in-item TLA+ redundancy note.
+  - **(d) Multi-CPU accounting:** per-CPU capacity test; only if
+    a real workload demands it.
+
+  ## Honest-gap ledger (fill as discovered)
+
+  - SCOPE — heterogeneous cores (big.LITTLE, asymmetric clock
+    domains) and DVFS: OUT OF SCOPE for this item. The
+    utilization test assumes uniform CPU speed; speed-normalized
+    per-(task, CPU) wcet is a real extension with real proof
+    work, not a margin tweak. The U_max margin does NOT cover it.
+  - SCOPE — multi-arch: the verification stack (TLA+/Verus/Kani
+    on scheduler logic) is arch-neutral, but the kernel is
+    x86_64-only (LAPIC timer, GS per-CPU slots, UEFI boot). An
+    aarch64 port is a separate XL item (GIC, generic timer, MMU)
+    that must land before RT means anything there.
+  - First-fit partitioning (slice d) can REJECT admissible task
+    sets (packing is NP-hard) — availability loss, not a safety
+    issue; the guarantee direction is unaffected.
+  - WCET claims by user programs are untrusted inputs; the
+    demotion mechanism bounds the damage but a deliberately
+    lying task can cause ONE missed deadline before demotion
+    (first-offense window). Record and decide if a stricter
+    enforcement (wcet = hard kill) is wanted.
+  - Interrupt storms and SMI (on real hardware) consume capacity
+    invisible to the utilization test; SYNTHOS-071 hardware
+    bring-up is the natural place to measure this. The U_max
+    margin is the current mitigation.
+
+notes: |
+  - 2026-11-20: Item drafted from SYNTHOS-080 close-out discussion.
+    User directive: HARD guarantees with formal proof — soft
+    "latency-bounded tiers" explicitly rejected. The
+    admission-control framing is what makes the guarantee
+    provable: the kernel doesn't promise deadlines to tasks it
+    didn't admit, and it enforces (via demotion) the one
+    assumption the proof rests on (wcet).
+  - 2026-11-20: depends_on extended with SYNTHOS-085 (cell
+    architecture) per user directive — multi-CPU slice (d) builds
+    on cells rather than shared-kernel per-CPU accounting.
+    Slices (a)-(c) are per-cell/single-CPU work and only need
+    085's slice (a) (de-globalization) to land first.
+  - Related prior art in-repo: SYNTHOS-031 (Redox EEVDF watch —
+    EEVDF is a throughput/interactivity heuristic, NOT a hard
+    guarantee; recorded there that we deliberately diverge).
+    The schedrs-style context-switch latency measurement
+    methodology from 031 is directly reusable for slice (b)'s
+    gauntlet.
+  - SYNTHOS-080's runtime-length tables and with_capacity
+    (test/kani) pattern are the template for the RT run queue's
+    host-test/Kani story; scheduler.rs cpu() is already pinned
+    to BSP under test/kani, which is exactly what slices 1-3's
+    proofs assume.

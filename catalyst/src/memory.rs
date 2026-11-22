@@ -6,33 +6,39 @@
 //! with the kernel's runtime environment.
 
 use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr, PageFrame, PAGE_SIZE};
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
+use core::sync::atomic::Ordering;
 use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
 /// Wrapper for allocator pointer to implement Send/Sync
 /// Safety: The bootloader-provided allocator is valid for kernel lifetime
-struct AllocatorPtr(*mut DynamicPageFrameAllocator);
+pub(crate) struct AllocatorPtr(*mut DynamicPageFrameAllocator);
 unsafe impl Send for AllocatorPtr {}
 unsafe impl Sync for AllocatorPtr {}
 
-struct FixedAllocatorPtr(*mut PageFrameAllocator);
+pub(crate) struct FixedAllocatorPtr(*mut PageFrameAllocator);
 unsafe impl Send for FixedAllocatorPtr {}
 unsafe impl Sync for FixedAllocatorPtr {}
 
 /// Global physical memory allocator (pointer to bootloader-provided allocator)
-static FRAME_ALLOCATOR: Mutex<Option<AllocatorPtr>> = Mutex::new(None, LockId::FrameAllocator);
+/// Frame allocator for THIS cell (SYNTHOS-085 slice (a)):
+/// module static before; cell 0 is the former global instance.
+#[inline]
+fn cell() -> &'static crate::cells::Cell {
+    crate::cells::current()
+}
+
 
 /// Base address of the managed memory region
 /// Frame numbers are offsets from this base
-static mut FRAME_BASE_ADDR: usize = 0;
+
 
 /// Number of frames reserved for page table structures
 
 /// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
-static PT_FRAME_ALLOCATOR: Mutex<Option<FixedAllocatorPtr>> = Mutex::new(None, LockId::PtFrameAllocator);
+
 
 /// Base address of the page-table frame pool
-static mut PT_FRAME_BASE_ADDR: usize = 0;
+
 
 /// Memory management error types
 #[derive(Debug)]
@@ -62,7 +68,7 @@ pub fn init(boot_info: &'static BootInfo) {
     }
 
     let allocator_mut_ptr = allocator_ptr as *mut DynamicPageFrameAllocator;
-    unsafe { FRAME_BASE_ADDR = boot_info.frame_base_addr as usize; }
+    cell().frame_base_addr.store(boot_info.frame_base_addr as usize, Ordering::Release);
 
     // SYNTHOS-080 slice (b): reserve the low window above the PT pool
     // from the main frame allocator, BEFORE any allocation. Two
@@ -77,7 +83,7 @@ pub fn init(boot_info: &'static BootInfo) {
     //    kernel state (slice (o) root cause — kernel stacks and the
     //    PT-pool struct at 40MB+ aliased to fb backing).
     {
-        let base = unsafe { FRAME_BASE_ADDR };
+        let base = cell().frame_base_addr.load(Ordering::Acquire);
         let lo_addr = crate::kernel_tables::TABLES_BASE;
         // The FULL legal user identity range, not just the code hole
         // (USER_MIN + SPAN = 40MB left [40MB,48MB) allocatable AND
@@ -94,7 +100,7 @@ pub fn init(boot_info: &'static BootInfo) {
         }
     }
 
-    *FRAME_ALLOCATOR.lock() = Some(AllocatorPtr(allocator_mut_ptr));
+    *cell().frame_allocator.lock() = Some(AllocatorPtr(allocator_mut_ptr));
 
     log_debug_val!("  Memory: base=", hex boot_info.frame_base_addr);
 
@@ -154,7 +160,7 @@ pub fn init(boot_info: &'static BootInfo) {
     // mark the pool frames used there so data allocations can never
     // hand them out.
     {
-        let base = unsafe { FRAME_BASE_ADDR };
+        let base = cell().frame_base_addr.load(Ordering::Acquire);
         if base < PT_POOL_END {
             let lo = if PT_POOL_BASE > base { (PT_POOL_BASE - base) / PAGE_SIZE } else { 0 };
             let hi = (PT_POOL_END - base) / PAGE_SIZE;
@@ -165,8 +171,8 @@ pub fn init(boot_info: &'static BootInfo) {
         }
     }
 
-    unsafe { PT_FRAME_BASE_ADDR = PT_POOL_BASE; }
-    *PT_FRAME_ALLOCATOR.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
+    cell().pt_frame_base_addr.store(PT_POOL_BASE, Ordering::Release);
+    *cell().pt_frame_allocator.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
 
     log_debug!("PT pool: initialized (low identity range)\n\r");
     log_debug_val!("  PT pool: base=", hex PT_POOL_BASE as u64);
@@ -203,7 +209,7 @@ fn find_largest_usable_region(regions: &MemoryRegions) -> (usize, usize) {
 /// Returns the physical address of the allocated frame, or MemoryError::OutOfMemory
 /// if no frames are available. The frame is zeroed before return.
 pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     match allocator.as_ref() {
         Some(AllocatorPtr(ptr)) => {
@@ -211,7 +217,7 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
             match alloc.alloc() {
                 Some(frame) => {
                     let offset_addr = frame.to_phys_addr().as_usize();
-                    let absolute_addr = unsafe { FRAME_BASE_ADDR + offset_addr };
+                    let absolute_addr = cell().frame_base_addr.load(Ordering::Acquire) + offset_addr;
                     unsafe {
                         core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
                     }
@@ -239,12 +245,12 @@ pub fn alloc_frame() -> Option<PhysAddr> {
 /// - The frame is no longer in use
 /// - No references to the frame's memory exist
 pub unsafe fn free_frame(addr: PhysAddr) {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
         let alloc = &mut **ptr;
         let absolute_addr = addr.as_usize();
-        let offset_addr = absolute_addr - FRAME_BASE_ADDR;
+        let offset_addr = absolute_addr - cell().frame_base_addr.load(Ordering::Acquire);
         let frame = PhysAddr::new(offset_addr).to_page_frame();
         if !alloc.is_allocated(frame) {
             log_error!("double-free detected on frame ");
@@ -297,14 +303,14 @@ pub fn contiguous_frame_index(frame_base: usize, block_addr: usize) -> usize {
 ///
 /// Returns the physical address of the first frame in the contiguous block.
 pub fn allocate_contiguous_frames(count: usize) -> Result<PhysAddr, MemoryError> {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     match allocator.as_ref() {
         Some(AllocatorPtr(ptr)) => {
             let alloc = unsafe { &mut **ptr };
             match alloc.alloc_contiguous(count) {
                 Some(frame) => {
-                    let base = unsafe { FRAME_BASE_ADDR };
+                    let base = cell().frame_base_addr.load(Ordering::Acquire);
                     Ok(PhysAddr::new(contiguous_block_addr(base, frame.as_usize())))
                 }
                 None => Err(MemoryError::OutOfMemory),
@@ -326,19 +332,19 @@ pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
 /// - The block was previously allocated by allocate_contiguous_frames()
 /// - All frames in the block are no longer in use
 pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     if let Some(AllocatorPtr(ptr)) = allocator.as_ref() {
         let alloc = &mut **ptr;
         let absolute_addr = addr.as_usize();
-        let base = unsafe { FRAME_BASE_ADDR };
+        let base = cell().frame_base_addr.load(Ordering::Acquire);
         let frame = PageFrame::new(contiguous_frame_index(base, absolute_addr));
         alloc.free_contiguous(frame, count);
     }
 }
 
 /// Allocate a physical page frame from the page-table pool
-static PT_ALLOC_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 
 /// SYNTHOS-080 slice (n): the fixed low-identity PT-pool range
 /// (phys 6-16MB). Every frame `allocate_pt_frame` has ever handed out
@@ -378,10 +384,7 @@ pub fn is_pt_pool_frame(phys: u64) -> bool {
 /// disk programs freed desktop-session's live LOAD_BUF tables) and
 /// creator-dies-first (desktop exits while its spawned programs still
 /// hold the inherited mappings).
-static SHARE_COUNTS: [core::sync::atomic::AtomicU16; (PT_POOL_END - PT_POOL_BASE) / 4096] = {
-    const INIT: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
-    [INIT; (PT_POOL_END - PT_POOL_BASE) / 4096]
-};
+
 
 fn pool_frame_index(phys: u64) -> Option<usize> {
     let p = phys as usize;
@@ -414,11 +417,11 @@ pub fn note_pml4_entry_cloned(subtree_root_phys: u64) {
     if let Some(idx) = pool_frame_index(subtree_root_phys) {
         // First clone counts creator + child (0 -> 2); every further
         // clone adds one more referencing tree.
-        if SHARE_COUNTS[idx]
+        if cell().share_counts[idx]
             .compare_exchange(0, 2, Ordering::Relaxed, Ordering::Relaxed)
             .is_err()
         {
-            SHARE_COUNTS[idx].fetch_add(1, Ordering::Relaxed);
+            cell().share_counts[idx].fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -431,11 +434,11 @@ pub fn release_pml4_entry_ref(subtree_root_phys: u64) -> bool {
     use core::sync::atomic::Ordering;
     match pool_frame_index(subtree_root_phys) {
         Some(idx) => {
-            let n = SHARE_COUNTS[idx].load(Ordering::Relaxed);
+            let n = cell().share_counts[idx].load(Ordering::Relaxed);
             match release_count(n) {
                 None => true,
                 Some(_) => {
-                    SHARE_COUNTS[idx].fetch_sub(1, Ordering::Relaxed);
+                    cell().share_counts[idx].fetch_sub(1, Ordering::Relaxed);
                     false
                 }
             }
@@ -449,16 +452,16 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     // lock is released before anything else — FrameAllocator and
     // PtFrameAllocator are both level-0 leaf locks (LOCK_ORDER.md).
     {
-        let allocator = PT_FRAME_ALLOCATOR.lock();
+        let allocator = cell().pt_frame_allocator.lock();
 
         match allocator.as_ref() {
             Some(FixedAllocatorPtr(ptr)) => {
                 let alloc = unsafe { &mut **ptr };
                 match alloc.alloc() {
                     Some(frame) => {
-                        let _count = PT_ALLOC_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                        let _count = cell().pt_alloc_count.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
                         let offset_addr = frame.to_phys_addr().as_usize();
-                        let absolute_addr = unsafe { PT_FRAME_BASE_ADDR + offset_addr };
+                        let absolute_addr = cell().pt_frame_base_addr.load(Ordering::Acquire) + offset_addr;
                         unsafe { core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096); }
                         return Ok(PhysAddr::new(absolute_addr));
                     }
@@ -476,7 +479,7 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     // a user mapping and fault the kernel mid-map (observed on the
     // GPU framebuffer path). The pool is 2560 frames (5x the old
     // 512); exhaustion is a clean mapping failure instead.
-    let count = PT_ALLOC_COUNT.load(core::sync::atomic::Ordering::Relaxed);
+    let count = cell().pt_alloc_count.load(core::sync::atomic::Ordering::Relaxed);
     crate::serial_println!("PT pool exhausted after {} allocations — mapping fails cleanly (no unsafe fallback)", count);
     Err(MemoryError::OutOfMemory)
 }
@@ -493,12 +496,12 @@ pub fn alloc_pt_frame() -> Option<PhysAddr> {
 /// - The frame was previously allocated by allocate_pt_frame()
 /// - The frame is no longer referenced by any active page table
 pub unsafe fn free_pt_frame(addr: PhysAddr) {
-    let allocator = PT_FRAME_ALLOCATOR.lock();
+    let allocator = cell().pt_frame_allocator.lock();
 
     if let Some(FixedAllocatorPtr(ptr)) = allocator.as_ref() {
         let alloc = &mut **ptr;
         let absolute_addr = addr.as_usize();
-        let offset_addr = absolute_addr - PT_FRAME_BASE_ADDR;
+        let offset_addr = absolute_addr - cell().pt_frame_base_addr.load(Ordering::Acquire);
         let frame = PhysAddr::new(offset_addr).to_page_frame();
         alloc.free(frame);
     }
@@ -508,7 +511,7 @@ pub unsafe fn free_pt_frame(addr: PhysAddr) {
 ///
 /// Returns (free_frames, allocated_frames)
 pub fn get_pt_pool_stats() -> (usize, usize) {
-    let allocator = PT_FRAME_ALLOCATOR.lock();
+    let allocator = cell().pt_frame_allocator.lock();
 
     match allocator.as_ref() {
         Some(FixedAllocatorPtr(ptr)) => {
@@ -541,14 +544,14 @@ unsafe impl x86_64::structures::paging::FrameAllocator<x86_64::structures::pagin
 ///
 /// This is primarily for testing and debugging.
 pub fn is_frame_allocated(addr: PhysAddr) -> bool {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     match allocator.as_ref() {
         Some(AllocatorPtr(ptr)) => {
             let alloc = unsafe { &**ptr };
             // Convert absolute address back to offset
             let absolute_addr = addr.as_usize();
-            let offset_addr = unsafe { absolute_addr - FRAME_BASE_ADDR };
+            let offset_addr = absolute_addr - cell().frame_base_addr.load(Ordering::Acquire);
             let frame = PhysAddr::new(offset_addr).to_page_frame();
             alloc.is_allocated(frame)
         }
@@ -560,7 +563,7 @@ pub fn is_frame_allocated(addr: PhysAddr) -> bool {
 ///
 /// Returns (free_frames, allocated_frames)
 pub fn get_memory_stats() -> (usize, usize) {
-    let allocator = FRAME_ALLOCATOR.lock();
+    let allocator = cell().frame_allocator.lock();
 
     match allocator.as_ref() {
         Some(AllocatorPtr(ptr)) => {

@@ -77,6 +77,7 @@ mod smp;
 mod ap_trampoline;
 pub mod framebuffer;
 mod process_pools;
+mod cells;  // SYNTHOS-085: per-cell kernel state registry
 mod trace;
 mod audit;
 mod compiler_builtins;

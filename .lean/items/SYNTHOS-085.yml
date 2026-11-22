@@ -1,0 +1,125 @@
+id: "SYNTHOS-085"
+title: "Cell architecture: multiple kernel instances on disjoint core sets (pre-082 foundation)"
+status: in_progress
+priority: high
+effort: XL
+component: catalyst kernel + formal specs
+scope:
+  - 'catalyst/src/cells/'
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/kernel_tables.rs'
+  - 'catalyst/src/memory.rs'
+  - 'formal/tla/CellProtocol.tla'
+  - 'scripts/test-cells.sh'
+depends_on: ['SYNTHOS-080']
+description: |
+  Restructure the kernel from "one image, per-CPU state" to a
+  CELL (multikernel/AMP) architecture: each core set runs its own
+  kernel instance over disjoint physical memory, with explicit
+  message passing between cells. This is filed as PRE-082 work by
+  user directive: 082's multi-CPU slice (d) builds on cells
+  instead of per-CPU shared-kernel accounting, because cells give
+  temporal isolation that closes 082's recorded honest gaps by
+  construction:
+
+  - Interrupt storms / SMI in one cell cannot consume another
+    cell's capacity (replaces the U_max = 0.95 margin
+    mitigation with structure).
+  - A lying RT task's damage is bounded to its own cell's
+    admission set.
+  - Proof scaling: N single-CPU cells with a message boundary
+    compose, where shared-memory SMP interleavings explode.
+
+  ## Design
+
+  - **Cell = kernel instance + core set + physical memory range.**
+    Cell 0 (BSP) owns boot, the capability authority, and device
+    assignment. Other cells get memory + cores granted at boot
+    (static topology first; dynamic cell creation is a far
+    follow-up and may never be needed).
+  - **Remove shared mutable globals.** SCHEDULER static, kernel
+    tables, PT pool become per-cell instances. The 080
+    boot bump-allocator and PT pool (phys 6-16MB / 16-32MB)
+    become per-cell ranges carved from the cell's granted
+    memory.
+  - **Inter-cell transport:** shared-memory ring buffers with a
+    formally specified protocol (CellProtocol.tla, modeled on
+    the existing CompositorIPC/ConsoleProtocol TLA+ specs).
+    Capability semantics on the channels — the isolation is
+    cosmetic without it: a channel endpoint IS a capability,
+    minted by cell 0, checked at send/receive.
+  - **Device assignment is policy:** each device owned by exactly
+    one cell (MSI/MSI-X routed to owner's cores). Sharing goes
+    through the owner cell's protocol, never hardware.
+  - **Health monitoring:** cell 0 watches cell heartbeats;
+    dead-cell policy (restart? fence memory?) decided by
+    gauntlet evidence, not upfront.
+
+  ## Verification stack
+
+  - TLA+: per-cell reuse of the existing uniprocessor specs +
+    CellProtocol.tla for the ring/channel protocol (safety:
+    no message loss/reorder on the transport; capability check
+    on every send/receive).
+  - Verus/Kani: the arch-neutral per-cell logic is ALREADY the
+    proven code — the payoff of the 080 pattern is that cell
+    isolation removes interleavings rather than adding proof
+    obligations.
+  - Gauntlet: test-cells.sh — two-cell boot, cross-cell IPC
+    latency + throughput, cell kill/restart, and the temporal
+    isolation demonstration (saturate cell 1 with interrupt
+    storm / lying tasks; cell 0's RT deadlines unaffected).
+
+  ## Slices
+
+  - (a) De-globalize the kernel: per-cell scheduler/tables/pool
+    instances behind a `cell` context, cell 0 = today's single
+    cell. Zero behavior change; full gauntlet re-run.
+  - (b) Static two-cell boot on QEMU (core pinning, memory
+    grants, serial evidence per cell).
+  - (c) CellProtocol rings + capability-gated channels; TLA+
+    for the protocol.
+  - (d) Device assignment + heartbeat/health policy; the
+    temporal-isolation gauntlet. Then hand off to SYNTHOS-082
+    slice (d): RT admission is per-cell, partitioned-EDF within
+    each cell, and the hard guarantee composes.
+
+  ## Honest-gap ledger
+
+  - Inter-cell communication latency is now explicit protocol
+    cost — cross-cell IPC will be slower than today's single-
+    kernel IPC. Measure, don't assume; workloads that need
+    cross-cell low latency should live in one cell.
+  - The capability authority living in cell 0 makes it a trust
+    and availability chokepoint; its own RT behavior needs
+    bounding (this is where 082's admission of cell-0 kernel
+    work matters).
+  - Cache-coherence traffic between cells becomes measurable
+    protocol cost; false sharing of ring buffers is a real
+    performance hazard (cache-line-aligned slots).
+  - TLA+ boot/exception specs describe the single-kernel flow;
+    cell bring-up extends them or is explicitly declared
+    gauntlet-only (decide in slice (b), record decision).
+notes: |
+  - 2026-11-22: SLICE (a) STARTED — de-globalize the kernel. Global
+    inventory audited: per-cell state to move into a Cell struct
+    (scheduler + tick + security labels; IPC/MEM_CAP/IO_CAP/
+    SERVICE_REGISTRY/POLICY_SERVER_PID; RAMFS/FD; VMA; frame+PT
+    allocators, PT alloc count, share counts). Deliberately NOT
+    moved this slice: per-CPU IRQ/tick accounting (PENDING_TICKS),
+    platform/device state (IDT/PICS/APIC/ACPI/PCI/MSI-X/fb/serial),
+    lock-order stacks, trace, system_limits config (boot-derived;
+    per-cell config is slice (b) when memory grants exist),
+    kernel_tables bump allocator (the carving machinery; per-cell
+    regions are slice (b)).
+  - 2026-11-20: Filed from the SYNTHOS-082 discussion per user
+    directive ("pre-082 work"). Barrelfish/Jailhouse/PikeOS are
+    the prior-art references. 082's depends_on updated to chain
+    through this item; its slices (a)-(c) are per-cell work and
+    can proceed once slice (a) here lands (de-globalization),
+    but slice (d) waits for cell infrastructure.
+  - Deliberate scope cut: NO dynamic cell creation, NO cell
+    migration. Static boot-time topology. Dynamic anything is a
+    separate item if a workload ever demands it — keeping cell
+    creation static is what keeps the memory-grant and
+    capability story provable.
