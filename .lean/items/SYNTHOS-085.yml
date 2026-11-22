@@ -101,6 +101,55 @@ description: |
     cell bring-up extends them or is explicitly declared
     gauntlet-only (decide in slice (b), record decision).
 notes: |
+  - 2026-11-22: SLICE (b) DONE (commit 6a981ae). Two-cell boot
+    on the standard -smp 2 test topology: CPU 0 = cell 0 (BSP,
+    devices, capability authority), CPU 1 = cell 1 (own tables,
+    own tick counter, empty scheduler). Static const CPU->cell
+    map; per-CPU cell_id in the GS slot (offset 41); cells::
+    current() routes by it (pinned 0 under kani/test, same as
+    cpu()). Kernel-tables region split into per-cell grants
+    (cell 0: 16-24MB, cell 1: 24-32MB) with per-cell bump state;
+    cell 1 carves its tables lazily on its first AP via
+    ensure_cell_tables (once-flag + init-done flag; waiters spin
+    until tables exist so no timer tick lands on uncarved
+    tables). Cell 0's process_capacity now computed over its 8MB
+    grant (~1150 at ~7KB/process — far above the 384 max derived
+    at 16G). SERIAL EVIDENCE (boot log): "CELL 1: initializing
+    tables" / "CELL 1: ready" / "CELL 1: AP online in cell
+    context (scheduling gated)" / "SMP: AP 1 ready (APIC ID 1,
+    cell 1)".
+  - 2026-11-22: CROSS-CELL HAZARD found during slice (b): the
+    global IRQ-forward drain (drain_irq_wakeups) swap-clears
+    wakeup_pending and then unblocks on the CALLING cell's
+    tables — a cell-1 CPU draining would consume a cell-0
+    process's wakeup and silently drop it (unblock fails, flag
+    already cleared). Gated to the owning cell (cell 0; devices
+    are cell-0-owned this slice). This is exactly the bug class
+    the cell architecture is meant to make structurally
+    impossible; slice (c) moves IRQ forwards into per-cell or
+    protocol ownership.
+  - 2026-11-22: BUG (fixed): AP kernel/fault stacks were
+    allocated ON the AP — now cell 1 with frame_allocator=None ->
+    expect() panic at first boot. Fixed with memory::
+    alloc_contiguous_from_cell0 (bootstrap provisioning from the
+    BSP cell's grant, per the bring-up model).
+  - 2026-11-22: PRE-EXISTING FINDING (honest gap): smp::
+    enable_scheduling() is COMMENTED OUT in main.rs —
+    SCHEDULING_ENABLED is never set, so every AP halts at the
+    scheduling gate forever. The system has always been
+    BSP-scheduled; "SMP" to date means APs boot, take timer
+    ticks, and halt. Slice (c) must decide: re-enable (and fix
+    whatever made it get commented out) with per-cell scheduling
+    loops, or make the gate per-cell. Recorded; NOT silently
+    changed this slice.
+  - 2026-11-22: HONEST GAPS after slice (b): (1) frame allocator
+    and PT pool remain SHARED (single physical region + single
+    6-16MB pool with per-cell share_counts over the same range) —
+    full memory-grant split is a later slice; (2) cell 1's table
+    limit is sized from total-memory system_limits, not from its
+    grant (clamped by its sub-region); (3) APs provision from
+    cell 0's grant during bring-up (stacks, trampoline);
+    (4) device IRQ forwards are cell-0 owned (drain gate).
   - 2026-11-22: SLICE (a) DONE (commit c7bdf43). cells.rs holds
     the Cell struct + static registry; all five subsystem modules
     route their former statics through cells::current() (cell 0
