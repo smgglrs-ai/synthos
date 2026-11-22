@@ -309,8 +309,8 @@ fn ap_schedule_loop() -> ! {
 
     // SYNTHOS-085 slice (c)/(d): while gated, service the
     // inter-cell protocol — poll this cell's command channel.
-    // Wakes on timer ticks (~10 Hz), so a round trip completes
-    // within ~100 ms.
+    // Wakes on timer ticks (100 Hz, SYNTHOS-082), so a round trip
+    // completes within ~10 ms.
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
         if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
             if m.kind == crate::cell_protocol::KIND_LOAD {

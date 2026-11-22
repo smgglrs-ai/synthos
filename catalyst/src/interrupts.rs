@@ -473,9 +473,11 @@ pub fn init() {
         let timer_div_ptr = (virt_base + APIC_TIMER_DIV) as *mut u32;
         core::ptr::write_volatile(timer_div_ptr, 0b1010);
 
-        // Initial count for ~10 Hz
+        // Initial count for ~100 Hz (SYNTHOS-082 slice (a): was 1_000_000
+        // / ~10 Hz; RT periods need meaningful tick granularity). Keep in
+        // sync with crate::rt::TICKS_PER_SECOND.
         let timer_init_ptr = (virt_base + APIC_TIMER_INIT) as *mut u32;
-        core::ptr::write_volatile(timer_init_ptr, 1_000_000);
+        core::ptr::write_volatile(timer_init_ptr, 100_000);
 
         // DEBUG: Check if timer is actually counting
         #[cfg(feature = "debug-log")]
@@ -494,7 +496,7 @@ pub fn init() {
 
             crate::kprint::print_str("  Timer: vector=");
             crate::kprint::print_hex(timer_vector as u64);
-            crate::kprint::print_str(", periodic, ~10 Hz\n\r");
+            crate::kprint::print_str(", periodic, ~100 Hz\n\r");
         }
 
         virt_base
@@ -541,7 +543,7 @@ pub fn init() {
         log_debug_val!("APIC timer unmasked: ", hex unmasked_lvt as u64);
     }
 
-    log_info!("Interrupt handlers initialized - timer running at 10 Hz\n\r");
+    log_info!("Interrupt handlers initialized - timer running at 100 Hz\n\r");
 }
 
 /// Page fault handler (uses IST1 for separate stack)
@@ -1148,9 +1150,9 @@ pub fn init_ap_apic() {
         let timer_div_ptr = (apic_virt + APIC_TIMER_DIV) as *mut u32;
         core::ptr::write_volatile(timer_div_ptr, 0b1010);
 
-        // Same initial count as BSP (~10 Hz)
+        // Same initial count as BSP (~100 Hz, SYNTHOS-082 slice (a))
         let timer_init_ptr = (apic_virt + APIC_TIMER_INIT) as *mut u32;
-        core::ptr::write_volatile(timer_init_ptr, 1_000_000);
+        core::ptr::write_volatile(timer_init_ptr, 100_000);
     }
 }
 

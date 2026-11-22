@@ -13,7 +13,7 @@ items:
 
   - id: "SYNTHOS-082"
     title: "Hard real-time scheduling: EDF with admission control and formal deadline proofs"
-    status: planned
+    status: in_progress
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-080', 'SYNTHOS-085']

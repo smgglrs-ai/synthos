@@ -58,6 +58,7 @@ mod paging;
 mod ipc;
 // mod capabilities;
 mod scheduler;
+mod rt;  // SYNTHOS-082: hard real-time EDF core
 mod context;  // Process context switching
 mod loader;
 mod manifest;
@@ -399,9 +400,11 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
             0,
         );
         // Wait for the stall declaration (bounded; monitor
-        // samples ~1/s, declares after ~3 samples).
+        // samples ~1/s, declares after ~3 samples). SYNTHOS-082:
+        // each hlt wakes on a timer tick — at the new 100 Hz rate
+        // 600 iterations bound the wait at ~6 s.
         let mut stalled = false;
-        for _ in 0..100 {
+        for _ in 0..600 {
             if cells::health(1) == cells::CellHealth::Stalled {
                 stalled = true;
                 break;

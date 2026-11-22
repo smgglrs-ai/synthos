@@ -208,6 +208,13 @@ struct ProcessEntry {
     waiting_on_events: bool,
     /// Tick at which a sleeping process should wake (0 = not sleeping)
     wake_tick: u64,
+    /// Hard-RT state (SYNTHOS-082): Some(..) iff admitted via
+    /// sys_rt_admit. None = ordinary round-robin task.
+    rt: Option<crate::rt::RtTask>,
+    /// SYNTHOS-082: while Some(deadline), this RT task is demoted to
+    /// round-robin (WCET overrun) until its current deadline rolls
+    /// over, at which point it is re-released into the EDF queue.
+    demoted_until_deadline: Option<u64>,
 }
 
 impl ProcessEntry {
@@ -231,6 +238,8 @@ impl ProcessEntry {
             wait_events: WaitEventsState::new(),
             waiting_on_events: false,
             wake_tick: 0,
+            rt: None,
+            demoted_until_deadline: None,
         }
     }
 }
@@ -381,6 +390,14 @@ pub struct Scheduler {
     slot_used: &'static mut [bool],
     processes: &'static mut [ProcessEntry],
     ready_queue: ReadyQueue,
+    /// EDF run queue for admitted RT tasks (SYNTHOS-082). Strictly
+    /// above ready_queue in the schedule path: RT tasks run whenever
+    /// ready; round-robin only when this queue is empty.
+    rt_queue: crate::rt::EdfQueue,
+    /// Total utilization of admitted RT tasks, Q32.32 fixed point
+    /// (SYNTHOS-082 admission budget). Monotonically tracked; the
+    /// admission test is `rt_utilization_fp + wcet/period <= U_MAX`.
+    rt_utilization_fp: u64,
     per_cpu_current: [Option<ProcessId>; crate::acpi::MAX_CPUS],
     per_cpu_quantum: [TimeQuantum; crate::acpi::MAX_CPUS],
     quantum: TimeQuantum,
@@ -392,6 +409,8 @@ impl Scheduler {
             slot_used: &mut [],
             processes: &mut [],
             ready_queue: ReadyQueue::new(),
+            rt_queue: crate::rt::EdfQueue::new(),
+            rt_utilization_fp: 0,
             per_cpu_current: [None; crate::acpi::MAX_CPUS],
             per_cpu_quantum: [0; crate::acpi::MAX_CPUS],
             quantum: DEFAULT_QUANTUM,
@@ -410,9 +429,15 @@ impl Scheduler {
         let queue: &'static mut [Option<ProcessId>] =
             crate::kernel_tables::alloc_slice(limit)
             .ok_or("process table region exhausted")?;
+        // SYNTHOS-082: one EDF slot per process slot (an RT task
+        // occupies both its table entry and at most one queue slot).
+        let rt_queue: &'static mut [Option<crate::rt::RtReady>] =
+            crate::kernel_tables::alloc_slice(limit)
+            .ok_or("process table region exhausted")?;
         self.processes = processes;
         self.slot_used = slot_used;
         self.ready_queue.processes = queue;
+        self.rt_queue.attach(rt_queue);
         Ok(())
     }
 
@@ -460,6 +485,9 @@ impl Scheduler {
             }
         }
         self.ready_queue.clear();
+        // SYNTHOS-082: RT state resets with the tables.
+        self.rt_queue.clear();
+        self.rt_utilization_fp = 0;
         self.per_cpu_current = [None; crate::acpi::MAX_CPUS];
         self.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     }
@@ -518,11 +546,33 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Schedule next process from ready queue for the calling CPU.
+    /// Schedule next process for the calling CPU.
+    ///
+    /// SYNTHOS-082: the EDF queue is strictly above round-robin —
+    /// an admitted RT task that is ready always runs before any
+    /// non-RT task; round-robin (with its aging) only runs when no
+    /// RT task is ready.
     pub fn schedule(&mut self) -> SchedulerDecision {
         let cpu = Self::cpu();
         if self.per_cpu_current[cpu].is_some() {
             return SchedulerDecision::Continue;
+        }
+
+        // EDF first: earliest absolute deadline
+        if let Some(ready) = self.rt_queue.pop_earliest() {
+            if let Some(entry) = self.find_process(ready.pid) {
+                entry.state = ProcessState::Running;
+                entry.ticks_waiting = 0;
+                self.per_cpu_current[cpu] = Some(ready.pid);
+                // RT tasks are not quantum-limited (their budget is
+                // the wcet demotion check in tick()); the quantum is
+                // reset for the eventual demotion fallback.
+                self.per_cpu_quantum[cpu] = self.quantum;
+
+                return SchedulerDecision::SwitchTo(ready.pid);
+            }
+            // Stale entry (process died while queued): dropped here;
+            // fall through to the round-robin pick in this same call.
         }
 
         if let Some(next_pid) = self.ready_queue.dequeue() {
@@ -549,22 +599,111 @@ impl Scheduler {
             self.per_cpu_quantum[cpu],
         );
 
-        // Wake sleeping processes whose deadline has passed
+        // SYNTHOS-082: RT budget accounting for the current task.
+        // The declared wcet is enforced (not trusted): overrun
+        // demotes the task to round-robin for the rest of the
+        // period, preserving the deadline guarantee for the honest
+        // tasks. Exactly-at-wcet does NOT demote.
+        //
+        // Demotion does NOT clear per_cpu_current here — the
+        // interrupted task's context is only saved in the preemption
+        // path (timer_interrupt_inner -> update_context ->
+        // yield_current). Clearing current in tick() would orphan a
+        // task that keeps executing on the CPU. Instead: mark it
+        // demoted and zero the quantum; should_yield() then returns
+        // true (demoted current follows round-robin rules) and the
+        // standard preemption path performs the context save and
+        // requeues the task into round-robin via yield_current().
+        if let Some(current_pid) = self.per_cpu_current[cpu] {
+            let idx = current_pid.as_u64() as usize;
+            if idx < self.processes.len() && self.processes[idx].active {
+                if let Some(rt) = self.processes[idx].rt.as_mut() {
+                    let already_demoted = self.processes[idx].demoted_until_deadline.is_some();
+                    rt.budget_used = rt.budget_used.saturating_add(1);
+                    if !already_demoted && crate::rt::should_demote(rt.budget_used, rt.wcet) {
+                        rt.overruns = rt.overruns.saturating_add(1);
+                        // Demoted for the rest of this period: the RT
+                        // state stays (utilization still reserved) but
+                        // the task competes in round-robin until its
+                        // deadline rolls over.
+                        self.processes[idx].demoted_until_deadline = Some(rt.deadline);
+                        self.per_cpu_quantum[cpu] = 0;
+                    }
+                }
+            }
+        }
+
+        // Wake sleeping processes whose deadline has passed.
+        // Queue inserts use direct disjoint-field access (a method
+        // call on self would conflict with the processes borrow).
         for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
                 entry.wake_tick = 0;
                 entry.state = ProcessState::Runnable;
-                let _ = self.ready_queue.enqueue(entry.pid);
+                // SYNTHOS-082: waking an RT task starts a NEW job —
+                // fresh release: deadline = now + period, budget
+                // reset, demotion lifted. (This is what makes the
+                // sleep-loop periodic pattern correct before the
+                // slice-(b) rt_wait_period syscall exists.)
+                let rt_ready = match entry.rt.as_mut() {
+                    Some(rt) => {
+                        rt.deadline = now + rt.period;
+                        rt.budget_used = 0;
+                        entry.demoted_until_deadline = None;
+                        true
+                    }
+                    None => false,
+                };
+                let pid = entry.pid;
+                if rt_ready {
+                    let deadline = entry.rt.as_ref().unwrap().deadline;
+                    let _ = self.rt_queue.insert(crate::rt::RtReady { pid, deadline });
+                } else {
+                    let _ = self.ready_queue.enqueue(pid);
+                }
+            }
+        }
+
+        // SYNTHOS-082: demotion rollover — a demoted RT task is
+        // re-released into the EDF queue when its period deadline
+        // passes (fresh deadline, budget reset, demotion lifted).
+        for i in 0..self.processes.len() {
+            let re_release = match self.processes[i].demoted_until_deadline {
+                Some(d) if now >= d => true,
+                _ => false,
+            };
+            if !re_release {
+                continue;
+            }
+            let pid = self.processes[i].pid;
+            let was_runnable = self.processes[i].state == ProcessState::Runnable;
+            if let Some(rt) = self.processes[i].rt.as_mut() {
+                rt.deadline = now + rt.period;
+                rt.budget_used = 0;
+            }
+            self.processes[i].demoted_until_deadline = None;
+            if was_runnable && !self.per_cpu_current.contains(&Some(pid)) {
+                self.ready_queue.remove(pid);
+                self.enqueue_ready_or_edf(pid);
             }
         }
 
         // Age all runnable processes waiting in the ready queue
+        // (hoisted: current_is_rt reads self.processes, which the
+        // loop borrows mutably)
+        let cur_is_rt = self.current_is_rt(cpu);
         for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Runnable {
                 let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
                 if !running_on_any {
                     entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
-                    if entry.ticks_waiting >= AGING_THRESHOLD && self.per_cpu_quantum[cpu] > 1 {
+                    // SYNTHOS-082: the aging boost may not preempt an
+                    // RT current — the EDF deadline order (and only
+                    // the demotion invariant) governs RT preemption.
+                    if entry.ticks_waiting >= AGING_THRESHOLD
+                        && self.per_cpu_quantum[cpu] > 1
+                        && !cur_is_rt
+                    {
                         self.per_cpu_quantum[cpu] = 0;
                     }
                 }
@@ -575,6 +714,64 @@ impl Scheduler {
         self.drain_irq_wakeups();
     }
 
+    /// Enqueue a runnable process into the right queue: the EDF queue
+    /// if it is a currently-RT (and not demoted) task, else the
+    /// round-robin ready queue.
+    fn enqueue_ready_or_edf(&mut self, pid: ProcessId) -> Result<(), ()> {
+        let idx = pid.as_u64() as usize;
+        let use_edf = idx < self.processes.len()
+            && self.processes[idx].active
+            && self.processes[idx].rt.is_some()
+            && self.processes[idx].demoted_until_deadline.is_none();
+        if use_edf {
+            let deadline = self.processes[idx].rt.as_ref().unwrap().deadline;
+            self.rt_queue.insert(crate::rt::RtReady { pid, deadline })
+        } else {
+            self.ready_queue.enqueue(pid)
+        }
+    }
+
+    /// SYNTHOS-082: fresh job release for an RT task (new absolute
+    /// deadline one period out, budget reset, demotion lifted).
+    /// No-op for non-RT tasks.
+    fn release_rt_job(&mut self, pid: ProcessId) {
+        let now = cell().tick_count.load(Ordering::Relaxed);
+        let idx = pid.as_u64() as usize;
+        if idx >= self.processes.len() || !self.processes[idx].active {
+            return;
+        }
+        if let Some(rt) = self.processes[idx].rt.as_mut() {
+            rt.deadline = now + rt.period;
+            rt.budget_used = 0;
+        }
+        self.processes[idx].demoted_until_deadline = None;
+    }
+
+    /// Is the given CPU currently running a live (undemoted) RT task?
+    /// A demoted RT task competes as round-robin.
+    fn current_is_rt(&self, cpu: usize) -> bool {
+        if let Some(pid) = self.per_cpu_current[cpu] {
+            let idx = pid.as_u64() as usize;
+            idx < self.processes.len()
+                && self.processes[idx].active
+                && self.processes[idx].rt.is_some()
+                && self.processes[idx].demoted_until_deadline.is_none()
+        } else {
+            false
+        }
+    }
+
+    /// Absolute deadline of the current job on this CPU, if RT.
+    fn current_rt_deadline(&self, cpu: usize) -> Option<u64> {
+        let pid = self.per_cpu_current[cpu]?;
+        let idx = pid.as_u64() as usize;
+        if idx < self.processes.len() && self.processes[idx].active {
+            self.processes[idx].rt.as_ref().map(|rt| rt.deadline)
+        } else {
+            None
+        }
+    }
+
     /// Yield: calling CPU voluntarily gives up its current process.
     pub fn yield_current(&mut self) {
         let cpu = Self::cpu();
@@ -582,7 +779,26 @@ impl Scheduler {
             if let Some(entry) = self.find_process(current_pid) {
                 entry.state = ProcessState::Runnable;
             }
-            let _ = self.ready_queue.enqueue(current_pid);
+            // SYNTHOS-082: an RT task that yields mid-job keeps its
+            // current deadline (yielding must never extend a
+            // deadline — EDF correctness requires it). A demoted task
+            // goes to round-robin like any non-RT task.
+            let is_rt_undemoted = {
+                let idx = current_pid.as_u64() as usize;
+                idx < self.processes.len()
+                    && self.processes[idx].rt.is_some()
+                    && self.processes[idx].demoted_until_deadline.is_none()
+            };
+            if is_rt_undemoted {
+                let deadline = self.processes[current_pid.as_u64() as usize]
+                    .rt
+                    .as_ref()
+                    .unwrap()
+                    .deadline;
+                let _ = self.rt_queue.insert(crate::rt::RtReady { pid: current_pid, deadline });
+            } else {
+                let _ = self.ready_queue.enqueue(current_pid);
+            }
             self.per_cpu_current[cpu] = None;
             self.per_cpu_quantum[cpu] = 0;
         }
@@ -620,7 +836,10 @@ impl Scheduler {
             }
 
             entry.state = ProcessState::Runnable;
-            self.ready_queue.enqueue(pid)
+            // SYNTHOS-082: unblocking an RT task is a new job
+            // release (fresh deadline, budget reset).
+            self.release_rt_job(pid);
+            self.enqueue_ready_or_edf(pid)
                 .map_err(|_| "Ready queue full")?;
 
             log_trace!("unblocked PID ");
@@ -642,7 +861,8 @@ impl Scheduler {
 
             if !entry.waiting_on_events {
                 entry.state = ProcessState::Runnable;
-                self.ready_queue.enqueue(pid).map_err(|_| "Ready queue full")?;
+                self.release_rt_job(pid);
+                self.enqueue_ready_or_edf(pid).map_err(|_| "Ready queue full")?;
                 return Ok(());
             }
 
@@ -662,7 +882,8 @@ impl Scheduler {
             entry.wait_events.fired = Some(WaitEventResult { kind, param });
             entry.waiting_on_events = false;
             entry.state = ProcessState::Runnable;
-            self.ready_queue.enqueue(pid).map_err(|_| "Ready queue full")?;
+            self.release_rt_job(pid);
+            self.enqueue_ready_or_edf(pid).map_err(|_| "Ready queue full")?;
             Ok(())
         } else {
             Err("Process not found")
@@ -703,13 +924,117 @@ impl Scheduler {
 
     /// Check if calling CPU should call schedule().
     pub fn should_schedule(&self) -> bool {
-        self.per_cpu_current[Self::cpu()].is_none() && !self.ready_queue.is_empty()
+        self.per_cpu_current[Self::cpu()].is_none()
+            && (!self.ready_queue.is_empty() || !self.rt_queue.is_empty())
     }
 
     /// Check if calling CPU's current process should yield.
+    ///
+    /// SYNTHOS-082 preemption rules:
+    /// - RT current: yields only to a ready RT task with a strictly
+    ///   earlier deadline (EDF order). Round-robin aging may NOT
+    ///   preempt an RT task.
+    /// - Non-RT (or demoted) current: yields on quantum expiry or
+    ///   whenever any RT task is ready (EDF strictly above RR).
     pub fn should_yield(&self) -> bool {
         let cpu = Self::cpu();
-        self.per_cpu_current[cpu].is_some() && self.per_cpu_quantum[cpu] == 0
+        if self.per_cpu_current[cpu].is_none() {
+            return false;
+        }
+        if self.current_is_rt(cpu) {
+            match (self.rt_queue.peek_earliest(), self.current_rt_deadline(cpu)) {
+                (Some(earliest), Some(cur_deadline)) => earliest.deadline < cur_deadline,
+                _ => false,
+            }
+        } else {
+            self.per_cpu_quantum[cpu] == 0 || !self.rt_queue.is_empty()
+        }
+    }
+
+    /// SYNTHOS-082: admit a process as hard real-time.
+    ///
+    /// The admission control IS the deadline guarantee: reject unless
+    /// total utilization stays <= U_MAX (0.95 default). Rejections:
+    /// unknown process, already RT, invalid parameters (period/wcet
+    /// zero, wcet > period), or the utilization test.
+    pub fn rt_admit(
+        &mut self,
+        pid: ProcessId,
+        period: u64,
+        wcet: u64,
+    ) -> Result<(), &'static str> {
+        let idx = pid.as_u64() as usize;
+        if idx >= self.processes.len() || !self.processes[idx].active {
+            return Err("Process not found");
+        }
+        if self.processes[idx].rt.is_some() {
+            return Err("Process is already RT");
+        }
+        if period == 0 || wcet == 0 {
+            return Err("Invalid RT parameters");
+        }
+        if wcet > period {
+            return Err("WCET exceeds period");
+        }
+        if !crate::rt::admission_accepts(self.rt_utilization_fp, wcet, period) {
+            return Err("Utilization budget exhausted");
+        }
+        let task_fp = crate::rt::task_utilization_fp(wcet, period)
+            .ok_or("Utilization budget exhausted")?;
+        self.rt_utilization_fp = self.rt_utilization_fp + task_fp;
+
+        let now = cell().tick_count.load(Ordering::Relaxed);
+        let task = crate::rt::RtTask::new(period, wcet, now + period);
+        self.processes[idx].rt = Some(task);
+        self.processes[idx].demoted_until_deadline = None;
+
+        // If runnable and sitting in the round-robin queue, move it
+        // to the EDF queue (fresh job release).
+        if self.processes[idx].state == ProcessState::Runnable
+            && !self.per_cpu_current.contains(&Some(pid))
+        {
+            self.ready_queue.remove(pid);
+            let _ = self.rt_queue.insert(crate::rt::RtReady {
+                pid,
+                deadline: task.deadline,
+            });
+        }
+        Ok(())
+    }
+
+    /// SYNTHOS-082: release a process's RT status (voluntary or on
+    /// exit). Returns the utilization to the budget and moves the
+    /// task back to round-robin.
+    pub fn rt_release(&mut self, pid: ProcessId) -> Result<(), &'static str> {
+        let idx = pid.as_u64() as usize;
+        if idx >= self.processes.len() || !self.processes[idx].active {
+            return Err("Process not found");
+        }
+        let task = match self.processes[idx].rt.take() {
+            Some(t) => t,
+            None => return Err("Process is not RT"),
+        };
+        self.processes[idx].demoted_until_deadline = None;
+        self.rt_queue.remove(pid);
+        // Return the utilization: recompute this task's share and
+        // subtract, saturating (the budget must never underflow into
+        // a false-accept for later admissions).
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+            self.rt_utilization_fp = self.rt_utilization_fp.saturating_sub(task_fp);
+        }
+        // If it was queued in EDF, re-enqueue into round-robin.
+        if self.processes[idx].state == ProcessState::Runnable
+            && !self.per_cpu_current.contains(&Some(pid))
+            && !self.ready_queue.contains(pid)
+        {
+            let _ = self.ready_queue.enqueue(pid);
+        }
+        Ok(())
+    }
+
+    /// Current total RT utilization (Q32.32 fixed point).
+    pub fn rt_utilization(&self) -> u64 {
+        self.rt_utilization_fp
     }
 }
 
@@ -929,14 +1254,33 @@ pub fn should_yield() -> bool {
     cell().scheduler.lock().should_yield()
 }
 
-/// Get the monotonic tick count (~10 Hz)
+/// Get the monotonic tick count (100 Hz — SYNTHOS-082 slice (a))
 pub fn get_tick_count() -> u64 {
     cell().tick_count.load(Ordering::Relaxed)
 }
 
-/// Check if there are runnable processes in the ready queue
+/// Check if there are runnable processes in either queue
+/// (SYNTHOS-082: the EDF queue counts — a ready RT task always
+/// means there is schedulable work).
 pub fn has_ready_processes() -> bool {
-    cell().scheduler.lock().ready_queue.count > 0
+    let sched = cell().scheduler.lock();
+    sched.ready_queue.count > 0 || !sched.rt_queue.is_empty()
+}
+
+/// SYNTHOS-082: admit the current process as hard real-time.
+/// Rejected when the utilization test would exceed U_MAX.
+pub fn rt_admit(pid: ProcessId, period: u64, wcet: u64) -> Result<(), &'static str> {
+    cell().scheduler.lock().rt_admit(pid, period, wcet)
+}
+
+/// SYNTHOS-082: release a process's RT status.
+pub fn rt_release(pid: ProcessId) -> Result<(), &'static str> {
+    cell().scheduler.lock().rt_release(pid)
+}
+
+/// SYNTHOS-082: total admitted RT utilization (Q32.32 fixed point).
+pub fn rt_utilization() -> u64 {
+    cell().scheduler.lock().rt_utilization()
 }
 
 /// Put the current process to sleep for the given number of ticks.
@@ -1029,7 +1373,26 @@ pub fn only_idle_remain() -> bool {
 
 pub fn mark_dead(pid: ProcessId) {
     let mut sched = cell().scheduler.lock();
+    // SYNTHOS-082: a dying RT task returns its utilization to
+    // the budget and leaves the EDF queue — the admission
+    // guarantee must not leak capacity to dead tasks. (Extracted
+    // before the find_process borrow.)
+    let dead_task = {
+        let idx = pid.as_u64() as usize;
+        if idx < sched.processes.len() && sched.processes[idx].active {
+            sched.processes[idx].rt.take()
+        } else {
+            None
+        }
+    };
+    if let Some(task) = dead_task {
+        sched.rt_queue.remove(pid);
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+            sched.rt_utilization_fp = sched.rt_utilization_fp.saturating_sub(task_fp);
+        }
+    }
     if let Some(entry) = sched.find_process(pid) {
+        entry.demoted_until_deadline = None;
         entry.state = ProcessState::Dead;
         entry.active = false;
         entry.context = None;
@@ -1775,6 +2138,133 @@ mod tests {
         // Property: p1 is scheduled again (round-robin fairness)
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
     }
+
+    // ---- SYNTHOS-082 slice (a): EDF + admission + demotion ----
+
+    #[test]
+    fn test_rt_admission_budget() {
+        let mut sched = Scheduler::with_capacity(8);
+        let p1 = ProcessId::new(1);
+        let p2 = ProcessId::new(2);
+
+        sched.register_process(p1, 0).unwrap();
+        sched.register_process(p2, 0).unwrap();
+
+        // p1: 50% utilization
+        assert!(sched.rt_admit(p1, 100, 50).is_ok());
+        assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE / 2);
+
+        // p2 at 50% would land exactly at U_max = 0.95? No: 0.5+0.5
+        // = 1.0 > 0.95 — rejected.
+        assert!(sched.rt_admit(p2, 100, 50).is_err());
+
+        // A 40% task fits (0.5 + 0.4 = 0.9 <= 0.95).
+        assert!(sched.rt_admit(p2, 100, 40).is_ok());
+
+        // Invalid parameters are rejected before the budget test.
+        assert!(sched.rt_admit(ProcessId::new(3), 0, 1).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 0).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 101).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 1).is_err()); // unknown pid
+
+        // Release returns the budget.
+        assert!(sched.rt_release(p1).is_ok());
+        assert_eq!(sched.rt_utilization(), 2 * crate::rt::UTIL_SCALE / 5);
+        assert!(sched.rt_release(p1).is_err()); // no longer RT
+    }
+
+    #[test]
+    fn test_edf_schedules_over_round_robin() {
+        let mut sched = Scheduler::with_capacity(8);
+        let rr = ProcessId::new(1);
+        let rt = ProcessId::new(2);
+
+        sched.register_process(rr, 0).unwrap();
+        sched.register_process(rt, 0).unwrap();
+        assert!(sched.rt_admit(rt, 100, 50).is_ok());
+
+        // EDF strictly above RR: the RT task is picked first even
+        // though rr was enqueued first.
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
+        assert_eq!(sched.current(), Some(rt));
+
+        // While the RT task runs, an RR quantum expiring must NOT
+        // preempt it (aging/quantum rules don't apply to RT).
+        for _ in 0..DEFAULT_QUANTUM + 5 {
+            sched.tick();
+        }
+        assert!(!sched.should_yield());
+        assert_eq!(sched.current(), Some(rt));
+
+        // Block the RT task: round-robin takes over.
+        sched.block(rt).unwrap();
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rr));
+
+        // Unblock the RT task (fresh job release): it preempts RR
+        // on the next yield decision.
+        sched.unblock(rt).unwrap();
+        assert!(sched.should_yield());
+    }
+
+    #[test]
+    fn test_rt_demotion_on_wcet_overrun() {
+        let mut sched = Scheduler::with_capacity(8);
+        let rt = ProcessId::new(1);
+
+        sched.register_process(rt, 0).unwrap();
+        assert!(sched.rt_admit(rt, 100, 2).is_ok());
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
+
+        // Two ticks: exactly at wcet — no demotion.
+        sched.tick();
+        sched.tick();
+        assert_eq!(sched.current(), Some(rt));
+        assert!(!sched.should_yield());
+
+        // Third tick: wcet+1 — demoted (round-robin rules apply: the
+        // quantum is zeroed so the standard preemption path fires).
+        // The task stays current until that path saves its context.
+        sched.tick();
+        assert_eq!(sched.current(), Some(rt));
+        assert!(sched.should_yield());
+
+        // Preemption path: save context (elided in the host model),
+        // yield, reschedule.
+        sched.yield_current();
+        assert_eq!(sched.current(), None);
+        let idx = rt.as_u64() as usize;
+        assert!(sched.processes[idx].demoted_until_deadline.is_some());
+        assert!(sched.ready_queue.contains(rt));
+
+        // The utilization stays reserved while demoted.
+        assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE / 50);
+    }
+
+    #[test]
+    fn test_rt_preemption_earlier_deadline() {
+        let mut sched = Scheduler::with_capacity(8);
+        let slow = ProcessId::new(1);
+        let fast = ProcessId::new(2);
+
+        sched.register_process(slow, 0).unwrap();
+        sched.register_process(fast, 0).unwrap();
+        assert!(sched.rt_admit(slow, 200, 10).is_ok());
+
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(slow));
+
+        // A second RT task with an earlier deadline arrives: the
+        // current task must yield (EDF order).
+        assert!(sched.rt_admit(fast, 50, 10).is_ok());
+        assert!(sched.should_yield());
+
+        // Yield + reschedule hands the CPU to the earlier deadline.
+        sched.yield_current();
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(fast));
+
+        // fast (deadline now+50) is current; slow (now+200) is
+        // queued with a later deadline: no further preemption.
+        assert!(!sched.should_yield());
+    }
 }
 
 // ============================================================================
@@ -2233,6 +2723,8 @@ mod verification {
             wait_events: WaitEventsState::new(),
             waiting_on_events: false,
             wake_tick: 0,
+            rt: None,
+            demoted_until_deadline: None,
         };
 
         let copied = entry;
@@ -2280,6 +2772,8 @@ mod verification {
             wait_events: WaitEventsState::new(),
             waiting_on_events: false,
             wake_tick: 0,
+            rt: None,
+            demoted_until_deadline: None,
         };
 
         let cloned = entry.clone();

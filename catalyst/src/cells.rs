@@ -55,7 +55,7 @@ const PT_FRAMES: usize = (PT_POOL_END - PT_POOL_BASE) / 4096;
 pub struct Cell {
     // ---- scheduler.rs ----
     pub scheduler: Mutex<Scheduler>,
-    /// Monotonic tick counter for this cell (~10 Hz LAPIC ticks).
+    /// Monotonic tick counter for this cell (100 Hz LAPIC ticks, SYNTHOS-082).
     pub tick_count: AtomicU64,
     /// Security label array (boot-carved); raw parts kept as
     /// atomics so mutation through &Cell is sound (the pre-slice
@@ -280,9 +280,12 @@ pub enum CellHealth {
 /// Monitor cadence: cell 0's tick() samples other cells'
 /// heartbeats every MONITOR_EVERY ticks; a cell is declared
 /// Stalled after HEALTH_STALL_TICKS consecutive samples without
-/// heartbeat advance. At ~10 Hz: sample every ~1 s, stall
-/// declared after ~3 s of silence.
-const MONITOR_EVERY: u64 = 10;
+/// heartbeat advance. At 100 Hz (SYNTHOS-082 slice (a), was ~10 Hz):
+/// sample every ~1 s, stall declared after ~3 s of silence — the
+/// wall-clock semantics are unchanged from the 10 Hz calibration.
+/// (HEALTH_STALL_TICKS counts SAMPLES, not ticks — only
+/// MONITOR_EVERY scales with the tick rate.)
+const MONITOR_EVERY: u64 = 100;
 const HEALTH_STALL_TICKS: u64 = 3;
 
 struct HealthState {

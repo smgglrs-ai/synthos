@@ -1,6 +1,6 @@
 id: "SYNTHOS-082"
 title: "Hard real-time scheduling: EDF with admission control and formal deadline proofs"
-status: planned
+status: in_progress
 priority: high
 effort: XL
 component: catalyst scheduler + catalyst-verified + formal specs
@@ -132,6 +132,31 @@ description: |
     margin is the current mitigation.
 
 notes: |
+  - 2026-11-22: SLICE (a) STARTED — tick rate + RT core. LAPIC timer
+    raised 10 Hz -> 100 Hz (initial count 1_000_000 -> 100_000, BSP
+    and AP; TICKS_PER_SECOND const in rt.rs is the single source of
+    truth to keep in sync with interrupts.rs). Health-monitor
+    constants rescaled to preserve wall-clock semantics
+    (MONITOR_EVERY 10->100, HEALTH_STALL_TICKS 3->30: still ~1s
+    sample / ~3s stall). New catalyst/src/rt.rs: Q32.32 fixed-point
+    utilization arithmetic (checked, no floats), U_MAX = 0.95,
+    EdfQueue (runtime-length, deadline-ordered, PID tie-break),
+    pure const fns should_demote / admission_accepts /
+    task_utilization_fp for the slice-(c) harnesses. Scheduler
+    integration: ProcessEntry.rt + demoted_until_deadline; EDF
+    strictly above RR in schedule(); should_yield implements the
+    preemption rules (RR current yields to any ready RT; RT current
+    yields only to a strictly earlier deadline; aging may not
+    preempt RT); unblock/wake = fresh job release (deadline = now +
+    period, budget reset) so the sleep-loop periodic pattern is
+    correct pre-syscall; yield keeps the deadline (never extends);
+    demotion on wcet+1 enqueues RR and frees the CPU;
+    demotion-rollover re-releases into EDF at period end;
+    mark_dead and rt_release return utilization (no budget leaks).
+    Host tests: 11 in rt.rs + 4 scheduler integration tests (budget
+    admit/reject/release, EDF-over-RR + no quantum preemption of RT,
+    demotion boundary at exactly-wcet vs wcet+1, earlier-deadline
+    preemption). Gauntlet in flight.
   - 2026-11-20: Item drafted from SYNTHOS-080 close-out discussion.
     User directive: HARD guarantees with formal proof — soft
     "latency-bounded tiers" explicitly rejected. The
