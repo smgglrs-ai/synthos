@@ -240,8 +240,17 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
         .map(|c| c.apic_id)
         .unwrap_or(0);
 
-    // Per-CPU data and GS base
+    // Per-CPU data and GS base (sets this CPU's cell from the
+    // static topology)
     crate::per_cpu::init_ap(cpu_id as u8, apic_id);
+
+    // SYNTHOS-085 slice (b): if this AP belongs to a non-zero
+    // cell, carve that cell's tables now — BEFORE the timer is
+    // enabled (the tick handler locks this cell's scheduler, so
+    // its tables must exist by then). First AP of the cell wins
+    // the once-flag; the rest skip.
+    let cell_id = crate::cells::cell_of_cpu(cpu_idx);
+    crate::cells::ensure_cell_tables(cell_id);
 
     // Per-CPU GDT+TSS (needed before any interrupt can use IST/RSP0)
     let ap_kstack = allocate_ap_kernel_stack();
@@ -273,6 +282,8 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     crate::kprint::print_u64(cpu_id);
     log_info!(" ready (APIC ID ");
     crate::kprint::print_u64(apic_id as u64);
+    log_info!(", cell ");
+    crate::kprint::print_u64(cell_id as u64);
     log_info!(")\n\r");
 
     // Enter the scheduling loop — pick processes from the shared ready queue
@@ -282,6 +293,19 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
 /// AP scheduling loop — wait for BSP to load programs, then pick processes.
 fn ap_schedule_loop() -> ! {
     use catalyst_verified::SchedulerDecision;
+
+    // SYNTHOS-085 slice (b): per-cell serial evidence — this AP
+    // runs in ITS OWN cell's context (cells::current() routes by
+    // this CPU's cell; its timer ticks land in cell 1's scheduler
+    // and tick counter). Note (pre-existing, discovered this
+    // slice): SCHEDULING_ENABLED is never set — main.rs has
+    // enable_scheduling() commented out — so ALL APs have always
+    // halted at this gate; the system is BSP-scheduled. The
+    // scheduling loop below is therefore not yet reached by any
+    // AP; recorded in the item as an honest gap for slice (c).
+    log_info!("CELL ");
+    crate::kprint::print_u64(crate::cells::id() as u64);
+    log_info!(": AP online in cell context (scheduling gated)\n\r");
 
     // Wait until BSP signals that user programs are loaded
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
@@ -305,13 +329,13 @@ fn ap_schedule_loop() -> ! {
 
 fn allocate_ap_kernel_stack() -> u64 {
     const KSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous(KSTACK_PAGES).expect("AP kernel stack");
+    let base = crate::memory::alloc_contiguous_from_cell0(KSTACK_PAGES).expect("AP kernel stack");
     base.as_usize() as u64 + (KSTACK_PAGES * 4096) as u64
 }
 
 fn allocate_ap_fault_stack() -> u64 {
     const FSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous(FSTACK_PAGES).expect("AP fault stack");
+    let base = crate::memory::alloc_contiguous_from_cell0(FSTACK_PAGES).expect("AP fault stack");
     base.as_usize() as u64 + (FSTACK_PAGES * 4096) as u64
 }
 

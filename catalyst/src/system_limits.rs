@@ -131,7 +131,8 @@ mod tests {
     #[test]
     fn default_is_historical_64() {
         assert_eq!(DEFAULT_MAX_PROCESSES, 64);
-        // Region capacity: 16MB / ~7KB per process
-        assert!(crate::kernel_tables::process_capacity(7 * 1024) > 2000);
+        // Region capacity (SYNTHOS-085 slice (b): cell 0's 8MB grant,
+        // ~7KB per process) — still far above DEFAULT + derivation headroom
+        assert!(crate::kernel_tables::process_capacity(7 * 1024) > 1000);
     }
 }

@@ -19,6 +19,7 @@ pub struct PerCpuData {
     pub kernel_stack_top: u64,   // offset 24 (aligned)
     pub current_pid: u64,        // offset 32
     pub initialized: bool,       // offset 40
+    pub cell_id: u8,             // offset 41 (SYNTHOS-085: cell of this CPU)
 }
 
 impl PerCpuData {
@@ -32,6 +33,7 @@ impl PerCpuData {
             kernel_stack_top: 0,
             current_pid: 0,
             initialized: false,
+            cell_id: 0,
         }
     }
 }
@@ -46,6 +48,7 @@ pub fn init_bsp(apic_id: u8) {
     unsafe {
         PER_CPU[0].cpu_id = 0;
         PER_CPU[0].apic_id = apic_id;
+        PER_CPU[0].cell_id = crate::cells::cell_of_cpu(0) as u8;
         PER_CPU[0].initialized = true;
     }
 
@@ -79,6 +82,7 @@ pub fn init_ap(cpu_id: u8, apic_id: u8) {
     unsafe {
         PER_CPU[idx].cpu_id = cpu_id;
         PER_CPU[idx].apic_id = apic_id;
+        PER_CPU[idx].cell_id = crate::cells::cell_of_cpu(idx) as u8;
         PER_CPU[idx].initialized = true;
     }
 
@@ -92,6 +96,20 @@ pub fn init_ap(cpu_id: u8, apic_id: u8) {
             options(nostack, preserves_flags)
         );
     }
+}
+
+/// Get the current CPU's CELL index via GS segment.
+/// (Kani/host-test pinning lives in `cells::id()`.)
+pub fn current_cell_id() -> u8 {
+    let cell_id: u64;
+    unsafe {
+        core::arch::asm!(
+            "movzx {out}, byte ptr gs:[41]",
+            out = out(reg) cell_id,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    cell_id as u8
 }
 
 /// Get the current CPU's ID from per-CPU data via GS segment.

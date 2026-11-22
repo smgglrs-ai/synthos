@@ -21,8 +21,32 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 pub const TABLES_BASE: usize = 0x1000000; // 16MB
 pub const TABLES_END: usize = 0x2000000;  // 32MB == USER_MIN_VADDR
 
-/// Bump pointer (physical == virtual in this region).
-static NEXT_OFFSET: AtomicUsize = AtomicUsize::new(0);
+/// SYNTHOS-085 slice (b): the region is split into per-cell
+/// grants. Cell 0 (the BSP cell, which hosts all user processes
+/// this slice) gets the low half; the AP cell gets the high half.
+/// The split is static, page-granular, and the ONLY per-cell
+/// memory-grant mechanism this slice (frame allocator and PT pool
+/// stay shared — honest gap, item notes).
+const CELL_REGION_SIZE: usize = (TABLES_END - TABLES_BASE) / crate::cells::MAX_CELLS;
+
+#[inline]
+fn region_base_for(cell_id: usize) -> usize {
+    TABLES_BASE + cell_id * CELL_REGION_SIZE
+}
+
+#[inline]
+fn region_end_for(cell_id: usize) -> usize {
+    region_base_for(cell_id) + CELL_REGION_SIZE
+}
+
+/// Bump pointers, one per cell (physical == virtual in this
+/// region). Only written during each cell's single-threaded table
+/// carve (BSP boot / first-AP ensure_cell_tables).
+#[allow(clippy::declare_interior_mutable_const)]
+static NEXT_OFFSET: [AtomicUsize; crate::cells::MAX_CELLS] = {
+    const INIT: AtomicUsize = AtomicUsize::new(0);
+    [INIT; crate::cells::MAX_CELLS]
+};
 
 // Under Kani (and host unit tests, if ever enabled), the identity-
 // mapped region does not exist — back the allocator with a static
@@ -42,17 +66,22 @@ static mut FALLBACK_REGION: AlignedRegion = AlignedRegion([0; 256 * 1024]);
 #[cfg(any(kani, test))]
 static mut FALLBACK_NEXT: usize = 0;
 
-/// Total bytes handed out (diagnostics).
-static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+/// Total bytes handed out (diagnostics), per cell.
+#[allow(clippy::declare_interior_mutable_const)]
+static ALLOCATED: [AtomicUsize; crate::cells::MAX_CELLS] = {
+    const INIT: AtomicUsize = AtomicUsize::new(0);
+    [INIT; crate::cells::MAX_CELLS]
+};
 
-/// Remaining bytes in the region.
+/// Remaining bytes in the calling cell's region.
 pub fn remaining() -> usize {
-    TABLES_END - TABLES_BASE - NEXT_OFFSET.load(Ordering::Relaxed)
+    let cell = crate::cells::id();
+    region_end_for(cell) - region_base_for(cell) - NEXT_OFFSET[cell].load(Ordering::Relaxed)
 }
 
-/// Bytes handed out so far.
+/// Bytes handed out so far (calling cell).
 pub fn allocated() -> usize {
-    ALLOCATED.load(Ordering::Relaxed)
+    ALLOCATED[crate::cells::id()].load(Ordering::Relaxed)
 }
 
 /// Carve a zeroed, suitably aligned slice of `count` elements of `T`
@@ -95,18 +124,24 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
 
     #[cfg(not(any(kani, test)))]
     {
-        let cur = NEXT_OFFSET.load(Ordering::Relaxed);
+        // SYNTHOS-085 slice (b): carve from the CALLING cell's grant.
+        // Cell 0's calls all happen on the BSP; cell 1's on its first
+        // AP (before any other cell-1 CPU runs — once-flag in cells).
+        let cell = crate::cells::id();
+        let base = region_base_for(cell);
+        let end = region_end_for(cell);
+        let cur = NEXT_OFFSET[cell].load(Ordering::Relaxed);
         let aligned = (cur + align - 1) & !(align - 1);
         let new = aligned + size;
-        if TABLES_BASE + new > TABLES_END {
+        if base + new > end {
             return None;
         }
-        NEXT_OFFSET.store(new, Ordering::Relaxed);
-        ALLOCATED.fetch_add(size, Ordering::Relaxed);
+        NEXT_OFFSET[cell].store(new, Ordering::Relaxed);
+        ALLOCATED[cell].fetch_add(size, Ordering::Relaxed);
 
         // SYNTHOS-080 slice (m): the region is physical; access via the
         // kernel's phys window (set by memory::init before any alloc).
-        let ptr = crate::paging::phys_to_virt(TABLES_BASE + aligned) as *mut T;
+        let ptr = crate::paging::phys_to_virt(base + aligned) as *mut T;
         // The region is identity-mapped present|writable in every address
         // space (kernel-span shared entries).
         unsafe {
@@ -123,7 +158,8 @@ pub fn process_capacity(per_process_bytes: usize) -> usize {
     if per_process_bytes == 0 {
         return usize::MAX;
     }
-    (TABLES_END - TABLES_BASE) / per_process_bytes
+    // Cell 0's grant: the BSP carves the boot-time tables from it.
+    (region_end_for(0) - region_base_for(0)) / per_process_bytes
 }
 
 #[cfg(test)]
@@ -132,9 +168,11 @@ mod tests {
 
     #[test]
     fn capacity_scales_with_region() {
-        // 16MB region, ~7KB per process -> ~2300 processes
+        // SYNTHOS-085 slice (b): cell 0's grant is half the old
+        // 16MB region (8MB); ~7KB per process -> ~1150 processes.
+        // Still far above the largest derived limit (384 at 16GB).
         let cap = process_capacity(7 * 1024);
-        assert!(cap > 2000, "cap={}", cap);
-        assert!(cap < 2400, "cap={}", cap);
+        assert!(cap > 1000, "cap={}", cap);
+        assert!(cap < 1300, "cap={}", cap);
     }
 }

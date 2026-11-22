@@ -353,6 +353,12 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // Start Application Processors (if more than 1 CPU)
     smp::start_aps();
 
+    // SYNTHOS-085 slice (b): the BSP carved cell 0's tables in the
+    // init sequence above; mark them ready so ensure_cell_tables
+    // semantics are uniform (APs of cell 0 — none in this topology
+    // — would skip re-initialization).
+    cells::mark_cell_tables_ready(0);
+
     scheduler::reset_to_idle();
     load_user_programs(boot_info);
 

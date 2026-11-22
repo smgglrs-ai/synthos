@@ -671,6 +671,16 @@ impl Scheduler {
 
     /// Drain IRQ wakeup flags — called from tick() which already holds the lock.
     fn drain_irq_wakeups(&mut self) {
+        // SYNTHOS-085 slice (b): IRQ forwards are a GLOBAL mechanism
+        // owned by cell 0 (device ownership is cell 0's this slice).
+        // A non-zero cell draining here would swap-clear
+        // wakeup_pending flags belonging to CELL-0 processes and
+        // drop the wakeups (unblock_for_event on this cell's tables
+        // finds no such PID). Gate to the owner; slice (c) moves
+        // IRQ forwards into per-cell (or protocol) ownership.
+        if crate::cells::id() != 0 {
+            return;
+        }
         for fwd in crate::interrupts::irq_forwards_iter() {
             if fwd.wakeup_pending.swap(false, core::sync::atomic::Ordering::AcqRel) {
                 let pid = ProcessId::new(fwd.pid.load(core::sync::atomic::Ordering::Relaxed));

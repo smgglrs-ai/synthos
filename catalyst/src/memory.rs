@@ -325,6 +325,29 @@ pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
     allocate_contiguous_frames(count).ok()
 }
 
+/// SYNTHOS-085 slice (b): bootstrap allocation from the BSP cell's
+/// grant, regardless of the calling CPU's cell. Used for AP
+/// bring-up resources (kernel/fault stacks): the BSP cell
+/// provisions the APs — cell 1's own frame grant arrives with the
+/// full memory-grant split (later slice; honest gap in the item).
+pub fn alloc_contiguous_from_cell0(count: usize) -> Option<PhysAddr> {
+    let cell = crate::cells::for_cpu(0);
+    let allocator = cell.frame_allocator.lock();
+    match allocator.as_ref() {
+        Some(AllocatorPtr(ptr)) => {
+            let alloc = unsafe { &mut **ptr };
+            match alloc.alloc_contiguous(count) {
+                Some(frame) => {
+                    let base = cell.frame_base_addr.load(Ordering::Acquire);
+                    Some(PhysAddr::new(contiguous_block_addr(base, frame.as_usize())))
+                }
+                None => None,
+            }
+        }
+        None => None,
+    }
+}
+
 /// Free a contiguous block of physical page frames
 ///
 /// # Safety
