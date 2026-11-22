@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 7 active items
+# 6 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -10,13 +10,6 @@ items:
     status: in_progress
     priority: high
     effort: L
-
-  - id: "SYNTHOS-085"
-    title: "Cell architecture: multiple kernel instances on disjoint core sets (pre-082 foundation)"
-    status: in_progress
-    priority: high
-    effort: XL
-    depends_on: ['SYNTHOS-080']
 
   - id: "SYNTHOS-082"
     title: "Hard real-time scheduling: EDF with admission control and formal deadline proofs"

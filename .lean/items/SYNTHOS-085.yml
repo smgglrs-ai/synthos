@@ -1,6 +1,6 @@
 id: "SYNTHOS-085"
 title: "Cell architecture: multiple kernel instances on disjoint core sets (pre-082 foundation)"
-status: in_progress
+status: done
 priority: high
 effort: XL
 component: catalyst kernel + formal specs
@@ -101,6 +101,36 @@ description: |
     cell bring-up extends them or is explicitly declared
     gauntlet-only (decide in slice (b), record decision).
 notes: |
+  - 2026-11-22: SLICE (d) DONE (commit 242d34d) — ITEM CLOSED.
+    Device ownership (per-vector table, authority-gated,
+    immutable after transfer; drain routed by owner — replaces
+    slice (b)'s hardcoded cell-0 gate). Health monitor (authority
+    samples heartbeats ~1/s, 3 stale samples -> STALLED,
+    recovery -> ONLINE; lock-free, ISR-safe). Temporal-isolation
+    gauntlet, kernel-autonomous in EVERY boot: cell 1 dark ->
+    stall detected -> cell 0 unaffected -> recovery -> round trip
+    with payload verified. scripts/test-cells.sh asserts the full
+    chain (green x2). HANDOFF TO SYNTHOS-082: multi-CPU slice (d)
+    is per-cell admission over the cell infrastructure; the
+    temporal isolation that 082's honest gaps wanted (interrupt
+    storm / lying task bounded to its cell) is now demonstrated
+    structurally.
+  - 2026-11-22: GAUNTLET ENGINEERING: the dark-cell duration
+    started as iteration-calibrated spin — TCG-unreliable (1B
+    iterations >> 30 s under emulation; two failed runs). Replaced
+    with authority-controlled release: the dark cell POLLS the
+    spinlock-protected channel with interrupts masked (spinlocks
+    need no interrupts; no deadlock since sends hold the lock
+    only briefly). Deterministic, calibration-free. Also fixed:
+    the first post-recovery assertion consumed the LOAD's stale
+    ack (payload 0) instead of proving the new round trip —
+    tightened to require the ping's actual payload.
+  - 2026-11-22: DEAD-CELL POLICY (honest gap): detect + report +
+    continue this slice. Fence/restart deferred: restart needs
+    re-SIPI machinery plus a state-reset proof (what does it mean
+    to restart a cell whose tables half-exist?). Degradation is
+    contained — a dark cell holds no locks, eats no capacity, and
+    its devices' IRQ wakeups stay pending until it returns.
   - 2026-11-22: SLICE (c) DONE (commit 20046b8). CellProtocol
     shipped with the full three-strata stack: (1) Verus
     (verus-verified + catalyst-verified twins, 20/0): ring
