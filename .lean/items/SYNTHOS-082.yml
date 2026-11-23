@@ -132,6 +132,30 @@ description: |
     margin is the current mitigation.
 
 notes: |
+  - 2026-11-23: CHECKPOINT — CBMC sweep interrupted at 56% (fishtank
+    unavailable). Full-crate Kani sweep on fishtank.home.local at
+    commit 158ac20, serial (-j 1, per user directive), invocation:
+    `bash scripts/run-kani-catalyst.sh -j 1 -Z unstable-options
+    --ignore-global-asm` (global-asm flag required since the ap
+    trampoline landed; harnesses are pure logic, unaffected). RESULT
+    AT CHECKPOINT: 242 of 432 harnesses verified, ALL SUCCESSFUL,
+    ZERO failures — including the whole scheduler family touched by
+    the EDF integration (verify_should_yield, verify_tick_decrements
+    _quantum, verify_tick_stops_at_zero, verify_yield_requeues,
+    verify_smp_yield_returns_to_queue, ...). In-flight (unverified)
+    when stopped: scheduler::verification::verify_tick_per_cpu_
+    isolation; cbmc was unwinding rt::EdfQueue::insert (shift loop)
+    inside it — NOTE for slice (c): that loop may need an unwind
+    annotation or bounded-capacity harness. RESUME: fishtank clone
+    is at 158ac20, .cargo/config.toml restored, no kani/cbmc left
+    running; its pre-existing dirty tree is stash@{0} (WIP on 8a73410
+    — do not drop). Full log + verified-harness list preserved in
+    this session's /tmp/opencode/kani-082-checkpoint/. A fresh full
+    sweep re-verifies everything deterministically; the 242 results
+    are evidence, not a skip-list. Local gauntlet for slice (a) is
+    fully green: 30 host tests, boot x2 (exit 33), MNIST, flood,
+    cells. Slice (a) closes when the sweep finishes 432/432 (or the
+    remainder verifies) — NOT before.
   - 2026-11-22: SLICE (a) STARTED — tick rate + RT core. LAPIC timer
     raised 10 Hz -> 100 Hz (initial count 1_000_000 -> 100_000, BSP
     and AP; TICKS_PER_SECOND const in rt.rs is the single source of
