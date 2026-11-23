@@ -108,6 +108,29 @@ description: |
 
   ## Honest-gap ledger (fill as discovered)
 
+  - TICK CALIBRATION — "100 Hz" is NOMINAL, not measured. The
+    initial count (100_000, divide-by-128) derives from the
+    empirical ~10 Hz calibration (1_000_000) scaled 10x; the true
+    rate depends on the APIC bus clock, which QEMU/TCG only
+    approximates. The deadline theorem is tick-RELATIVE (periods,
+    wcet, deadlines, and demotion are all in tick units), so the
+    guarantee is unaffected — but the wall-clock meaning of a
+    "100-tick period" is uncalibrated until SYNTHOS-071 measures
+    the real tick rate on hardware (and either fixes the initial
+    count or exposes a calibrated ticks-per-second to user space).
+  - PREEMPTION GRANULARITY — the periodic tick is the INTERIM
+    preemption mechanism. Worst-case RT scheduling latency is one
+    tick (10 ms at the nominal rate), and WCET-overrun demotion is
+    detected at tick granularity (up to one tick of overrun is
+    consumed before demotion fires). The proper hard-RT mechanism
+    is a one-shot LAPIC timer programmed to fire at the earliest
+    pending deadline (deadline-precise preemption, no idle
+    wakeups); deliberately out of slice (a)-(c) scope — revisit if
+    a real workload needs sub-tick precision or the idle wakeup
+    cost matters on hardware. Raising the periodic rate instead
+    (250/1000 Hz) is a one-constant change but scales tick()'s
+    table scans linearly and re-opens the whole gauntlet — only
+    with slice-(b) evidence of a real period requirement.
   - SCOPE — heterogeneous cores (big.LITTLE, asymmetric clock
     domains) and DVFS: OUT OF SCOPE for this item. The
     utilization test assumes uniform CPU speed; speed-normalized
