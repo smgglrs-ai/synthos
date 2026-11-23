@@ -1,0 +1,116 @@
+id: "SYNTHOS-086"
+title: "Live patching: verified component replacement for monomers and kernel cells"
+status: planned
+priority: medium
+effort: XL
+component: catalyst kernel + monomers + formal specs
+scope:
+  - 'docs/LIVE_PATCHING_RESEARCH.md'
+  - 'catalyst/src/cells/'
+  - 'catalyst/src/ipc/'
+  - 'catalyst/src/syscall/'
+  - 'monomers/'
+  - 'formal/contracts/registry.yaml'
+  - 'formal/tla/MonomerUpgrade.tla'
+  - 'formal/tla/CellRotation.tla'
+  - 'scripts/'
+depends_on: ['SYNTHOS-085']
+description: |
+  Replace running code — kernel AND user space — without reboot and
+  without breaking any verified guarantee. Research doc:
+  docs/LIVE_PATCHING_RESEARCH.md (read it first; this item is its
+  actionable form).
+
+  ## Position (decided at filing)
+
+  - REJECTED: kpatch/Ksplice-style in-place function patching. It
+    severs the correspondence between the per-version proof stack
+    (Verus/Kani/TLA+ on the exact binary the bootloader verified)
+    and the running code. SynthOS's trust story is replacement at
+    verified boundaries, never instruction patching. In-place code
+    modification is the ATTACK pattern in our threat model
+    (rowhammer, kernel exploits), not a maintenance pattern.
+  - ADOPTED: (1) user space — supervised monomer reincarnation
+    (quiesce / checkpoint / restore / capability re-issue), i.e.
+    Erlang hot-code loading with capability enforcement; (2) kernel
+    — CELL ROTATION on the 085 infrastructure: migrate a cell's
+    processes and shared state to a freshly booted cell running the
+    patched image, re-route CellProtocol channels and device
+    ownership, retire the old cell (kept resident for rollback
+    until the replacement passes the health gauntlet). The
+    replacement boots through the SAME verified signed bootloader
+    path as a cold boot, so proofs-on-the-running-binary survive.
+  - This deliberately reverses 085's scope cut ("NO dynamic cell
+    creation, NO cell migration") — that cut was correct for making
+    static topology provable FIRST. Rotation takes it up in the
+    same order 085 followed: specify and verify the protocol, then
+    build the mechanism.
+
+  ## The differentiator
+
+  Verified patch admission: each patch carries its contract deltas
+  (diff to formal/contracts/registry.yaml). Admission control
+  checks the assume-guarantee chain still closes — every guarantee
+  the old version exported that a dependent still assumes must be
+  re-established by the new version's proofs — plus the ML-DSA-44
+  patch signature (same trust model as binaries). A patch that
+  breaks the chain is rejected AT PATCH TIME. An update is a
+  verified refinement step, or it does not run.
+
+  ## Slices
+
+  - (a) Monomer upgrade ABI: manifest-declared state ABI with
+    checkpoint()/restore(); ONE monomer upgraded live in a QEMU
+    boot (quiesce, checkpoint, respawn, re-bind). Gauntlet: ping-
+    pong IPC traffic sustained across the swap.
+  - (b) Verified capability re-issue: TLA+ MonomerUpgrade.tla
+    (safety: no dangling caps, no lost/duplicated IPC across the
+    swap; liveness: upgrade terminates or rolls back) + Verus/Kani
+    on the kernel-side slot re-binding lemmas. Hard gate for
+    slice (a) going beyond the one-monomer demo.
+  - (c) Cell rotation on the two-cell QEMU topology: quiesce cell
+    1, migrate processes + shared objects to a replacement cell
+    booted from a patched image, re-route channels + IRQ
+    ownership, retire old cell. Start with a trivial process and
+    NO state migration beyond it; migration scope grows only as
+    its protocol is specified. Requires finishing the frame
+    allocator / PT pool grant split (recorded 085 gap) or limiting
+    rotation to disjoint-grant cells.
+  - (d) Patch admission: contract-delta closure check against the
+    registry, ML-DSA-44 patch signature, rejection path with
+    evidence. Includes versioned state-ABI contracts in the
+    registry (checkpoint written by N must be readable by N+1).
+  - (e) Rollback + stability gate + RT interlock: old cell/monomer
+    retained resident until the health gauntlet passes;
+    bounded-stall theorem (rotation stall <= B, folded into EDF
+    admission like the U_max margin) BEFORE rotation runs under RT
+    load. Interlocks with SYNTHOS-082 slice (d); do not run (e)
+    until 082's per-cell admission is in.
+
+  ## Honest-gap ledger (at filing)
+
+  - Kernel state migration is the research frontier: scheduler
+    queues, page-table ownership, capability-table transfer. New
+    gaps get recorded here as found, not silently fixed.
+  - The rotation supervisor (cell 0 capability authority extension)
+    is NEW TCB: small, proof-stable, the one component that cannot
+    be rotated — only versioned carefully.
+  - Rollback residency roughly doubles the rotating cell's memory
+    footprint temporarily.
+  - Cross-version state ABIs are a compat surface the registry can
+    bound but not eliminate.
+  - Frame allocator / PT pool still shared (085 gap) — blocks (c)
+    for overlapping-grant cells until split.
+  - Device-owning monomers (GPU, NVMe, igb) need drain/quiesce/
+    re-init protocols; 085 slice (d) ownership model is the start,
+    not the finish.
+notes: |
+  - 2026-11-23: Filed from the live-patching design discussion per
+    user directive ("let's document that and make it an actionable
+    item"). Research doc written as
+    docs/LIVE_PATCHING_RESEARCH.md. Priority medium deliberately:
+    SYNTHOS-082 (RT scheduling) and 071 (hardware bring-up) are
+    active and higher; slices (a)-(b) are user-space-only and can
+    proceed in parallel at any time, but (c) wants the shared-
+    allocator gap closed and (e) hard-depends on 082's admission
+    control being landed.

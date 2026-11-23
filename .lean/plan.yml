@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 7 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -31,6 +31,13 @@ items:
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-082']
+
+  - id: "SYNTHOS-086"
+    title: "Live patching: verified component replacement for monomers and kernel cells"
+    status: planned
+    priority: medium
+    effort: XL
+    depends_on: ['SYNTHOS-085']
 
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
