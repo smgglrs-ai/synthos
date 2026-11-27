@@ -117,7 +117,19 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
         unsafe {
             FALLBACK_NEXT = new;
             let ptr = (&raw const FALLBACK_REGION).cast::<u8>().add(aligned) as *mut T;
-            core::ptr::write_bytes(ptr as *mut u8, 0, size);
+            // SYNTHOS-082: zero ELEMENT-WISE, not via write_bytes.
+            // CBMC does not concretize bulk write_bytes on the raw
+            // region — the entries stayed non-deterministic, which
+            // the old O(1) queue operations absorbed but the EDF
+            // queue's O(n) ordered insert under symbolic table data
+            // turned into path explosion (verify_tick_per_cpu_
+            // isolation: 30h+ solver time). Tracked per-element
+            // writes make every harness see concrete zeroed tables.
+            // (All table element types are zero-valid: Options are
+            // None, integers 0, bools false — see ProcessEntry::new.)
+            for i in 0..count {
+                ptr.add(i).write(core::mem::zeroed::<T>());
+            }
             return Some(core::slice::from_raw_parts_mut(ptr, count));
         }
     }
