@@ -89,6 +89,7 @@ pub fn allocated() -> usize {
 ///
 /// MUST be called only during boot initialization (single-threaded,
 /// before the scheduler starts). The result is leaked forever.
+#[cfg_attr(kani, kani::unwind(8192))]
 pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
     if count == 0 {
         return Some(&mut []);
