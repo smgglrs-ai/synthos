@@ -165,7 +165,7 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                examples/heap examples/services examples/drivers \
                examples/spawn examples/filesystem examples/storage \
                examples/security examples/network examples/display \
-               examples/manifest examples/input examples/shm; do
+               examples/manifest examples/input examples/shm examples/rt; do
         for poly in "$PROJECT_ROOT"/$dir/*/*.poly; do
             [ -f "$poly" ] || continue
             name=$(basename "$poly")

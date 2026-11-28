@@ -44,6 +44,14 @@ mod verification {
         // Debug (1)
         // SYS_DEBUG_PRINT is unique by default
 
+        // Real-time scheduling (SYNTHOS-082, 3)
+        assert_ne!(SYS_RT_ADMIT, SYS_RT_RELEASE);
+        assert_ne!(SYS_RT_ADMIT, SYS_RT_UTILIZATION);
+        assert_ne!(SYS_RT_RELEASE, SYS_RT_UTILIZATION);
+        assert_ne!(SYS_RT_ADMIT, SYS_EXIT);
+        assert_ne!(SYS_RT_ADMIT, SYS_SPAWN_DATA);
+        assert_ne!(SYS_RT_UTILIZATION, SYS_SEND); // 0x08 vs 0x10 range gap
+
         // Cross-category uniqueness
         assert_ne!(SYS_EXIT, SYS_SEND);
         assert_ne!(SYS_EXIT, SYS_MAP);

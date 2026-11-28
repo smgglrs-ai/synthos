@@ -11,6 +11,11 @@ pub const SYS_GET_PID: u64 = 0x03;        // Get process ID
 pub const SYS_SPAWN: u64 = 0x04;          // Spawn new process (from boot info)
 pub const SYS_SPAWN_DATA: u64 = 0x05;    // Spawn from .poly binary in caller's memory
 
+/// Real-time scheduling (SYNTHOS-082, 0x06-0x0F)
+pub const SYS_RT_ADMIT: u64 = 0x06;       // Admit caller as hard-RT (EDF + deadline guarantee)
+pub const SYS_RT_RELEASE: u64 = 0x07;     // Release caller's RT status
+pub const SYS_RT_UTILIZATION: u64 = 0x08; // Total admitted RT utilization (Q32.32)
+
 /// IPC (0x10-0x2F)
 pub const SYS_SEND: u64 = 0x10;           // Send message (requires Send capability)
 pub const SYS_RECEIVE: u64 = 0x11;        // Receive message (requires Receive capability)
@@ -119,6 +124,9 @@ pub fn syscall_name(num: u64) -> &'static str {
         SYS_IRQ_REGISTER => "irq_register",
         SYS_IRQ_ACK => "irq_ack",
         SYS_SPAWN => "spawn",
+        SYS_RT_ADMIT => "rt_admit",
+        SYS_RT_RELEASE => "rt_release",
+        SYS_RT_UTILIZATION => "rt_utilization",
         SYS_OPEN => "open",
         SYS_READ => "read",
         SYS_WRITE => "write",

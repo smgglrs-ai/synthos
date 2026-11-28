@@ -65,3 +65,11 @@ pub fn session_terminated(session_id: u64, by_pid: u64) {
     crate::serial_println!("[AUDIT] SESSION_TERMINATED: session={} by PID {}",
         session_id, by_pid);
 }
+
+/// SYNTHOS-082: RT admission granted (the utilization-budget
+/// capability was available)
+pub fn rt_admitted(pid: u64, period: u64, wcet: u64) {
+    if !is_enabled() { return; }
+    crate::serial_println!("[AUDIT] RT_ADMITTED: PID={} period={} wcet={}",
+        pid, period, wcet);
+}

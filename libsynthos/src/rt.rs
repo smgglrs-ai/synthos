@@ -1,0 +1,86 @@
+//! Real-time scheduling syscall wrappers (SYNTHOS-082)
+//!
+//! Hard real-time admission under EDF with a proven per-deadline
+//! completion guarantee, subject to utilization-based admission
+//! control (total U <= 0.95 in Q32.32; see catalyst/src/rt.rs).
+//!
+//! Units: ticks at 100 Hz — `ticks_per_second()` returns the tick
+//! rate the kernel's wall-clock calibration uses.
+
+use crate::syscall::{invoke, SYS_RT_ADMIT, SYS_RT_RELEASE, SYS_RT_UTILIZATION};
+
+/// Kernel tick rate for RT parameters (100 Hz; 1 tick = 10 ms).
+pub const TICKS_PER_SECOND: u64 = 100;
+
+/// Errors returned by RT syscalls, mapped from kernel error codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtError {
+    /// 0xFFFF_FFFF_FFFF_FFFC — bad period/wcet (zero, wcet > period, ...)
+    InvalidArgument,
+    /// 0xFFFF_FFFF_FFFF_FFFB — utilization budget exhausted (U > 0.95)
+    OutOfResources,
+    /// 0xFFFF_FFFF_FFFF_FFFD — e.g. process already RT
+    PermissionDenied,
+    Unknown(u64),
+}
+
+impl RtError {
+    /// Map a raw syscall return value to an error (assumes it IS an error).
+    fn from_code(val: u64) -> RtError {
+        match val {
+            0xFFFF_FFFF_FFFF_FFFC => RtError::InvalidArgument,
+            0xFFFF_FFFF_FFFF_FFFB => RtError::OutOfResources,
+            0xFFFF_FFFF_FFFF_FFFD => RtError::PermissionDenied,
+            v => RtError::Unknown(v),
+        }
+    }
+}
+
+impl core::fmt::Display for RtError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            RtError::InvalidArgument => write!(f, "Invalid RT parameters"),
+            RtError::OutOfResources => write!(f, "Utilization budget exhausted"),
+            RtError::PermissionDenied => write!(f, "Permission denied"),
+            RtError::Unknown(v) => write!(f, "Unknown RT error: {:#x}", v),
+        }
+    }
+}
+
+/// Admit the calling process as hard real-time (EDF).
+///
+/// * `period_ticks` — period in ticks (also the relative deadline)
+/// * `wcet_ticks` — declared worst-case execution time in ticks per
+///   period; the kernel ENFORCES this claim (overrun demotes the
+///   process to round-robin for the rest of the period)
+///
+/// Fails with `OutOfResources` if total admitted utilization would
+/// exceed 0.95.
+pub fn admit(period_ticks: u64, wcet_ticks: u64) -> Result<(), RtError> {
+    let ret = unsafe { invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, 0, 0, 0, 0) };
+    match ret {
+        0 => Ok(()),
+        code => Err(RtError::from_code(code)),
+    }
+}
+
+/// Release the calling process's RT status (returns its utilization
+/// to the budget; the process returns to round-robin).
+pub fn release() -> Result<(), RtError> {
+    let ret = unsafe { invoke(SYS_RT_RELEASE, 0, 0, 0, 0, 0, 0) };
+    match ret {
+        0 => Ok(()),
+        code => Err(RtError::from_code(code)),
+    }
+}
+
+/// Total admitted RT utilization as Q32.32 fixed point
+/// (whole part = value >> 32; fraction = value & 0xFFFF_FFFF).
+pub fn utilization_fp() -> u64 {
+    unsafe { invoke(SYS_RT_UTILIZATION, 0, 0, 0, 0, 0, 0) }
+}
+
+/// The kernel tick rate (ticks per second) used for RT parameters.
+pub fn ticks_per_second() -> u64 {
+    TICKS_PER_SECOND
+}

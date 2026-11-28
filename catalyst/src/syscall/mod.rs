@@ -21,6 +21,7 @@ pub mod irq_syscalls;
 pub mod process_syscalls;
 pub mod fs_syscalls;
 pub mod wait_syscalls;
+pub mod rt_syscalls;
 pub mod integration_verification;
 
 pub use handler::init_syscall_stack;
