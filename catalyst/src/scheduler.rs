@@ -3106,7 +3106,13 @@ mod verification {
     /// Property: Multiple processes can be registered
     #[kani::proof]
     fn verify_multiple_process_registration() {
-        let mut sched = Scheduler::with_capacity(8);
+        // SYNTHOS-082: capacity 16, not 8 — the original harness
+        // registered PIDs 1..=8 into an 8-slot table, and PID 8 is
+        // out of range by construction (idx 8 >= len 8; the bounds
+        // check is unchanged since the 432/432 baseline, so the old
+        // "pass" could not have exercised this path). Harness bug,
+        // fixed per the 080 verify_file_capacity_bounded precedent.
+        let mut sched = Scheduler::with_capacity(16);
 
         for i in 0..8 {
             let pid = ProcessId::new(i + 1);
