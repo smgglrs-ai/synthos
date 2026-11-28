@@ -155,6 +155,24 @@ description: |
     margin is the current mitigation.
 
 notes: |
+  - 2026-11-29: SLICE (b) DONE (commit 53378f1). SYS_RT_ADMIT/
+    RELEASE/UTILIZATION (0x06-0x08); the utilization budget is the
+    capability (sys_shm pattern). libsynthos::rt bindings.
+    examples/rt/rt_edf_test + IPC-configured rt_worker: 3 good
+    citizens (30/3, 50/4, 80/5) + overrunner (20/2 spins past wcet
+    -> demoted). test-rt-deadlines.sh: boot health gate + dedicated
+    minimal-disk -smp 1 run; serial evidence RT_WORKER_OK x3
+    n_misses=0 max_late=0, RT_OVERRUNNER_ACTIVE/DONE,
+    RT_TEST_COMPLETE. Host 35/35, boot exit 33, gauntlet PASS.
+    HONEST GAP (new): the deadline gauntlet requires a QUIET system
+    (minimal disk, -smp 1) — on the full desktop disk the boot
+    storm (flood_churn's 5000 spawns exhausting PID/PT slots, plus
+    wake jitter) blows far past the U_max=0.05 kernel-work margin.
+    The 5% margin covers kernel/timer work on a loaded-but-sane
+    system, not boot-time thrash; RT workloads need post-boot
+    quiescence or admission-window pacing. Miss tolerance in the
+    worker assertion is 3 ticks (EDF head budget + jitter); the
+    quiet run reports max_late=0.
   - 2026-11-23: CHECKPOINT — CBMC sweep interrupted at 56% (fishtank
     unavailable). Full-crate Kani sweep on fishtank.home.local at
     commit 158ac20, serial (-j 1, per user directive), invocation:
