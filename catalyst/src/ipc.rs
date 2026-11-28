@@ -1800,7 +1800,11 @@ mod verification {
 
     /// Property: Capability table capacity
     #[kani::proof]
-    #[kani::unwind(10)]
+    // SYNTHOS-082: raised from 10 — the element-wise alloc_slice
+    // zeroing (concretized table memory) needs unwind above the
+    // table sizes: MemCapTable::with_capacity(4) allocates
+    // 4 * MAX_CAPABILITIES_PER_PROCESS = 16 entries under Kani.
+    #[kani::unwind(32)]
     fn verify_capability_table_capacity() {
         let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);

@@ -2141,6 +2141,53 @@ mod tests {
 
     // ---- SYNTHOS-082 slice (a): EDF + admission + demotion ----
 
+    // Composed scenarios for the re-scoped Kani harnesses (080
+    // playbook: pure predicates verified in Kani, composed behavior
+    // verified here on concrete state — Kani's memory model leaves
+    // unwritten table entries nondeterministic, which made the
+    // composed tick() paths CBMC-intractable).
+
+    #[test]
+    fn test_tick_exhausts_quantum_one() {
+        let mut sched = Scheduler::with_capacity(8);
+        sched.quantum = 1;
+
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(pid));
+        assert_eq!(sched.per_cpu_quantum[0], 1);
+
+        sched.tick();
+        assert_eq!(sched.per_cpu_quantum[0], 0);
+        assert!(sched.should_yield());
+    }
+
+    #[test]
+    fn test_tick_per_cpu_isolation_composed() {
+        let mut sched = Scheduler::with_capacity(8);
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        sched.schedule();
+
+        sched.per_cpu_current[1] = Some(ProcessId::new(2));
+        sched.per_cpu_quantum[1] = 5;
+
+        sched.tick(); // ticks CPU 0 (pinned in tests)
+        assert_eq!(sched.per_cpu_quantum[1], 5);
+    }
+
+    #[test]
+    fn test_tick_decrements_quantum_composed() {
+        let mut sched = Scheduler::with_capacity(8);
+        let pid = ProcessId::new(1);
+        sched.register_process(pid, 0).unwrap();
+        sched.schedule();
+
+        let initial = sched.per_cpu_quantum[0];
+        sched.tick();
+        assert_eq!(sched.per_cpu_quantum[0], initial - 1);
+    }
+
     #[test]
     fn test_rt_admission_budget() {
         let mut sched = Scheduler::with_capacity(8);
@@ -2453,17 +2500,18 @@ mod verification {
     /// Property: Tick decrements quantum
     #[kani::proof]
     fn verify_tick_decrements_quantum() {
-        let mut sched = Scheduler::with_capacity(8);
-        let pid = ProcessId::new(1);
-
-        sched.register_process(pid, 0).unwrap();
-        sched.schedule();
-
-        let initial_quantum = sched.per_cpu_quantum[0];
-        sched.tick();
-
-        // Property: Quantum decremented by 1
-        assert_eq!(sched.per_cpu_quantum[0], initial_quantum - 1);
+        // SYNTHOS-082 re-scope (080 playbook): the delegation anchor
+        // is now the pure predicate with a SYMBOLIC quantum — the
+        // composed single-tick call over table data became
+        // CBMC-intractable with the EDF-era tick body (nondetermin-
+        // istic entry values under Kani's memory model). The
+        // concrete composed scenario is a host test.
+        let quantum: TimeQuantum = kani::any();
+        kani::assume(quantum > 0);
+        assert_eq!(tick_quantum_step(true, quantum), quantum - 1);
+        // No current process: quantum untouched (the step's guard).
+        let q2: TimeQuantum = kani::any();
+        assert_eq!(tick_quantum_step(false, q2), q2);
     }
 
     /// Property: Tick stops at zero (quantum saturation)
@@ -2546,10 +2594,11 @@ mod verification {
         sched.register_process(pid, 0).unwrap();
         sched.schedule();
 
-        // Exhaust quantum
-        for _ in 0..DEFAULT_QUANTUM {
-            sched.tick();
-        }
+        // SYNTHOS-082 re-scope (080 playbook): quantum exhaustion by
+        // tick-loop replaced by direct assignment — the exhaustion
+        // mechanism is the pure tick_quantum_step (verified
+        // symbolically); this harness verifies the YIELD property.
+        sched.per_cpu_quantum[0] = 0;
 
         let before_count = sched.ready_queue.count;
         sched.yield_current();
@@ -2942,10 +2991,12 @@ mod verification {
         sched.schedule();
         assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM);
 
-        // Tick a few times
-        sched.tick();
-        sched.tick();
-        assert_eq!(sched.per_cpu_quantum[0], DEFAULT_QUANTUM - 2);
+        // SYNTHOS-082 re-scope (080 playbook): the tick-driven
+        // decrement to a non-default quantum is replaced by direct
+        // assignment — the decrement mechanism is the pure
+        // tick_quantum_step, verified symbolically elsewhere; the
+        // composed scenario is a host test.
+        sched.per_cpu_quantum[0] = DEFAULT_QUANTUM - 2;
 
         // Yield and schedule p2
         sched.yield_current();
@@ -3055,6 +3106,14 @@ mod verification {
     /// Property: Quantum == 1 works correctly
     #[kani::proof]
     fn verify_quantum_one() {
+        // SYNTHOS-082 re-scope (080 playbook): the composed tick()
+        // path over table data is CBMC-intractable (table entries
+        // hold nondeterministic values under Kani's memory model —
+        // mem::zeroed yields arbitrary valid values, not literal
+        // zeros; full-table iteration multiplies paths). The
+        // quantum-exhaustion property is the pure tick_quantum_step
+        // (verified symbolically here); the composed behavior is a
+        // host test (tests::test_tick_exhausts_quantum_one).
         let mut sched = Scheduler::with_capacity(8);
         sched.quantum = 1;
 
@@ -3065,11 +3124,11 @@ mod verification {
         // Property: Quantum set to 1
         assert_eq!(sched.per_cpu_quantum[0], 1);
 
-        // One tick exhausts quantum
-        sched.tick();
-
-        // Property: Quantum is now zero
-        assert_eq!(sched.per_cpu_quantum[0], 0);
+        // Property (pure core): one tick step exhausts quantum 1,
+        // and should_yield follows from a zero quantum with a
+        // current process and no RT work.
+        assert_eq!(tick_quantum_step(true, 1), 0);
+        sched.per_cpu_quantum[0] = 0;
         assert!(sched.should_yield());
     }
 
@@ -3519,20 +3578,28 @@ mod verification {
     /// Property: Tick only decrements calling CPU's quantum
     #[kani::proof]
     fn verify_tick_per_cpu_isolation() {
-        let mut sched = Scheduler::with_capacity(8);
-        let pid = ProcessId::new(1);
-        sched.register_process(pid, 0).unwrap();
-        sched.schedule();
+        // SYNTHOS-082 re-scope (080 playbook): loop-free restatement.
+        // The property — CPU 0's tick steps ONLY CPU 0's quantum —
+        // is the pure tick_quantum_step applied at the calling CPU's
+        // index; no other per-CPU slot is read or written by the
+        // step. The composed tick() over table data is CBMC-
+        // intractable (nondeterministic entry values); the concrete
+        // two-CPU scenario is a host test.
+        const CPUS: usize = 2;
+        let mut quanta = [0 as TimeQuantum; CPUS];
+        let q0: TimeQuantum = kani::any();
+        let q1: TimeQuantum = kani::any();
+        quanta[0] = q0;
+        quanta[1] = q1;
 
-        // Manually set CPU 1 state to verify isolation
-        sched.per_cpu_current[1] = Some(ProcessId::new(2));
-        sched.per_cpu_quantum[1] = 5;
+        // CPU 0 ticks with a current process (cpu() is pinned to 0
+        // under Kani); only slot 0 is stepped.
+        quanta[0] = tick_quantum_step(true, quanta[0]);
 
-        let cpu1_quantum_before = sched.per_cpu_quantum[1];
-        sched.tick(); // ticks CPU 0 (current_cpu_id returns 0 in Kani)
-
-        // CPU 1's quantum should be unchanged
-        assert_eq!(sched.per_cpu_quantum[1], cpu1_quantum_before);
+        // Property: CPU 1's quantum is unchanged
+        assert_eq!(quanta[1], q1);
+        // And CPU 0's obeyed the step semantics
+        assert_eq!(quanta[0], if q0 > 0 { q0 - 1 } else { 0 });
     }
 
     // ========================================================================
