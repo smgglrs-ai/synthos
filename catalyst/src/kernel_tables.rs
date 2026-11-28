@@ -89,7 +89,15 @@ pub fn allocated() -> usize {
 ///
 /// MUST be called only during boot initialization (single-threaded,
 /// before the scheduler starts). The result is leaked forever.
-#[cfg_attr(kani, kani::unwind(8192))]
+///
+/// Kani note: the element-wise zeroing loop below is bounded by the
+/// concrete `count` of each instantiation (all call sites pass
+/// concrete limits), but it exceeds Kani's ~10 default unwind on any
+/// larger table — sweeps must run with `--default-unwind` above the
+/// largest table size (8192 is far above every kani-time count;
+/// counts beyond it would fail their unwinding assertions loudly,
+/// which is the desired behavior). kani::unwind cannot express this:
+/// it requires #[kani::proof] functions.
 pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
     if count == 0 {
         return Some(&mut []);
