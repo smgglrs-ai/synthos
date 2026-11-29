@@ -1,0 +1,311 @@
+-------------------------------- MODULE RTScheduler ----------------------------
+(*
+ * Formal specification of the SynthOS hard real-time scheduler
+ * (SYNTHOS-082 slice (c)): uniprocessor, fully preemptive EDF with
+ * utilization-based admission control and WCET-overrun demotion.
+ *
+ * THE THEOREM (checked by TLC as invariant NoHonestMiss / temporal
+ * property AlwaysNoHonestMiss): every admitted, NON-DEMOTED task
+ * completes each of its jobs by that job's absolute deadline.
+ * A task that exceeds its declared WCET is demoted for the rest of
+ * the period and vacuously satisfies its guarantee (DemotionVacuity).
+ *
+ * UTILIZATION SCALING: the deployed kernel tracks utilization in
+ * Q32.32 fixed point with ceiling U_MAX = floor(19/20 * 2^32) = 0.95
+ * (catalyst/src/rt.rs). This model scales utilization by 1/100
+ * instead: UMax == 95 == the deployed 0.95. Per-task shares are
+ * floor(100 * wcet / period), mirroring the deployed per-task
+ * floor. The model constants below are chosen so every share is an
+ * exact multiple of 1/100 (no floor drift in the checked instances);
+ * with <= 3 tasks the residual drift is bounded by 3/100 anyway,
+ * keeping the true utilization below 1 (see SCHEDULER notes in
+ * .lean/items/SYNTHOS-082.yml).
+ *
+ * MODELING DECISIONS (each maps to deployed code):
+ *   - Tick-quantized scheduling: `CurrentTask` is a DERIVED variable
+ *     (the EDF minimum over ready jobs, tie-break lower task id ==
+ *     deployed lower-PID tie-break in EdfQueue::insert). The
+ *     deployed scheduler re-evaluates EDF order every tick.
+ *   - OverrunDemote is folded INTO Tick, matching scheduler.rs: the
+ *     budget increment and the demotion decision execute in the same
+ *     tick() call (atomic w.r.t. scheduling). Modeling it as a
+ *     separately-delayed action would allow an overrunner to keep
+ *     stealing ticks after passing wcet+1, which the deployed code
+ *     cannot do.
+ *   - Demoted tasks consume no CPU in this model (they compete in
+ *     round-robin only when the EDF queue is empty in the deployed
+ *     system; the preemption latency that costs honest tasks is the
+ *     recorded PREEMPTION GRANULARITY honest gap, covered by the 5%
+ *     admission margin). This is the optimistic direction for the
+ *     honest-task guarantee; the margin question is a code-level gap,
+ *     not a model-level one.
+ *   - JobRelease enforces the sporadic discipline rel[t] >= last
+ *     release + period, modeling the honest sleep-loop periodic
+ *     pattern (wake at period boundaries). FINDING (recorded in the
+ *     item's honest-gap ledger): the deployed wake path
+ *     (scheduler.rs fresh-release-on-unblock) does NOT enforce this
+ *     discipline for RT tasks -- a lying task can sleep(0)-cycle to
+ *     escape demotion early and consume up to (wcet+1)/(wcet+2) of
+ *     the CPU. The theorem here holds under the modeled discipline.
+ *
+ * BOUNDED CHECKING: TLC explores this model under the state
+ * CONSTRAINT (now <= Cutoff), set in RTScheduler.cfg. This is
+ * bounded checking of a finite prefix, not exhaustive unbounded
+ * coverage (SYNTHOS-080 convention). Cutoff must equal the constant
+ * below -- the temporal property uses it to remain well-defined on
+ * truncated behaviors.
+ *
+ * Author: SynthOS Project (SYNTHOS-082 slice (c))
+ * Date: November 29, 2026
+ *)
+
+EXTENDS Naturals, TLC
+
+CONSTANTS
+    Task,      \* Set of task ids (natural numbers; the id IS the EDF
+               \* tie-break rank, mirroring the deployed lower-PID tie-break)
+    P1, P2, P3,   \* Periods of tasks 1..3 (ticks == relative deadlines)
+    W1, W2, W3    \* Declared WCETs of tasks 1..3 (ticks)
+
+Period(t) == IF t = 1 THEN P1 ELSE IF t = 2 THEN P2 ELSE P3
+Wcet(t) == IF t = 1 THEN W1 ELSE IF t = 2 THEN W2 ELSE W3
+
+VARIABLES
+    now,        \* Tick counter (bounded by CONSTRAINT now <= Cutoff)
+    admitted,   \* Set of admitted tasks
+    demoted,    \* Set of currently-demoted admitted tasks
+    U,          \* Utilization accumulator, units of 1/100
+    job_active, \* [Task -> BOOLEAN] current job released and incomplete
+    budget,     \* [Task -> 0..Wcet(t)+1] execution consumed by current job
+    deadline,   \* [Task -> Nat] absolute deadline of current job
+    rel         \* [Task -> Nat] earliest next release (sporadic discipline)
+
+vars == <<now, admitted, demoted, U, job_active, budget, deadline, rel>>
+
+-----------------------------------------------------------------------------
+(* Deployed-constant mirrors (see scaling note above) *)
+
+UtilScale == 100        \* Q32.32 scaled down to 1/100
+UMax == 95              \* deployed U_MAX_DEFAULT = 0.95
+Cutoff == 15            \* MUST equal the CONSTRAINT bound in RTScheduler.cfg
+
+MaxDeadline == Cutoff + 11  \* now + max period; +1 because TLC invariant-checks
+                           \* the one-past-cutoff successor before the
+                           \* constraint prunes it from the queue
+
+\* State bound for bounded checking (referenced by CONSTRAINT in the
+\* .cfg; CellProtocol convention). MUST stay equal to Cutoff.
+ModelBound == now <= Cutoff
+
+\* Per-task utilization share, floor-scaled like the deployed
+\* task_utilization_fp (a single task above the ceiling is rejected).
+Share(t) == (UtilScale * Wcet(t)) \div Period(t)
+
+RECURSIVE ShareSum(_)
+ShareSum(S) ==
+    IF S = {} THEN 0
+    ELSE LET t == CHOOSE x \in S : TRUE
+         IN Share(t) + ShareSum(S \ {t})
+
+\* A task's job is ready iff released, incomplete, and not demoted.
+Ready(t) == t \in admitted /\ job_active[t] /\ t \notin demoted
+
+\* The EDF choice: earliest deadline, tie-break lowest task id
+\* (deployed: EdfQueue orders by (deadline, pid)). 0 = no RT job
+\* ready (the tick goes to round-robin / idle = background).
+CurrentTask ==
+    LET R == {t \in Task : Ready(t)}
+    IN IF R = {}
+       THEN 0
+       ELSE CHOOSE t \in R :
+                \A s \in R : (deadline[t] < deadline[s])
+                             \/ (deadline[t] = deadline[s] /\ t <= s)
+
+-----------------------------------------------------------------------------
+(* TYPE INVARIANT *)
+
+TypeOK ==
+    /\ now \in Nat
+    /\ admitted \subseteq Task
+    /\ demoted \subseteq admitted
+    /\ U \in 0..UMax
+    /\ job_active \in [Task -> BOOLEAN]
+    /\ \A t \in Task : (t \notin admitted => ~job_active[t])
+    /\ \A t \in Task : budget[t] \in 0..(Wcet(t) + 1)
+    /\ deadline \in [Task -> 0..MaxDeadline]
+    /\ rel \in [Task -> 0..MaxDeadline]
+
+-----------------------------------------------------------------------------
+(* INITIAL STATE: no task admitted yet; admission is dynamic *)
+
+Init ==
+    /\ now = 0
+    /\ admitted = {}
+    /\ demoted = {}
+    /\ U = 0
+    /\ job_active = [t \in Task |-> FALSE]
+    /\ budget = [t \in Task |-> 0]
+    /\ deadline = [t \in Task |-> 0]
+    /\ rel = [t \in Task |-> 0]
+
+-----------------------------------------------------------------------------
+(* ACTIONS *)
+
+(* Admit(t): the utilization test. Mirrors rt_admit: reject when the
+   existing utilization plus the task's (floor-scaled) share would
+   exceed UMax, or when the task alone exceeds the ceiling. On
+   admission the first job is released immediately with deadline
+   now + period (deployed: rt_admit sets deadline = now + period;
+   the task runs its first job on unblock). *)
+Admit(t) ==
+    /\ t \notin admitted
+    /\ U + Share(t) <= UMax
+    /\ admitted' = admitted \union {t}
+    /\ U' = U + Share(t)
+    /\ job_active' = [job_active EXCEPT ![t] = TRUE]
+    /\ budget' = [budget EXCEPT ![t] = 0]
+    /\ deadline' = [deadline EXCEPT ![t] = now + Period(t)]
+    /\ rel' = [rel EXCEPT ![t] = now + Period(t)]
+    /\ UNCHANGED <<now, demoted>>
+
+(* Tick: time advances one tick and the EDF-current job consumes it.
+   Overrun demotion is folded into the tick, exactly as in the
+   deployed tick(): the budget increment and the demotion decision
+   are atomic. budget > wcet demotes the task for the rest of the
+   period (vacuous deadline guarantee until rollover). *)
+Tick ==
+    /\ now' = now + 1
+    /\ LET c == CurrentTask
+           nb == IF c = 0
+                 THEN budget
+                 ELSE [budget EXCEPT ![c] = budget[c] + 1]
+       IN
+       /\ budget' = nb
+       /\ demoted' = IF c # 0 /\ nb[c] > Wcet(c)
+                     THEN demoted \union {c}
+                     ELSE demoted
+       /\ UNCHANGED <<admitted, U, job_active, deadline, rel>>
+
+(* Complete(t): the current job finished (possibly before consuming
+   its full wcet -- actual execution may be less than declared). Only
+   the EDF-current task can complete (jobs finish while executing),
+   and only while within its declared wcet; a task that keeps running
+   past wcet is demoted by Tick instead. *)
+Complete(t) ==
+    /\ CurrentTask = t
+    /\ job_active[t]
+    /\ t \notin demoted
+    /\ budget[t] <= Wcet(t)
+    /\ job_active' = [job_active EXCEPT ![t] = FALSE]
+    /\ UNCHANGED <<now, admitted, demoted, U, budget, deadline, rel>>
+
+(* JobRelease(t): new job. Sporadic discipline: no release before the
+   previous release + one period (the honest periodic sleep-loop; a
+   late release only reduces demand, so <= is the faithful/lenient
+   wake-time abstraction). Fresh deadline, budget reset. *)
+JobRelease(t) ==
+    /\ t \in admitted
+    /\ t \notin demoted
+    /\ ~job_active[t]
+    /\ rel[t] <= now
+    /\ job_active' = [job_active EXCEPT ![t] = TRUE]
+    /\ budget' = [budget EXCEPT ![t] = 0]
+    /\ deadline' = [deadline EXCEPT ![t] = now + Period(t)]
+    /\ rel' = [rel EXCEPT ![t] = now + Period(t)]
+    /\ UNCHANGED <<now, admitted, demoted, U>>
+
+(* Rollover(t): a demoted task's deadline passed -- fresh release
+   with demotion lifted (deployed: demotion-rollover re-releases
+   into the EDF queue with deadline = now + period, budget reset). *)
+Rollover(t) ==
+    /\ t \in admitted
+    /\ t \in demoted
+    /\ now >= deadline[t]
+    /\ job_active' = [job_active EXCEPT ![t] = TRUE]
+    /\ budget' = [budget EXCEPT ![t] = 0]
+    /\ deadline' = [deadline EXCEPT ![t] = now + Period(t)]
+    /\ rel' = [rel EXCEPT ![t] = now + Period(t)]
+    /\ demoted' = demoted \ {t}
+    /\ UNCHANGED <<now, admitted, U>>
+
+Next ==
+    \/ Tick
+    \/ \E t \in Task : Admit(t)
+    \/ \E t \in Task : Complete(t)
+    \/ \E t \in Task : JobRelease(t)
+    \/ \E t \in Task : Rollover(t)
+
+-----------------------------------------------------------------------------
+(* FAIRNESS: time progresses whenever the tick is enabled (the timer
+   interrupt). No fairness on Complete -- a task that refuses to
+   finish is (correctly) allowed to overrun and be demoted. *)
+
+Fairness == WF_vars(Tick)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
+
+-----------------------------------------------------------------------------
+(* INVARIANTS *)
+
+(* The admission ceiling always holds. *)
+UtilizationBound == U <= UMax
+
+(* The accumulator tracks exactly the admitted set (monotone
+   bookkeeping: Admit adds Share(t), nothing else moves U). *)
+UtilMatches == U = ShareSum(admitted)
+
+(* THEOREM, safety form: no admitted, non-demoted task has an
+   incomplete job at or past its absolute deadline. *)
+NoHonestMiss ==
+    \A t \in Task :
+        (t \in admitted /\ t \notin demoted /\ job_active[t])
+            => now < deadline[t]
+
+(* Demoted tasks do not count as deadline misses (the vacuity clause
+   that makes the theorem survive overruns). *)
+DemotionVacuity ==
+    \A t \in Task :
+        (t \in admitted /\ job_active[t] /\ now >= deadline[t])
+            => t \in demoted
+
+(* EDF run order: whenever an RT job is current, no ready job has a
+   strictly earlier deadline (current is the EDF minimum). *)
+DeadlineOrder ==
+    LET c == CurrentTask
+    IN c = 0
+       \/ \A s \in Task : Ready(s) => deadline[c] <= deadline[s]
+
+(* Tick-atomic demotion: budget never exceeds wcet + 1 (the single
+   overrun tick that triggers demotion). *)
+BudgetBound ==
+    \A t \in Task : budget[t] <= Wcet(t) + 1
+
+-----------------------------------------------------------------------------
+(* TEMPORAL PROPERTIES *)
+
+(* THE THEOREM, temporal form: at every state, no honest miss. *)
+AlwaysNoHonestMiss == []NoHonestMiss
+
+(* Progress: every honest active job eventually completes, is demoted
+   (if it overruns), or the run is truncated by the checking cutoff.
+   The cutoff disjunct keeps the property honest under the bounded
+   CONSTRAINT -- jobs whose window extends past the cutoff are not
+   claimed by this bounded check. *)
+HonestJobProgress ==
+    \A t \in Task :
+        (job_active[t] /\ t \notin demoted)
+            ~> (~job_active[t] \/ t \in demoted \/ now >= Cutoff)
+
+-----------------------------------------------------------------------------
+(* THEOREMS *)
+
+THEOREM Spec => []TypeOK
+THEOREM Spec => []UtilizationBound
+THEOREM Spec => []UtilMatches
+THEOREM Spec => AlwaysNoHonestMiss
+THEOREM Spec => []DemotionVacuity
+THEOREM Spec => []DeadlineOrder
+THEOREM Spec => []BudgetBound
+THEOREM Spec => HonestJobProgress
+
+=============================================================================

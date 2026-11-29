@@ -153,8 +153,144 @@ description: |
     invisible to the utilization test; SYNTHOS-071 hardware
     bring-up is the natural place to measure this. The U_max
     margin is the current mitigation.
+  - OVERRUN COST IS PER-PERIOD (slice (c) TLA+ finding): demotion
+    bounds a lying RT task to (wcet+1)/period per period — NOT to
+    its admitted share wcet/period, and NOT to a one-time first
+    offense. After each demotion-rollover re-release the task can
+    overrun again. The excess is 1/period per overrunner; with
+    several small-period overrunners it exceeds the 5% admission
+    margin and honest tasks can miss (demonstrated by TLC on
+    formal/tla/RTScheduler-negative.cfg: (3,2)+(5,1), shares 86 <=
+    95, honest miss by now=10). The guarantee holds for workloads
+    where the overrun excess fits the slack (the GREEN model's
+    parameters; the slice-(b) gauntlet's (20,2) overrunner). A
+    stricter policy (permanent demotion after N overruns — the
+    overruns counter already exists) would restore a per-task
+    bound; decide with evidence.
+  - SLEEP(0)-CYCLE DEMOTION ESCAPE (slice (c) finding): the wake
+    path (fresh-release-on-unblock) re-releases an RT task at ANY
+    wake time with demotion lifted, budget reset, deadline = now +
+    period — it does NOT enforce the sporadic release discipline
+    (next release >= previous release + period) that the
+    utilization test assumes. A lying task can overrun, sleep(0),
+    wake next tick with a fresh budget/deadline, and repeat,
+    consuming up to (wcet+1)/(wcet+2) of the CPU regardless of
+    admission. Candidate fix: on wake of an RT task, only re-release
+    if now >= rt.deadline; otherwise keep the deadline/budget/
+    demoted state until the original deadline passes. Needs its own
+    gauntlet; the TLA+ model documents the required discipline
+    (the JobRelease guard).
 
 notes: |
+  - 2026-11-29: SLICE (c) DONE (verification stack: TLA+/TLC GREEN,
+    Verus GREEN, Kani 4/7 verified locally + 3 deferred to fishtank
+    on wall-time, none failed; not yet committed). (1) TLA+: formal/tla/RTScheduler.tla +
+    .cfg — uniprocessor preemptive EDF with 1/100-scaled utilization
+    admission (UMax=95 == deployed 0.95; per-task floor shares like
+    the deployed Q32.32), demotion folded into Tick (matches
+    scheduler.rs tick-atomic demotion), rollover re-release, derived
+    EDF CurrentTask with (deadline, id) tie-break. THEOREM =
+    NoHonestMiss invariant + []AlwaysNoHonestMiss + HonestJobProgress
+    leads-to (cutoff-guarded for bounded checking). TLC (bounded,
+    CONSTRAINT now <= 15 == Cutoff, -deadlock): GREEN — 151,949
+    states generated / 79,871 distinct, depth 20, 0 violations, all 7
+    invariants + 2 temporal properties. Invariants: TypeOK,
+    UtilizationBound (U <= 95), UtilMatches (U == sum of admitted
+    shares), NoHonestMiss, DemotionVacuity, DeadlineOrder,
+    BudgetBound (budget <= wcet+1). Task set (5,2)/(10,3)/(10,3):
+    shares 40/30/30 — all three admitted = 100 > 95 so admission
+    REJECTION is exercised, and the worst admissible pair with a
+    repeated overrunner stays at 90% (a lying task's per-period cost
+    is (wcet+1)/period, NOT its admitted share). NEGATIVE CONTROL
+    (RTScheduler-negative.cfg, (3,2)+(5,1), shares 86 <= 95): TLC
+    finds the honest miss at now=7-10 exactly as predicted — the
+    check is NOT vacuous; documented as the guarantee boundary.
+  - 2026-11-29: SLICE (c) FINDINGS (verifiers caught / honest gaps):
+    (a) FIRST-DRAFT FALSE CLAIMS CAUGHT: my initial TLA+ design had
+    OverrunDemote as a SEPARATE action — TLC-timing analysis showed
+    delayed demotion lets an overrunner keep stealing ticks after
+    wcet+1, which the deployed code cannot do (demotion is atomic in
+    tick()); folded into Tick. Also caught in drafting: TypeOK's
+    now-bound conflicted with TLC's constraint-filtered successor
+    generation (one-past-cutoff states are invariant-checked before
+    pruning), and a bogus self-recursive lemma_sorted_min that could
+    not prove termination (rewritten as induction on k). (b) REAL
+    DEPLOYED GAP (new, honest-gap ledger): the demotion-rollover
+    re-release means a lying RT task costs (wcet+1)/period EVERY
+    period, not just once — the recorded "ONE missed deadline before
+    demotion (first-offense window)" understates it; with small
+    periods the overrun excess (1/period per overrunner) can exceed
+    the 5% admission margin (the negative control demonstrates
+    exactly this). (c) REAL DEPLOYED GAP (new): sleep(0)-CYCLE
+    DEMOTION ESCAPE — scheduler.rs wake path (fresh-release-on-
+    unblock, lines ~643-663) lifts demotion and re-releases an RT
+    task at ANY wake time, not just at its deadline; a lying task can
+    sleep(0) after demotion, wake next tick with budget=0 and a
+    fresh deadline, and repeat, consuming up to (wcet+1)/(wcet+2) of
+    the CPU — breaking the sporadic release discipline the
+    utilization test assumes. The TLA+ model enforces the discipline
+    (JobRelease guard rel <= now with rel = last release + period);
+    the deployed wake path should clamp: only re-release on wake if
+    now >= rt.deadline, else keep deadline/budget/demoted. Recorded
+    for a follow-up fix decision (not fixed in slice (c) — behavior
+    change needs its own gauntlet).
+  - 2026-11-29: SLICE (c) Verus: catalyst-verified/src/rt_model.rs +
+    verus-verified/src/rt_model.rs (085 twin convention, registered
+    in both lib.rs, run-verus.sh extended with the file + drift
+    detection). Verus proves UNBOUNDED: task_utilization_fp Some(q)
+    iff (valid inputs, no overflow, q <= U_MAX) with q == wcet*SCALE/
+    period exact + floor characterization q*period <= wcet*SCALE
+    (div_mod lemmas + nonlinear_arith with explicit requires hints —
+    Z3 would not see the hypotheses otherwise); UtilBudget admits/
+    releases with budget_inv (u_total == sum of stored shares,
+    <= U_MAX) — admit adds exactly the share and REJECTS iff the
+    exact sum would exceed U_MAX (overflow-safe, headroom form since
+    checked_add has no vstd spec), release returns exactly the stored
+    share; EdfQueueModel (fixed cap 4, model-bound convention) insert
+    preserves sorted-(deadline,pid) (shift-loop invariants + case
+    analysis), pop_earliest returns the minimum (transitivity
+    induction), remove preserves order/count of the remainder;
+    should_demote totality (b > w). run-verus.sh GREEN: 212
+    obligations total across 6 files, 0 errors (rt_model.rs alone:
+    44 verified, 0 errors). Toolchain notes: Verus 0.2026.07 needs
+    final(self)/old(self) in &mut postconditions; `X as int < Y`
+    parses as generics — parenthesize; nonlinear_arith asserts need
+    `requires` hints.
+  - 2026-11-29: SLICE (c) Kani: catalyst/src/rt.rs gained
+    #[cfg(kani)] mod verification with 7 harnesses (pure predicates +
+    small concrete queues ONLY, per the 080 re-scope playbook; no
+    composed tick/schedule/unblock harnesses — those are host tests +
+    TLA+): verify_task_utilization_fp (symbolic wcet 0..=1000 /
+    period 1..=1000: Some(q) iff valid and q <= U_MAX, q == exact
+    share, no spurious None), verify_admission_accepts (fully
+    symbolic u_fp incl. u64::MAX: accepts <==> checked u+share <=
+    U_MAX, no overflow path accepts), verify_demotion_boundary
+    (budget > wcet iff; exactly-at == no-demotion),
+    verify_period_expired, verify_edf_queue_order (concrete 4-entry
+    mixed-deadline sequence: exact (deadline,pid) pop order incl.
+    lower-PID tie-break), verify_edf_queue_symbolic_deadlines (3
+    symbolic deadlines 0..=100, fixed pids: popped deadline is the
+    minimum, pops non-increasing), verify_edf_queue_remove (order +
+    count of remaining, absent-pid no-op). LOCAL RESULTS (fishtank
+    NOT touched; single-harness runs with the .cargo config shuffle
+    per /tmp/opencode/kani-082-local.sh): SUCCESSFUL —
+    verify_demotion_boundary (0.05s), verify_period_expired,
+    verify_edf_queue_order (after fixing the harness, see below),
+    verify_edf_queue_remove. DEFERRED TO FISHTANK (each exceeded the
+    ~10-min local budget; the cost driver is CBMC's bit-blasted
+    symbolic u64 division, not the property): verify_task_utiliza
+    tion_fp (full 1..=1000 period range; a concrete-period==100
+    probe variant DID verify locally in seconds, covering the exact
+    95/96-vs-U_MAX ceiling boundary, and Verus proves the general
+    property unbounded), verify_admission_accepts (same division
+    cost), verify_edf_queue_symbolic_deadlines (3x symbolic u64
+    deadlines through the insert loops). KANI CAUGHT A FALSE CLAIM
+    (expected and valuable): the first draft of verify_edf_queue_
+    order asserted the wrong expected pop order — it forgot the
+    second deadline-100 entry (pids 4 and 7 tie) and only popped 3
+    of 4 entries; the deployed tie-break was CORRECT, the harness
+    claim was not. Fixed; the corrected harness verifies. Full-crate
+    sweep (432+7 harnesses) remains for fishtank.
   - 2026-11-29: SLICE (b) DONE (commit 53378f1). SYS_RT_ADMIT/
     RELEASE/UTILIZATION (0x06-0x08); the utilization budget is the
     capability (sys_shm pattern). libsynthos::rt bindings.

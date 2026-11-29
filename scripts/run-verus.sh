@@ -62,6 +62,20 @@ else
     echo "All catalyst-verified tensor functions have Verus counterparts."
 fi
 
+# RT model drift detection (SYNTHOS-082)
+CATALYST_RT_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/rt_model.rs" \
+    | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
+VERUS_RT_FN_NAMES=$(grep 'pub fn\|pub const fn' "$VERUS_CRATE/src/rt_model.rs" \
+    | grep -v 'proof fn\|spec fn\|open spec' | grep -oP 'fn \w+' | sort)
+
+RT_MISSING=$(comm -23 <(echo "$CATALYST_RT_FN_NAMES") <(echo "$VERUS_RT_FN_NAMES"))
+if [ -n "$RT_MISSING" ]; then
+    echo "Warning: Functions in catalyst-verified/rt_model.rs but missing from verus-verified:"
+    echo "$RT_MISSING" | sed 's/^/  /'
+else
+    echo "All catalyst-verified rt_model functions have Verus counterparts."
+fi
+
 # Typed pool drift detection
 CATALYST_FN_NAMES=$(grep 'pub fn\|pub const fn' "$PROJECT_ROOT/catalyst-verified/src/typed_pool.rs" \
     | grep -v '#\[cfg' | grep -v 'mod ' | grep -oP 'fn \w+' | sort)
@@ -96,6 +110,10 @@ echo "Verifying: src/compositor.rs (GPU framebuffer arithmetic)"
 echo ""
 echo "Verifying: src/cell_protocol.rs (SYNTHOS-085 CellProtocol ring + capability checks)"
 "$VERUS_BIN" src/cell_protocol.rs "$@"
+
+echo ""
+echo "Verifying: src/rt_model.rs (SYNTHOS-082 RT admission arithmetic + EDF queue model)"
+"$VERUS_BIN" src/rt_model.rs "$@"
 
 echo ""
 echo "Verifying: src/tensor.rs (Silicon tensor core — access-bounds theorem)"

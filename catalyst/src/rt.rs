@@ -369,3 +369,193 @@ mod tests {
         assert!(q.is_empty());
     }
 }
+
+// ============================================================================
+// Kani Verification Harnesses (SYNTHOS-082 slice (c))
+// ============================================================================
+//
+// RE-SCOPE (080 playbook, CRITICAL LESSONS): these harnesses verify
+// PURE PREDICATES and SMALL CONCRETE STRUCTURES only. Kani's memory
+// model leaves unwritten table entries NONDETERMINISTIC, and composed
+// tick()/schedule()/unblock() calls over table memory are
+// CBMC-intractable (a composed tick harness once ran 30+ hours). The
+// EdfQueue harnesses below use with_capacity(n) + concrete
+// insert/pop sequences (stack state, not kernel-table memory), with
+// one bounded symbolic-deadline variant. The composed scheduler
+// scenarios (budget accounting across ticks, demotion-rollover,
+// EDF-over-RR) are host tests above and the TLA+ model
+// (formal/tla/RTScheduler.tla) — NOT Kani harnesses.
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    fn pid(v: u64) -> ProcessId {
+        ProcessId::new(v)
+    }
+
+    /// Property: task_utilization_fp is EXACT — Some(q) iff the
+    /// inputs are valid and q <= U_MAX, with q the precise
+    /// fixed-point share. Ranges: wcet 0..=1000, period 1..=1000
+    /// (wcet*2^32 < 2^42, so overflow is impossible here and the
+    /// overflow-reject path is exercised by the host test
+    /// test_utilization_rejects_overflow; the u64::MAX case is
+    /// unbounded in the Verus twin, catalyst-verified/rt_model.rs).
+    #[kani::proof]
+    fn verify_task_utilization_fp() {
+        let wcet: u64 = kani::any();
+        let period: u64 = kani::any();
+        kani::assume(wcet <= 1000);
+        kani::assume(period >= 1 && period <= 1000);
+
+        let r = task_utilization_fp(wcet, period);
+        // In this range the product cannot overflow.
+        let exact = wcet * UTIL_SCALE / period;
+        match r {
+            Some(q) => {
+                assert!(q == exact);
+                assert!(q <= U_MAX_DEFAULT);
+            }
+            None => {
+                // None is justified: either wcet == 0 or the share
+                // alone exceeds the ceiling (no spurious None).
+                assert!(wcet == 0 || exact > U_MAX_DEFAULT);
+            }
+        }
+    }
+
+    /// Property: admission_accepts <==> u + share <= U_MAX, with NO
+    /// overflow path accepting. u_fp is fully symbolic (u64::MAX
+    /// covered — checked_add must reject, never wrap into an accept).
+    #[kani::proof]
+    fn verify_admission_accepts() {
+        let u_fp: u64 = kani::any();
+        let wcet: u64 = kani::any();
+        let period: u64 = kani::any();
+        kani::assume(wcet >= 1 && wcet <= 1000);
+        kani::assume(period >= 1 && period <= 1000);
+
+        let accepts = admission_accepts(u_fp, wcet, period);
+        let share = wcet * UTIL_SCALE / period; // no overflow in range
+        // The deployed decision is exactly the checked-sum test.
+        let expected = match u_fp.checked_add(share) {
+            Some(total) => total <= U_MAX_DEFAULT,
+            None => false, // overflow: reject
+        };
+        assert!(accepts == expected);
+    }
+
+    /// Property: should_demote is the strict boundary — demote iff
+    /// budget > wcet; exactly-at-wcet NEVER demotes.
+    #[kani::proof]
+    fn verify_demotion_boundary() {
+        let budget: u64 = kani::any();
+        let wcet: u64 = kani::any();
+        assert!(should_demote(budget, wcet) == (budget > wcet));
+        // The boundary case, pinned explicitly.
+        if budget == wcet {
+            assert!(!should_demote(budget, wcet));
+        }
+    }
+
+    /// Property: period_expired is total (now >= deadline).
+    #[kani::proof]
+    fn verify_period_expired() {
+        let now: u64 = kani::any();
+        let deadline: u64 = kani::any();
+        assert!(period_expired(now, deadline) == (now >= deadline));
+    }
+
+    /// Property: EdfQueue insert/pop yields (deadline, pid) order —
+    /// the exact (deadline, pid) minimum on every pop, with the
+    /// lower-PID tie-break at equal deadlines. (First draft of this
+    /// harness asserted the wrong expected order — it forgot the
+    /// second deadline-100 entry — and Kani caught it. The deployed
+    /// tie-break was correct; the harness claim was not.)
+    #[kani::proof]
+    fn verify_edf_queue_order() {
+        let mut q = EdfQueue::with_capacity(4);
+        // Mixed deadlines, out of order, with a PID tie-break case
+        // (pids 4 and 7 share deadline 100).
+        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
+        q.insert(RtReady { pid: pid(7), deadline: 100 }).unwrap();
+        q.insert(RtReady { pid: pid(4), deadline: 100 }).unwrap();
+        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
+        assert_eq!(q.len(), 4);
+
+        // Pops come in exact (deadline, pid) order: the tie at
+        // deadline 100 resolves to the LOWER pid first.
+        let e1 = q.pop_earliest().unwrap();
+        assert_eq!((e1.deadline, e1.pid), (100, pid(4)));
+        let e2 = q.pop_earliest().unwrap();
+        assert_eq!((e2.deadline, e2.pid), (100, pid(7)));
+        let e3 = q.pop_earliest().unwrap();
+        assert_eq!((e3.deadline, e3.pid), (200, pid(2)));
+        let e4 = q.pop_earliest().unwrap();
+        assert_eq!((e4.deadline, e4.pid), (300, pid(3)));
+        assert!(q.pop_earliest().is_none());
+
+        // Non-increasing property, restated over the sequence.
+        assert!(e1.deadline <= e2.deadline);
+        assert!(e2.deadline <= e3.deadline);
+        assert!(e3.deadline <= e4.deadline);
+    }
+
+    /// Property (symbolic deadlines): with three entries at symbolic
+    /// deadlines in 0..=100 and fixed pids, the first pop is the
+    /// deadline minimum — its deadline is <= every inserted
+    /// deadline — and popping everything yields non-increasing
+    /// deadlines.
+    #[kani::proof]
+    fn verify_edf_queue_symbolic_deadlines() {
+        let mut q = EdfQueue::with_capacity(4);
+        let d1: u64 = kani::any();
+        let d2: u64 = kani::any();
+        let d3: u64 = kani::any();
+        kani::assume(d1 <= 100 && d2 <= 100 && d3 <= 100);
+
+        q.insert(RtReady { pid: pid(1), deadline: d1 }).unwrap();
+        q.insert(RtReady { pid: pid(2), deadline: d2 }).unwrap();
+        q.insert(RtReady { pid: pid(3), deadline: d3 }).unwrap();
+        assert_eq!(q.len(), 3);
+
+        let p1 = q.pop_earliest().unwrap();
+        // The popped entry's deadline is the minimum of the three.
+        assert!(p1.deadline <= d1);
+        assert!(p1.deadline <= d2);
+        assert!(p1.deadline <= d3);
+        // And its pid is among the inserted set.
+        assert!(p1.pid == pid(1) || p1.pid == pid(2) || p1.pid == pid(3));
+
+        let p2 = q.pop_earliest().unwrap();
+        assert!(p2.deadline >= p1.deadline);
+        let p3 = q.pop_earliest().unwrap();
+        assert!(p3.deadline >= p2.deadline);
+        assert!(q.pop_earliest().is_none());
+    }
+
+    /// Property: remove preserves the order and count of the
+    /// remaining entries; removing an absent pid is a no-op.
+    #[kani::proof]
+    fn verify_edf_queue_remove() {
+        let mut q = EdfQueue::with_capacity(4);
+        q.insert(RtReady { pid: pid(1), deadline: 100 }).unwrap();
+        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
+        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
+
+        // Remove the middle entry: returns its deadline, count
+        // drops, order preserved for the rest.
+        assert_eq!(q.remove(pid(2)), Some(200));
+        assert_eq!(q.len(), 2);
+        assert!(!q.contains(pid(2)));
+        let e1 = q.pop_earliest().unwrap();
+        assert_eq!((e1.deadline, e1.pid), (100, pid(1)));
+        let e2 = q.pop_earliest().unwrap();
+        assert_eq!((e2.deadline, e2.pid), (300, pid(3)));
+        assert!(q.pop_earliest().is_none());
+
+        // Absent pid: no-op returning None.
+        assert_eq!(q.remove(pid(2)), None);
+        assert_eq!(q.len(), 0);
+    }
+}

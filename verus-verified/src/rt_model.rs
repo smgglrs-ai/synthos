@@ -1,0 +1,957 @@
+//! Verus-verified hard real-time core model (SYNTHOS-082 slice (c))
+//!
+//! Reference model of the deployed catalyst/src/rt.rs: the Q32.32
+//! admission arithmetic and the EDF run queue. Verus proves, for ALL
+//! inputs (unbounded):
+//!   - `task_utilization_fp` returns Some(q) EXACTLY when the inputs
+//!     are valid, the product wcet*SCALE does not overflow u64, and
+//!     q == wcet*SCALE/period <= U_MAX (the exact fixed-point share,
+//!     with the floor characterization q*period <= wcet*SCALE);
+//!   - the utilization bookkeeping (`UtilBudget`) is monotonically
+//!     tracked: admit adds exactly the task's share when accepted,
+//!     admission REJECTS iff the exact sum would exceed U_MAX
+//!     (overflow-safe: rejection on overflow, never a false accept),
+//!     release returns exactly the stored share and subtracts it;
+//!   - the EDF queue (`EdfQueueModel`) preserves sorted-by-
+//!     (deadline, pid) order on insert/remove, and pop_earliest
+//!     returns the minimum-key entry;
+//!   - the demotion boundary is total: should_demote(b, w) <==>
+//!     b > w (exactly-at-wcet never demotes).
+//!
+//! Kani (on catalyst/src/rt.rs, the deployed code) adds bounded
+//! evidence for the same properties; TLA+ (formal/tla/RTScheduler.tla)
+//! specifies the end-to-end schedulability theorem. Model bounds
+//! (MAX_RT_TASKS, EDF_CAP) may differ from deployed capacities —
+//! existing convention (see spawn.rs / typed_pool.rs).
+//!
+//! Mirror of catalyst-verified/src/rt_model.rs (085 twin convention:
+//! the two files must stay in sync).
+
+use vstd::prelude::*;
+use vstd::arithmetic::div_mod::*;
+
+#[allow(dead_code)]
+#[cfg(not(kani))]
+mod consts {
+    pub const MAX_RT_TASKS: usize = 4;
+    pub const EDF_CAP: usize = 4;
+}
+
+#[allow(dead_code)]
+#[cfg(kani)]
+mod consts {
+    pub const MAX_RT_TASKS: usize = 2;
+    pub const EDF_CAP: usize = 2;
+}
+
+#[allow(unused_imports)]
+use consts::*;
+
+verus! {
+
+// Verus-authoritative constants — shadow the cfg-gated consts from
+// `mod consts` during Verus verification (spawn.rs pattern).
+pub const MAX_RT_TASKS: usize = 4;
+pub const EDF_CAP: usize = 4;
+
+/// Fixed-point shift for utilization bookkeeping (Q32.32), matching
+/// the deployed UTIL_SHIFT = 32.
+pub const UTIL_SCALE: u64 = 0x1_0000_0000;
+
+/// Admission ceiling: 19/20 = 0.95 in Q32.32, matching the deployed
+/// U_MAX_DEFAULT (19 * UTIL_SCALE / 20).
+pub const U_MAX: u64 = 19 * UTIL_SCALE / 20;
+
+// ===========================================================================
+// Admission arithmetic (deployed: task_utilization_fp / admission_accepts)
+// ===========================================================================
+
+/// The exact Q32.32 utilization share of one task: wcet * SCALE /
+/// period (floor), as an unbounded integer.
+pub open spec fn task_util_spec(wcet: int, period: int) -> int {
+    wcet * UTIL_SCALE as int / period
+}
+
+/// Overflow-bound lemmas for the u64 product wcet * SCALE. The exec
+/// check `wcet > u64::MAX / SCALE` mirrors the deployed checked_mul.
+proof fn lemma_div_bound_axioms()
+    ensures
+        (u64::MAX as int / UTIL_SCALE as int) * UTIL_SCALE as int
+            == u64::MAX as int - u64::MAX as int % UTIL_SCALE as int,
+        u64::MAX as int % UTIL_SCALE as int >= 0,
+        (u64::MAX as int % UTIL_SCALE as int) < (UTIL_SCALE as int),
+{
+    lemma_fundamental_div_mod(u64::MAX as int, UTIL_SCALE as int);
+}
+
+/// If the exec check passes (wcet <= u64::MAX / SCALE), the product
+/// fits in u64.
+proof fn lemma_prod_bound(wcet: u64)
+    requires wcet as int <= u64::MAX as int / UTIL_SCALE as int,
+    ensures wcet as int * UTIL_SCALE as int <= u64::MAX as int,
+{
+    lemma_div_bound_axioms();
+    let w = wcet as int;
+    let s = UTIL_SCALE as int;
+    let lim = u64::MAX as int / s;
+    assert(w * s <= lim * s) by (nonlinear_arith)
+        requires w <= lim, s >= 0;
+    assert(lim * s == u64::MAX as int - u64::MAX as int % s);
+    assert(lim * s <= u64::MAX as int);
+    assert(w * s <= u64::MAX as int);
+}
+
+/// If the exec check fails (wcet > u64::MAX / SCALE), the product
+/// overflows u64.
+proof fn lemma_prod_overflows(wcet: u64)
+    requires wcet as int > u64::MAX as int / UTIL_SCALE as int,
+    ensures wcet as int * UTIL_SCALE as int > u64::MAX as int,
+{
+    lemma_div_bound_axioms();
+    let w = wcet as int;
+    let s = UTIL_SCALE as int;
+    let lim = u64::MAX as int / s;
+    assert(w >= lim + 1);
+    assert(w * s >= (lim + 1) * s) by (nonlinear_arith)
+        requires w >= lim + 1, s >= 0;
+    assert((lim + 1) * s == lim * s + s) by (nonlinear_arith);
+    assert(lim * s == u64::MAX as int - u64::MAX as int % s);
+    assert(lim * s + s > u64::MAX as int);
+    assert(w * s > u64::MAX as int);
+}
+
+/// The floor characterization of the share: q is the unique integer
+/// with q * period <= wcet * SCALE < (q + 1) * period.
+proof fn lemma_share_is_floor(wcet: u64, period: u64)
+    requires
+        period > 0,
+        wcet > 0,
+        wcet as int <= u64::MAX as int / UTIL_SCALE as int,
+    ensures
+        task_util_spec(wcet as int, period as int) >= 0,
+        task_util_spec(wcet as int, period as int) * period as int
+            <= wcet as int * UTIL_SCALE as int,
+        (wcet as int * UTIL_SCALE as int)
+            < ((task_util_spec(wcet as int, period as int) + 1) * period as int),
+{
+    lemma_prod_bound(wcet);
+    let a = wcet as int * UTIL_SCALE as int;
+    let p = period as int;
+    lemma_fundamental_div_mod(a, p);
+    let q = a / p;
+    let r = a % p;
+    assert(a == p * q + r);
+    assert(r >= 0);
+    assert(r < p);
+    assert(q * p <= a) by (nonlinear_arith)
+        requires a == p * q + r, r >= 0;
+    assert((q + 1) * p == p * q + p) by (nonlinear_arith);
+    assert(a < (q + 1) * p);
+}
+
+/// The deployed pure admission arithmetic, verified unbounded.
+/// Some(q) exactly when: inputs valid, no overflow, and q <= U_MAX.
+pub fn task_utilization_fp(wcet: u64, period: u64) -> (r: Option<u64>)
+    ensures
+        r.is_some() == (wcet > 0 && period > 0
+            && wcet as int <= u64::MAX as int / UTIL_SCALE as int
+            && task_util_spec(wcet as int, period as int) <= U_MAX as int),
+        r.is_some() ==> r.unwrap() == task_util_spec(wcet as int, period as int),
+{
+    if period == 0 || wcet == 0 {
+        return None;
+    }
+    if wcet > u64::MAX / UTIL_SCALE {
+        proof {
+            assert(wcet as int > u64::MAX as int / UTIL_SCALE as int) by {}
+            lemma_prod_overflows(wcet);
+        }
+        return None;
+    }
+    proof {
+        assert(wcet as int <= u64::MAX as int / UTIL_SCALE as int) by {}
+        lemma_prod_bound(wcet);
+        lemma_share_is_floor(wcet, period);
+    }
+    let prod = wcet * UTIL_SCALE;
+    let q = prod / period;
+    if q > U_MAX {
+        return None;
+    }
+    Some(q)
+}
+
+/// The deployed admission decision: accepts iff the task share is
+/// computable and the total stays within the ceiling (overflow-safe
+/// in both directions — an overflowing sum can never accept).
+pub fn admission_accepts(u_fp: u64, wcet: u64, period: u64) -> (r: bool)
+    ensures
+        r == (wcet > 0 && period > 0
+            && wcet as int <= u64::MAX as int / UTIL_SCALE as int
+            && task_util_spec(wcet as int, period as int) <= U_MAX as int
+            && u_fp as int + task_util_spec(wcet as int, period as int)
+                <= U_MAX as int),
+{
+    match task_utilization_fp(wcet, period) {
+        Option::Some(share) => {
+            // Overflow-safe comparison: u_fp <= U_MAX always leaves
+            // headroom; anything above the headroom rejects.
+            if u_fp > U_MAX {
+                return false;
+            }
+            let headroom = U_MAX - u_fp;
+            share <= headroom
+        }
+        Option::None => false,
+    }
+}
+
+// ===========================================================================
+// Demotion boundary (deployed: should_demote / period_expired)
+// ===========================================================================
+
+/// Total: demote exactly when the budget EXCEEDS the declared wcet.
+/// Exactly-at-wcet does not demote; wcet+1 does.
+pub fn should_demote(budget_used: u64, wcet: u64) -> (r: bool)
+    ensures r == (budget_used > wcet),
+{
+    budget_used > wcet
+}
+
+/// Total rollover decision: re-arm at or after the deadline.
+pub fn period_expired(now: u64, deadline: u64) -> (r: bool)
+    ensures r == (now >= deadline),
+{
+    now >= deadline
+}
+
+// ===========================================================================
+// Utilization bookkeeping (deployed: rt_admit / rt_release budget)
+// ===========================================================================
+
+/// The admitted-share registry: one slot per admitted task, plus the
+/// running total. Mirrors the per-CPU utilization accumulator that
+/// rt_admit checks and rt_release/mark_dead return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UtilBudget {
+    pub slots: [Option<u64>; MAX_RT_TASKS],
+    pub u_total: u64,
+}
+
+/// The share stored at slot j (0 when free).
+pub open spec fn slot_val(b: &UtilBudget, j: int) -> int {
+    match b.slots[j] {
+        Option::Some(v) => v as int,
+        Option::None => 0,
+    }
+}
+
+/// Sum of the stored shares from slot `i` upward.
+pub open spec fn sum_from(b: &UtilBudget, i: int) -> int
+    decreases MAX_RT_TASKS as int - i
+{
+    if i >= MAX_RT_TASKS as int {
+        0
+    } else {
+        slot_val(b, i) + sum_from(b, i + 1)
+    }
+}
+
+/// The bookkeeping invariant: the total equals the sum of the stored
+/// shares and never exceeds the admission ceiling.
+pub open spec fn budget_inv(b: &UtilBudget) -> bool {
+    &&& b.u_total as int == sum_from(b, 0)
+    &&& b.u_total <= U_MAX
+}
+
+/// Pointwise-equal prefixes have equal sums.
+proof fn lemma_sum_eq(a: &UtilBudget, b: &UtilBudget, from: int)
+    requires
+        forall|j: int| from <= j < MAX_RT_TASKS as int ==> a.slots[j] == b.slots[j],
+    ensures sum_from(a, from) == sum_from(b, from)
+    decreases MAX_RT_TASKS as int - from
+{
+    if from >= MAX_RT_TASKS as int {
+    } else {
+        lemma_sum_eq(a, b, from + 1);
+    }
+}
+
+/// Writing slot `i` changes the sum by exactly the written delta.
+proof fn lemma_sum_write(pre: &UtilBudget, post: &UtilBudget, i: int, from: int)
+    requires
+        0 <= from,
+        0 <= i < MAX_RT_TASKS as int,
+        from <= i,
+        forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != i ==> post.slots[j] == pre.slots[j],
+    ensures
+        sum_from(post, from) == sum_from(pre, from) + slot_val(post, i) - slot_val(pre, i)
+    decreases MAX_RT_TASKS as int - from
+{
+    if from == i {
+        assert(sum_from(post, i) == slot_val(post, i) + sum_from(post, i + 1));
+        assert(sum_from(pre, i) == slot_val(pre, i) + sum_from(pre, i + 1));
+        lemma_sum_eq(post, pre, from + 1);
+    } else {
+        assert(sum_from(post, from) == slot_val(post, from) + sum_from(post, from + 1));
+        assert(sum_from(pre, from) == slot_val(pre, from) + sum_from(pre, from + 1));
+        assert(post.slots[from] == pre.slots[from]);
+        assert(slot_val(post, from) == slot_val(pre, from));
+        lemma_sum_write(pre, post, i, from + 1);
+    }
+}
+
+/// An all-empty registry sums to zero.
+proof fn lemma_sum_zero(b: &UtilBudget, from: int)
+    requires
+        0 <= from <= MAX_RT_TASKS as int,
+        forall|j: int| from <= j < MAX_RT_TASKS as int ==> b.slots[j].is_none(),
+    ensures sum_from(b, from) == 0
+    decreases MAX_RT_TASKS as int - from
+{
+    if from >= MAX_RT_TASKS as int {
+    } else {
+        assert(slot_val(b, from) == 0);
+        lemma_sum_zero(b, from + 1);
+    }
+}
+
+/// Every stored share is bounded by the total sum (no underflow on
+/// release).
+proof fn lemma_sum_lower_bound(b: &UtilBudget, from: int)
+    requires 0 <= from <= MAX_RT_TASKS as int,
+    ensures
+        sum_from(b, from) >= 0,
+        forall|j: int| from <= j < MAX_RT_TASKS as int ==>
+            #[trigger] slot_val(b, j) <= sum_from(b, from),
+    decreases MAX_RT_TASKS as int - from
+{
+    if from >= MAX_RT_TASKS as int {
+    } else {
+        lemma_sum_lower_bound(b, from + 1);
+    }
+}
+
+impl UtilBudget {
+    pub fn new() -> (r: Self)
+        ensures
+            budget_inv(&r),
+            r.u_total == 0,
+            forall|j: int| 0 <= j < MAX_RT_TASKS as int ==> r.slots[j].is_none(),
+    {
+        let r = UtilBudget { slots: [Option::None; MAX_RT_TASKS], u_total: 0 };
+        proof {
+            lemma_sum_zero(&r, 0);
+        }
+        r
+    }
+
+    /// Admit a task's share into a free slot. REJECTS (no mutation)
+    /// iff the slot is occupied, the share is not computable within
+    /// the ceiling, or the exact total would exceed U_MAX.
+    pub fn admit(&mut self, slot: usize, wcet: u64, period: u64) -> (ok: bool)
+        requires
+            budget_inv(&*old(self)),
+            slot < MAX_RT_TASKS,
+        ensures
+            budget_inv(&*final(self)),
+            ok == (old(self).slots[slot as int].is_none()
+                && wcet > 0 && period > 0
+                && wcet as int <= u64::MAX as int / UTIL_SCALE as int
+                && task_util_spec(wcet as int, period as int) <= U_MAX as int
+                && old(self).u_total as int + task_util_spec(wcet as int, period as int)
+                    <= U_MAX as int),
+            ok ==> {
+                let share = task_util_spec(wcet as int, period as int);
+                &&& final(self).u_total as int == old(self).u_total as int + share
+                &&& final(self).slots[slot as int] == Option::Some(share as u64)
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                    final(self).slots[j] == old(self).slots[j]
+            },
+            !ok ==> {
+                &&& final(self).u_total == old(self).u_total
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                    final(self).slots[j] == old(self).slots[j]
+            },
+    {
+        if self.slots[slot].is_some() {
+            return false;
+        }
+        let share = match task_utilization_fp(wcet, period) {
+            Option::Some(s) => s,
+            Option::None => return false,
+        };
+        // Overflow-safe ceiling check: u_total <= U_MAX (invariant),
+        // so headroom never underflows and the addition below cannot
+        // overflow u64.
+        if self.u_total > U_MAX {
+            return false;
+        }
+        let headroom = U_MAX - self.u_total;
+        if share > headroom {
+            return false;
+        }
+        proof {
+            lemma_sum_write(old(self), self, slot as int, 0);
+        }
+        self.slots[slot] = Option::Some(share);
+        proof {
+            let pre = old(self);
+            lemma_sum_write(pre, self, slot as int, 0);
+        }
+        self.u_total = self.u_total + share;
+        proof {
+            let pre = old(self);
+            lemma_sum_write(pre, self, slot as int, 0);
+            lemma_sum_lower_bound(self, 0);
+        }
+        true
+    }
+
+    /// Release a task: returns EXACTLY the share stored at admit
+    /// time and subtracts it from the total.
+    pub fn release(&mut self, slot: usize) -> (r: Option<u64>)
+        requires
+            budget_inv(&*old(self)),
+            slot < MAX_RT_TASKS,
+        ensures
+            budget_inv(&*final(self)),
+            r == old(self).slots[slot as int],
+            r.is_some() ==> {
+                let v = r.unwrap();
+                &&& final(self).u_total == old(self).u_total - v
+                &&& final(self).slots[slot as int] == Option::None
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                    final(self).slots[j] == old(self).slots[j]
+            },
+            r.is_none() ==> {
+                &&& final(self).u_total == old(self).u_total
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                    final(self).slots[j] == old(self).slots[j]
+            },
+    {
+        match self.slots[slot] {
+            Option::None => Option::None,
+            Option::Some(v) => {
+                proof {
+                    // u_total == sum >= v: the subtraction cannot
+                    // underflow.
+                    assert(slot_val(self, slot as int) == v as int);
+                    lemma_sum_lower_bound(self, 0);
+                    assert(sum_from(self, 0) >= v as int);
+                }
+                self.slots[slot] = Option::None;
+                proof {
+                    let pre = old(self);
+                    lemma_sum_write(pre, self, slot as int, 0);
+                }
+                self.u_total = self.u_total - v;
+                proof {
+                    let pre = old(self);
+                    lemma_sum_write(pre, self, slot as int, 0);
+                }
+                Option::Some(v)
+            }
+        }
+    }
+}
+
+// ===========================================================================
+// EDF run queue (deployed: EdfQueue — deadline-ordered, PID tie-break)
+// ===========================================================================
+
+/// One ready RT job: pid + absolute deadline (deployed RtReady).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RtEntry {
+    pub pid: u64,
+    pub deadline: u64,
+}
+
+/// The queue's sort key: (deadline, pid), lexicographic — the
+/// deployed EdfQueue::insert tie-break.
+pub open spec fn key_le(a: RtEntry, b: RtEntry) -> bool {
+    a.deadline < b.deadline || (a.deadline == b.deadline && a.pid <= b.pid)
+}
+
+pub open spec fn key_lt(a: RtEntry, b: RtEntry) -> bool {
+    a.deadline < b.deadline || (a.deadline == b.deadline && a.pid < b.pid)
+}
+
+/// The occupied prefix [0, count) holds the ready jobs in sorted
+/// (deadline, pid) order; the tail is empty.
+pub open spec fn edf_inv(q: &EdfQueueModel) -> bool {
+    &&& q.count <= EDF_CAP
+    &&& (forall|k: int| 0 <= k < q.count as int ==> q.entries[k].is_some())
+    &&& (forall|k: int| q.count as int <= k < EDF_CAP as int ==> q.entries[k].is_none())
+    &&& (forall|k: int| 0 <= k && k + 1 < q.count as int ==>
+        #[trigger] key_le(entry_at(q, k), entry_at(q, k + 1)))
+}
+
+/// The entry at logical position k (occupied slots only; the dummy
+/// is never read at an occupied position).
+pub open spec fn entry_at(q: &EdfQueueModel, k: int) -> RtEntry {
+    match q.entries[k] {
+        Option::Some(e) => e,
+        Option::None => RtEntry { pid: 0, deadline: 0 },
+    }
+}
+
+/// Sortedness is transitive (needed for the pop-minimum property).
+proof fn lemma_key_le_trans(a: RtEntry, b: RtEntry, c: RtEntry)
+    requires key_le(a, b), key_le(b, c),
+    ensures key_le(a, c),
+{
+    if a.deadline < b.deadline {
+        if b.deadline < c.deadline {
+        } else {
+            assert(b.deadline == c.deadline);
+        }
+    } else {
+        assert(a.deadline == b.deadline);
+        if b.deadline < c.deadline {
+        } else {
+            assert(b.deadline == c.deadline);
+            assert(a.deadline == c.deadline);
+        }
+    }
+}
+
+/// Totality: not strictly-before e means at-or-after e in key order.
+proof fn lemma_key_total(a: RtEntry, b: RtEntry)
+    ensures !key_lt(a, b) <==> key_le(b, a),
+{
+    if a.deadline < b.deadline {
+        assert(key_lt(a, b));
+    } else if a.deadline == b.deadline {
+        if a.pid < b.pid {
+            assert(key_lt(a, b));
+        } else {
+            assert(a.pid >= b.pid);
+        }
+    } else {
+        assert(a.deadline > b.deadline);
+        assert(key_le(b, a));
+    }
+}
+
+/// The head of a sorted queue dominates position k (induction on k).
+proof fn lemma_sorted_min_k(q: &EdfQueueModel, k: int)
+    requires
+        edf_inv(q),
+        0 <= k < q.count as int,
+    ensures key_le(entry_at(q, 0), entry_at(q, k)),
+    decreases k
+{
+    if k == 0 {
+    } else {
+        let km1 = k - 1;
+        lemma_sorted_min_k(q, km1);
+        assert(key_le(entry_at(q, km1), entry_at(q, km1 + 1)));
+        assert(key_le(entry_at(q, km1), entry_at(q, k)));
+        lemma_key_le_trans(entry_at(q, 0), entry_at(q, km1), entry_at(q, k));
+    }
+}
+
+/// The head of a sorted queue is the minimum.
+proof fn lemma_sorted_min(q: &EdfQueueModel)
+    requires edf_inv(q),
+    ensures forall|k: int| 0 <= k < q.count as int ==> key_le(entry_at(q, 0), entry_at(q, k)),
+{
+    assert forall|k: int| 0 <= k < q.count as int implies
+        key_le(entry_at(q, 0), entry_at(q, k))
+    by {
+        lemma_sorted_min_k(q, k);
+    };
+}
+
+/// Characterizes "post is pre with e inserted at position k":
+/// prefix untouched, e at k, suffix shifted right.
+pub open spec fn insert_char(
+    q_pre: &EdfQueueModel,
+    q_post: &EdfQueueModel,
+    k: int,
+    e: RtEntry,
+) -> bool {
+    &&& 0 <= k < q_post.count as int
+    &&& q_post.entries[k] == Option::Some(e)
+    &&& (forall|j: int| 0 <= j < k ==> q_post.entries[j] == q_pre.entries[j])
+    &&& (forall|j: int| k <= j < q_pre.count as int ==> q_post.entries[j + 1] == q_pre.entries[j])
+}
+
+/// Fixed-capacity sorted queue (the deployed EdfQueue is
+/// runtime-length; the model bounds the capacity — convention).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdfQueueModel {
+    pub entries: [Option<RtEntry>; EDF_CAP],
+    pub count: usize,
+}
+
+/// Exec-level key comparison (spec-level equality proven).
+fn key_lt_exec(a: RtEntry, b: RtEntry) -> (r: bool)
+    ensures r == key_lt(a, b),
+{
+    a.deadline < b.deadline || (a.deadline == b.deadline && a.pid < b.pid)
+}
+
+impl EdfQueueModel {
+    pub const fn new() -> (r: Self)
+        ensures
+            edf_inv(&r),
+            r.count == 0,
+    {
+        EdfQueueModel { entries: [Option::None; EDF_CAP], count: 0 }
+    }
+
+    pub fn len(&self) -> (r: usize)
+        ensures r == self.count,
+    {
+        self.count
+    }
+
+    /// Read the entry at position k (the dummy for a free slot is
+    /// entry_at's None branch — the ensures holds either way).
+    fn get_entry(&self, k: usize) -> (e: RtEntry)
+        requires
+            k < EDF_CAP,
+        ensures e == entry_at(self, k as int),
+    {
+        match self.entries[k] {
+            Option::Some(e) => e,
+            Option::None => RtEntry { pid: 0, deadline: 0 },
+        }
+    }
+
+    /// Insert keeping (deadline, pid) order. Fails (no mutation)
+    /// when full. On success the queue holds exactly the old
+    /// entries plus `e`, still sorted, and count grows by one.
+    pub fn insert(&mut self, e: RtEntry) -> (ok: bool)
+        requires
+            edf_inv(&*old(self)),
+        ensures
+            edf_inv(&*final(self)),
+            ok == (old(self).count < EDF_CAP),
+            ok ==> {
+                &&& final(self).count == old(self).count + 1
+                &&& (exists|k: int| insert_char(old(self), final(self), k, e))
+            },
+            !ok ==> {
+                &&& final(self).count == old(self).count
+                &&& forall|j: int| 0 <= j < EDF_CAP as int ==>
+                    final(self).entries[j] == old(self).entries[j]
+            },
+    {
+        if self.count >= EDF_CAP {
+            return false;
+        }
+        // Find the insertion position: before the first entry whose
+        // key is strictly greater than e's.
+        let mut pos: usize = 0;
+        while pos < self.count && !key_lt_exec(e, self.get_entry(pos))
+            invariant
+                pos <= self.count < EDF_CAP,
+                self.count == old(self).count,
+                forall|k: int| 0 <= k < EDF_CAP as int ==>
+                    self.entries[k] == old(self).entries[k],
+                forall|k: int| 0 <= k < pos as int ==> key_le(entry_at(old(self), k), e),
+                forall|k: int| self.count as int <= k < EDF_CAP as int ==>
+                    self.entries[k].is_none(),
+            decreases self.count - pos,
+        {
+            proof {
+                assert(entry_at(self, pos as int) == entry_at(old(self), pos as int));
+                lemma_key_total(e, entry_at(self, pos as int));
+            }
+            pos += 1;
+        }
+        // Exit: either scanned the whole queue (insert at the tail)
+        // or found the first strictly-greater key at pos.
+        assert(pos == self.count || key_lt(e, entry_at(old(self), pos as int)));
+        // Shift [pos, count) right by one.
+        let mut j: usize = self.count;
+        while j > pos
+            invariant
+                pos <= j <= self.count < EDF_CAP,
+                self.count == old(self).count,
+                forall|k: int| 0 <= k <= j as int ==> self.entries[k] == old(self).entries[k],
+                forall|k: int| (j as int) < k && k <= self.count as int ==>
+                    self.entries[k] == old(self).entries[k - 1],
+                forall|k: int| (self.count as int) < k && k < EDF_CAP as int ==>
+                    self.entries[k] == old(self).entries[k],
+            decreases j,
+        {
+            self.entries[j] = self.entries[j - 1];
+            j -= 1;
+        }
+        // The find-loop exit fact, restated against the immutable
+        // pre-state (persists across the writes below).
+        assert(pos == self.count || key_lt(e, entry_at(old(self), pos as int)));
+        assert(pos < EDF_CAP);
+        self.entries[pos] = Option::Some(e);
+        self.count += 1;
+        // Re-derive the find facts for the shifted prefix (indices
+        // < pos were never written, before or after the insert).
+        assert forall|k: int| 0 <= k < pos as int implies
+            key_le(entry_at(self, k), e)
+        by {
+            assert(self.entries[k] == old(self).entries[k]);
+            assert(entry_at(self, k) == entry_at(old(self), k));
+        };
+        // Membership witness for the postcondition existential: the
+        // final queue is the old one with e inserted at pos.
+        assert(pos >= 0 && (pos as int) < self.count as int);
+        assert(self.entries[pos as int] == Option::Some(e));
+        assert(insert_char(old(self), self, pos as int, e));
+        assert(exists|k: int| insert_char(old(self), self, k, e));
+        // Sortedness: prefix pairs unchanged; the two pairs around
+        // pos follow from the find loop; suffix pairs are shifted
+        // old pairs.
+        assert forall|k: int| 0 <= k < self.count as int implies
+            self.entries[k].is_some()
+        by {
+            if k < pos as int {
+                assert(self.entries[k] == old(self).entries[k]);
+            } else if k == pos as int {
+                assert(self.entries[k] == Option::Some(e));
+            } else {
+                assert(self.entries[k] == old(self).entries[k - 1]);
+            }
+        };
+        assert forall|k: int| self.count as int <= k < EDF_CAP as int implies
+            self.entries[k].is_none()
+        by {
+            assert(k > old(self).count as int);
+            assert(old(self).entries[k].is_none());
+            assert(self.entries[k] == old(self).entries[k]);
+        };
+        assert forall|k: int| 0 <= k && k + 1 < self.count as int implies
+            #[trigger] key_le(entry_at(self, k), entry_at(self, k + 1))
+        by {
+            if k + 1 < pos as int {
+                assert(entry_at(self, k) == entry_at(old(self), k));
+                assert(entry_at(self, k + 1) == entry_at(old(self), k + 1));
+            } else if k + 1 == pos as int {
+                assert(k < pos as int);
+                assert(entry_at(self, k) == entry_at(old(self), k));
+                assert(entry_at(self, k + 1) == e);
+                assert(key_le(entry_at(self, k), e));
+            } else if k == pos as int {
+                assert(pos != old(self).count as int);
+                assert(entry_at(self, k) == e);
+                assert(entry_at(self, k + 1) == entry_at(old(self), k));
+                assert(key_lt(e, entry_at(old(self), k)));
+            } else {
+                assert(entry_at(self, k) == entry_at(old(self), k - 1));
+                assert(entry_at(self, k + 1) == entry_at(old(self), k));
+            }
+        };
+        true
+    }
+
+    /// Pop the earliest-(deadline, pid) entry: the MINIMUM of the
+    /// sorted queue. The remainder is exactly the old queue minus
+    /// its head.
+    pub fn pop_earliest(&mut self) -> (r: Option<RtEntry>)
+        requires
+            edf_inv(&*old(self)),
+        ensures
+            edf_inv(&*final(self)),
+            r.is_some() == (old(self).count > 0),
+            r.is_some() ==> {
+                let head = r.unwrap();
+                &&& head == entry_at(old(self), 0)
+                &&& (forall|k: int| 0 <= k < old(self).count as int ==>
+                    key_le(head, entry_at(old(self), k)))
+                &&& final(self).count == old(self).count - 1
+                &&& (forall|k: int| 0 <= k < final(self).count as int ==>
+                    final(self).entries[k] == old(self).entries[k + 1])
+            },
+            r.is_none() ==> {
+                &&& final(self).count == old(self).count
+                &&& forall|j: int| 0 <= j < EDF_CAP as int ==>
+                    final(self).entries[j] == old(self).entries[j]
+            },
+    {
+        if self.count == 0 {
+            return Option::None;
+        }
+        proof {
+            lemma_sorted_min(self);
+        }
+        let head = self.get_entry(0);
+        let mut i: usize = 1;
+        while i < self.count
+            invariant
+                1 <= i <= self.count <= EDF_CAP,
+                self.count == old(self).count,
+                forall|k: int| 0 <= k < i as int - 1 ==> self.entries[k] == old(self).entries[k + 1],
+                forall|k: int| i as int - 1 <= k < self.count as int ==>
+                    self.entries[k] == old(self).entries[k],
+                forall|k: int| self.count as int <= k < EDF_CAP as int ==>
+                    self.entries[k] == old(self).entries[k],
+            decreases self.count - i,
+        {
+            self.entries[i - 1] = self.entries[i];
+            i += 1;
+        }
+        assert(self.count >= 1);
+        self.entries[self.count - 1] = Option::None;
+        self.count -= 1;
+        proof {
+            assert(old(self).count as int == self.count as int + 1);
+            assert(self.entries[self.count as int] == Option::None);
+            assert forall|k: int| 0 <= k < self.count as int implies
+                self.entries[k].is_some()
+            by {
+                assert(self.entries[k] == old(self).entries[k + 1]);
+            };
+            assert forall|k: int| 0 <= k && k + 1 < self.count as int implies
+                #[trigger] key_le(entry_at(self, k), entry_at(self, k + 1))
+            by {
+                assert(entry_at(self, k) == entry_at(old(self), k + 1));
+                assert(entry_at(self, k + 1) == entry_at(old(self), k + 2));
+            };
+            assert forall|k: int| self.count as int <= k < EDF_CAP as int implies
+                self.entries[k].is_none()
+            by {
+                if k == self.count as int {
+                    assert(self.entries[k] == Option::None);
+                } else {
+                    assert(k > self.count as int);
+                    assert(k >= old(self).count as int);
+                    assert(old(self).entries[k].is_none());
+                    assert(self.entries[k] == old(self).entries[k]);
+                }
+            };
+        }
+        Option::Some(head)
+    }
+
+    /// Remove the entry with the given pid (demotion, exit,
+    /// deadline refresh). Returns its deadline if present; the
+    /// remainder keeps (deadline, pid) order.
+    pub fn remove(&mut self, pid: u64) -> (r: Option<u64>)
+        requires
+            edf_inv(&*old(self)),
+        ensures
+            edf_inv(&*final(self)),
+            r.is_some() == (exists|k: int| 0 <= k < old(self).count as int
+                && entry_at(old(self), k).pid == pid),
+            r.is_some() ==> {
+                &&& final(self).count == old(self).count - 1
+                &&& (exists|k: int| (0 <= k < old(self).count as int
+                    && entry_at(old(self), k).pid == pid
+                    && r.unwrap() == entry_at(old(self), k).deadline
+                    && (forall|j: int| 0 <= j < k ==> final(self).entries[j] == old(self).entries[j])
+                    && (forall|j: int| k <= j < final(self).count as int ==>
+                        final(self).entries[j] == old(self).entries[j + 1])))
+            },
+            r.is_none() ==> {
+                &&& final(self).count == old(self).count
+                &&& forall|j: int| 0 <= j < EDF_CAP as int ==>
+                    final(self).entries[j] == old(self).entries[j]
+            },
+    {
+        let mut i: usize = 0;
+        while i < self.count && self.get_entry(i).pid != pid
+            invariant
+                i <= self.count <= EDF_CAP,
+                self.count == old(self).count,
+                forall|k: int| 0 <= k < EDF_CAP as int ==>
+                    self.entries[k] == old(self).entries[k],
+                forall|k: int| 0 <= k < i as int ==> entry_at(self, k).pid != pid,
+            decreases self.count - i,
+        {
+            i += 1;
+        }
+        if i == self.count {
+            // Not present: every occupied slot was scanned.
+            assert forall|k: int| 0 <= k < old(self).count as int implies
+                entry_at(old(self), k).pid != pid
+            by {
+                assert(entry_at(old(self), k) == entry_at(self, k));
+            };
+            return Option::None;
+        }
+        assert(i < self.count);
+        let removed = self.get_entry(i);
+        assert(entry_at(self, i as int) == removed);
+        // Shift [i+1, count) left by one.
+        let mut j: usize = i;
+        while j + 1 < self.count
+            invariant
+                i <= j < self.count <= EDF_CAP,
+                self.count == old(self).count,
+                forall|k: int| 0 <= k < i as int ==> self.entries[k] == old(self).entries[k],
+                forall|k: int| i as int <= k < j as int ==>
+                    self.entries[k] == old(self).entries[k + 1],
+                forall|k: int| j as int <= k < self.count as int ==>
+                    self.entries[k] == old(self).entries[k],
+                forall|k: int| self.count as int <= k < EDF_CAP as int ==>
+                    self.entries[k] == old(self).entries[k],
+            decreases self.count - j,
+        {
+            self.entries[j] = self.entries[j + 1];
+            j += 1;
+        }
+        assert(j == self.count - 1);
+        assert(self.count >= 1);
+        self.entries[self.count - 1] = Option::None;
+        self.count -= 1;
+        proof {
+            assert(old(self).count as int == self.count as int + 1);
+            assert(self.entries[self.count as int] == Option::None);
+            assert forall|k: int| 0 <= k < self.count as int implies
+                self.entries[k].is_some()
+            by {
+                if k < i as int {
+                    assert(self.entries[k] == old(self).entries[k]);
+                } else {
+                    assert(self.entries[k] == old(self).entries[k + 1]);
+                }
+            };
+            assert forall|k: int| 0 <= k && k + 1 < self.count as int implies
+                #[trigger] key_le(entry_at(self, k), entry_at(self, k + 1))
+            by {
+                if k + 1 < i as int {
+                    assert(entry_at(self, k) == entry_at(old(self), k));
+                    assert(entry_at(self, k + 1) == entry_at(old(self), k + 1));
+                } else if k + 1 == i as int {
+                    // pair straddles the removed slot: transitivity
+                    // through the removed entry.
+                    assert(entry_at(self, k) == entry_at(old(self), k));
+                    assert(entry_at(self, k + 1) == entry_at(old(self), k + 2));
+                    assert(key_le(entry_at(old(self), k), entry_at(old(self), k + 1)));
+                    assert(key_le(entry_at(old(self), k + 1), entry_at(old(self), k + 2)));
+                    lemma_key_le_trans(
+                        entry_at(old(self), k),
+                        entry_at(old(self), k + 1),
+                        entry_at(old(self), k + 2),
+                    );
+                } else {
+                    assert(entry_at(self, k) == entry_at(old(self), k + 1));
+                    assert(entry_at(self, k + 1) == entry_at(old(self), k + 2));
+                }
+            };
+            assert forall|k: int| self.count as int <= k < EDF_CAP as int implies
+                self.entries[k].is_none()
+            by {
+                if k == self.count as int {
+                    assert(self.entries[k] == Option::None);
+                } else {
+                    assert(k > self.count as int);
+                    assert(k >= old(self).count as int);
+                    assert(old(self).entries[k].is_none());
+                    assert(self.entries[k] == old(self).entries[k]);
+                }
+            };
+            // Witness for the existential postcondition: the removed
+            // entry was at position i.
+            assert(entry_at(old(self), i as int) == removed);
+        }
+        Option::Some(removed.deadline)
+    }
+}
+
+} // verus!
+
+fn main() {}
