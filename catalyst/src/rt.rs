@@ -179,14 +179,22 @@ impl EdfQueue {
     /// Insert keeping deadline order (earliest at index 0).
     /// Insertion by shift-up from the tail: O(n) worst case, n is
     /// bounded by the process limit.
+    ///
+    /// Loop bounds are CACHED in locals: the entries slice derives
+    /// from a raw static pointer, and CBMC's alias analysis cannot
+    /// always prove that writes through it leave `self.count`
+    /// unchanged — re-reading the bound through `self` inside the
+    /// loop made the shift loops unwind to the global bound and
+    /// OOM (verify_quantum_reset_on_schedule, SYNTHOS-082 sweep 5).
     pub fn insert(&mut self, entry: RtReady) -> Result<(), ()> {
         if self.count >= self.capacity() {
             return Err(());
         }
+        let n = self.count;
         // Find insertion position: before the first entry whose
         // (deadline, pid) is greater.
-        let mut pos = self.count;
-        for i in 0..self.count {
+        let mut pos = n;
+        for i in 0..n {
             if let Some(e) = self.entries[i] {
                 if (entry.deadline, entry.pid.as_u64()) < (e.deadline, e.pid.as_u64()) {
                     pos = i;
@@ -195,13 +203,13 @@ impl EdfQueue {
             }
         }
         // Shift [pos, count) right by one.
-        let mut i = self.count;
+        let mut i = n;
         while i > pos {
             self.entries[i] = self.entries[i - 1];
             i -= 1;
         }
         self.entries[pos] = Some(entry);
-        self.count += 1;
+        self.count = n + 1;
         Ok(())
     }
 
@@ -211,12 +219,13 @@ impl EdfQueue {
             return None;
         }
         let head = self.entries[0].take();
-        // Shift [1, count) left by one.
-        for i in 1..self.count {
+        // Shift [1, count) left by one (bound cached — see insert).
+        let n = self.count;
+        for i in 1..n {
             self.entries[i - 1] = self.entries[i];
             self.entries[i] = None;
         }
-        self.count -= 1;
+        self.count = n - 1;
         head
     }
 
@@ -231,15 +240,16 @@ impl EdfQueue {
     /// Remove a specific PID (deadline refresh, demotion, exit).
     /// Returns its queued deadline if it was present.
     pub fn remove(&mut self, pid: ProcessId) -> Option<u64> {
-        for i in 0..self.count {
+        let n = self.count; // bound cached — see insert()
+        for i in 0..n {
             if let Some(e) = self.entries[i] {
                 if e.pid == pid {
                     let deadline = e.deadline;
-                    for j in (i + 1)..self.count {
+                    for j in (i + 1)..n {
                         self.entries[j - 1] = self.entries[j];
                         self.entries[j] = None;
                     }
-                    self.count -= 1;
+                    self.count = n - 1;
                     return Some(deadline);
                 }
             }
@@ -392,6 +402,16 @@ mod verification {
 
     fn pid(v: u64) -> ProcessId {
         ProcessId::new(v)
+    }
+
+    /// TEMPORARY bisect harness (SYNTHOS-082 debugging): bare
+    /// EdfQueue pop on an empty queue.
+    #[kani::proof]
+    fn verify_bisect_edf_pop_empty() {
+        let mut q = EdfQueue::with_capacity(8);
+        let popped = q.pop_earliest();
+        assert!(popped.is_none());
+        assert_eq!(q.len(), 0);
     }
 
     /// Property: task_utilization_fp is EXACT — Some(q) iff the
