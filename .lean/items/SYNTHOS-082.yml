@@ -182,6 +182,25 @@ description: |
     (the JobRelease guard).
 
 notes: |
+  - 2026-11-29: SLICE (c) DONE (commits a063957 + aaf0cbb). Three
+    strata: TLA+ RTScheduler.tla (TLC 151,949 states, 0 violations;
+    negative control proves non-vacuity — an overrunner at 100%
+    produces the honest miss), Verus rt_model.rs + verus-verified
+    twin (212 obligations 0 errors, unbounded), Kani mod
+    verification in rt.rs (7 harnesses; 4 verified locally, 3
+    deferred to fishtank — symbolic u64 division cost). VERIFIER-
+    CAUGHT first-draft errors recorded (wrong tie-break harness
+    expectation, TypeOK/cutoff interaction, non-terminating lemma,
+    non-deployed delayed-demotion model). FOLLOW-UP FIX from the
+    modeling analysis: sleep(0)-cycle demotion escape CLOSED
+    (aaf0cbb) — re-release clamped to the job boundary; early
+    unblock resumes the current job; gauntlet re-run green
+    (3/3 zero misses, max_late=0). Per-period overrun cost recorded
+    in the honest-gap ledger (the one-off note understated it).
+    REMAINING for fishtank: full sweep at aaf0cbb+ (the running
+    sweep predates the RT kani harnesses and the clamp — schedule a
+    follow-up run of the 7 new harnesses + spot re-check of the
+    scheduler family after it completes).
   - 2026-11-29: SLICE (c) DONE (verification stack: TLA+/TLC GREEN,
     Verus GREEN, Kani 4/7 verified locally + 3 deferred to fishtank
     on wall-time, none failed; not yet committed). (1) TLA+: formal/tla/RTScheduler.tla +
