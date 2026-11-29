@@ -63,8 +63,13 @@ struct AlignedRegion([u8; 256 * 1024]);
 
 #[cfg(any(kani, test))]
 static mut FALLBACK_REGION: AlignedRegion = AlignedRegion([0; 256 * 1024]);
+// SYNTHOS-082: the test-path bump pointer is an ATOMIC — cargo test
+// runs tests in parallel threads sharing this static, and plain
+// read-modify-write lost updates handed overlapping slices to
+// concurrent tests (a ReadyQueue corrupted by another test's
+// ProcessEntry writes). Compare-exchange loop = no lost updates.
 #[cfg(any(kani, test))]
-static mut FALLBACK_NEXT: usize = 0;
+static FALLBACK_NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// Total bytes handed out (diagnostics), per cell.
 #[allow(clippy::declare_interior_mutable_const)]
@@ -116,30 +121,40 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
 
     #[cfg(any(kani, test))]
     {
-        // BSS-backed: no identity mapping outside the booted kernel
-        let cur = unsafe { FALLBACK_NEXT };
-        let aligned = (cur + align - 1) & !(align - 1);
-        let new = aligned + size;
-        if new > unsafe { FALLBACK_REGION.0.len() } {
-            return None;
-        }
-        unsafe {
-            FALLBACK_NEXT = new;
-            let ptr = (&raw const FALLBACK_REGION).cast::<u8>().add(aligned) as *mut T;
-            // SYNTHOS-082: zero ELEMENT-WISE, not via write_bytes.
-            // CBMC does not concretize bulk write_bytes on the raw
-            // region — the entries stayed non-deterministic, which
-            // the old O(1) queue operations absorbed but the EDF
-            // queue's O(n) ordered insert under symbolic table data
-            // turned into path explosion (verify_tick_per_cpu_
-            // isolation: 30h+ solver time). Tracked per-element
-            // writes make every harness see concrete zeroed tables.
-            // (All table element types are zero-valid: Options are
-            // None, integers 0, bools false — see ProcessEntry::new.)
-            for i in 0..count {
-                ptr.add(i).write(core::mem::zeroed::<T>());
+        // BSS-backed: no identity mapping outside the booted kernel.
+        // Atomic compare-exchange claim (SYNTHOS-082): parallel test
+        // threads share this bump pointer — a lost update would hand
+        // overlapping slices to concurrent tests.
+        let region_len = unsafe { FALLBACK_REGION.0.len() };
+        loop {
+            let cur = FALLBACK_NEXT.load(Ordering::Relaxed);
+            let aligned = (cur + align - 1) & !(align - 1);
+            let new = aligned + size;
+            if new > region_len {
+                return None;
             }
-            return Some(core::slice::from_raw_parts_mut(ptr, count));
+            if FALLBACK_NEXT
+                .compare_exchange_weak(cur, new, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                unsafe {
+                    let ptr = (&raw const FALLBACK_REGION).cast::<u8>().add(aligned) as *mut T;
+                    // SYNTHOS-082: zero ELEMENT-WISE, not via write_bytes.
+                    // CBMC does not concretize bulk write_bytes on the raw
+                    // region — the entries stayed non-deterministic, which
+                    // the old O(1) queue operations absorbed but the EDF
+                    // queue's O(n) ordered insert under symbolic table data
+                    // turned into path explosion (verify_tick_per_cpu_
+                    // isolation: 30h+ solver time). Tracked per-element
+                    // writes make every harness see concrete zeroed tables.
+                    // (All table element types are zero-valid: Options are
+                    // None, integers 0, bools false — see ProcessEntry::new.)
+                    for i in 0..count {
+                        ptr.add(i).write(core::mem::zeroed::<T>());
+                    }
+                    return Some(core::slice::from_raw_parts_mut(ptr, count));
+                }
+            }
         }
     }
 

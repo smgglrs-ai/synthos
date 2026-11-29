@@ -640,22 +640,25 @@ impl Scheduler {
             if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
                 entry.wake_tick = 0;
                 entry.state = ProcessState::Runnable;
-                // SYNTHOS-082: waking an RT task starts a NEW job —
-                // fresh release: deadline = now + period, budget
-                // reset, demotion lifted. (This is what makes the
-                // sleep-loop periodic pattern correct before the
-                // slice-(b) rt_wait_period syscall exists.)
+                // SYNTHOS-082: waking an RT task starts a NEW job only
+                // at/after the deadline (job boundary — see the
+                // sleep(0)-escape note in release_rt_job); an early
+                // wake RESUMES the current job (deadline/budget
+                // preserved, demotion held until rollover).
                 let rt_ready = match entry.rt.as_mut() {
                     Some(rt) => {
-                        rt.deadline = now + rt.period;
-                        rt.budget_used = 0;
-                        entry.demoted_until_deadline = None;
+                        if now >= rt.deadline {
+                            rt.deadline = now + rt.period;
+                            rt.budget_used = 0;
+                            entry.demoted_until_deadline = None;
+                        }
                         true
                     }
                     None => false,
                 };
                 let pid = entry.pid;
-                if rt_ready {
+                let demoted = entry.demoted_until_deadline.is_some();
+                if rt_ready && !demoted {
                     let deadline = entry.rt.as_ref().unwrap().deadline;
                     let _ = self.rt_queue.insert(crate::rt::RtReady { pid, deadline });
                 } else {
@@ -740,11 +743,19 @@ impl Scheduler {
         if idx >= self.processes.len() || !self.processes[idx].active {
             return;
         }
+        // SYNTHOS-082 slice (c) finding: fresh release ONLY at/after
+        // the current deadline (job boundary). An early unblock
+        // (IPC reply, sleep(0)) RESUMES the current job — deadline
+        // and budget preserved, demotion not lifted. Unconditional
+        // fresh-release let a lying task sleep(0)-cycle past its
+        // demotion, consuming up to (wcet+1)/(wcet+2) CPU.
         if let Some(rt) = self.processes[idx].rt.as_mut() {
-            rt.deadline = now + rt.period;
-            rt.budget_used = 0;
+            if now >= rt.deadline {
+                rt.deadline = now + rt.period;
+                rt.budget_used = 0;
+                self.processes[idx].demoted_until_deadline = None;
+            }
         }
-        self.processes[idx].demoted_until_deadline = None;
     }
 
     /// Is the given CPU currently running a live (undemoted) RT task?
@@ -2137,6 +2148,84 @@ mod tests {
 
         // Property: p1 is scheduled again (round-robin fairness)
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(p1));
+    }
+
+    #[test]
+    fn test_rt_early_unblock_resumes_not_releases() {
+        // SYNTHOS-082 slice (c) finding: an early unblock (e.g. a
+        // sleep(0) cycle) must NOT grant a fresh deadline — that let
+        // a demoted overrunner escape its demotion every period.
+        let mut sched = Scheduler::with_capacity(8);
+        let rt = ProcessId::new(1);
+
+        sched.register_process(rt, 0).unwrap();
+        assert!(sched.rt_admit(rt, 100, 2).is_ok());
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
+
+        // Overrun -> demoted until the current deadline.
+        sched.tick();
+        sched.tick();
+        sched.tick();
+        assert!(sched.should_yield());
+        sched.yield_current();
+        let idx = rt.as_u64() as usize;
+        let deadline_at_demotion = sched.processes[idx].rt.as_ref().unwrap().deadline;
+        assert!(sched.processes[idx].demoted_until_deadline.is_some());
+
+        // The task blocks and immediately unblocks (sleep(0) cycle):
+        // well before the deadline. The demotion and deadline MUST
+        // be preserved — no fresh release, no demotion lift. (Block
+        // requires the task to be current: reschedule it from RR —
+        // it is demoted, so round-robin picks it up.)
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
+        sched.block(rt).unwrap();
+        sched.unblock(rt).unwrap();
+        assert_eq!(
+            sched.processes[idx].rt.as_ref().unwrap().deadline,
+            deadline_at_demotion
+        );
+        assert!(sched.processes[idx].demoted_until_deadline.is_some());
+        // And it competes in round-robin, not EDF.
+        assert!(!sched.rt_queue.contains(rt));
+        assert!(sched.ready_queue.contains(rt));
+
+        // Past the deadline, the rollover re-release applies: fresh
+        // deadline, budget reset, demotion lifted (via tick's
+        // demotion-rollover pass).
+        for _ in 0..101 {
+            sched.tick();
+        }
+        assert!(sched.processes[idx].demoted_until_deadline.is_none());
+        assert_eq!(
+            sched.processes[idx].rt.as_ref().unwrap().budget_used,
+            0
+        );
+    }
+
+    #[test]
+    fn test_rt_sleep_period_wakes_with_fresh_release() {
+        // The good-citizen pattern: sleep(period) wakes at the job
+        // boundary -> fresh release (deadline rolls, budget reset).
+        let mut sched = Scheduler::with_capacity(8);
+        let rt = ProcessId::new(1);
+
+        sched.register_process(rt, 0).unwrap();
+        assert!(sched.rt_admit(rt, 50, 5).is_ok());
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
+        let idx = rt.as_u64() as usize;
+        let d0 = sched.processes[idx].rt.as_ref().unwrap().deadline;
+
+        // Block (sleep), then tick past the deadline.
+        sched.block(rt).unwrap();
+        for _ in 0..55 {
+            sched.tick();
+        }
+        // Wake: fresh release with a NEW deadline beyond the old one.
+        sched.unblock(rt).unwrap();
+        let d1 = sched.processes[idx].rt.as_ref().unwrap().deadline;
+        assert!(d1 > d0);
+        assert_eq!(sched.processes[idx].rt.as_ref().unwrap().budget_used, 0);
+        assert!(sched.rt_queue.contains(rt));
     }
 
     // ---- SYNTHOS-082 slice (a): EDF + admission + demotion ----
