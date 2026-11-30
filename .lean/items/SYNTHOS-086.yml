@@ -84,8 +84,13 @@ description: |
     retained resident until the health gauntlet passes;
     bounded-stall theorem (rotation stall <= B, folded into EDF
     admission like the U_max margin) BEFORE rotation runs under RT
-    load. Interlocks with SYNTHOS-082 slice (d); do not run (e)
-    until 082's per-cell admission is in.
+    load. Interlocks with SYNTHOS-088 (per-cell admission, formerly
+    082 slice (d)); do not run (e) until 088's admission is in.
+    NOTE (2026-11-30): 088 is gated on a demand case — cell rotation
+    under RT load IS one (a rotation stalls a cell's CPU; the stall
+    bound must fold into that cell's admission test). Starting 086
+    slice (e) therefore un-gates 088; record that in 088 when it
+    happens, do not start 088 from here.
 
   ## Honest-gap ledger (at filing)
 
@@ -105,6 +110,18 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-11-30: INTERLOCK RE-POINTED after 082 closed (eb14255, all
+    verification green): slice (e)'s RT interlock followed 082's
+    slice (d), which is now SYNTHOS-088 (gated on a demand case).
+    086 slice (e) is itself 088's demand case — rotation-under-RT
+    needs per-cell admission with a stall bound, and 088 needs a
+    workload to justify existing. If (e) starts, note the un-gating
+    in 088's ledger; 088 itself still chains through 087 (AP
+    scheduling). Slices (a)-(d) remain unblocked and unaffected.
+    Fishtank available again for the full-crate sweeps that (b)-(d)
+    will add harnesses for; local capped runs (KANI_MEM_LIMIT,
+    validated 2026-11-23 on this workstation) remain the
+    verify-what-you-touched path between sweeps.
   - 2026-11-23: Filed from the live-patching design discussion per
     user directive ("let's document that and make it an actionable
     item"). Research doc written as
