@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 8 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -32,12 +32,25 @@ items:
     effort: XL
     depends_on: ['SYNTHOS-085']
 
+  - id: "SYNTHOS-087"
+    title: "Enable AP scheduling with lock-order hardening (pre-082-slice-d blocker)"
+    status: planned
+    priority: medium
+    effort: XL
+
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
     status: planned
     priority: low
     effort: XL
     depends_on: ['SYNTHOS-059']
+
+  - id: "SYNTHOS-088"
+    title: "Multi-CPU hard RT: partitioned per-CPU EDF within cells (SYNTHOS-082 slice d)"
+    status: planned
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-087']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"

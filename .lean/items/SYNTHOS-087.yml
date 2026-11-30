@@ -1,0 +1,58 @@
+id: "SYNTHOS-087"
+title: "Enable AP scheduling with lock-order hardening (pre-082-slice-d blocker)"
+status: planned
+priority: medium
+effort: XL
+component: catalyst scheduler + smp + lock_order
+scope:
+  - 'catalyst/src/smp.rs'
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/lock_order.rs'
+  - 'formal/tla/SchedulerIPC_LockOrder.tla'
+  - 'scripts/test-cells.sh'
+depends_on: []
+description: |
+  The system has always been BSP-scheduled: smp::enable_scheduling()
+  is commented out (commit a966018, June 2026 — "AP scheduling
+  disabled pending lock-order hardening"), so every AP boots, takes
+  timer ticks, and halts at the scheduling gate forever. Recorded as
+  a pre-existing finding in SYNTHOS-085 slice (b) and deliberately
+  not bundled into cell or RT work; this item is the un-blocking
+  work, filed from the SYNTHOS-082 slice-(d) evaluation (2026-11-30).
+
+  ## Work
+
+  - Root-cause the a966018 lock-order concern: audit every lock the
+    scheduling path (timer tick -> scheduler lock -> wake/unblock ->
+    IPC/tables) can now take from MULTIPLE CPUs concurrently. The
+    verified LOCK_ORDER.md stack must hold under true parallelism,
+    not just per-CPU sequential execution.
+  - Per-CPU state audit: PENDING_TICKS (AtomicU8, saturating —
+    bounded), per_cpu_current/quantum (per-CPU by construction),
+    the wake/unblock cross-CPU hazard (a CPU unblocking a task that
+    another CPU is scheduling — needs the lock discipline or
+    per-CPU queue routing).
+  - Re-enable enable_scheduling(); make the scheduling gate per-cell
+    (cell 1's APs schedule on cell 1's Scheduler instance).
+  - Gauntlet: full re-run of everything (boot xN, MNIST, flood,
+    cells, RT deadlines) — this change re-opens every gauntlet on
+    its own. New evidence: an AP actually scheduling user processes
+    (serial markers per CPU), and no lock-order violations under
+    load (the flood test at -smp 2+ is the stress case).
+
+  ## Honest-gap ledger
+
+  - The a966018 comment is the only documentation of WHY scheduling
+    was disabled; the original concern may be stale (it predates
+    cells, and cell isolation changes the sharing structure). The
+    audit must reconstruct the hazard from first principles, not
+    trust or dismiss the comment.
+  - QEMU/TCG does not truly parallelize CPUs — race conditions may
+    not reproduce under emulation. SYNTHOS-071 hardware bring-up is
+    where true parallelism gets exercised; record as gauntlet-only
+    coverage until then.
+notes: |
+  - 2026-11-30: Filed from the SYNTHOS-082 slice-(d) evaluation. The
+    evaluation found AP scheduling to be the dominant unknown —
+    bigger than slice (d) itself — and correctly sequenced as its
+    own item. Blocks SYNTHOS-088 (082 slice d).

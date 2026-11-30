@@ -1,0 +1,66 @@
+id: "SYNTHOS-088"
+title: "Multi-CPU hard RT: partitioned per-CPU EDF within cells (SYNTHOS-082 slice d)"
+status: planned
+priority: low
+effort: XL
+component: catalyst scheduler + catalyst-verified + formal specs
+scope:
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/rt.rs'
+  - 'catalyst/src/syscall/rt_syscalls.rs'
+  - 'catalyst-verified/src/rt_model.rs'
+  - 'formal/tla/RTScheduler.tla'
+  - 'catalyst/src/cells.rs'
+  - 'scripts/test-rt-deadlines.sh'
+depends_on: ['SYNTHOS-087']
+description: |
+  SYNTHOS-082 slice (d), filed as its own item per the 2026-11-30
+  evaluation: per-cell RT admission with partitioned-EDF within each
+  cell, so the hard guarantee composes across cells via cell
+  isolation. DELIBERATELY GATED: 082's own gate ("only if a real
+  workload demands it") — no workload currently demands it, and the
+  current one-CPU-per-cell topology gives within-cell partitioning
+  no exercisable benefit. Do not start without a demand case.
+
+  ## Design (from 082, restated)
+
+  - Per-CPU EDF queues within each cell's Scheduler: rt_queue,
+    rt_utilization_fp, and rt_admitted_count become per-CPU arrays
+    (cell-local index). schedule() pops ONLY the calling CPU's
+    queue. This is partitioned EDF — the current single per-cell
+    queue is global-EDF-within-cell, which is REJECTED (Dhall
+    effect) once a cell has more than one scheduling CPU.
+  - Admission = first-fit across the cell's CPUs (try each budget,
+    admit to the first that fits). Honest gap (carried from 082):
+    first-fit can reject admissible sets (bin-packing is NP-hard);
+    it never admits inadmissible ones, so the guarantee direction
+    is safe. Decide caller-CPU-pin vs first-fit for sys_rt_admit up
+    front.
+  - RT task pinning: rt_cpu on task state; wake/unblock paths can
+    fire from any CPU and must route to the OWNING CPU's queue (no
+    migration — migration is what breaks partitioned-EDF bounds).
+  - Composition argument: per-cell theorem (RTScheduler.tla
+    unchanged) + 085's structural temporal isolation between cells.
+    No new global proof; record the composition note in the TLA+
+    spec header.
+  - Gauntlet topology: 2x2 (-smp 4: cell 0 = {0,1}, cell 1 = {2,3})
+    — a change to 085's static cell_of_cpu map, which re-opens the
+    cells gauntlet. New property: a lying RT task on one CPU of a
+    cell cannot disturb the other CPU's RT tasks (the within-cell
+    complement of 085's cross-cell isolation result).
+  - Verification: Verus model gets per-CPU budget arrays; Kani
+    harnesses get per-CPU variants (cheap now — the
+    rt_admitted_count concrete-guard pattern generalizes); full
+    gauntlet re-run (scheduler core changes).
+
+  ## Honest-gap ledger
+
+  - First-fit availability loss (recorded above).
+  - QEMU/TCG single-threaded-ish execution: partitioning's
+    cross-CPU interference properties are gauntlet-only until
+    SYNTHOS-071 real hardware.
+  - No load balancing across CPUs (the cost of partitioned EDF).
+notes: |
+  - 2026-11-30: Filed from the SYNTHOS-082 slice-(d) evaluation;
+    depends_on SYNTHOS-087 (AP scheduling). 082 closed with slices
+    (a)-(c) green and (d) deliberately deferred to this item.
