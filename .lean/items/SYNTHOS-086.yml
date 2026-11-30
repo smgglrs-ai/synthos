@@ -1,6 +1,6 @@
 id: "SYNTHOS-086"
 title: "Live patching: verified component replacement for monomers and kernel cells"
-status: planned
+status: in_progress
 priority: medium
 effort: XL
 component: catalyst kernel + monomers + formal specs
@@ -110,6 +110,71 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-11-30: SLICE (a) DONE — monomer upgrade ABI + one live
+    upgrade under sustained IPC. GAUNTLET
+    (scripts/test-live-upgrade.sh, test-rt-deadlines.sh pattern:
+    standard boot as health gate, then dedicated quiet QEMU with
+    only the live-upgrade set on disk): counter0 service upgraded
+    v1->v2 while an UNCOORDINATED client sustained 3000 synchronous
+    pings. EVIDENCE: SERVICE_TRANSFER: PID 8 -> 9 (kernel re-bind,
+    INFO_TRANSFER_SERVICE 0x39, owner-only authority enforced in
+    ServiceRegistry::transfer); checkpoint counter=103 == restored
+    counter=103 (state migration via the 64-byte checkpoint blob);
+    client observed the version switch mid-traffic at ping 104;
+    CLIENT_DONE pings=3000 retries=1 stale=1 errors=0 — the reply
+    counter equals the ping sequence number EXACTLY across the
+    swap (every ping served exactly once, no gaps, no duplicates);
+    the single stale=1 is the designed straggler path (old PID
+    answers in-flight requests with REPLY_STALE post-handoff;
+    client re-resolves and retries the same logical ping). v2
+    VALIDATES the blob's state ABI (magic + service tag + version)
+    before restoring and REFUSES on mismatch (RESTORE_REJECTED
+    marker asserted absent) — the admission seed. v2 is embedded in
+    the supervisor binary (RT-gauntlet include_bytes pattern,
+    signature-verified through spawn_data); disk-load path deferred
+    (honest gap below).
+  - 2026-11-30: TWO KERNEL BUGS FOUND AND FIXED by the gauntlet
+    (this is the gauntlet doing its job — quiet-system paths no
+    other test exercises):
+    (1) sys_sleep saved the user context ONLY in the SwitchTo
+    branch of its schedule() match — on the Idle branch (quiet
+    system, everything else blocked) idle_wait_for_switch() later
+    dispatched the sleeper from its STALE previous context (or
+    none on a first block). The stale rip/rsp looked plausible
+    (same function, same stack depth) but the user stack frame had
+    been rewritten by intervening calls — restored callee-saved
+    registers were garbage. Observed as a live ProcessId (RBX)
+    becoming 0 after process::sleep; the client stalled the same
+    way. Fix: save before the match (sys_receive/sys_call already
+    did). Diagnosed via kernel serial prints + user-space
+    disassembly — the failure mode (error-range value, then 0,
+    passed as a sys_call target) was only reachable because the
+    debugged binary printed its own victim PID.
+    (2) resume_to_user/start_process ZEROED rdx/r8/r9/r10 on every
+    blocked-syscall resume, but libsynthos's invoke declares them
+    input-only (preserved) — the SYNTHOS-078 rcx/r11 bug class
+    extended to the remaining caller-saved registers. Fix: restore
+    from the saved context (offsets 104/112/120/128).
+  - 2026-11-30: HONEST GAPS after slice (a): (1) the upgrade
+    payload is EMBEDDED in the supervisor (deterministic gauntlet;
+    primer exercises the disk-load path daily, but the UPGRADE
+    path should read /data/programs/ via the storage stack like
+    spawn_from_disk does — slice (b) or (c) scope); (2) the
+    checkpoint blob rides a single 64-byte IPC message — state
+    larger than ~50 bytes needs shm transfer (design already
+    sketched in the research doc); (3) the state-ABI tag lives in
+    the BLOB, not the signed manifest — manifest-side declaration
+    moves to slice (d) with the contract-registry admission check;
+    (4) cooperative quiesce only — the old process volunteers to
+    drain/linger; kernel-enforced quiesce (stop-schedule +
+    external drain) is slice (b)/(c) scope; (5) the straggler
+    window is closed by LINGER + STALE-retry for a single
+    synchronous client — the general many-client no-loss proof is
+    slice (b)'s TLA+ work; (6) examples link WITHOUT manifests
+    (RT-gauntlet precedent: absent = unrestricted; a minimal
+    present-but-empty manifest DENIES all IPC — recorded here
+    because it cost a debugging round); (7) manifest admission of
+    the new binary (intent continuity) not checked — slice (d).
   - 2026-11-30: INTERLOCK RE-POINTED after 082 closed (eb14255, all
     verification green): slice (e)'s RT interlock followed 082's
     slice (d), which is now SYNTHOS-088 (gated on a demand case).

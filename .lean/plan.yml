@@ -11,6 +11,13 @@ items:
     priority: high
     effort: L
 
+  - id: "SYNTHOS-086"
+    title: "Live patching: verified component replacement for monomers and kernel cells"
+    status: in_progress
+    priority: medium
+    effort: XL
+    depends_on: ['SYNTHOS-085']
+
   - id: "SYNTHOS-083"
     title: "Heterogeneous-core hard RT: speed-normalized admission and capability sets"
     status: planned
@@ -24,13 +31,6 @@ items:
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-082']
-
-  - id: "SYNTHOS-086"
-    title: "Live patching: verified component replacement for monomers and kernel cells"
-    status: planned
-    priority: medium
-    effort: XL
-    depends_on: ['SYNTHOS-085']
 
   - id: "SYNTHOS-087"
     title: "Enable AP scheduling with lock-order hardening (pre-082-slice-d blocker)"
