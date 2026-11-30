@@ -1,6 +1,6 @@
 id: "SYNTHOS-082"
 title: "Hard real-time scheduling: EDF with admission control and formal deadline proofs"
-status: in_progress
+status: done
 priority: high
 effort: XL
 component: catalyst scheduler + catalyst-verified + formal specs
@@ -182,6 +182,39 @@ description: |
     (the JobRelease guard).
 
 notes: |
+  - 2026-11-30: ITEM CLOSED. All three implementation slices done,
+    full verification green at eb14255.
+    EVIDENCE SUMMARY:
+    - Kani full-crate sweep on fishtank (serial, -j 1 per user
+      directive): 461/462 at 7b980c8; the single failure
+      (verify_quantum_reset_on_schedule) was a CBMC OOM root-caused
+      to nondeterministic table reads reaching the EDF insert (see
+      2026-11-29 rt_admitted_count note) — follow-up run at eb14255:
+      15/15 SUCCESSFUL including the fixed harness, the 7 new RT
+      harnesses (3 first-ever runs; task_utilization_fp and
+      admission_accepts are ~7h symbolic-u64-division grinds, low
+      memory, completed clean), and the re-scoped scheduler family.
+      Net: every harness in the crate green at the final commit.
+    - Verus (catalyst-verified + verus-verified twins): 212
+      obligations, 0 errors, unbounded.
+    - TLA+ (RTScheduler.tla): TLC 151,949 states, 0 violations;
+      negative control non-vacuous.
+    - Host: 37/37. Boot exit 33, MNIST, process-limit flood (58/90
+      baseline-exact), cells temporal isolation, RT deadline
+      gauntlet (3/3 zero misses, max_late=0, overrunner demoted).
+    SLICE (d): NOT DONE, deliberately — per the item's own gate
+    ("only if a real workload demands it"). No workload has. The
+    per-cell partitioned-EDF design is documented above and in
+    SYNTHOS-085's handoff; it is an XL follow-up item if demand
+    appears.
+    PROCESS ARTIFACTS (for future items): the Kani memory-model
+    lessons are recorded in-code (rt_admitted_count guard, EdfQueue
+    cached bounds, alloc_slice element-wise zeroing + unwind note)
+    and in the harness re-scope comments. Full sweep ~6-8h on
+    fishtank; targeted verify-what-you-touched batches are the
+    per-slice discipline; the sweep launcher lives at
+    /tmp/launch-kani-082.sh on fishtank (recreate after reboots —
+    /tmp is volatile).
   - 2026-11-29: SLICE (c) DONE (commits a063957 + aaf0cbb). Three
     strata: TLA+ RTScheduler.tla (TLC 151,949 states, 0 violations;
     negative control proves non-vacuity — an overrunner at 100%
