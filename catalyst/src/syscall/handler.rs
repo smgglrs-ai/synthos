@@ -300,7 +300,7 @@ extern "C" fn syscall_dispatcher(
         SYS_CAP_REVOKE => super::capability_syscalls::sys_cap_revoke(arg1),
         SYS_CAP_IDENTIFY => super::capability_syscalls::sys_cap_identify(arg1, arg2),
         SYS_GET_TIME => sys_get_time(),
-        SYS_GET_INFO => sys_get_info(arg1, arg2, arg3),
+        SYS_GET_INFO => sys_get_info(arg1, arg2, arg3, arg4),
         SYS_IO_IN => super::io_syscalls::sys_io_in(arg1, arg2),
         SYS_IO_OUT => super::io_syscalls::sys_io_out(arg1, arg2, arg3),
         SYS_IRQ_REGISTER => super::irq_syscalls::sys_irq_register(arg1),
@@ -607,7 +607,7 @@ fn is_policy_server(pid: catalyst_verified::ProcessId) -> bool {
     crate::ipc::get_policy_server_pid() == Some(pid)
 }
 
-fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
+fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
     let pid = match crate::scheduler::current() {
         Some(pid) => pid,
         None => return ERR_INVALID_ARGUMENT,
@@ -642,6 +642,27 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64) -> u64 {
             match crate::ipc::lookup_service(name) {
                 Ok(service_pid) => service_pid.as_u64(),
                 Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
+        INFO_TRANSFER_SERVICE => {
+            // Live-upgrade service re-bind (SYNTHOS-086 slice (a)).
+            // arg2 = name pointer, arg3 = name length, arg4 = new PID.
+            // The caller must be the registered owner of the name —
+            // the kernel enforces the authority rule in
+            // ServiceRegistry::transfer.
+            if arg3 == 0 || arg3 > 16 || arg2 == 0 || arg4 == 0 {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let name = unsafe {
+                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
+            };
+            match crate::ipc::transfer_service(name, pid, catalyst_verified::ProcessId::new(arg4)) {
+                Ok(()) => {
+                    crate::serial_println!("SERVICE_TRANSFER: PID {} -> {} (live upgrade)",
+                        pid.as_u64(), arg4);
+                    0
+                }
+                Err(_) => ERR_PERMISSION_DENIED,
             }
         }
         INFO_REQUEST_IO_PORTS => {

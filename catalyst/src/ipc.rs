@@ -957,6 +957,42 @@ impl ServiceRegistry {
             }
         }
     }
+
+    /// Live-upgrade service transfer (SYNTHOS-086 slice (a)).
+    ///
+    /// Atomically re-points a registered service name from its
+    /// current owner to a new PID. AUTHORITY RULE: only the
+    /// registered owner (`from == entry.pid`) may transfer — the
+    /// registration IS the capability; a caller that does not own
+    /// the name is rejected. This is the re-bind primitive the
+    /// upgrade protocol uses so clients that resolve the name
+    /// after the transfer reach the replacement process.
+    ///
+    /// Honest gap (recorded in SYNTHOS-086): `to` is not checked
+    /// for liveness here — a transfer to a dead PID leaves a
+    /// dangling binding. The verified no-dangling-caps protocol
+    /// that closes this is slice (b).
+    fn transfer(&mut self, name: &[u8], from: ProcessId, to: ProcessId) -> Result<(), IpcError> {
+        if name.is_empty() || name.len() > MAX_SERVICE_NAME_LEN {
+            return Err(IpcError::InvalidMessage);
+        }
+        if from == to {
+            return Err(IpcError::InvalidMessage);
+        }
+        for entry in &mut self.services {
+            if entry.active && entry.name_len == name.len()
+                && &entry.name[..entry.name_len] == name
+            {
+                if entry.pid != from {
+                    // Not the registered owner — refuse.
+                    return Err(IpcError::ProcessNotFound);
+                }
+                entry.pid = to;
+                return Ok(());
+            }
+        }
+        Err(IpcError::ProcessNotFound)
+    }
 }
 
 
@@ -970,6 +1006,12 @@ pub fn lookup_service(name: &[u8]) -> Result<ProcessId, IpcError> {
 
 pub fn unregister_services_for_pid(pid: ProcessId) {
     cell().service_registry.lock().unregister_pid(pid);
+}
+
+/// Live-upgrade service transfer (SYNTHOS-086 slice (a)).
+/// Caller must be the registered owner of `name`.
+pub fn transfer_service(name: &[u8], from: ProcessId, to: ProcessId) -> Result<(), IpcError> {
+    cell().service_registry.lock().transfer(name, from, to)
 }
 
 pub fn has_registered_service(pid: ProcessId) -> bool {
@@ -1900,5 +1942,99 @@ mod verification {
 
         assert!(slot.is_some());
         assert_eq!(slot.unwrap().as_u64(), pid);
+    }
+
+    // ------------------------------------------------------------------
+    // SYNTHOS-086 slice (a): service-transfer (live-upgrade re-bind).
+    // Registry-scoped, deliberately NOT composed with IpcSystem
+    // (slice-(i) re-scope precedent): the properties are pure
+    // ServiceRegistry name-table operations.
+    // ------------------------------------------------------------------
+
+    /// Property: the registered owner can transfer a name; lookups
+    /// after the transfer resolve to the new PID (the re-bind).
+    #[kani::proof]
+    fn verify_service_transfer_owner_rebinds() {
+        let mut reg = ServiceRegistry::new();
+        let old_pid = ProcessId::new(1);
+        let new_pid = ProcessId::new(2);
+        assert!(reg.register(b"svc", old_pid).is_ok());
+
+        assert!(reg.transfer(b"svc", old_pid, new_pid).is_ok());
+        assert_eq!(reg.lookup(b"svc"), Ok(new_pid));
+    }
+
+    /// Property: a process that does NOT own the name cannot
+    /// transfer it — the registration is the authority.
+    #[kani::proof]
+    fn verify_service_transfer_requires_owner() {
+        let mut reg = ServiceRegistry::new();
+        let owner = ProcessId::new(1);
+        let attacker = ProcessId::new(3);
+        let new_pid = ProcessId::new(2);
+        assert!(reg.register(b"svc", owner).is_ok());
+
+        assert!(reg.transfer(b"svc", attacker, new_pid).is_err());
+        // The binding is unchanged after the refused transfer.
+        assert_eq!(reg.lookup(b"svc"), Ok(owner));
+    }
+
+    /// Property: transferring an absent name fails; self-transfer
+    /// (from == to) is rejected as a no-op guard.
+    #[kani::proof]
+    fn verify_service_transfer_absent_and_self_rejected() {
+        let mut reg = ServiceRegistry::new();
+        let pid = ProcessId::new(1);
+
+        assert!(reg.transfer(b"nope", pid, ProcessId::new(2)).is_err());
+        assert!(reg.register(b"svc", pid).is_ok());
+        assert!(reg.transfer(b"svc", pid, pid).is_err());
+        assert_eq!(reg.lookup(b"svc"), Ok(pid));
+    }
+
+    /// Property: a transferred entry is still owned for cleanup —
+    /// unregister_pid on the NEW owner frees it (exit path of the
+    /// upgraded process must release the inherited name).
+    #[kani::proof]
+    fn verify_service_transfer_then_unregister_new_owner() {
+        let mut reg = ServiceRegistry::new();
+        let old_pid = ProcessId::new(1);
+        let new_pid = ProcessId::new(2);
+        assert!(reg.register(b"svc", old_pid).is_ok());
+        assert!(reg.transfer(b"svc", old_pid, new_pid).is_ok());
+
+        // The OLD owner's exit must NOT free the transferred name.
+        reg.unregister_pid(old_pid);
+        assert_eq!(reg.lookup(b"svc"), Ok(new_pid));
+
+        // The NEW owner's exit frees it.
+        reg.unregister_pid(new_pid);
+        assert!(reg.lookup(b"svc").is_err());
+    }
+
+    /// Property: symbolic-name transfer — only the exact name is
+    /// re-bound; other registrations are untouched.
+    #[kani::proof]
+    fn verify_service_transfer_isolated_by_name() {
+        let mut reg = ServiceRegistry::new();
+        let pid_a = ProcessId::new(1);
+        let pid_b = ProcessId::new(2);
+        let new_pid = ProcessId::new(5);
+        assert!(reg.register(b"aaaa", pid_a).is_ok());
+        assert!(reg.register(b"bbbb", pid_b).is_ok());
+
+        // Symbolic 1-byte name: either matches "aaaa" (transfer
+        // ok, only that entry moves) or it does not (error, no
+        // entry moves).
+        let name: [u8; 1] = [kani::any()];
+        let before_b = reg.lookup(b"bbbb");
+        let result = reg.transfer(&name, pid_a, new_pid);
+        if result.is_ok() {
+            assert_eq!(name[0], b'a');
+            assert_eq!(reg.lookup(b"aaaa"), Ok(new_pid));
+        } else {
+            assert_eq!(reg.lookup(b"aaaa"), Ok(pid_a));
+        }
+        assert_eq!(reg.lookup(b"bbbb"), before_b);
     }
 }

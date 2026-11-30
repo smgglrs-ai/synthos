@@ -74,6 +74,7 @@ pub const INFO_GET_PROCESS_STATE: u64 = 0x36;
 
 pub const INFO_IS_SYSTEM_IDLE: u64 = 0x37;
 pub const INFO_GET_POLICY_SERVER_PID: u64 = 0x38;
+pub const INFO_TRANSFER_SERVICE: u64 = 0x39;
 
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;
