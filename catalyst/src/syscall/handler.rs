@@ -508,17 +508,30 @@ fn sys_sleep(ticks: u64) -> u64 {
     let old_pid = crate::scheduler::current();
     crate::scheduler::sleep_current(ticks);
 
+    // SYNTHOS-086 slice (a) bug fix: save the caller's context
+    // BEFORE dispatching, in BOTH branches. The save used to live
+    // inside the SwitchTo arm only — on the Idle arm (quiet system:
+    // every other process blocked), idle_wait_for_switch() later
+    // dispatched the sleeper from its STALE previous context (or
+    // none at all on a first block). The stale rip/rsp look
+    // plausible (same function, same stack depth) but the user
+    // stack frame was rewritten by intervening calls, so the
+    // restored callee-saved registers were garbage — observed as a
+    // live ProcessId becoming 0 after process::sleep. sys_receive
+    // and sys_call already save before schedule(); sys_sleep now
+    // matches.
+    if let Some(pid) = old_pid {
+        let mut ctx = crate::scheduler::ProcessContext::new(
+            catalyst_verified::VirtAddr::new(0),
+            catalyst_verified::VirtAddr::new(0),
+        );
+        unsafe { save_user_context_to(&mut ctx); }
+        ctx.rax = 0;
+        crate::scheduler::update_context(pid, ctx);
+    }
+
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            if let Some(pid) = old_pid {
-                let mut ctx = crate::scheduler::ProcessContext::new(
-                    catalyst_verified::VirtAddr::new(0),
-                    catalyst_verified::VirtAddr::new(0),
-                );
-                unsafe { save_user_context_to(&mut ctx); }
-                ctx.rax = 0;
-                crate::scheduler::update_context(pid, ctx);
-            }
             unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
         }
         _ => crate::scheduler::idle_wait_for_switch(),

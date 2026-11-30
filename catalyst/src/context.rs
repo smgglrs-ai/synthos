@@ -117,11 +117,20 @@ pub unsafe extern "C" fn resume_to_user(
         "mov rcx, [r10 + 136]",
         "mov r11, [r10 + 144]",
 
-        // Clear remaining caller-saved registers
-        "xor rdx, rdx",
-        "xor r8, r8",
-        "xor r9, r9",
-        "xor r10, r10",
+        // Restore RDX/R8/R9/R10 from the saved context (SYNTHOS-086
+        // slice (a) finding — the 078 bug class extended to the
+        // remaining caller-saved registers). The zeroing below
+        // destroyed any user value the compiler kept live across a
+        // BLOCKING syscall: libsynthos's invoke declares these
+        // registers input-only (preserved), so user code legitimately
+        // holds live variables in them across sleep/call. Observed as
+        // a live ProcessId becoming 0 after process::sleep. The
+        // IRETQ frame is already pushed; R10 still holds the context
+        // pointer, so it is restored LAST.
+        "mov rdx, [r10 + 104]",
+        "mov r8, [r10 + 120]",
+        "mov r9, [r10 + 128]",
+        "mov r10, [r10 + 112]",
 
         "iretq",
     )
@@ -171,11 +180,13 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov rcx, [r10 + 136]",
         "mov r11, [r10 + 144]",
 
-        // Clear remaining caller-saved registers
-        "xor rdx, rdx",
-        "xor r8, r8",
-        "xor r9, r9",
-        "xor r10, r10",
+        // Restore RDX/R8/R9/R10 from the saved context (SYNTHOS-086
+        // slice (a) — same fix as resume_to_user; see the comment
+        // there. R10 holds the context pointer until last.)
+        "mov rdx, [r10 + 104]",
+        "mov r8, [r10 + 120]",
+        "mov r9, [r10 + 128]",
+        "mov r10, [r10 + 112]",
 
         "iretq",
     )
