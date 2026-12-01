@@ -20,3 +20,4 @@ pub mod compositor;
 pub mod tensor;
 pub mod cell_protocol;
 pub mod rt_model;
+pub mod service_registry;

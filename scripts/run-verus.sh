@@ -116,5 +116,9 @@ echo "Verifying: src/rt_model.rs (SYNTHOS-082 RT admission arithmetic + EDF queu
 "$VERUS_BIN" src/rt_model.rs "$@"
 
 echo ""
+echo "Verifying: src/service_registry.rs (SYNTHOS-086 live-upgrade service re-bind)"
+"$VERUS_BIN" src/service_registry.rs "$@"
+
+echo ""
 echo "Verifying: src/tensor.rs (Silicon tensor core — access-bounds theorem)"
 "$VERUS_BIN" src/tensor.rs "$@"
