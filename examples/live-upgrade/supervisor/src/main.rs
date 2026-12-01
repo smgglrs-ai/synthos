@@ -32,7 +32,6 @@ use libsynthos::{ipc, process, services, ProcessId};
 // auto-starts it.
 const V2_POLY: &[u8] = include_bytes!("../victim_v2/lu_victim_v2.poly");
 
-const CMD_PING: u8 = 1;
 const CMD_VERSION: u8 = 2;
 const CMD_PREPARE: u8 = 3;
 const CMD_HANDOFF: u8 = 4;
@@ -73,6 +72,112 @@ fn fail(what: &[u8]) -> ! {
     process::exit(1);
 }
 
+// -------------------------------------------------------------------------
+// Patch admission (SYNTHOS-086 slice (d)) — the versioned
+// contracts, the dependents' assumptions, and the patch set under
+// review. Mirrors the registry.yaml entry for the counter0
+// service; admission runs BEFORE any quiesce, so a rejected patch
+// costs nothing (the old version keeps serving, traffic flows).
+// -------------------------------------------------------------------------
+
+use libsynthos::admission::{
+    admit_patch, prop, tag, AdmissionDecision, DependentAssumption, VersionContract,
+    MAX_PROPS,
+};
+
+const fn guarantees(props: &[&[u8]]) -> [Option<[u8; 16]>; MAX_PROPS] {
+    let mut g = [None; MAX_PROPS];
+    let mut i = 0;
+    while i < props.len() && i < MAX_PROPS {
+        g[i] = Some(prop(props[i]));
+        i += 1;
+    }
+    g
+}
+
+/// v1 (running): the counter service as booted.
+const V1: VersionContract = VersionContract {
+    service_tag: tag(b"counter0"),
+    version: 1,
+    state_abi_in: 1,
+    state_abi_out: 1,
+    guarantees: guarantees(&[b"ping_seq_exact", b"counter_monotonic", b"straggler_stale"]),
+};
+
+/// v2 (the good patch): same guarantees, plus a new capability —
+/// adding guarantees is always legal.
+const V2: VersionContract = VersionContract {
+    service_tag: tag(b"counter0"),
+    version: 2,
+    state_abi_in: 1,
+    state_abi_out: 1,
+    guarantees: guarantees(&[
+        b"ping_seq_exact",
+        b"counter_monotonic",
+        b"straggler_stale",
+        b"version_report",
+    ]),
+};
+
+/// v3-drop (a BAD patch): drops ping_seq_exact — the client's
+/// core assumption. Admission must refuse.
+const V3_DROP: VersionContract = VersionContract {
+    service_tag: tag(b"counter0"),
+    version: 3,
+    state_abi_in: 1,
+    state_abi_out: 1,
+    guarantees: guarantees(&[b"counter_monotonic", b"straggler_stale"]),
+};
+
+/// v3-badabi (a BAD patch): speaks state ABI 2 — checkpoints
+/// written by v1 (ABI 1) would be unreadable. Admission must
+/// refuse.
+const V3_BADABI: VersionContract = VersionContract {
+    service_tag: tag(b"counter0"),
+    version: 3,
+    state_abi_in: 2,
+    state_abi_out: 2,
+    guarantees: guarantees(&[
+        b"ping_seq_exact",
+        b"counter_monotonic",
+        b"straggler_stale",
+    ]),
+};
+
+/// The dependents: the client assumes the exact-sequence and
+/// monotonicity guarantees; the supervisor assumes the straggler
+/// protocol. These are what the closure check protects.
+const DEPS: [DependentAssumption; 2] = [
+    DependentAssumption {
+        dependent: prop(b"lu_client"),
+        assumes: [Some(prop(b"ping_seq_exact")), Some(prop(b"counter_monotonic")), None, None],
+    },
+    DependentAssumption {
+        dependent: prop(b"lu_supervisor"),
+        assumes: [Some(prop(b"straggler_stale")), None, None, None],
+    },
+];
+
+fn expect_rejection(new: &VersionContract, want: AdmissionDecision, label: &[u8]) {
+    let d = admit_patch(&V1, new, &DEPS);
+    if d == want {
+        print(b"LIVEUPGRADE: ADMISSION_REJECTED patch=");
+        print(label);
+        print(b" reason=");
+        print(d.tag().as_bytes());
+        print(b"\n");
+    } else {
+        print(b"LIVEUPGRADE: SUPERVISOR_FAIL admission expected ");
+        print(want.tag().as_bytes());
+        print(b" got ");
+        print(d.tag().as_bytes());
+        print(b" for patch ");
+        print(label);
+        print(b"\n");
+        process::exit(1);
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     print(b"[LUSUP] live-upgrade supervisor starting\n");
@@ -108,7 +213,41 @@ pub extern "C" fn _start() -> ! {
 
     process::sleep(SETTLE_TICKS);
 
-    // 2. PREPARE (marker; v1 keeps serving).
+    // 2. ADMISSION PHASE (SYNTHOS-086 slice (d)) — before any
+    //    quiesce. A rejected patch costs nothing: the old version
+    //    keeps serving and the client's traffic is unaffected.
+    expect_rejection(&V3_DROP, AdmissionDecision::RejectGuaranteeDropped, b"v3-drop");
+    expect_rejection(&V3_BADABI, AdmissionDecision::RejectStateAbiDiscontinuity, b"v3-badabi");
+    match admit_patch(&V1, &V2, &DEPS) {
+        d if d.is_admit() => {
+            print(b"LIVEUPGRADE: ADMISSION_OK patch=v2\n");
+        }
+        d => {
+            print(b"LIVEUPGRADE: SUPERVISOR_FAIL good patch rejected: ");
+            print(d.tag().as_bytes());
+            print(b"\n");
+            process::exit(1);
+        }
+    }
+
+    // 3. ARTIFACT TIER: a corrupted payload is refused by the
+    //    signature-verified loader (the same ML-DSA-44 path as a
+    //    cold boot). Still before any handoff — the old version
+    //    keeps serving.
+    const V2_SIZE: usize = V2_POLY.len();
+    let mut corrupted: [u8; V2_SIZE] = [0; V2_SIZE];
+    corrupted.copy_from_slice(V2_POLY);
+    corrupted[V2_SIZE - 8] ^= 0xFF; // break the signature, keep the structure
+    match process::spawn_data(&corrupted) {
+        Ok(_) => {
+            fail(b"corrupted payload was spawned (signature check did not refuse it)");
+        }
+        Err(_) => {
+            print(b"LIVEUPGRADE: SPAWN_REJECTED corrupted-payload signature-invalid\n");
+        }
+    }
+
+    // 4. PREPARE (marker; v1 keeps serving).
     let mut req = [0u8; 64];
     req[0] = CMD_PREPARE;
     match ipc::call(victim, &req) {
@@ -142,7 +281,7 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // 3. Spawn v2 (signature-verified through spawn_data).
+    // 5. Spawn v2 (signature-verified through spawn_data).
     let new_pid = match process::spawn_data(V2_POLY) {
         Ok(p) => p,
         Err(_) => fail(b"spawn v2"),
@@ -150,7 +289,7 @@ pub extern "C" fn _start() -> ! {
     print(b"LIVEUPGRADE: v2 spawned pid=");
     print_u64(b"", new_pid.as_u64());
 
-    // 4. HANDOFF: freeze + checkpoint blob + name transfer.
+    // 6. HANDOFF: freeze + checkpoint blob + name transfer.
     let mut req = [0u8; 64];
     req[0] = CMD_HANDOFF;
     req[1..9].copy_from_slice(&new_pid.as_u64().to_le_bytes());
@@ -165,7 +304,7 @@ pub extern "C" fn _start() -> ! {
     print(b"LIVEUPGRADE: checkpoint counter=");
     print_u64(b"", checkpointed);
 
-    // 5. RESTORE: v2 validates the state ABI and continues.
+    // 7. RESTORE: v2 validates the state ABI and continues.
     let mut req = [0u8; 64];
     req[0] = CMD_RESTORE;
     req[1..26].copy_from_slice(&handoff.data[1..26]);
@@ -186,7 +325,7 @@ pub extern "C" fn _start() -> ! {
     print(b"LIVEUPGRADE: restored counter=");
     print_u64(b"", checkpointed);
 
-    // 6. Confirm v2 is serving (non-mutating probes only — the
+    // 8. Confirm v2 is serving (non-mutating probes only — the
     // client owns the counter sequence).
     let mut req = [0u8; 64];
     req[0] = CMD_VERSION;
@@ -201,7 +340,7 @@ pub extern "C" fn _start() -> ! {
     }
     print(b"LIVEUPGRADE: v2 serving\n");
 
-    // 7. Finalize v1.
+    // 9. Finalize v1.
     let mut req = [0u8; 64];
     req[0] = CMD_FINALIZE;
     // v1 exits on FINALIZE; the call may return an error once the

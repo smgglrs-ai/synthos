@@ -55,7 +55,7 @@ if [ $BUILD -eq 1 ]; then
           -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "error|Finished" || true)
     "$PROJECT_ROOT/tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link" \
         link "$V2_DIR/target/x86_64-synthos-catalyst/release/lu_victim_v2" \
-        -o "$V2_POLY" 2>&1 | grep -E "Successfully" || true
+        -o "$V2_POLY" --sign "$PROJECT_ROOT/examples/test.key" 2>&1 | grep -E "Successfully" || true
 
     # victim/client/supervisor: link script via each crate's
     # .cargo/config.toml (rt_edf_test pattern).
@@ -200,7 +200,17 @@ fail() {
 grep -q "SynthOS Catalyst Microkernel" "$SERIAL" || fail "kernel did not boot"
 grep -q "\[PRIMER\] Starting" "$SERIAL" || fail "primer did not start"
 
-# The upgrade sequence, in order.
+# The upgrade sequence, in order. Patch admission (slice (d)):
+# rejections BEFORE any quiesce — the client's traffic is
+# unaffected by refused patches.
+grep -q "LIVEUPGRADE: ADMISSION_REJECTED patch=v3-drop reason=GUARANTEE_DROPPED" "$SERIAL" \
+    || fail "guarantee-dropping patch was not refused at admission"
+grep -q "LIVEUPGRADE: ADMISSION_REJECTED patch=v3-badabi reason=STATE_ABI_DISCONTINUITY" "$SERIAL" \
+    || fail "state-ABI-discontinuous patch was not refused at admission"
+grep -q "LIVEUPGRADE: ADMISSION_OK patch=v2" "$SERIAL" \
+    || fail "the good patch was not admitted"
+grep -q "LIVEUPGRADE: SPAWN_REJECTED corrupted-payload signature-invalid" "$SERIAL" \
+    || fail "corrupted payload was not refused by the signature-verified loader"
 grep -q "LIVEUPGRADE: v2 spawned pid=" "$SERIAL" || fail "v2 was never spawned"
 grep -q "LIVEUPGRADE: checkpoint counter=" "$SERIAL" || fail "checkpoint was never taken"
 grep -q "SERVICE_TRANSFER: PID .* -> .* (live upgrade)" "$SERIAL" \
@@ -236,6 +246,6 @@ echo "=== Live-upgrade gauntlet serial evidence ==="
 grep -E "LUV1|LUV2|LUCLIENT|LUSUP|LIVEUPGRADE|SERVICE_TRANSFER" "$SERIAL"
 
 echo ""
-echo "✓ LIVE-UPGRADE TEST PASSED: counter0 upgraded v1->v2 under sustained IPC, state migrated (counter=$CKPT), sequence exact"
+echo "✓ LIVE-UPGRADE TEST PASSED: counter0 upgraded v1->v2 under sustained IPC, state migrated (counter=$CKPT), sequence exact, 3 bad patches refused (2 at admission, 1 at signature)"
 rm -rf "$TMPDIR"
 exit 0

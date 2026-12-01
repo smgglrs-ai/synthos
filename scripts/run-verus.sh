@@ -120,5 +120,9 @@ echo "Verifying: src/service_registry.rs (SYNTHOS-086 live-upgrade service re-bi
 "$VERUS_BIN" src/service_registry.rs "$@"
 
 echo ""
+echo "Verifying: src/admission.rs (SYNTHOS-086 patch admission — closure soundness, monotonicity)"
+"$VERUS_BIN" src/admission.rs "$@"
+
+echo ""
 echo "Verifying: src/tensor.rs (Silicon tensor core — access-bounds theorem)"
 "$VERUS_BIN" src/tensor.rs "$@"

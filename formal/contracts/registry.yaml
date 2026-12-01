@@ -476,6 +476,43 @@ contracts:
         proof: TLC (3,380,481 states, 752,536 distinct)
         description: Mapped frames are not in the free pool
 
+  # Live-upgrade patch admission (SYNTHOS-086): the counter0
+  # example service's VERSIONED contract. At patch time,
+  # libsynthos/src/admission.rs re-checks the composition theorem
+  # for the replacement version: state-ABI continuity
+  # (checkpoints written by N readable by N+1) and guarantee
+  # closure (every dependent assumption still covered). The Verus
+  # twin (verus-verified/src/admission.rs) proves closure
+  # soundness and monotonicity unbounded; TLA+
+  # (formal/tla/MonomerUpgrade.tla) proves the upgrade protocol
+  # (NoDanglingClients, ExactlyOnceService).
+  - name: counter0-service
+    layer: user-space-service
+    source: examples/live-upgrade/
+    patch_admission: libsynthos/src/admission.rs
+    state_abi: 1
+    versions:
+      - version: 1
+        guarantees: [ping_seq_exact, counter_monotonic, straggler_stale]
+      - version: 2
+        guarantees: [ping_seq_exact, counter_monotonic, straggler_stale, version_report]
+    assumes:
+      - property: exactly_once_delivery
+        from: ipc
+    guarantees:
+      - property: ping_seq_exact
+        proof: Kani verify_admit_closure_guarantee_dropped + TLC MonomerUpgrade (ExactlyOnceService)
+        description: Every CMD_PING is served exactly once, in sequence, across a version boundary
+      - property: counter_monotonic
+        proof: TLC MonomerUpgrade (ExactlyOnceService: okLog = 1..N)
+        description: The reply counter strictly increases across the upgrade
+      - property: straggler_stale
+        proof: TLC MonomerUpgrade (NoDanglingClients + negative control)
+        description: In-flight requests to a retired version get a STALE reply; clients retry against the new owner
+      - property: version_report
+        proof: gauntlet (test-live-upgrade.sh: version observed at ping 104)
+        description: PING replies carry the serving version (gauntlet-evidenced, v2+)
+
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
 # full system satisfies the top-level properties.
