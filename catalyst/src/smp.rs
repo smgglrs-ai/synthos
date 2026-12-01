@@ -380,13 +380,13 @@ fn ap_schedule_loop() -> ! {
 
 fn allocate_ap_kernel_stack() -> u64 {
     const KSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous_from_cell0(KSTACK_PAGES).expect("AP kernel stack");
+    let base = crate::memory::alloc_contiguous_for_cell(1, KSTACK_PAGES).expect("AP kernel stack");
     base.as_usize() as u64 + (KSTACK_PAGES * 4096) as u64
 }
 
 fn allocate_ap_fault_stack() -> u64 {
     const FSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous_from_cell0(FSTACK_PAGES).expect("AP fault stack");
+    let base = crate::memory::alloc_contiguous_for_cell(1, FSTACK_PAGES).expect("AP fault stack");
     base.as_usize() as u64 + (FSTACK_PAGES * 4096) as u64
 }
 

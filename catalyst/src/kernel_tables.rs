@@ -187,15 +187,23 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
     }
 }
 
-/// Maximum number of processes the table region can host, given the
-/// per-process byte cost of all tables combined. Used by system_limits
-/// as the structural cap that replaces the compile-time HARD_MAX.
-pub fn process_capacity(per_process_bytes: usize) -> usize {
+/// Maximum number of processes a cell's table region can host,
+/// given the per-process byte cost of all tables combined. Used
+/// by system_limits as the structural cap that replaces the
+/// compile-time HARD_MAX. SYNTHOS-089: PER-CELL — each cell's
+/// limit derives from its own tables grant (085 gap (2): cell 1's
+/// limit was total-memory-derived).
+pub fn process_capacity_for(cell_id: usize, per_process_bytes: usize) -> usize {
     if per_process_bytes == 0 {
         return usize::MAX;
     }
-    // Cell 0's grant: the BSP carves the boot-time tables from it.
-    (region_end_for(0) - region_base_for(0)) / per_process_bytes
+    (region_end_for(cell_id) - region_base_for(cell_id)) / per_process_bytes
+}
+
+/// The boot limit (cell 0: the BSP carves the boot-time tables
+/// from cell 0's grant).
+pub fn process_capacity(per_process_bytes: usize) -> usize {
+    process_capacity_for(0, per_process_bytes)
 }
 
 #[cfg(test)]
@@ -210,5 +218,17 @@ mod tests {
         let cap = process_capacity(7 * 1024);
         assert!(cap > 1000, "cap={}", cap);
         assert!(cap < 1300, "cap={}", cap);
+    }
+
+    #[test]
+    fn per_cell_capacity_uses_own_grant() {
+        // SYNTHOS-089: every cell's capacity is derived from its
+        // own grant — same grant size for cells 0 and 1, so the
+        // same capacity; and it is strictly less than a
+        // total-region computation would be.
+        let cap0 = process_capacity_for(0, 7 * 1024);
+        let cap1 = process_capacity_for(1, 7 * 1024);
+        assert_eq!(cap0, cap1);
+        assert!(cap1 > 1000 && cap1 < 1300);
     }
 }

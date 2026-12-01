@@ -128,7 +128,8 @@ pub fn init(boot_info: &'static BootInfo) {
     // 1MB is BIOS/firmware. If a future platform places something
     // at 6-16MB, this pool must move.
     debug_assert!(PT_POOL_END > PT_POOL_BASE);
-    let pt_pool_frames = (PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE; // 2560
+    debug_assert!((PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE >= PT_POOL_FRAMES_PER_CELL);
+    let pt_frames_per_cell = PT_POOL_FRAMES_PER_CELL; // 1280 (SYNTHOS-089)
 
     // The pool's allocator struct itself comes from the main allocator.
     let pt_alloc_struct = allocate_contiguous_frames(3)
@@ -153,7 +154,9 @@ pub fn init(boot_info: &'static BootInfo) {
         as *mut PageFrameAllocator;
     unsafe {
         core::ptr::write_bytes(pt_alloc_ptr as *mut u8, 0, core::mem::size_of::<PageFrameAllocator>());
-        (*pt_alloc_ptr).set_num_frames(pt_pool_frames);
+        // SYNTHOS-089: cell 0's pool is the LOW half of 6-16MB
+        // ([6MB, 11MB)); cell 1's is [11MB, 16MB).
+        (*pt_alloc_ptr).set_num_frames(pt_frames_per_cell);
     }
 
     // If the main allocator's managed region overlaps the pool range,
@@ -176,7 +179,122 @@ pub fn init(boot_info: &'static BootInfo) {
 
     log_debug!("PT pool: initialized (low identity range)\n\r");
     log_debug_val!("  PT pool: base=", hex PT_POOL_BASE as u64);
-    log_debug_val!("  PT pool: frames=", dec pt_pool_frames as u64);
+    log_debug_val!("  PT pool: frames=", dec pt_frames_per_cell as u64);
+
+    // =====================================================================
+    // SYNTHOS-089: the memory-grant split. Partition the usable region
+    // into per-cell frame grants and the PT pool into per-cell pools.
+    // Cell 0 KEEPS the bootloader's allocator with num_frames reduced
+    // to its grant (every alloc path bounds-checks against num_frames —
+    // alloc, alloc_contiguous, mark_used); cell 1 gets a NEW
+    // DynamicPageFrameAllocator whose 0-based indices cover the HIGH
+    // sub-range, so cell 1's frame_base_addr translation
+    // (base + index*4096) is exactly the existing per-cell arithmetic.
+    // Both cells' struct/bitmap frames are bootstrapped from cell 0's
+    // grant — the authority-provisioning model (PT-pool-struct and
+    // AP-stack precedent).
+    //
+    // NO pre-marking of cell 1's grant in cell 0's bitmap: mark_used
+    // inflates `allocated`, which would make the `allocated >=
+    // num_frames` OOM check fire early. The num_frames boundary is
+    // the enforced, verified isolation.
+    // =====================================================================
+    {
+        let total = {
+            let alloc = unsafe { &mut *allocator_mut_ptr };
+            alloc.num_frames()
+        };
+        let (c0_start, c0_count) = cell_frame_grant(total, 0);
+        let (c1_start, c1_count) = cell_frame_grant(total, 1);
+
+        // Cell 0: reduce to its grant. The low-window and pool-overlap
+        // reservations above already marked (in practice nothing — the
+        // region starts above 48MB; the guards cover exotic layouts).
+        {
+            let alloc = unsafe { &mut *allocator_mut_ptr };
+            debug_assert!(c0_start == 0);
+            alloc.set_num_frames(c0_count);
+        }
+
+        // Cell 1: build its allocator over the high grant.
+        if c1_count > 0 {
+            let c1_base_addr =
+                boot_info.frame_base_addr as usize + c1_start * PAGE_SIZE;
+
+            // struct + bitmap pages from cell 0's grant (bootstrap).
+            let bitmap_words = (c1_count + 63) / 64;
+            let struct_pages = (core::mem::size_of::<DynamicPageFrameAllocator>()
+                + PAGE_SIZE - 1)
+                / PAGE_SIZE;
+            let bitmap_pages = (bitmap_words * 8 + PAGE_SIZE - 1) / PAGE_SIZE;
+            let grant_struct = allocate_contiguous_frames(
+                struct_pages + bitmap_pages,
+            )
+            .expect("cell 1 grant: cannot allocate allocator struct");
+
+            let c1_alloc_ptr = crate::paging::phys_to_virt(grant_struct.as_usize())
+                as *mut DynamicPageFrameAllocator;
+            let c1_bitmap_ptr = (grant_struct.as_usize()
+                + struct_pages * PAGE_SIZE)
+                as *mut u64;
+            unsafe {
+                core::ptr::write_bytes(
+                    c1_alloc_ptr as *mut u8,
+                    0,
+                    core::mem::size_of::<DynamicPageFrameAllocator>(),
+                );
+                core::ptr::write_bytes(
+                    c1_bitmap_ptr as *mut u8,
+                    0,
+                    bitmap_words * 8,
+                );
+                (*c1_alloc_ptr).init(c1_bitmap_ptr, bitmap_words, c1_count);
+            }
+
+            let cell1 = crate::cells::for_cpu(1);
+            cell1.frame_base_addr.store(c1_base_addr, Ordering::Release);
+            *cell1.frame_allocator.lock() = Some(AllocatorPtr(c1_alloc_ptr));
+
+            crate::serial_println!(
+                "CELL 1: frame grant [{:#x}, {:#x}) frames={}",
+                c1_base_addr,
+                c1_base_addr + c1_count * PAGE_SIZE,
+                c1_count
+            );
+        }
+
+        // Cell 1's PT pool: [11MB, 16MB), struct bootstrapped from
+        // cell 0 (same 3-frame pattern).
+        let (c1_pt_base, c1_pt_frames) = cell_pt_pool_range(1);
+        let c1_pt_struct = allocate_contiguous_frames(3)
+            .expect("cell 1 PT pool: cannot allocate allocator struct");
+        let c1_pt_ptr = crate::paging::phys_to_virt(c1_pt_struct.as_usize())
+            as *mut PageFrameAllocator;
+        unsafe {
+            core::ptr::write_bytes(
+                c1_pt_ptr as *mut u8,
+                0,
+                core::mem::size_of::<PageFrameAllocator>(),
+            );
+            (*c1_pt_ptr).set_num_frames(c1_pt_frames);
+        }
+        let cell1 = crate::cells::for_cpu(1);
+        cell1.pt_frame_base_addr.store(c1_pt_base, Ordering::Release);
+        *cell1.pt_frame_allocator.lock() = Some(FixedAllocatorPtr(c1_pt_ptr));
+
+        crate::serial_println!(
+            "CELL 1: PT pool [{:#x}, {:#x}) frames={}",
+            c1_pt_base,
+            c1_pt_base + c1_pt_frames * PAGE_SIZE,
+            c1_pt_frames
+        );
+
+        // Grant evidence for cell 0 too (the reduced boundary).
+        crate::serial_println!(
+            "CELL 0: frame grant frames={} of {} total",
+            c0_count, total
+        );
+    }
 }
 
 /// Find the largest usable memory region from bootloader info
@@ -325,13 +443,17 @@ pub fn alloc_contiguous(count: usize) -> Option<PhysAddr> {
     allocate_contiguous_frames(count).ok()
 }
 
-/// SYNTHOS-085 slice (b): bootstrap allocation from the BSP cell's
-/// grant, regardless of the calling CPU's cell. Used for AP
-/// bring-up resources (kernel/fault stacks): the BSP cell
-/// provisions the APs — cell 1's own frame grant arrives with the
-/// full memory-grant split (later slice; honest gap in the item).
-pub fn alloc_contiguous_from_cell0(count: usize) -> Option<PhysAddr> {
-    let cell = crate::cells::for_cpu(0);
+/// SYNTHOS-089: contiguous allocation from an ARBITRARY cell's
+/// grant, regardless of the calling CPU's cell. Used for
+/// cross-cell provisioning: the BSP provisions AP bring-up
+/// resources (kernel/fault stacks) from the TARGET cell's own
+/// grant — cell 1's grant exists from memory::init now (the
+/// 085 gap-(3) fix). Note: a frame allocated here belongs to
+/// `cell_id`'s index space and must be freed through that cell
+/// (per-grant bases) — the rotation protocol (086c) must make
+/// frame-ownership transfer explicit.
+pub fn alloc_contiguous_for_cell(cell_id: usize, count: usize) -> Option<PhysAddr> {
+    let cell = crate::cells::for_cpu(cell_id);
     let allocator = cell.frame_allocator.lock();
     match allocator.as_ref() {
         Some(AllocatorPtr(ptr)) => {
@@ -379,8 +501,88 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 pub const PT_POOL_BASE: usize = 0x600000;
 pub const PT_POOL_END: usize = 0x1000000; // == loader::polymer::USER_MIN_VADDR
 
+// ============================================================================
+// Per-cell memory grants (SYNTHOS-089)
+// ============================================================================
+// The frame allocator's usable region and the PT pool are partitioned
+// into per-cell grants so a cell's memory is disjoint and a rotated
+// cell's grant can be fenced/reclaimed without touching another
+// cell's allocator state (the 085 deferred gap; unblocks 086c).
+
+/// Frame-grant shares out of the usable region (numerator; the
+/// denominator is the sum). Cell 0 hosts the desktop and every
+/// monomer today; cell 1 hosts nothing until rotation. Grant
+/// sizing-as-admission-policy is future work (088/086e) — recorded,
+/// not solved here.
+pub const CELL_FRAME_GRANT_SHARES: [usize; crate::cells::MAX_CELLS] = [3, 1];
+
+/// The PT pool splits evenly: cell 0 = [6MB, 11MB), cell 1 =
+/// [11MB, 16MB).
+pub const PT_POOL_FRAMES_PER_CELL: usize =
+    (PT_POOL_END - PT_POOL_BASE) / crate::cells::MAX_CELLS / PAGE_SIZE;
+
+/// Pure grant arithmetic: the [start, count) frame-index range of
+/// `cell_id`'s grant within a region of `total` frames. The grants
+/// PARTITION [0, total): disjoint, in cell order, full coverage.
+/// Indices are relative to the region base — each cell's
+/// `frame_base_addr` translates its own 0-based allocator indices
+/// into absolute addresses.
+///
+/// CONSTRUCTION (Kani-caught soundness fix): both grants derive
+/// from cumulative boundaries b_k = floor(total * shares[0..k] /
+/// denom), b_0 = 0, b_max = total. The first draft computed each
+/// grant's end independently (total - floor-of-the-tail) — the two
+/// floor roundings disagree for totals not divisible by the share
+/// denominator, OVERLAPPING the grants by up to a frame
+/// (double-allocation across cells; verify_grants_partition_the_
+/// region caught it — the boot layout divided evenly and hid it).
+/// Monotone cumulative boundaries cannot overlap.
+///
+/// KANI NOTE (082 playbook): the loop iterates over the FIXED
+/// shares array (concrete bound = MAX_CELLS) with conditional
+/// accumulation — the first draft looped `for i in 0..cell_id`
+/// with a SYMBOLIC cell_id and CBMC's unwinder ran away (6790+
+/// iterations, 6G-capped run killed). Concrete loop bounds only.
+pub fn grant_boundary(total: usize, cells: usize) -> usize {
+    let denominator: usize = CELL_FRAME_GRANT_SHARES.iter().sum();
+    if denominator == 0 || total == 0 {
+        return 0;
+    }
+    if cells >= CELL_FRAME_GRANT_SHARES.len() {
+        return total;
+    }
+    let mut boundary = 0;
+    let mut i = 0;
+    while i < CELL_FRAME_GRANT_SHARES.len() {
+        if i < cells {
+            boundary += total * CELL_FRAME_GRANT_SHARES[i] / denominator;
+        }
+        i += 1;
+    }
+    boundary
+}
+
+pub fn cell_frame_grant(total: usize, cell_id: usize) -> (usize, usize) {
+    let denominator: usize = CELL_FRAME_GRANT_SHARES.iter().sum();
+    if denominator == 0 || cell_id >= CELL_FRAME_GRANT_SHARES.len() || total == 0 {
+        return (0, 0);
+    }
+    let start = grant_boundary(total, cell_id);
+    let end = grant_boundary(total, cell_id + 1);
+    (start, end.saturating_sub(start))
+}
+
+/// Pure grant arithmetic: the [base_phys, frames) PT-pool range of
+/// `cell_id`'s grant within the fixed 6-16MB pool.
+pub fn cell_pt_pool_range(cell_id: usize) -> (usize, usize) {
+    let base = PT_POOL_BASE + cell_id * PT_POOL_FRAMES_PER_CELL * PAGE_SIZE;
+    (base, PT_POOL_FRAMES_PER_CELL)
+}
+
 /// Is this physical address a page-table pool frame?
-/// (Aligned, and inside the fixed pool range.)
+/// (Aligned, and inside the fixed pool range — SOME cell's pool;
+/// per-cell ownership is the allocator's, the range check is
+/// pool-membership for the recycler.)
 pub fn is_pt_pool_frame(phys: u64) -> bool {
     let p = phys as usize;
     p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0
@@ -1248,5 +1450,110 @@ mod verification {
             data_free + data_alloc + pt_reserved, total,
             "frame conservation must hold across both pools"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // SYNTHOS-089: per-cell grant arithmetic
+    // ------------------------------------------------------------------
+
+    /// Property: the grants PARTITION the region — disjoint
+    /// (cell 0's grant ends where cell 1's begins) and covering
+    /// (together they span [0, total), remainder to the last cell).
+    #[kani::proof]
+    fn verify_grants_partition_the_region() {
+        let total: usize = kani::any();
+        // Any positive total — INCLUDING non-multiples of the share
+        // denominator (the first draft's independent floor
+        // roundings overlapped exactly there).
+        kani::assume(total > 0);
+        kani::assume(total <= 1 << 20);
+
+        let (s0, c0) = cell_frame_grant(total, 0);
+        let (s1, c1) = cell_frame_grant(total, 1);
+
+        // Cell 0 gets the low part, starting at 0.
+        assert!(s0 == 0);
+        // Disjoint and ordered: 0's end == 1's start.
+        assert!(s0 + c0 == s1);
+        // Coverage: the union is the whole region.
+        assert!(s1 + c1 == total);
+        // Degenerate totals (total < denominator) may give cell 0
+        // an empty grant — sound (disjoint + covering) but not
+        // useful; for any total >= 2 both grants are non-empty and
+        // shares [3,1] keep cell 1 <= cell 0.
+        if total >= 2 {
+            assert!(c0 > 0 && c1 > 0);
+            assert!(c1 <= c0);
+        }
+    }
+
+    /// Property: grant arithmetic is total — any cell id in range
+    /// yields a non-empty grant inside the region; out-of-range
+    /// ids yield the empty grant.
+    #[kani::proof]
+    fn verify_grant_arithmetic_total() {
+        let total: usize = kani::any();
+        let cell_id: usize = kani::any();
+        kani::assume(total <= 1 << 20);
+        kani::assume(cell_id <= crate::cells::MAX_CELLS);
+
+        let (s, c) = cell_frame_grant(total, cell_id);
+        if cell_id < crate::cells::MAX_CELLS && total > 0 {
+            assert!(s + c <= total);
+            if total >= 2 {
+                assert!(c > 0);
+            }
+        } else {
+            assert!(s == 0 && c == 0);
+        }
+    }
+
+    /// Property: PT-pool grants partition the fixed 6-16MB range
+    /// and each cell's pool range is inside it.
+    #[kani::proof]
+    fn verify_pt_pool_grants_partition() {
+        let (b0, f0) = cell_pt_pool_range(0);
+        let (b1, f1) = cell_pt_pool_range(1);
+        assert!(b0 == PT_POOL_BASE);
+        assert!(b0 + f0 * PAGE_SIZE == b1);
+        assert!(b1 + f1 * PAGE_SIZE == PT_POOL_END);
+        assert!(f0 == f1);
+        // Every pool frame is recognized by the range check.
+        assert!(is_pt_pool_frame(b0 as u64));
+        assert!(is_pt_pool_frame((b1 + f1 * PAGE_SIZE - PAGE_SIZE) as u64));
+        // Frames just outside are not.
+        assert!(!is_pt_pool_frame(PT_POOL_END as u64));
+        assert!(!is_pt_pool_frame((PT_POOL_BASE - PAGE_SIZE) as u64));
+    }
+
+    /// Property: translation soundness — an in-grant frame index
+    /// maps to an absolute address inside the owning cell's grant,
+    /// and a cell-0 index can never land in cell 1's grant (the
+    /// num_frames boundary is the enforced isolation).
+    #[kani::proof]
+    fn verify_grant_translation_stays_in_grant() {
+        let total: usize = kani::any();
+        kani::assume(total > 0);
+        kani::assume(total <= 1 << 20);
+        let region_base: usize = kani::any();
+        kani::assume(region_base >= PT_POOL_END); // realistic: above the fixed ranges
+        kani::assume(region_base <= 1 << 40);     // no arithmetic overflow downstream
+
+        let (s1, c1) = cell_frame_grant(total, 1);
+        let cell1_base = region_base + s1 * PAGE_SIZE;
+
+        // A valid cell-1 index stays in the cell-1 grant.
+        let idx: usize = kani::any();
+        if idx < c1 {
+            let abs = cell1_base + idx * PAGE_SIZE;
+            assert!(abs >= cell1_base);
+            assert!(abs < cell1_base + c1 * PAGE_SIZE);
+        }
+        // A cell-0 index can never land in cell 1's grant.
+        let idx0: usize = kani::any();
+        if idx0 < s1 {
+            let abs0 = region_base + idx0 * PAGE_SIZE;
+            assert!(abs0 < cell1_base);
+        }
     }
 }
