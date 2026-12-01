@@ -110,6 +110,62 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-01: SLICE (b) DONE — verified capability re-issue,
+    three strata. (1) TLA+ formal/tla/MonomerUpgrade.tla
+    (CellProtocol.tla style): the upgrade protocol for ARBITRARY
+    client sets — slot binding, resolve+send, OK/STALE straggler
+    semantics, spawn/handoff/restore/finalize. TLC (MonomerUpgrade
+    .cfg): 2,957 states / 1,154 distinct / depth 17 / ZERO errors
+    on TypeOK, InFlightQueued, NoDanglingClients, ExitedEmpty,
+    ExactlyOnceService (the OK-reply counter log is exactly
+    1..N across the version boundary), NextReqConsistent,
+    SlotSoundness. NEGATIVE CONTROL (MonomerUpgrade-negative.cfg,
+    Linger=FALSE): Inv VIOLATED in 17 states — a client blocked on
+    old when Handoff exits it immediately — proving the model
+    non-vacuous AND the linger/drain discipline load-bearing
+    (RTScheduler-negative.cfg precedent). (2) Verus
+    verus-verified/src/service_registry.rs (cell_protocol twin
+    pattern): 17 verified, 0 errors, unbounded — owner-authority
+    fail-closed (non-owner refusal leaves the registry
+    byte-identical), successful transfer re-points exactly the
+    named entry (lookups resolve to the new pid; identity fields
+    untouched; at most one pid changed), registry invariant
+    (name-prefix uniqueness + name_len well-formedness) preserved
+    by every operation, unregister_pid exit-path semantics (the
+    OLD owner's exit never frees a transferred name). (3) Kani:
+    the five slice-(a) verify_service_transfer_* harnesses on the
+    REAL kernel code cover the compositions (transfer-then-
+    unregister). run-verus.sh registers the new module.
+  - 2026-12-01: PROOF-ENGINEERING NOTES (slice (b)): (1) the
+    seq-subrange formulation of name equality starved the SMT
+    solver — pointwise index arithmetic fixed it (the 085
+    case-based-arithmetic lesson, reapplied; recorded in-code).
+    (2) Verus 0.2026.07.12 drops &-parameter hypotheses inside
+    while-loop bodies — facts about immutable references must be
+    CARRIED as loop invariants (diagnosed with minimal repros:
+    a direct requires-level assert fails in a loop, passes
+    outside it). All loops in the twin now carry their context.
+    (3) The &mut transfer method uses a VALUE SNAPSHOT (the
+    registry is Copy) instead of old(self)-reference juggling:
+    value congruence through loops is far more solver-friendly,
+    and the mutation path returns immediately so invariants never
+    cover post-mutation state.
+  - 2026-12-01: HONEST GAPS after slice (b): (1) LIVENESS (every
+    sent request eventually answered; the upgrade terminates) not
+    checked — safety-only, the CellProtocol precedent; wants
+    fairness strengthenings, slice (e) with rollback. (2) The spec
+    REQUIRES the transfer target to be alive at handoff; the
+    kernel ServiceRegistry::transfer does not check target
+    liveness (slice (a) gap) — the spec is the statement of what
+    slice (d) admission must enforce. (3) The kernel's
+    ServiceRegistry remains its own implementation with inline
+    Kani harnesses; the Verus twin is a correspondence mirror
+    (the 085 kernel-wrapper + twin pattern), not extracted code.
+    (4) The model's atomic resolve+send collapses the lookup-to-
+    send race window; the implemented client re-resolves per
+    request which is strictly stronger, but the non-atomic
+    window is unmodeled (bounded by the STALE-retry path in the
+    implementation).
   - 2026-11-30: SLICE (a) DONE — monomer upgrade ABI + one live
     upgrade under sustained IPC. GAUNTLET
     (scripts/test-live-upgrade.sh, test-rt-deadlines.sh pattern:
