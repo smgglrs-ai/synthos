@@ -14,26 +14,52 @@ set -e
 EXPECTED_KANI_VERSION="0.67.0"
 MEM_LIMIT="${KANI_MEM_LIMIT:-4G}"
 
-# Wrap a command in a memory-limited, niced scope if possible
+# Wrap a command in a memory-limited, niced scope.
 #
-# KANI_NO_CAP=1 bypasses systemd-run entirely (nice only). The
-# systemd-run --user --scope wrapper CORRUPTS KANI BUILDS on some
-# hosts: cargo resolves TWO cores (target/kani's kani-core and the
-# sysroot libcore) and every crate fails E0152 duplicate lang item —
-# observed identically on workstation and fishtank, while the exact
-# same command run directly compiles clean (mechanism unrecorded;
-# suspected environment filtering in the scope unit changing sysroot
-# resolution). Use the bypass with care on the big-RAM host.
+# OOM SAFETY (2026-12-01 finding): the systemd-run --user --scope
+# wrapper CORRUPTS Kani builds on some hosts (cargo resolves TWO
+# cores — E0152 duplicate lang item — observed identically on
+# workstation and fishtank; suspected environment filtering in
+# the scope unit changing sysroot resolution). But the uncapped
+# fallback (nice only) OOM'd the WORKSTATION: an 11.3 GB cbmc hit
+# the global OOM-killer (kernel log 2026-12-01 03:38). Neither
+# extreme is acceptable.
+#
+# Resolution: a WATCHDOG — the command runs in its own session
+# (setsid), and a monitor kills the whole process group if its
+# summed RSS exceeds the limit. No environment filtering (the
+# scope corruption), no unbounded memory (the OOM), at the cost
+# of 5-second polling granularity. KANI_NO_CAP=1 still bypasses
+# everything (nice only) — for the big-RAM host ONLY.
 run_capped() {
     if [ "${KANI_NO_CAP:-0}" == "1" ]; then
         nice -n 19 "$@"
-    elif command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope true >/dev/null 2>&1; then
-        systemd-run --user --scope -p MemoryMax="$MEM_LIMIT" -p MemorySwapMax=0 \
-            nice -n 19 "$@"
-    else
-        echo "WARNING: systemd-run not available — running WITHOUT a memory cap" >&2
-        nice -n 19 "$@"
+        return
     fi
+    local limit_bytes
+    limit_bytes=$(numfmt --from=iec "${KANI_MEM_LIMIT:-4G}" 2>/dev/null || echo 4294967296)
+    nice -n 19 setsid "$@" &
+    local pgid=$!
+    (
+        while kill -0 "-$pgid" 2>/dev/null; do
+            local total_kb
+            total_kb=$(ps -o rss= -g "$pgid" 2>/dev/null | awk '{s+=$1} END {print s+0}')
+            if [ "$((total_kb * 1024))" -gt "$limit_bytes" ]; then
+                echo "Kani watchdog: process group exceeded ${KANI_MEM_LIMIT:-4G} (${total_kb} KB RSS) — killing" >&2
+                kill -TERM -- "-$pgid" 2>/dev/null
+                sleep 2
+                kill -KILL -- "-$pgid" 2>/dev/null
+                break
+            fi
+            sleep 5
+        done
+    ) &
+    local watchdog=$!
+    wait "$pgid"
+    local rc=$?
+    kill "$watchdog" 2>/dev/null
+    wait "$watchdog" 2>/dev/null
+    return $rc
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -74,14 +100,31 @@ echo "Running Kani verification..."
 # Standalone (workspace-excluded) crates must be verified from their
 # own directories — `-p <crate>` from the root workspace fails for
 # them ("not found in this workspace").
-standalone_pkgs="catalyst-verified bootloader-uefi-verify polymer-format-verify harness-stubs"
+standalone_pkgs="catalyst-verified bootloader-uefi-verify polymer-format-verify harness-stubs libsynthos"
 
 run_kani_pkg() {
     local pkg="$1"; shift
     if echo "$standalone_pkgs" | grep -qw "$pkg"; then
         echo "=== Verifying package: $pkg (standalone dir) ==="
-        run_capped bash -c "cd '$pkg' && cargo kani $*" \
-            || echo "Warning: $pkg verification failed"
+        # Standalone crates may carry their OWN .cargo/config.toml
+        # targeting the kernel custom target (build-std) — Kani
+        # resolves TWO cores (E0152 duplicate lang item) unless it
+        # is moved aside. OOM SAFETY (2026-12-01 finding): this
+        # wrapper is the ONLY sanctioned local cargo-kani path —
+        # it runs under the cgroup cap. A manual `nice`-only
+        # invocation (no cap) OOM'd the workstation (11.3 GB cbmc,
+        # global OOM-kill at 03:38). Heavy sweeps go to fishtank.
+        local pkg_config="$pkg/.cargo/config.toml"
+        local pkg_backup="$pkg/.cargo/config.toml.kani-backup"
+        if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
+            mv "$pkg_config" "$pkg_backup"
+            run_capped bash -c "cd '$pkg' && cargo kani $*" \
+                || echo "Warning: $pkg verification failed"
+            mv "$pkg_backup" "$pkg_config"
+        else
+            run_capped bash -c "cd '$pkg' && cargo kani $*" \
+                || echo "Warning: $pkg verification failed"
+        fi
     else
         echo "=== Verifying package: $pkg ==="
         run_capped cargo kani -p "$pkg" "$@" \
@@ -123,7 +166,19 @@ else
     done
     if [ -n "$pkg" ]; then
         echo "Running: (cd $pkg && cargo kani ${args[*]})"
-        run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+        # Standalone crates may carry their OWN .cargo/config.toml
+        # (kernel target + build-std) — move it aside or Kani
+        # resolves two cores (E0152). Same handling as
+        # run_kani_pkg; the -p redirect path must not bypass it.
+        pkg_config="$pkg/.cargo/config.toml"
+        pkg_backup="$pkg/.cargo/config.toml.kani-backup"
+        if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
+            mv "$pkg_config" "$pkg_backup"
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+            mv "$pkg_backup" "$pkg_config"
+        else
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+        fi
     else
         echo "Running: cargo kani $*"
         run_capped cargo kani "$@" || exit 1
