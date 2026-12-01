@@ -1,0 +1,151 @@
+id: "SYNTHOS-089"
+title: "Memory-grant split: per-cell frame allocator + PT pool (085 deferred gap; unblocks 086c)"
+status: in_progress
+priority: high
+effort: L
+component: catalyst kernel memory
+scope:
+  - 'catalyst/src/memory.rs'
+  - 'catalyst/src/cells.rs'
+  - 'catalyst/src/smp.rs'
+  - 'catalyst/src/kernel_tables.rs'
+  - 'catalyst-verified/src/allocator.rs'  # pure grant-arithmetic twins only; allocator code untouched
+  - 'scripts/test-cells.sh'
+depends_on: ['SYNTHOS-085']
+description: |
+  Close SYNTHOS-085's deliberately-deferred honest gap (1)-(3):
+  the frame allocator and PT pool are SHARED single instances
+  (one bootloader-built DynamicPageFrameAllocator over the largest
+  usable region, one 6-16MB PageFrameAllocator), installed only
+  into cell 0's Cell fields — cell 1's are None. This is the
+  blocker for SYNTHOS-086 slice (c) (cell rotation: a rotated
+  cell's grant must be fenceable/reclaimable without touching
+  another cell's allocator state) and the precondition for any
+  cell-1 user processes.
+
+  ## Design
+
+  - **Frame allocator:** partition the usable region into
+    per-cell grants at memory::init (BSP, cell 0 context). Cell 0
+    KEEPS the bootloader's allocator with num_frames reduced to
+    its grant (set_num_frames); cell 1 gets a NEW
+    DynamicPageFrameAllocator (struct+bitmap frames bootstrapped
+    from cell 0's grant — the PT-pool-struct precedent) whose
+    0-based indices cover the HIGH sub-range. Cell::frame_base_
+    addr per cell makes the existing absolute-addr translation
+    (base + index*4096) work unchanged; the verified allocator
+    CODE is untouched, so all its proofs stand.
+  - **Grant sizing policy:** CELL_FRAME_GRANT_SHARES = [3, 1]
+    (cell 0 hosts the desktop and every monomer today; cell 1
+    hosts nothing until rotation). Sizing-as-admission-policy is
+    future work (088/086e) — recorded, not solved here.
+  - **PT pool:** partition 6-16MB into per-cell pools (cell 0:
+    6-11MB, cell 1: 11-16MB, 1280 frames each), each with its own
+    PageFrameAllocator (structs bootstrapped from cell 0) and
+    per-cell pt_frame_base_addr. is_pt_pool_frame keeps checking
+    the FULL 6-16MB range (a frame in the range is SOME cell's PT
+    frame); the per-cell share_counts keep full-range indexing —
+    each cell only counts frames its own pool hands out, so the
+    recycle-on-exit protocol is unchanged.
+  - **AP provisioning (085 gap 3):** AP kernel/fault stacks are
+    carved from CELL 1's own grant (generalize
+    alloc_contiguous_from_cell0 -> alloc_contiguous_for_cell).
+    The BSP-side trampoline stack stays cell-0 (bring-up
+    machinery).
+  - **Capacity (085 gap 2):** kernel_tables::process_capacity
+    becomes per-cell (over the calling cell's tables grant);
+    cell 1's limit derives from its own grant, not total memory.
+
+  ## Verification
+
+  - The allocator implementations (catalyst-verified) are
+    UNTOUCHED — their Kani/Verus proofs carry over.
+  - New PURE grant-arithmetic functions (frame-grant ranges,
+    PT-pool ranges) with Kani harnesses: disjointness (grants do
+    not overlap), coverage (grants partition the region),
+    translation soundness (absolute = base + index*4096 stays
+    within the owning grant).
+  - Gauntlet: test-cells.sh extended — boot serial evidence of
+    both cells' grants (base/end/frames), cell-1 allocation from
+    its own grant (AP stacks), the standard boot health gate,
+    and the temporal-isolation gauntlet re-run (zero behavior
+    change for cell 0).
+
+  ## Slices
+
+  - (a) Frame-allocator grant split + cell-1 allocator bootstrap.
+  - (b) PT-pool grant split.
+  - (c) AP provisioning from cell 1's grant + per-cell capacity.
+
+  ## Honest-gap ledger (at filing)
+
+  - Grant sizing is a fixed policy constant, not admission-
+    controlled (088/086e scope).
+  - Cross-cell frame ownership: a frame allocated by cell A must
+    be freed by A (index spaces are per-grant). No cross-cell
+    free path exists today; rotation (086c) must make frame
+    ownership transfer explicit in the migration protocol.
+  - Cell 0's allocator retains the full-region bitmap (only
+    num_frames is reduced) — cell 1's grant frames are marked
+    used in cell 0's bitmap so accidental double-handout is
+    structurally impossible even if num_frames were regressed.
+notes: |
+  - 2026-12-01: DONE — all three slices in one pass (the changes
+    are one coherent initialization restructure). GAUNTLET
+    (test-cells.sh, extended): standard boot green with the split
+    (cell 0 keeps 178,893 of 238,524 frames — 3/4 share; cell 1
+    gets [0x2d24d000, 0x3bb3c000) = 59,631 frames + PT pool
+    [0xb00000, 0x1000000) = 1,280 frames); AP stacks provisioned
+    from CELL 1's OWN grant (alloc_contiguous_for_cell(1, ...),
+    085 gap (3) closed); per-cell process_capacity_for (gap (2)
+    closed at the arithmetic level — cell 1's scheduler-table
+    wiring happens when it hosts processes, 086c); temporal-
+    isolation gauntlet re-run green (stall detection, recovery,
+    channel intact).
+  - 2026-12-01: VERIFICATION: the allocator implementations
+    (catalyst-verified) are untouched — their proofs carry over.
+    New pure grant arithmetic (grant_boundary/cell_frame_grant/
+    cell_pt_pool_range) with 4 Kani harnesses green: partition
+    (disjoint + covering), totality, PT-pool partition, and
+    translation soundness (in-grant indices stay in-grant).
+    Host tests green (incl. new per-cell capacity test).
+  - 2026-12-01: TWO VERIFIER CATCHES during harness bring-up
+    (the tool doing its job):
+    (1) UNWIND RUNAWAY: the first cell_frame_grant looped
+        `for i in 0..cell_id` with a SYMBOLIC cell_id — CBMC
+        unwound past 6,790 iterations until the local 6G cgroup
+        cap killed the run (the exact 082-recorded trap).
+        Restructured to a concrete-bound loop over the fixed
+        shares array (082 playbook).
+    (2) SOUNDNESS BUG: the first draft computed each grant's end
+        independently (total - floor-of-tail) — the two floor
+        roundings disagree for totals not divisible by the share
+        denominator, OVERLAPPING the grants by up to a frame
+        (cross-cell double-allocation). The boot layout divided
+        evenly (238,524 = 4 x 59,631) and hid it;
+        verify_grants_partition_the_region caught it immediately
+        once the unwind was fixed. Reconstructed on monotone
+        cumulative boundaries (b_k = floor(total*shares[0..k]/
+        denom)) which cannot overlap by construction.
+  - 2026-12-01: HONEST GAPS: (1) grant sizing is a fixed policy
+    constant (shares [3,1]), not admission-controlled — 088/086e
+    scope; (2) cross-cell frame ownership: a frame allocated by
+    cell A must be freed by A (per-grant index spaces) — the
+    rotation protocol (086c) must make frame-ownership transfer
+    explicit; (3) cell 0's allocator retains the full-region
+    bitmap with num_frames reduced — no pre-marking of cell 1's
+    grant (mark_used would inflate `allocated` and trip the OOM
+    check early); the num_frames boundary is the enforced,
+    verified isolation; (4) SERIAL INTERLEAVE: concurrent
+    multi-cell serial writes can byte-interleave on the shared
+    UART (observed once when cell 1's stacks moved to its own
+    grant — timing shifted). Gauntlet assertions made
+    interleave-tolerant; line-atomic serial is future work (a
+    serial lock must never be held by a cell that can go dark —
+    ISR safety); (5) cell 1's scheduler-table sizing still
+    derives from global system_limits (clamped by its sub-region)
+    — wired to process_capacity_for when cell 1 hosts processes.
+  - 2026-12-01: FILED per user directive ("let's do what unblocks
+    (c)"). 086's slice (c) depends_on updated to chain through
+    this item. The 088 precedent: 085's deferred slice filed as
+    its own item rather than reopened.

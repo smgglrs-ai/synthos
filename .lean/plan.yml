@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 8 active items
+# 9 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -10,6 +10,13 @@ items:
     status: in_progress
     priority: high
     effort: L
+
+  - id: "SYNTHOS-089"
+    title: "Memory-grant split: per-cell frame allocator + PT pool (085 deferred gap; unblocks 086c)"
+    status: in_progress
+    priority: high
+    effort: L
+    depends_on: ['SYNTHOS-085']
 
   - id: "SYNTHOS-086"
     title: "Live patching: verified component replacement for monomers and kernel cells"

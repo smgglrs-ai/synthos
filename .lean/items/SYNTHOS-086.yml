@@ -73,9 +73,9 @@ description: |
     booted from a patched image, re-route channels + IRQ
     ownership, retire old cell. Start with a trivial process and
     NO state migration beyond it; migration scope grows only as
-    its protocol is specified. Requires finishing the frame
-    allocator / PT pool grant split (recorded 085 gap) or limiting
-    rotation to disjoint-grant cells.
+    its protocol is specified. Requires SYNTHOS-089 (the
+    memory-grant split closing 085's deferred gap) — filed
+    2026-12-01, chained here.
   - (d) Patch admission: contract-delta closure check against the
     registry, ML-DSA-44 patch signature, rejection path with
     evidence. Includes versioned state-ABI contracts in the
