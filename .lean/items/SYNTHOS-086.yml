@@ -110,6 +110,68 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-01: SLICE (d) DONE — patch admission, the
+    differentiator (an update is a verified refinement step, or
+    it does not run). GAUNTLET EVIDENCE (test-live-upgrade.sh,
+    extended): the client's 3000-ping exact sequence now spans
+    THREE refused patches before the accepted one —
+    ADMISSION_REJECTED patch=v3-drop reason=GUARANTEE_DROPPED
+    (the closure failure: the patch dropped ping_seq_exact, the
+    client's core assumption); ADMISSION_REJECTED patch=v3-badabi
+    reason=STATE_ABI_DISCONTINUITY (checkpoints written by N
+    unreadable by N+1); SPAWN_REJECTED corrupted-payload
+    signature-invalid (the artifact tier: a byte-flipped SIGNED
+    v2 refused by the loader); ADMISSION_OK patch=v2 (adding
+    guarantees is legal); then the full upgrade (checkpoint=103
+    == restored=103, SERVICE_TRANSFER, upgrade observed at ping
+    104, CLIENT_DONE pings=3000 retries=1 stale=1 errors=0).
+    REFUSED PATCHES COST NOTHING: admission runs BEFORE any
+    quiesce — the old version serves uninterrupted through all
+    rejections.
+  - 2026-12-01: ADMISSION IMPLEMENTATION: libsynthos/src/
+    admission.rs (no_std, pure function of old/new contracts +
+    dependents): service match, version change, state-ABI
+    continuity, guarantee closure (every dependent assumption
+    covered by the new version), and registry consistency (every
+    dependent assumption was covered by the OLD version — a
+    registry bug refuses the upgrade too). Kani: 7 harnesses
+    green (closure, ABI continuity, registry consistency,
+    monotonicity, symbolic closure soundness). Verus twin
+    (verus-verified/src/admission.rs, registered in
+    run-verus.sh): 10 verified, 0 errors — closure soundness
+    (Admit ==> the assume-guarantee chain closes over the new
+    version), ABI-discontinuity rejection precision, and
+    monotonicity (adding guarantees never rejects) unbounded.
+    Registry: formal/contracts/registry.yaml gained the
+    counter0-service VERSIONED contract (state_abi: 1, versioned
+    guarantee lists, proof pointers to the Kani/Verus/TLA+
+    tiers).
+  - 2026-12-01: TWO SECURITY BUGS FOUND AND FIXED by the slice
+    (d) negative controls (the corrupted-payload control did its
+    job — twice):
+    (1) FAIL-OPEN SIGNATURE VERIFICATION:
+    verify_polymer_signature's Err arm LOGGED "Signature check
+    failed" and returned Ok(()) — a present-but-INVALID ML-DSA-44
+    signature passed. The corrupted signed payload spawned
+    successfully on the first gauntlet run. Fixed: Err =>
+    LoadError::SignatureInvalid (fail-closed).
+    (2) SIGNED/UNSIGNED SIZE HEURISTIC: "unsigned" was inferred
+    from data.len() <= SIG_TRAILER_SIZE — every UNSIGNED binary
+    larger than the 3604-byte trailer had its tail bytes read as
+    a signature and "verified" (passing only via bug 1). Fixing
+    (1) alone made the 10,160-byte supervisor unloadable.
+    Fixed properly: FORMAT_FLAG_SIGNED (header format_flags bit
+    0x1), set by polymer-link BEFORE signing (signature-covered)
+    and read by the kernel loader as the discriminator;
+    flag-set-without-trailer is malformed (refused); flag-clear
+    skips verification (the program-trust policy — policy-server
+    manifest gate). catalyst.poly and the gauntlet v2 re-signed
+    with the flag. FOLLOW-UP (not this slice): the prebuilt
+    monomer .polys predate the flag — they now load via the
+    skip path (identical effective behavior to before, since
+    their verification was fail-open garbage); regenerate them
+    with build-monomers.sh to make their signatures actually
+    verified.
   - 2026-12-01: SLICE (b) DONE — verified capability re-issue,
     three strata. (1) TLA+ formal/tla/MonomerUpgrade.tla
     (CellProtocol.tla style): the upgrade protocol for ARBITRARY
