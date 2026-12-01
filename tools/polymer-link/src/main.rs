@@ -200,6 +200,12 @@ fn link_command(
         let public_key = signing::load_public_key(&pubkey_path)
             .with_context(|| format!("Public key required for signing. Expected at: {}", pubkey_path.display()))?;
 
+        // Mark the header as signed BEFORE signing — the flag is
+        // part of the signed content and is the kernel loader's
+        // signed/unsigned discriminator.
+        let mut binary = binary;
+        signing::set_signed_flag(&mut binary)?;
+
         let signature = signing::sign_binary(&binary, &secret_key)?;
 
         // Verify the signature immediately to catch key mismatches

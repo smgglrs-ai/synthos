@@ -194,10 +194,35 @@ impl<'a> ParsedBinary<'a> {
 
 const SIG_TRAILER_SIZE: usize = polymer_verify::SIG_SIZE + polymer_verify::PUBKEY_SIZE;
 
+/// Header format_flags bit marking a signed binary (mirrors
+/// polymer-link's signing::FORMAT_FLAG_SIGNED). The header field
+/// lives at bytes 12..16 (LE), inside HEADER_SIZE.
+const FORMAT_FLAG_SIGNED: u32 = 0x1;
+
 fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
-    if data.len() <= SIG_TRAILER_SIZE {
-        log_debug!("  Unsigned binary (no signature trailer)\n\r");
+    // SYNTHOS-086 slice (d): signed/unsigned is decided by the
+    // HEADER FLAG, not by a size heuristic. The old inference
+    // (len <= trailer => unsigned) made every unsigned binary
+    // larger than the trailer "verify" garbage trailer bytes —
+    // passing only because verification failed OPEN (also fixed
+    // here: a present-but-invalid signature is now refused).
+    if data.len() < HEADER_SIZE {
+        // Malformed tiny binary — the header parse will reject it;
+        // not a signature matter.
         return Ok(());
+    }
+    let format_flags = u32::from_le_bytes([
+        data[12], data[13], data[14], data[15],
+    ]);
+    if format_flags & FORMAT_FLAG_SIGNED == 0 {
+        log_debug!("  Unsigned binary (format flag clear)\n\r");
+        return Ok(());
+    }
+
+    if data.len() <= SIG_TRAILER_SIZE {
+        // Flag says signed but there is no room for a trailer —
+        // malformed signed binary, refuse.
+        return Err(LoadError::SignatureInvalid);
     }
 
     let original_end = data.len() - SIG_TRAILER_SIZE;
@@ -211,8 +236,14 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
             Ok(())
         }
         Err(()) => {
-            log_debug!("  Signature check failed (unsigned or invalid)\n\r");
-            Ok(())
+            // SYNTHOS-086 slice (d) bug fix: this arm used to log
+            // the failure and return Ok(()) — a PRESENT but INVALID
+            // signature passed verification (fail-open). Found by
+            // the live-upgrade gauntlet's corrupted-payload
+            // negative control: a byte-flipped signed binary
+            // spawned successfully.
+            log_debug!("  Signature INVALID — refusing to load\n\r");
+            Err(LoadError::SignatureInvalid)
         }
     }
 }

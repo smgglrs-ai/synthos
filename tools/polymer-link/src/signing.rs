@@ -17,6 +17,31 @@ pub fn generate_keypair() -> (MlDsa44VerifyingKey, MlDsa44SigningKey) {
     (vk, sk)
 }
 
+/// Header format_flags bit marking the binary as carrying an
+/// ML-DSA-44 signature trailer. MUST be set BEFORE signing (the
+/// signature covers the header). The kernel loader treats this
+/// bit — not a size heuristic — as the signed/unsigned
+/// discriminator (SYNTHOS-086 slice (d): the old size-only
+/// inference made every unsigned binary larger than the trailer
+/// "verify" garbage bytes).
+pub const FORMAT_FLAG_SIGNED: u32 = 0x1;
+
+/// Set the signed flag in the polymer header (format_flags at
+/// bytes 12..16, LE). No-op if already set.
+pub fn set_signed_flag(binary: &mut Vec<u8>) -> Result<()> {
+    const HEADER_FORMAT_FLAGS_OFFSET: usize = 12;
+    if binary.len() < HEADER_FORMAT_FLAGS_OFFSET + 4 {
+        anyhow::bail!("Binary too small for a polymer header");
+    }
+    let mut flags = u32::from_le_bytes(
+        binary[HEADER_FORMAT_FLAGS_OFFSET..HEADER_FORMAT_FLAGS_OFFSET + 4]
+            .try_into().unwrap());
+    flags |= FORMAT_FLAG_SIGNED;
+    binary[HEADER_FORMAT_FLAGS_OFFSET..HEADER_FORMAT_FLAGS_OFFSET + 4]
+        .copy_from_slice(&flags.to_le_bytes());
+    Ok(())
+}
+
 pub fn sign_binary(binary_data: &[u8], secret_key: &MlDsa44SigningKey) -> Result<Vec<u8>> {
     let sig: MlDsa44Signature = secret_key.sign(binary_data);
     let sig_bytes = sig.to_bytes();
