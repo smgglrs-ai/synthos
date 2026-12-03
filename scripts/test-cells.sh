@@ -15,10 +15,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
+# SYNTHOS-086 note: kernel builds need cargo on PATH.
+export PATH="$HOME/.cargo/bin:$PATH"
+
 ARGS=()
+NO_BUILD=0
 for arg in "$@"; do
     case $arg in
-        --no-build|--headless)
+        --no-build)
+            ARGS+=("$arg")
+            NO_BUILD=1
+            ;;
+        --headless)
             ARGS+=("$arg")
             ;;
     esac
@@ -26,7 +34,58 @@ done
 
 SERIAL=/tmp/opencode/last-serial.log
 
+# =====================================================================
+# SYNTHOS-086 slice (c2c): the patched-image build chain. ORDER
+# MATTERS: (a) build catalyst with --features gen2 — from catalyst/
+# so catalyst/.cargo/config.toml applies the linker script that
+# pins .cell_info at its fixed vaddr (a root-dir build does NOT
+# pick up that config; the vaddr is the entry ABI the staging
+# loader searches for); (b) polymer-link --sign -> catalyst-gen2.poly;
+# (c) build the patch agent (it EMBEDS the gen2 poly via
+# include_bytes); (d) link the agent (unsigned — the agent is an
+# ordinary example program; the IMAGE it embeds is signed). The
+# normal catalyst build happens inside test-catalyst-boot.sh below
+# (it overwrites target/.../debug/catalyst — the gen2 poly is
+# already on disk by then, so that is harmless).
+# =====================================================================
+if [ $NO_BUILD -eq 0 ]; then
+    echo "=== Building gen2 (patched) catalyst image ==="
+    # polymer-link first (the boot test builds it too, but the
+    # gen2 poly needs it NOW).
+    (cd tools/polymer-link && cargo build --release 2>&1 | grep -E "Compiling polymer-link|Finished" || echo "  (cached)")
+    (cd catalyst && cargo build --features gen2 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    (cd catalyst && cargo build --features gen2 2>&1 | tail -1)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link target/x86_64-synthos-catalyst/debug/catalyst \
+        -o catalyst-gen2.poly --sign examples/test.key 2>&1 | grep -E "Successfully" || true
+    if [ ! -s catalyst-gen2.poly ]; then
+        echo "✗ CELL TEST FAILED: catalyst-gen2.poly was not produced"
+        exit 1
+    fi
+    echo "✓ catalyst-gen2.poly created and signed ($(ls -lh catalyst-gen2.poly | awk '{print $5}'))"
+
+    echo "=== Building patch agent ==="
+    (cd examples/live-upgrade/patch_agent && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/live-upgrade/patch_agent/target/x86_64-synthos-catalyst/release/patch_agent \
+        -o examples/live-upgrade/patch_agent/patch_agent.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/live-upgrade/patch_agent/patch_agent.poly ]; then
+        echo "✗ CELL TEST FAILED: patch_agent.poly was not produced"
+        exit 1
+    fi
+    echo "✓ patch_agent.poly created"
+    echo ""
+fi
+
 echo "=== SYNTHOS-085 cell gauntlet: boot test (includes gauntlet) ==="
+# SYNTHOS-086 slice (c2c): opt the standard disk into the patched
+# rotation for THIS gauntlet only (see the gate in
+# test-catalyst-boot.sh — other gauntlets share that script and
+# must keep their boots unchanged).
+export SYNTHOS_CELLS_PATCHED_ROTATION=1
 ./scripts/test-catalyst-boot.sh "${ARGS[@]}"
 
 echo ""
@@ -102,6 +161,40 @@ grep -q "ROTATION COMPLETE (generation 2)" "$SERIAL" \
 grep -q "SharedRegion: handoff=" "$SERIAL" \
     || fail "shared region not initialized"
 
+# =====================================================================
+# SYNTHOS-086 slice (c2c): the PATCHED-IMAGE rotation. The patch
+# agent (spawned by the primer from the standard disk) stages the
+# signed gen2 image and requests the rotation; cell 1 reboots INTO
+# THE GEN2 IMAGE (its serial marker proves different code is
+# running on the rotated core), and the fresh epoch's round trip
+# completes. NOTE: this is a SECOND rotation (generation 3) — the
+# boot-time same-image rotation above (generation 2) is the c1
+# fallback and still runs first: user processes cannot run before
+# start_scheduler(), so a patch agent can never stage before the
+# boot-time rotation block (deviation recorded in the item notes).
+# =====================================================================
+grep -q "PATCHAGENT: staging gen2 image (" "$SERIAL" \
+    || fail "patch agent never staged the gen2 image"
+grep -q "CELLIMAGE: staged (pml4=" "$SERIAL" \
+    || fail "kernel never staged the cell image (signature/parse/grant failure?)"
+grep -q "CELLIMAGE: REJECTED" "$SERIAL" && fail "cell image was rejected (fail-closed fired)"
+grep -q "CELL 1: PATCHED IMAGE online (generation 2)" "$SERIAL" \
+    || fail "rotated cell 1 is not running the patched (gen2) image"
+grep -q "GEN2: ap_entry reached" "$SERIAL" \
+    || fail "gen2 image's early AP marker missing"
+grep -q "CELL 0: rotation onto PATCHED image" "$SERIAL" \
+    || fail "rotation was not steered onto the staged image"
+grep -q "rotation begin (generation 2 -> 3)" "$SERIAL" \
+    || fail "patched rotation never began"
+grep -q "post-rotation round trip (payload=0x00000000feedc0d3)" "$SERIAL" \
+    || fail "post-patched-rotation round trip not proven"
+grep -q "ROTATION COMPLETE (generation 3)" "$SERIAL" \
+    || fail "patched rotation never completed"
+grep -q "PATCHAGENT: rotation complete" "$SERIAL" \
+    || fail "patch agent did not observe the rotation completing"
+
 echo "✓ PASS: two-cell boot, capability-gated round trip, stall detection,"
 echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact,"
 echo "✓       and CELL ROTATION (quiesce-ack, state reset, re-SIPI, re-mint, gen-2 round trip)"
+echo "✓       and PATCHED-IMAGE ROTATION (agent stages signed image, kernel verifies"
+echo "✓       + loads it, cell 1 reboots into the gen2 image, gen-3 round trip)"

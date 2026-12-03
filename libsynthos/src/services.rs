@@ -10,6 +10,8 @@ const SYS_GET_INFO: u64 = 0xF2;
 const INFO_REGISTER_SERVICE: u64 = 0x01;
 const INFO_LOOKUP_SERVICE: u64 = 0x02;
 const INFO_TRANSFER_SERVICE: u64 = 0x39;
+const INFO_STAGE_CELL_IMAGE: u64 = 0x3A;
+const INFO_ROTATE_CELL: u64 = 0x3B;
 
 pub fn register(name: &[u8]) -> Result<(), SyscallError> {
     let ret = unsafe {
@@ -57,6 +59,49 @@ pub fn transfer(name: &[u8], new_pid: u64) -> Result<(), SyscallError> {
             name.len() as u64,
             new_pid,
             0, 0,
+        )
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Stage a SIGNED kernel .poly image for the next cell rotation
+/// (SYNTHOS-086 slice (c2b)). The kernel verifies the ML-DSA-44
+/// signature (fail-closed), copies the sections onto cell 1's
+/// memory grant, and builds the image's own PML4. On success the
+/// image is staged; the rotation itself is requested separately
+/// (rotate_cell) so a rejected stage costs nothing.
+///
+/// # Errors
+/// Returns error if the image is unsigned, the signature is
+/// invalid, the image is malformed, or cell 1's grant cannot
+/// satisfy the allocation.
+pub fn stage_cell_image(data: &[u8]) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_STAGE_CELL_IMAGE,
+            data.as_ptr() as u64,
+            data.len() as u64,
+            0, 0, 0,
+        )
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Rotate cell 1 onto the previously staged (patched) kernel
+/// image (SYNTHOS-086 slice (c2c)). The caller blocks until the
+/// rotation sequence completes (quiesce-ack, state reset,
+/// re-SIPI into the new image, health check, round trip).
+///
+/// # Errors
+/// Returns error if no image is staged or the rotation fails
+/// (no quiesce ack / replacement never comes online).
+pub fn rotate_cell() -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_ROTATE_CELL,
+            0, 0, 0, 0, 0,
         )
     };
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }

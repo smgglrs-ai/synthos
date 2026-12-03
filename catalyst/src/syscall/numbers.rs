@@ -75,6 +75,15 @@ pub const INFO_GET_PROCESS_STATE: u64 = 0x36;
 pub const INFO_IS_SYSTEM_IDLE: u64 = 0x37;
 pub const INFO_GET_POLICY_SERVER_PID: u64 = 0x38;
 pub const INFO_TRANSFER_SERVICE: u64 = 0x39;
+/// SYNTHOS-086 slice (c2b): stage a SIGNED kernel .poly for the
+/// next cell rotation (arg2 = ptr, arg3 = len). The kernel image
+/// is verified, parsed, copied onto cell 1's grant, and given its
+/// own PML4; the rotation sequence points the trampoline at it.
+pub const INFO_STAGE_CELL_IMAGE: u64 = 0x3A;
+/// SYNTHOS-086 slice (c2c): rotate cell 1 onto the staged (patched)
+/// image. Requires a successful stage first; the sequence is the
+/// c1 rotation with the trampoline CR3/entry slots overwritten.
+pub const INFO_ROTATE_CELL: u64 = 0x3B;
 
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;

@@ -29,6 +29,15 @@ pub struct ExtractedSections {
     bss_min_addr: u64,  // Minimum BSS virtual address
     bss_max_addr: u64,  // Maximum BSS virtual address (end)
 
+    /// SYNTHOS-086 slice (c2b): the kernel's .cell_info section
+    /// (the cell-rotation entry ABI) — carried as its OWN poly
+    /// section at its own vaddr instead of being merged into
+    /// .rodata (the merge would either span a ~1GB hole to the
+    /// fixed 0x3F000000 vaddr or corrupt the layout). Inert for
+    /// user programs (they have no .cell_info).
+    pub cell_info: Vec<u8>,
+    pub cell_info_vaddr: u64,
+
     /// Entry point offset (from symbol table)
     pub entry_point: Option<u64>,
 
@@ -52,6 +61,20 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
         let section_name = section.name().unwrap_or("<unnamed>").to_string();
         let section_data = section.data().unwrap_or(&[]);
         let vaddr = section.address();
+
+        // SYNTHOS-086 slice (c2b): the kernel's .cell_info section
+        // is carried SEPARATELY (see ExtractedSections). Must be
+        // intercepted before the kind match: it is read-only data
+        // and would otherwise be concatenated into .rodata while
+        // living at a far-away fixed vaddr (the catalyst linker
+        // script pins it at 0x3F000000) — the merge assumes
+        // contiguity and would corrupt the layout.
+        if section_name == ".cell_info" && !section_data.is_empty() {
+            sections.cell_info = section_data.to_vec();
+            sections.cell_info_vaddr = vaddr;
+            eprintln!("  [ELF] Found .cell_info section: {} bytes at {:#x}", section_data.len(), vaddr);
+            continue;
+        }
 
         match section.kind() {
             SectionKind::Text => {
@@ -413,6 +436,14 @@ pub fn merge_object_files(files: &[&[u8]]) -> Result<ExtractedSections> {
             if sections_bss_end > merged.bss_max_addr {
                 merged.bss_max_addr = sections_bss_end;
             }
+        }
+
+        // SYNTHOS-086 slice (c2b): carry the .cell_info section
+        // through the merge (first file with one wins — in
+        // practice there is exactly one input, the kernel ELF).
+        if !sections.cell_info.is_empty() && merged.cell_info.is_empty() {
+            merged.cell_info = sections.cell_info.clone();
+            merged.cell_info_vaddr = sections.cell_info_vaddr;
         }
 
         merged.code.extend_from_slice(&sections.code);

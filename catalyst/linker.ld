@@ -29,6 +29,22 @@ SECTIONS
      * use const-initialized Mutex::new() which doesn't require relocations */
     .bss : ALIGN(4K) { *(.bss .bss.*) *(COMMON) }
 
+    /* SYNTHOS-086 slice (c2b): CELL-IMAGE INFO — the entry ABI the
+     * OLD kernel uses to learn the NEW image's AP entry address.
+     * FIXED virtual address, page-aligned, clear of the kernel
+     * image (< 6MB, the PT pool starts there), far above the user
+     * region (USER_MAX_VADDR = 48MB), and below 1GB (the
+     * bootloader maps kernel sections through PD0, whose index
+     * space ends at 1GB — 0x6000_0000 from the design note would
+     * exceed it). The old kernel finds this section in a staged
+     * .poly's section table by this vaddr (loader/cell_image.rs).
+     * Exists in BOTH builds; only the gen2 build's copy is ever
+     * consumed (a staged image is always a gen2 build). */
+    .cell_info 0x3F000000 : {
+        KEEP(*(.cell_info))
+        KEEP(*(.cell_info.*))
+    }
+
     /DISCARD/ : {
         *(.eh_frame*)
         *(.note*)

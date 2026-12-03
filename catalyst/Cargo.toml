@@ -36,6 +36,15 @@ optional = true
 [features]
 default = []
 verification = []
+# SYNTHOS-086 slice (c2c): the PATCHED-IMAGE gauntlet build. The
+# only difference from the normal build is the cell-1 AP serial
+# marker (ap_schedule_loop) — the image is otherwise identical,
+# so the patched-rotation gauntlet can distinguish old code from
+# new code in the serial evidence. Built with:
+#   cd catalyst && cargo build --features gen2
+# (from catalyst/ so catalyst/.cargo/config.toml applies the
+# linker script with the fixed .cell_info vaddr — see linker.ld).
+gen2 = []
 coverage = ["minicov"]
 debug-log = []
 trace-log = ["debug-log"]

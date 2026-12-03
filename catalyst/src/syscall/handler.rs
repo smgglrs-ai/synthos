@@ -870,6 +870,43 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 None => 0,
             }
         }
+        // SYNTHOS-086 slice (c2b): stage a signed kernel image for
+        // the next cell rotation. arg2 = data_ptr, arg3 = data_len
+        // (the sys_spawn_data copy pattern). On any failure the
+        // old image keeps running — staging is pure addition.
+        // HONEST GAP: not authority-gated (any process may call
+        // it); the patched image itself must be signed, but the
+        // TRIGGER is admission-control follow-up (slice (d)).
+        INFO_STAGE_CELL_IMAGE => {
+            match crate::loader::cell_image::stage_image(arg2, arg3) {
+                Ok(()) => 0,
+                Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
+        // SYNTHOS-086 slice (c2c): rotate cell 1 onto the staged
+        // image. The full rotation sequence runs here (quiesce-ack
+        // -> state reset -> trampoline slot override -> re-SIPI ->
+        // health -> round trip); the caller blocks until it
+        // completes (bounded — the same waits as the boot-time
+        // rotation). DEVIATION from the slice plan, recorded in
+        // the item notes: the plan wanted the rotation to stay in
+        // kernel_main with a pre-rotation wait on the staged flag,
+        // but user processes do not run until start_scheduler()
+        // (kernel_main never returns past it, and there is no
+        // preemption out of kernel mode), so a patch agent CANNOT
+        // stage before the boot-time rotation block. The patched
+        // rotation is therefore agent-driven from syscall context;
+        // the boot-time rotation stays as the same-image fallback
+        // (c1, unchanged).
+        INFO_ROTATE_CELL => {
+            if !crate::loader::cell_image::staged() {
+                return ERR_INVALID_ARGUMENT;
+            }
+            match crate::rotation::rotate_cell(3, true) {
+                Ok(()) => 0,
+                Err(_) => ERR_OUT_OF_RESOURCES,
+            }
+        }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64
         }

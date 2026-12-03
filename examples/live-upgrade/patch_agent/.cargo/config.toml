@@ -1,0 +1,7 @@
+# Patch-agent build configuration (mirrors the lu_supervisor
+# pattern exactly; see examples/live-upgrade/supervisor/.cargo/
+# config.toml — the target/std flags come from the ROOT .cargo/
+# config.toml discovery plus the crate-local link script)
+
+[target.x86_64-synthos-catalyst]
+rustflags = ["-C", "link-arg=--script=../../user.ld"]

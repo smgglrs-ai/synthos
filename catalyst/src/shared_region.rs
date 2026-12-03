@@ -57,7 +57,11 @@ pub const REGION_PAGES: usize = 3;
 
 /// Magic + version of the handoff block (an image ABI).
 pub const HANDOFF_MAGIC: u64 = 0x52544846_4e4f4631; // "RTHFNOF1"-ish
-pub const HANDOFF_VERSION: u32 = 1;
+/// v2 (SYNTHOS-086 slice (c2b)): + image_block_base/frames — the
+/// grant reservation holding the STAGED image the replacement is
+/// about to run on (its fresh grant allocator must never hand out
+/// its own code).
+pub const HANDOFF_VERSION: u32 = 2;
 
 /// The rotation handoff block — the authority's message to the
 /// replacement image. MUST stay layout-stable across images
@@ -79,6 +83,11 @@ pub struct RotationHandoff {
     pub heartbeat_phys: u64,
     /// Rotation generation (incremented per rotation).
     pub generation: u64,
+    /// SYNTHOS-086 slice (c2b): the staged image's grant block
+    /// (sections + page tables). Zero frames = same-image
+    /// rotation (nothing to reserve).
+    pub image_block_base: u64,
+    pub image_block_frames: u64,
 }
 
 /// Zero and initialize the shared region (BSP, once, before any
@@ -105,12 +114,16 @@ fn handoff_ptr() -> &'static mut RotationHandoff {
 /// The authority writes the handoff before the re-SIPI: cell 1's
 /// grant descriptors (so the replacement image can install its
 /// CELLS[1] allocator pointers) + the shared-state pointers.
+/// SYNTHOS-086 slice (c2b): also the staged image's grant block,
+/// so the replacement's fresh allocator marks its own image used.
 pub fn write_handoff(
     frame_grant_base: u64,
     frame_grant_frames: u64,
     pt_pool_base: u64,
     pt_pool_frames: u64,
     generation: u64,
+    image_block_base: u64,
+    image_block_frames: u64,
 ) {
     let h = handoff_ptr();
     h.magic = HANDOFF_MAGIC;
@@ -122,6 +135,8 @@ pub fn write_handoff(
     h.channels_phys = CHANNELS_PHYS as u64;
     h.heartbeat_phys = HEARTBEAT_PHYS as u64;
     h.generation = generation;
+    h.image_block_base = image_block_base;
+    h.image_block_frames = image_block_frames;
     core::sync::atomic::fence(Ordering::SeqCst);
 }
 

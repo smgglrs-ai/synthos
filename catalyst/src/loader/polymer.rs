@@ -248,6 +248,24 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
     }
 }
 
+/// SYNTHOS-086 slice (c2b): STRICT signature gate for KERNEL
+/// images (the staging syscall). Unlike the process path — where
+/// "unsigned" is a policy-server manifest matter — a kernel image
+/// staged for cell rotation MUST carry the signed flag AND verify.
+/// Fail-closed on both.
+pub fn verify_kernel_image_signature(data: &[u8]) -> Result<(), LoadError> {
+    if data.len() < HEADER_SIZE {
+        return Err(LoadError::TooSmall);
+    }
+    let format_flags = u32::from_le_bytes([
+        data[12], data[13], data[14], data[15],
+    ]);
+    if format_flags & FORMAT_FLAG_SIGNED == 0 {
+        return Err(LoadError::SignatureInvalid);
+    }
+    verify_polymer_signature(data)
+}
+
 /// Validate that no two sections overlap in virtual address space
 fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
     let count = binary.section_count();

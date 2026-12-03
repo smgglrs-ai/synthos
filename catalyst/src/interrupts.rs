@@ -285,9 +285,21 @@ pub fn unmask_pic_irq(vector: u8) {
     }
 }
 
-/// Initialize interrupt handling
-pub fn init() {
-    // Set up exception and interrupt handlers
+/// SYNTHOS-086 slice (c2c): is THIS image's IDT populated? False
+/// in a freshly booted patched image (its statics are zero — the
+/// BSP that ran interrupts::init belongs to the old image).
+pub fn idt_ready() -> bool {
+    IDT_READY.load(core::sync::atomic::Ordering::Acquire)
+}
+
+static IDT_READY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Populate and load THIS image's IDT (SYNTHOS-086 slice (c2c):
+/// extracted from init() so a rotated cell running a patched
+/// image can bring up its own — an interrupt through a zeroed IDT
+/// triple-faults, and load_idt() alone would load exactly that).
+pub fn setup_idt() {
     {
         let mut idt = IDT.lock();
 
@@ -348,6 +360,17 @@ pub fn init() {
             x86_64::structures::idt::InterruptDescriptorTable::load_unsafe(&idt);
         }
     } // IDT lock released here
+    IDT_READY.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// Initialize interrupt handling
+pub fn init() {
+    // Set up exception and interrupt handlers
+    // (SYNTHOS-086 slice (c2c): extracted so a rotated cell
+    // running a PATCHED image can populate ITS OWN zeroed IDT
+    // static — the BSP that populated this image's IDT belongs
+    // to the old image. See smp.rs ap_init.)
+    setup_idt();
 
     // Initialize PICS (only once)
     {
@@ -1098,6 +1121,75 @@ pub fn send_tlb_shootdown() {
 /// Get the APIC virtual address (for SMP module to access ICR registers).
 pub fn apic_virt_addr() -> Option<usize> {
     *APIC_VIRT_ADDR.lock()
+}
+
+/// SYNTHOS-086 slice (c2c): make sure THIS image knows (and has a
+/// mapping for) the local APIC's virtual page. In a freshly
+/// booted patched image APIC_VIRT_ADDR is unset — init_ap_apic
+/// would silently no-op (no timer, no heartbeat, hlt sleeps
+/// forever). The staged PML4 pre-maps the fixed APIC vaddr (see
+/// loader/cell_image.rs), so the common patched-rotation path
+/// only records it; a same-image or exotic path maps it here.
+pub fn ensure_apic_mapped() {
+    if APIC_VIRT_ADDR.lock().is_some() {
+        return;
+    }
+    // Read the APIC physical base from IA32_APIC_BASE.
+    let apic_phys_addr = {
+        let (eax, edx): (u32, u32);
+        unsafe {
+            core::arch::asm!(
+                "rdmsr",
+                in("ecx") 0x1Bu32,
+                out("eax") eax,
+                out("edx") edx,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
+        (((eax as u64) | ((edx as u64) << 32)) & 0xFFFF_FFFF_F000) as usize
+    };
+
+    const APIC_VIRTUAL_BASE: u64 = 0xFD000;
+    // Already mapped (e.g. the staged PML4 pre-maps it)? Then
+    // just record. (translate_addr walks the CURRENT CR3.)
+    let already = crate::paging::translate_addr(catalyst_verified::VirtAddr::new(
+        APIC_VIRTUAL_BASE as usize,
+    ))
+    .ok()
+    .map(|p| p.as_usize() == apic_phys_addr)
+    .unwrap_or(false);
+
+    if !already {
+        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+        use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
+        let apic_virt_page =
+            Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
+        let apic_phys_frame =
+            PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
+        let flags = PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::NO_EXECUTE
+            | PageTableFlags::NO_CACHE
+            | PageTableFlags::WRITE_THROUGH;
+        // A PATCHED image's paging-mapper static is uninitialized
+        // (paging::init belongs to the OLD image's BSP), so
+        // translate_addr errs and map_page cannot run — that is
+        // EXPECTED and fine: the staged PML4 pre-maps the fixed
+        // APIC vaddr by construction (loader/cell_image.rs). The
+        // remap below only serves exotic same-image paths; its
+        // failure is not fatal (the static is set regardless, and
+        // the staged rotation's working heartbeat proves the
+        // mapping).
+        let mut allocator = crate::paging::CatalystFrameAllocator;
+        unsafe {
+            if crate::paging::map_page(apic_virt_page, apic_phys_frame, flags, &mut allocator)
+                .is_err()
+            {
+                log_debug!("  APIC remap unavailable in ensure_apic_mapped (staged mapping assumed)\n\r");
+            }
+        }
+    }
+    *APIC_VIRT_ADDR.lock() = Some(APIC_VIRTUAL_BASE as usize);
 }
 
 /// Initialize the Local APIC on an AP (timer + spurious vector).

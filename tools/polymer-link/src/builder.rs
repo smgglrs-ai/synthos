@@ -240,6 +240,26 @@ impl PolymerBuilder {
             });
         }
 
+        // SYNTHOS-086 slice (c2b): the kernel's .cell_info entry
+        // ABI — emitted as its own RoData section at its fixed
+        // vaddr (see elf_parser). The bootloader maps it like any
+        // other section; the OLD kernel's staging loader finds it
+        // by that vaddr in a staged image's section table.
+        if !sections.cell_info.is_empty() {
+            let ci_size = sections.cell_info.len() as u64;
+            builder.sections.push(Section {
+                section_type: SectionType::RoData,
+                flags: SectionFlags::new()
+                    .readable()
+                    .integrity_protected()
+                    .0,
+                alignment: 4096,
+                virtual_addr: sections.cell_info_vaddr,
+                data: sections.cell_info.clone(),
+                runtime_size: ci_size,
+            });
+        }
+
         if let Some(entry) = sections.entry_point {
             builder = builder.entry_point(entry);
         }

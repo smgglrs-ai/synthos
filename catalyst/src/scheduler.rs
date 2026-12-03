@@ -158,8 +158,14 @@ impl WaitEventsState {
     }
 }
 
-/// Number of usable pages for per-process kernel stacks (128KB — sized for ML-DSA-44 verify)
-pub const KERNEL_STACK_PAGES: usize = 32;
+/// Number of usable pages for per-process kernel stacks (192KB —
+/// sized for ML-DSA-44 verify; SYNTHOS-086 slice (c2b) raised it
+/// from 32 pages: the cell-image staging syscall nests the verify
+/// chain (fips204 ~70KB of frames) under sys_get_info +
+/// stage_from_copy, which overflowed 128KB and smashed the guard
+/// canary mid-verify — the spawn path (sys_spawn_data ->
+/// load_binary -> verify) was always ~10KB shallower and fit).
+pub const KERNEL_STACK_PAGES: usize = 48;
 /// Guard page below each kernel stack (canary-filled, detects overflow)
 pub const KERNEL_STACK_GUARD_PAGES: usize = 1;
 pub const KERNEL_STACK_TOTAL_PAGES: usize = KERNEL_STACK_PAGES + KERNEL_STACK_GUARD_PAGES;

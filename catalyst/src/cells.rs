@@ -426,12 +426,21 @@ pub fn reset_cell_for_rotation(cell_id: usize) -> Result<(), &'static str> {
     // the OLD image). Generation 2: the gauntlet rotates once —
     // the counter becomes per-rotation state when multi-rotation
     // lands (follow-up slice).
+    // SYNTHOS-086 slice (c2b): the handoff also carries the STAGED
+    // IMAGE's grant block when a patched image was staged (the
+    // replacement's fresh allocator marks it used — see memory::
+    // install_grant_from_handoff); zero frames on a same-image
+    // rotation.
+    let (image_block_base, image_block_frames) =
+        crate::loader::cell_image::image_block();
     crate::shared_region::write_handoff(
         CELLS[cell_id].frame_base_addr.load(Ordering::Acquire) as u64,
         CELLS[cell_id].frame_grant_frames.load(Ordering::Acquire) as u64,
         CELLS[cell_id].pt_frame_base_addr.load(Ordering::Acquire) as u64,
         crate::memory::PT_POOL_FRAMES_PER_CELL as u64,
         2,
+        image_block_base,
+        image_block_frames,
     );
     Ok(())
 }

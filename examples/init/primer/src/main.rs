@@ -103,7 +103,14 @@ fn print_name(name: &[u8; 16]) {
 
 // Virtual address for the program load buffer
 const LOAD_BUF_BASE: u64 = 0x210_0000;
-const LOAD_BUF_PAGES: u64 = 128;
+// SYNTHOS-086 slice (c2c): 256 pages (1MB) per file — the patch
+// agent embeds the ~600KB signed gen2 kernel poly and must be
+// spawnable from disk (128 pages silently refused it; the disk
+// discovery just skips a program whose read fails). The buffer
+// lives in the user identity hole ([33MB, 48MB) budget), and only
+// the ACTUAL per-file pages are consumed (LOAD_BUF_NEXT bumps by
+// pages_needed, not by the cap).
+const LOAD_BUF_PAGES: u64 = 256;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
 
 fn spawn_from_disk(name: &[u8]) -> bool {

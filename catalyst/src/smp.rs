@@ -146,11 +146,39 @@ pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
 
     send_startup_ipi_broadcast(apic_virt, 0x08);
 
+    // SYNTHOS-086 slice (c2c): the wait loop's boot signal is
+    // image-local (AP_STARTED) for a same-image rotation, but a
+    // PATCHED rotation boots a DIFFERENT image whose ap_init sets
+    // ITS OWN AP_STARTED array — the old image's flag never moves.
+    // The cross-image signal is the shared heartbeat slot (c2a):
+    // capture the pre-SIPI beat and treat any advance as "the
+    // replacement's timer is ticking" (a strictly STRONGER
+    // condition than AP_STARTED — the timer needs IDT + APIC +
+    // interrupts enabled). Also used (harmlessly) by first boots
+    // and same-image rotations: whichever signal fires first.
+    let beat0 = crate::shared_region::heartbeat(
+        crate::cells::cell_of_cpu(cpu_index),
+    )
+    .load(Ordering::Relaxed) as u64;
+    // A patched boot re-carves everything from a fresh image —
+    // give it a longer budget than the same-image re-SIPI.
+    let wait_cap: u32 = if crate::loader::cell_image::staged() { 5000 } else { 1000 };
+
     let mut waited = 0u32;
-    while !AP_STARTED[cpu_index].load(Ordering::Acquire) {
+    loop {
+        if AP_STARTED[cpu_index].load(Ordering::Acquire) {
+            break;
+        }
+        let beat = crate::shared_region::heartbeat(
+            crate::cells::cell_of_cpu(cpu_index),
+        )
+        .load(Ordering::Relaxed) as u64;
+        if beat != beat0 {
+            break; // replacement image's timer is ticking
+        }
         delay_us(100);
         waited += 1;
-        if waited > 1000 {
+        if waited > wait_cap {
             log_error!("SMP: AP ");
             crate::kprint::print_u64(cpu_index as u64);
             log_error!(" (APIC ID ");
@@ -251,6 +279,16 @@ pub extern "C" fn ap_entry() -> ! {
 extern "C" fn ap_init(cpu_id: u64) -> ! {
     let cpu_idx = cpu_id as usize;
 
+    // SYNTHOS-086 slice (c2c): the gen2 (patched) build's earliest
+    // serial marker — proves the re-SIPI'd core reached the NEW
+    // image's ap_entry/ap_init through the staged CR3 (the
+    // trampoline is pre-CR3 and cannot print; this is the first
+    // instruction after it).
+    #[cfg(feature = "gen2")]
+    {
+        crate::serial_println!("GEN2: ap_entry reached (patched image boot)");
+    }
+
     let apic_id = acpi::get_cpu_info(cpu_idx)
         .map(|c| c.apic_id)
         .unwrap_or(0);
@@ -276,6 +314,8 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
                     crate::cells::id(),
                     h.frame_grant_base as usize,
                     h.frame_grant_frames as usize,
+                    h.image_block_base,
+                    h.image_block_frames,
                 )
                 .expect("grant install from rotation handoff");
                 // PT pool from the handoff too — the struct page is
@@ -314,6 +354,21 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
         x86_64::VirtAddr::new(ap_kstack),
         x86_64::VirtAddr::new(ap_fstack),
     );
+
+    // SYNTHOS-086 slice (c2c): a rotated cell running a PATCHED
+    // image has FRESH statics — the BSP that ran this image's
+    // boot sequence belongs to the OLD image, so the IDT this
+    // image would load below is still zeroed (an interrupt on it
+    // would triple-fault) and the APIC virtual address is unset
+    // (init_ap_apic would silently no-op — no timer, no
+    // heartbeat, hlt sleeps forever). Both are image-local
+    // bring-up that the same-image rotation never needed (its
+    // statics were the BSP's). Inert when the flags are already
+    // set (first boot / same-image rotation).
+    if !crate::interrupts::idt_ready() {
+        crate::interrupts::setup_idt();
+    }
+    crate::interrupts::ensure_apic_mapped();
 
     // SYSCALL MSRs (per-CPU — each AP must configure its own)
     crate::syscall::handler::init_syscalls();
@@ -357,9 +412,18 @@ fn ap_schedule_loop() -> ! {
     // halted at this gate; the system is BSP-scheduled. The
     // scheduling loop below is therefore not yet reached by any
     // AP; recorded in the item as an honest gap for slice (c).
+    //
+    // SYNTHOS-086 slice (c2c): the gen2 (patched-image) build
+    // prints a DIFFERENT marker here — the old/new images are
+    // distinguishable in the serial evidence of a patched
+    // rotation (this line is the proof that DIFFERENT code is
+    // running on the rotated core).
     log_info!("CELL ");
     crate::kprint::print_u64(crate::cells::id() as u64);
+    #[cfg(not(feature = "gen2"))]
     log_info!(": AP online in cell context (scheduling gated)\n\r");
+    #[cfg(feature = "gen2")]
+    log_info!(": PATCHED IMAGE online (generation 2)\n\r");
 
     // SYNTHOS-085 slice (c)/(d): while gated, service the
     // inter-cell protocol — poll this cell's command channel.

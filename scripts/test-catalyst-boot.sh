@@ -134,7 +134,10 @@ fi
 SYNTHFS_TOOL="$PROJECT_ROOT/tools/synthfs-tool/target/x86_64-unknown-linux-gnu/release/synthfs-tool"
 if [ -x "$SYNTHFS_TOOL" ]; then
     echo "Creating SynthFS disk image..."
-    $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 32
+    # SYNTHOS-086 slice (c2c): 64MB — the patch agent embeds the
+    # ~600KB gen2 kernel poly, which overflowed the old 32MB disk
+    # (shell.poly/sysinfo.poly were silently skipped).
+    $SYNTHFS_TOOL create "$TMPDIR/test-disk.raw" --size 64
 
     echo "  Disk programs:"
 
@@ -173,6 +176,25 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 echo "    $name" || echo "    SKIP: $name (synthfs-tool error)"
         done
     done
+
+    # SYNTHOS-086 slice (c2c): the PATCH AGENT (stages the signed
+    # gen2 image + requests the patched rotation). Added as a
+    # dedicated line — NOT via the live-upgrade dir glob, which
+    # would drag the whole lu gauntlet set (victim/client/
+    # supervisor) onto every boot. Built by scripts/test-cells.sh
+    # BEFORE this script runs (build order: gen2 poly first — the
+    # agent embeds it). GATED on SYNTHOS_CELLS_PATCHED_ROTATION:
+    # only the cells gauntlet wants the patched rotation — every
+    # other gauntlet that boots the standard disk (rt-deadlines,
+    # shell, console-fb, ...) must keep its boot unchanged (the
+    # rotation stalls the system for its duration; RT deadline
+    # assertions would be perturbed).
+    if [ -n "$SYNTHOS_CELLS_PATCHED_ROTATION" ] \
+       && [ -f "$PROJECT_ROOT/examples/live-upgrade/patch_agent/patch_agent.poly" ]; then
+        $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/patch_agent.poly" \
+            "$PROJECT_ROOT/examples/live-upgrade/patch_agent/patch_agent.poly" 2>/dev/null && \
+            echo "    patch_agent.poly" || echo "    SKIP: patch_agent.poly (synthfs-tool error)"
+    fi
 
     # User programs (shell, ping, arp, ifconfig)
     for dir in "$PROJECT_ROOT"/programs/*/; do
@@ -299,11 +321,14 @@ else
     # SYNTHOS-080: capture serial output so the timeout fallback below can
     # check whether the kernel actually booted (it used to blindly assume
     # exit 33, turning a dead kernel into a false PASS).
+    # SYNTHOS-086 slice (c2c): 240 ticks (120 s) — the cells gauntlet's
+    # patched rotation (agent staging + second rotation) pushes the full
+    # standard-disk boot past the old 60 s cap.
     qemu-system-x86_64 "${QEMU_ARGS[@]}" > "$TMPDIR/serial.log" 2>&1 &
     QEMU_PID=$!
 
-    # Wait up to 60s for QEMU to exit, then check serial for results
-    for _tick in $(seq 1 120); do
+    # Wait up to 120s for QEMU to exit, then check serial for results
+    for _tick in $(seq 1 240); do
         kill -0 $QEMU_PID 2>/dev/null || break
         sleep 0.5
     done

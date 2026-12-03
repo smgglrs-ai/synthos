@@ -514,10 +514,21 @@ pub fn alloc_contiguous_for_cell(cell_id: usize, count: usize) -> Option<PhysAdd
 /// pages of the abandoned grant are as free as any). Those
 /// bootstrap pages are mark_used'd so the allocator never hands
 /// out its own metadata.
+///
+/// SYNTHOS-086 slice (c2b): the handoff may also carry the STAGED
+/// IMAGE's grant block (a patched rotation). The fresh allocator
+/// must mark it used BEFORE anything allocates, or the
+/// replacement's first allocations would land on its own running
+/// code. The block must not overlap the self-bootstrapped
+/// metadata pages at the grant start — rejected cleanly if it
+/// does (the gauntlet flow allocates the block well past them;
+/// the check documents the invariant).
 pub fn install_grant_from_handoff(
     cell_id: usize,
     base: usize,
     frames: usize,
+    image_block_base: u64,
+    image_block_frames: u64,
 ) -> Result<(), &'static str> {
     if cell_id == 0 {
         return Err("cell 0's grant is installed by memory::init, not the handoff");
@@ -542,6 +553,24 @@ pub fn install_grant_from_handoff(
         (*alloc_ptr).init(bitmap_ptr, bitmap_words, frames);
         for f in 0..(struct_pages + bitmap_pages) {
             (*alloc_ptr).mark_used(PageFrame::new(f));
+        }
+        // SYNTHOS-086 slice (c2b): reserve the staged image's
+        // block — the replacement runs ON these frames.
+        if image_block_frames > 0 {
+            let end = base + frames * PAGE_SIZE;
+            if image_block_base < base as u64
+                || image_block_base + image_block_frames * PAGE_SIZE as u64 > end as u64
+            {
+                return Err("handoff image block outside the grant");
+            }
+            let s = ((image_block_base as usize - base) / PAGE_SIZE) as usize;
+            let e = s + image_block_frames as usize;
+            if s < struct_pages + bitmap_pages {
+                return Err("handoff image block overlaps grant metadata");
+            }
+            for f in s..e {
+                (*alloc_ptr).mark_used(PageFrame::new(f));
+            }
         }
     }
     cell.frame_base_addr.store(base, Ordering::Release);
