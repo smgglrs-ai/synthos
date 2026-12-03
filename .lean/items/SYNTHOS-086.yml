@@ -110,6 +110,55 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-03: SLICE (c1) DONE — the CELL ROTATION restart
+    primitive (085's deferred "re-SIPI machinery plus a
+    state-reset proof"; the patched-image tier is c2, the
+    migration tier c3). MECHANISM: KIND_ROTATE — the rotating
+    cell's LAST act is the quiesce ack, then cli+hlt forever
+    (holds no locks); the authority (cell 0) then resets the
+    cell's boot state (tables once-flags, health view, heartbeat,
+    kernel-tables bump region, AP-started flag —
+    cells::reset_cell_for_rotation), tears down the channel epoch
+    (cell_protocol::reset_channels — caps invalid, rings empty,
+    seqs reset; HONEST: in-flight messages at the boundary are
+    LOST, per-epoch FIFO/no-loss holds within an epoch only —
+    the drain protocol is the follow-up), re-mints, and re-SIPIs
+    the core (smp::start_one_ap reused; on -smp 2 the
+    broadcast-excl-self IPIs ARE targeted — true per-core IPI
+    destination fields are only needed for multi-AP cells,
+    recorded gap). The re-booted AP re-runs ap_init:
+    ensure_cell_tables wholesale re-carves (the 085 "half-
+    existing tables" question answered BY CONSTRUCTION — the
+    ack means the old state is abandoned: no processes, no
+    shared objects), TSS stacks from cell 1's OWN grant (089),
+    and the schedule loop. The memory grant + PT pool are
+    INHERITED across the rotation (the grant is the cell's
+    identity — 089's design). Old AP stacks leak a few pages
+    per rotation (cross-cell free is the migration protocol's
+    job — recorded). GAUNTLET (test-cells.sh, kernel-autonomous
+    every boot): rotation begin → CELL 1: rotation ACK (quiesced)
+    → authority observes → CELL 1: initializing tables (AGAIN —
+    the re-carve) → re-SIPI complete → post-rotation round trip
+    (payload feedc0d2, seq=1 — the fresh epoch's first message)
+    → ROTATION COMPLETE (generation 2).
+  - 2026-12-03: VERIFICATION for (c1): TLA+
+    formal/tla/CellRotation.tla — 97 states / 42 distinct / ZERO
+    errors on TypeOK, OneCellPerCoreSet (the core never hosts
+    two live incarnations), BootRequiresAck (the 085 hazard
+    ruled out), AuthorityNeverTransferred. NEGATIVE CONTROL
+    (AckGate=FALSE — the reset/boot races the quiesce): Inv
+    violated in 8 states — the quiesce-ack gate is load-bearing
+    (first draft's control was VACUOUS — AckQuiesce killed
+    old_alive atomically with acked, so Boot could never race a
+    live cell; the control now un-gates ResetState too, modeling
+    the real hazard: resetting while the old cell still runs).
+    The in-flight loss is MODELED (ResetState drops in_flight),
+    not hidden. Kani: verify_reset_channels_empties_state green
+    (post-reset: all caps invalid, rings empty, seqs = 1).
+    TLA+ PROOF-ENGINEERING note: a comment containing
+    "CellProtocol.tla)*" — the )* closes the TLA+ comment early,
+    turning the rest of the header into code (nested-comment
+    lexical trap; TLC reports it as an open comment at EOF).
   - 2026-12-01: SLICE (d) DONE — patch admission, the
     differentiator (an update is a verified refinement step, or
     it does not run). GAUNTLET EVIDENCE (test-live-upgrade.sh,
