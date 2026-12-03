@@ -77,6 +77,23 @@ if [ $NO_BUILD -eq 0 ]; then
         exit 1
     fi
     echo "✓ patch_agent.poly created"
+
+    # SYNTHOS-086 slice (c3): the MIGRANT (trivial heartbeat
+    # process; the patch agent resolves + migrates it across the
+    # patched rotation). Same build/link chain as the agent.
+    echo "=== Building migrant ==="
+    (cd examples/live-upgrade/migrant && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/live-upgrade/migrant/target/x86_64-synthos-catalyst/release/migrant \
+        -o examples/live-upgrade/migrant/migrant.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/live-upgrade/migrant/migrant.poly ]; then
+        echo "✗ CELL TEST FAILED: migrant.poly was not produced"
+        exit 1
+    fi
+    echo "✓ migrant.poly created"
     echo ""
 fi
 
@@ -193,8 +210,60 @@ grep -q "ROTATION COMPLETE (generation 3)" "$SERIAL" \
 grep -q "PATCHAGENT: rotation complete" "$SERIAL" \
     || fail "patch agent did not observe the rotation completing"
 
+# =====================================================================
+# SYNTHOS-086 slice (c3): PROCESS MIGRATION across the patched
+# rotation + the CHANNEL DRAIN PROTOCOL.
+#
+# Migration evidence chain: the migrant (a trivial heartbeat
+# process) runs on cell 0 BEFORE the rotation (>= 2 "alive"
+# lines), the patch agent resolves + migrates it (stage ->
+# migrate -> rotate), the gen2 image's intake registers it, its
+# scheduler RUNS it (the one-time "scheduled" line), and the
+# "alive" lines CONTINUE after the rotation-complete line —
+# line-number comparison proves the process KEEPS RUNNING on
+# the patched image.
+# =====================================================================
+MIGRATE_ROT_LINE=$(grep -n "rotation begin (generation 2 -> 3)" "$SERIAL" | tail -1 | cut -d: -f1)
+if [ -z "$MIGRATE_ROT_LINE" ]; then
+    MIGRATE_ROT_LINE=999999999
+fi
+MIGRANT_PRE=$(awk -v n="$MIGRATE_ROT_LINE" 'NR < n && /MIGRANT: alive/ {c++} END {print c+0}' "$SERIAL")
+if [ "$MIGRANT_PRE" -lt 2 ]; then
+    fail "migrant did not run on cell 0 before the rotation (need >= 2 alive lines, got $MIGRANT_PRE)"
+fi
+grep -q "PATCHAGENT: migrating process " "$SERIAL" \
+    || fail "patch agent never migrated the migrant process"
+grep -q "MIGRATION: process .* detached from cell 0 (cr3=0x" "$SERIAL" \
+    || fail "kernel never detached the migrant from cell 0"
+grep -q "CELL 1: process .* migrated in (cr3=0x" "$SERIAL" \
+    || fail "gen2 image never registered the migrated process"
+grep -q "CELL 1: scheduled migrated process " "$SERIAL" \
+    || fail "gen2 image never SCHEDULED the migrated process (execution not proven)"
+grep -q "GEN2: AP scheduling enabled" "$SERIAL" \
+    || fail "gen2 image never enabled its (rotation-scoped) scheduling gate"
+# The ordering proof: the LAST "MIGRANT: alive" line must come
+# AFTER the "ROTATION COMPLETE (generation 3)" line.
+ROT_LINE=$(grep -n "ROTATION COMPLETE (generation 3)" "$SERIAL" | tail -1 | cut -d: -f1)
+MIG_LINE=$(grep -n "MIGRANT: alive" "$SERIAL" | tail -1 | cut -d: -f1)
+if [ -z "$ROT_LINE" ] || [ -z "$MIG_LINE" ] || [ "$MIG_LINE" -le "$ROT_LINE" ]; then
+    fail "migrant is not running after the rotation (last alive line $MIG_LINE vs rotation-complete line $ROT_LINE)"
+fi
+
+# The CHANNEL DRAIN PROTOCOL: the rotating cell's last act (after
+# the quiesce ack) enqueues the drain-proof echo (0x0d2a1e12);
+# the reset carries it into the new epoch and the authority
+# reads it out post-rotation.
+grep -q "drain proof delivered across rotation (payload=0x000000000d2a1e12)" "$SERIAL" \
+    || fail "drain proof was not delivered across the rotation boundary"
+grep -q "drain protocol carried" "$SERIAL" \
+    || fail "drain carry-over evidence missing"
+
 echo "✓ PASS: two-cell boot, capability-gated round trip, stall detection,"
 echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact,"
 echo "✓       and CELL ROTATION (quiesce-ack, state reset, re-SIPI, re-mint, gen-2 round trip)"
 echo "✓       and PATCHED-IMAGE ROTATION (agent stages signed image, kernel verifies"
 echo "✓       + loads it, cell 1 reboots into the gen2 image, gen-3 round trip)"
+echo "✓       and PROCESS MIGRATION (trivial process detached on cell 0, registered"
+echo "✓       + scheduled + STILL RUNNING on the patched image)"
+echo "✓       and the CHANNEL DRAIN PROTOCOL (in-flight message carried across"
+echo "✓       the rotation boundary)"

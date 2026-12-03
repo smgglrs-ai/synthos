@@ -12,6 +12,7 @@ const INFO_LOOKUP_SERVICE: u64 = 0x02;
 const INFO_TRANSFER_SERVICE: u64 = 0x39;
 const INFO_STAGE_CELL_IMAGE: u64 = 0x3A;
 const INFO_ROTATE_CELL: u64 = 0x3B;
+const INFO_MIGRATE_PROCESS: u64 = 0x3C;
 
 pub fn register(name: &[u8]) -> Result<(), SyscallError> {
     let ret = unsafe {
@@ -83,6 +84,30 @@ pub fn stage_cell_image(data: &[u8]) -> Result<(), SyscallError> {
             data.as_ptr() as u64,
             data.len() as u64,
             0, 0, 0,
+        )
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Migrate a process out of cell 0 into the shared migration
+/// slot, ready for the replacement image's intake at the next
+/// rotation (SYNTHOS-086 slice (c3)). The process is quiesced
+/// (forced Blocked if runnable), snapshotted (cr3, saved user
+/// context, stack descriptors, labels), and detached WITHOUT
+/// resource cleanup — its frames become the new image's. Call
+/// BEFORE rotate_cell (stage -> migrate -> rotate).
+///
+/// # Errors
+/// Returns error if the PID is invalid/unknown, the process has
+/// no saved context (never blocked), or the caller is not
+/// running on the authority cell.
+pub fn migrate_process(pid: u64) -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_MIGRATE_PROCESS,
+            pid,
+            0, 0, 0, 0,
         )
     };
     if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }

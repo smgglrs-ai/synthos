@@ -15,8 +15,13 @@
 //! (smp::start_one_ap) -> health -> round trip.
 //!
 //! HONEST GAPS (inherited from c1, restated):
-//!  - in-flight channel messages at the boundary are LOST (the
-//!    drain protocol is the follow-up);
+//!  - in-flight channel messages at the boundary are CARRIED
+//!    OVER by the drain protocol (SYNTHOS-086 slice (c3)) — the
+//!    c1 honest-loss gap is CLOSED for undelivered ring
+//!    contents; what remains lost is only what a SENDER fails to
+//!    enqueue before the quiesce (no end-to-end delivery
+//!    guarantee across the boundary — the message must already
+//!    be in the ring when the reset runs);
 //!  - old AP stacks leak a few pages per rotation (cross-cell
 //!    free is the migration protocol's (c3) job);
 //!  - the rotation stalls the whole system for its duration when
@@ -32,6 +37,15 @@ use crate::cells;
 use crate::interrupts;
 use crate::kprint;
 use crate::smp;
+
+/// SYNTHOS-086 slice (c3): the CHANNEL DRAIN PROOF payload. The
+/// rotating cell's LAST act (after the quiesce ack) enqueues an
+/// echo with this payload on CH_REPLIES that the authority
+/// deliberately does NOT consume before the reset — the
+/// in-flight message the drain protocol must carry across the
+/// epoch boundary. Distinctive enough to never collide with a
+/// round-trip payload (0xFEED_C0D0 | generation).
+pub const DRAIN_PROOF_PAYLOAD: u64 = 0x0D2A_1E12;
 
 /// Run one cell-1 rotation to `target_generation`. If a patched
 /// image is staged (and `allow_patched`), the trampoline's CR3 and
@@ -62,9 +76,11 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
         target_generation,
     );
     // Wait for the quiesce ack (bounded; the cell polls at
-    // 100 Hz). The ack is the LAST message the old cell 1
-    // ever sends — after it, the core is cli+hlt and holds
-    // no locks.
+    // 100 Hz). The ack is the message the authority consumes —
+    // after it, the cell's drain-proof follow-up (slice (c3))
+    // lands in the ring UNCONSUMED (the in-flight message the
+    // drain protocol must carry), and the core is cli+hlt and
+    // holds no locks.
     let mut acked = false;
     for _ in 0..300 {
         if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
@@ -86,9 +102,37 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
     // PT pool are INHERITED by the replacement cell (089).
     cells::reset_cell_for_rotation(1).map_err(|e| e)?;
 
-    // Channel teardown + re-mint: a fresh channel epoch.
+    // Channel teardown + re-mint: a fresh channel epoch — with
+    // the DRAIN PROTOCOL (SYNTHOS-086 slice (c3)): reset_channels
+    // snapshots the undelivered messages (the drain proof among
+    // them), the re-mint recreates the caps, and replay_carried
+    // re-injects the snapshot with FRESH seqs (the receivers must
+    // tolerate per-epoch seq restart; CellProtocol.tla's
+    // NoLossNoReorder is per-epoch — this extends DELIVERY across
+    // the boundary within the new epoch).
     cell_protocol::reset_channels().map_err(|e| e)?;
     cell_protocol::init_default_channels();
+    let carried = cell_protocol::replay_carried();
+    if carried > 0 {
+        log_info!("CELL 0: drain protocol carried ");
+        kprint::print_u64(carried as u64);
+        log_info!(" in-flight message(s) across the epoch boundary\n\r");
+    }
+
+    // The drain proof itself: it was replayed synchronously
+    // above, so it is already in the fresh CH_REPLIES ring.
+    // Consumed here — BEFORE the round trip (whose wait loop
+    // discards non-matching messages, which would re-lose it).
+    if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
+        if m.payload == DRAIN_PROOF_PAYLOAD {
+            log_info!("CELL 0: drain proof delivered across rotation (payload=");
+            kprint::print_hex(m.payload);
+            log_info!(")\n\r");
+        }
+        // Any other residual message is dropped (pre-existing
+        // behavior for strays before the ack; only the ack's
+        // follow-up is guaranteed carried).
+    }
 
     // Patched rotation: overwrite the trampoline slots the
     // boot-time start_aps filled once (old kernel CR3 + old

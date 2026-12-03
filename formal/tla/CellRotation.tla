@@ -29,12 +29,17 @@
 (*   - EpochRoundTrip: after the replacement is online and the new       *)
 (*     epoch is minted, the round trip is reachable                      *)
 (*                                                                      *)
-(* HONEST GAP (modeled explicitly, NOT hidden): messages in flight at    *)
-(* the RESET boundary are LOST — InFlight messages are dropped by the    *)
-(* reset action. The per-epoch FIFO/no-loss invariants (see the         *)
-(* CellProtocol spec) hold WITHIN an epoch; across the rotation         *)
-(* boundary only the re-establishment is claimed. The drain protocol    *)
-(* that would preserve in-flight messages is the follow-up slice.       *)
+(* HONEST GAP -> CLOSED (SYNTHOS-086 slice (c3)): messages in *)
+(* flight at the RESET boundary used to be LOST (in_flight was *)
+(* zeroed). The CHANNEL DRAIN PROTOCOL closed the gap: the     *)
+(* authority snapshots the undelivered ring contents before    *)
+(* invalidating, and re-injects them into the fresh epoch      *)
+(* after the re-mint (fresh seqs; receivers tolerate the       *)
+(* per-epoch seq restart). ResetState below models the         *)
+(* TRANSFER: in_flight' = in_flight. What remains outside the  *)
+(* guarantee is end-to-end delivery — a message the sender has *)
+(* not yet ENQUEUED when the quiesce fires is still lost (the  *)
+(* drain preserves ring contents, not un-made sends).          *)
 (*                                                                      *)
 (* NEGATIVE CONTROL (CellRotation-negative.cfg, AckGate = FALSE): the    *)
 (* BOOT action fires without the ack — OneCellPerCoreSet is violated     *)
@@ -50,7 +55,7 @@
 (*   scripts/test-cells.sh         (the rotation gauntlet)               *)
 (*                                                                      *)
 (* Author: SynthOS Research Project                                     *)
-(* Version: SYNTHOS-086 slice (c1)                                      *)
+(* Version: SYNTHOS-086 slice (c3) — drain protocol added              *)
 (**************************************************************************)
 
 EXTENDS Naturals, Sequences, TLC
@@ -66,8 +71,9 @@ VARIABLES
     reset_done, \* the authority completed the state reset (incl. channels)
     new_online, \* the replacement cell is online (post re-SIPI)
     minted,     \* the channel epoch is minted (fresh caps)
-    in_flight,  \* messages queued but not yet received (the honest-loss
-                \* window: the reset DROPS these)
+    in_flight,  \* messages queued but not yet received (carried
+                \* across the epoch boundary by the DRAIN PROTOCOL,
+                \* SYNTHOS-086 slice (c3): reset transfers them)
     epoch,      \* channel epoch number (increments per rotation)
     roundtrip   \* the number of completed new-epoch round trips
 
@@ -110,14 +116,18 @@ AckQuiesce ==
 (* Authority: complete the state reset. Gated by the quiesce ack
    (the real protocol) — the negative control drops the gate,
    letting the reset race the still-running old cell (the 085
-   "half-existing tables" hazard). In-flight messages are DROPPED
-   — the honest loss window, modeled not hidden. *)
+   "half-existing tables" hazard). In-flight messages are
+   TRANSFERRED into the new epoch (the drain protocol,
+   SYNTHOS-086 slice (c3)): the authority snapshots the
+   undelivered ring contents and re-injects them after the
+   re-mint — delivery survives the boundary within the new
+   epoch, with fresh per-epoch seqs. *)
 ResetState ==
     /\ (AckGate => acked)
     /\ ~reset_done
     /\ reset_done' = TRUE
     /\ minted' = FALSE
-    /\ in_flight' = 0          \* HONEST LOSS
+    /\ in_flight' = in_flight      \* DRAIN TRANSFER (was: honest loss)
     /\ epoch' = epoch + 1
     /\ UNCHANGED <<old_alive, acked, new_online, roundtrip>>
 

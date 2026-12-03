@@ -189,9 +189,24 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
     let reloc_count = apply_relocations(&obj_file, &mut sections, &section_map)?;
     eprintln!("  [ELF] Applied {} relocations", reloc_count);
 
-    // Scan and fix unrelocated addresses in the binary
-    let fixed_count = scan_and_fix_unrelocated_addresses(&mut sections)?;
-    eprintln!("  [ELF] Fixed {} unrelocated addresses", fixed_count);
+    // SYNTHOS-086 slice (c3) BUG FIX: the "scan and fix unrelocated
+    // addresses" pass is NO LONGER RUN. It rewrote every 8-aligned
+    // rodata qword matching 0xFFFFFFFF________ (sign-extended
+    // negatives) to kernel_base + offset — sound for a small
+    // hand-written asm blob, FATAL for any program whose .rodata
+    // embeds a large binary blob: the patch agent embeds the SIGNED
+    // gen2 kernel image, whose own code/data legitimately contain
+    // such qword constants (0xffffffff00000000 masks and the like).
+    // The pass silently mangled ~40 of them (blocks 100/135 of the
+    // embedded poly — ML-DSA verify then failed at staging, the
+    // "signature verification failed" gauntlet failure). Verified
+    // against the catalyst kernel link itself: ZERO fixes were ever
+    // applied there (the ELF's real relocations are complete), so
+    // the pass only ever damaged user binaries. The function is
+    // kept below for reference, dead.
+    #[allow(unused_variables)]
+    let fixed_count = 0;
+    eprintln!("  [ELF] Unrelocated-address fixup pass DISABLED (SYNTHOS-086 slice (c3) fix)",);
 
     Ok(sections)
 }
@@ -321,6 +336,14 @@ fn apply_relocations(
 /// typically in const data or vtables. We look for:
 /// - Addresses with pattern 0xFFFFFFFFxxxxxxxx (sign-extended negative offsets)
 /// - Addresses outside valid kernel range (0x200000-0x400000)
+/// DEAD (SYNTHOS-086 slice (c3)): this pass is no longer called —
+/// see the call site for the finding. It rewrites every 8-aligned
+/// qword in code/rodata/data matching a sign-extended negative
+/// (0xFFFFFFFF________) to kernel_base + signed offset, which
+/// corrupts legitimate constants in embedded binary blobs (the
+/// patch agent's embedded kernel image). Do NOT re-enable without
+/// a pointer/data discriminator that is sound for blobs.
+#[allow(dead_code)]
 fn scan_and_fix_unrelocated_addresses(sections: &mut ExtractedSections) -> Result<usize> {
     let mut fixed_count = 0;
 

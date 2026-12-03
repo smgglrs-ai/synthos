@@ -29,6 +29,13 @@
 //!             their timer tick and the authority's health
 //!             monitor samples (the monitor cannot read the new
 //!             image's statics).
+//!   0x503000  MIGRATION SLOT (one page) — SYNTHOS-086 slice
+//!             (c3): the authority's snapshot of a process
+//!             being migrated across a rotation (the record
+//!             the replacement image's intake registers into
+//!             ITS cell's scheduler). Same ABI discipline as
+//!             the handoff: magic + version checked, consumed
+//!             exactly once (magic cleared on read).
 //!
 //! Safety argument (why fixed low memory is unused): the main
 //! allocator's region starts at the bootloader's largest usable
@@ -52,8 +59,10 @@ pub const HANDOFF_PHYS: usize = 0x500_000;
 pub const CHANNELS_PHYS: usize = 0x501_000;
 /// Heartbeat slots physical base.
 pub const HEARTBEAT_PHYS: usize = 0x502_000;
+/// Migration slot physical base (SYNTHOS-086 slice (c3)).
+pub const MIGRATION_PHYS: usize = 0x503_000;
 /// Region size (one page each).
-pub const REGION_PAGES: usize = 3;
+pub const REGION_PAGES: usize = 4;
 
 /// Magic + version of the handoff block (an image ABI).
 pub const HANDOFF_MAGIC: u64 = 0x52544846_4e4f4631; // "RTHFNOF1"-ish
@@ -93,7 +102,7 @@ pub struct RotationHandoff {
 /// Zero and initialize the shared region (BSP, once, before any
 /// cell touches it — before init_default_channels).
 pub fn init() {
-    for base in [HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS] {
+    for base in [HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS, MIGRATION_PHYS] {
         let v = crate::paging::phys_to_virt(base) as *mut u8;
         unsafe { core::ptr::write_bytes(v, 0, 4096) };
     }
@@ -189,4 +198,134 @@ pub fn lock_channels() {
 /// Release the shared protocol spinlock.
 pub fn unlock_channels() {
     channels_lock().store(0, Ordering::Release);
+}
+
+// ====================================================================
+// SYNTHOS-086 slice (c3): the PROCESS MIGRATION record.
+// ====================================================================
+
+/// Magic + version of the migration slot (an image ABI — a
+/// replacement image must keep the layout stable or bump the
+/// version; checked at intake).
+pub const MIGRATION_MAGIC: u64 = 0x4D494752_50524F31; // "MIGRPRO1"
+pub const MIGRATION_VERSION: u32 = 1;
+
+/// The migration record — the authority's snapshot of a process
+/// detached from cell 0, consumed by the replacement image's
+/// intake (migration::intake). MUST stay layout-stable across
+/// images (checked by magic + version).
+///
+/// WHAT IS CARRIED (deliberate, per the slice design — "start
+/// with a trivial process and NO state migration beyond it"):
+///  - pid, cr3: identity + address space (hardware walks any
+///    physical tables, so the SAME cr3 runs on any image — but
+///    see migration::patch_kernel_mappings: the kernel-region
+///    PML4 entries the OLD image cloned into this address space
+///    point at the OLD image's frames and MUST be re-pointed at
+///    the new image's before the process can take a syscall or
+///    interrupt there);
+///  - the full saved ProcessContext (captured on the syscall
+///    path — rip/rsp/user regs, image-independent);
+///  - stack/kernel-stack descriptors (physical, used via
+///    identity — valid on any image);
+///  - accounting + security scalars.
+///
+/// WHAT IS *NOT* CARRIED (honest gaps, by design this slice):
+///  - manifest (a value with image-relative layout; the migrant
+///    is unsigned/unrestricted — None);
+///  - wait_events state (the migrant never uses SYS_WAIT_EVENTS;
+///    the result_ptr would be a user pointer — safe — but the
+///    source list is per-image layout);
+///  - IPC messages queued TO the migrant on cell 0's IpcSystem
+///    (the migrant receives nothing after migration in this
+///    gauntlet; the queue-transfer protocol is the follow-up);
+///  - console_pid routing (zeroed at intake — serial-only; the
+///    console service lives on cell 0 and cross-cell IPC does
+///    not exist yet);
+///  - wake_tick (tick-count-relative to CELL 0's counter, which
+///    the reset zeroes and the new image restarts — intake
+///    inserts the process Runnable, losing at most one sleep
+///    period);
+///  - exit-path ownership: the process's page tables live in
+///    CELL 0's PT pool and its data frames in cell 0's grant.
+///    If the process EXITED on the new image, its exit path
+///    would free table frames through the NEW image's pool
+///    arithmetic (is_pt_pool_frame covers the whole 6-16MB
+///    range — wrong pool — corruption). The migrant NEVER exits
+///    in the gauntlet; the PT-tree rebuild in the target pool is
+///    the recorded follow-up.
+#[repr(C)]
+pub struct MigrationRecord {
+    pub magic: u64,
+    pub version: u32,
+    pub _pad0: u32,
+    pub pid: u64,
+    pub cr3: u64,
+    /// The saved user context (see scheduler::ProcessContext —
+    /// #[repr(C)], assembly-accessed, layout pinned by the
+    /// offset Kani harnesses).
+    pub context: crate::scheduler::ProcessContext,
+    /// Virtual base of the user stack region (image-independent
+    /// — the user mapping is untouched by the patch).
+    pub stack_base: u64,
+    /// Per-process kernel stack (physical, identity-used).
+    pub kernel_stack_top: u64,
+    pub kernel_stack_base: u64,
+    /// SYS_MAP auto-allocation accounting.
+    pub allocated_frames: u64,
+    /// Mandatory security label (bitfield — carried; the label
+    /// ARRAY is per-cell, the new image re-installs the value).
+    pub security_label: u64,
+}
+
+fn migration_ptr() -> &'static mut MigrationRecord {
+    unsafe {
+        &mut *(crate::paging::phys_to_virt(MIGRATION_PHYS) as *mut MigrationRecord)
+    }
+}
+
+/// The authority (cell 0) publishes a migration record. Callers
+/// write the record field-by-field under publish/cancel; the
+/// magic is set LAST so a partially-written slot never validates.
+pub fn migration_publish() -> &'static mut MigrationRecord {
+    let r = migration_ptr();
+    r.magic = 0; // invalidate while writing
+    r.version = MIGRATION_VERSION;
+    r
+}
+
+/// Seal a published record (makes it valid for intake).
+pub fn migration_seal(r: &mut MigrationRecord) {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    r.magic = MIGRATION_MAGIC;
+}
+
+/// Cancel a published (unsealed or sealed) record — unused
+/// today (a failed publish leaves magic=0: migration_publish
+/// invalidates FIRST and only a sealed record validates), kept
+/// for the rollback slice (e).
+#[allow(dead_code)]
+pub fn migration_cancel() {
+    migration_ptr().magic = 0;
+}
+
+/// The replacement image's early AP path reads (and CONSUMES —
+/// the magic is cleared, so a second boot of the same image
+/// never double-registers) the migration record. None when no
+/// process was migrated into this rotation.
+pub fn migration_take() -> Option<&'static MigrationRecord> {
+    let r = migration_ptr();
+    if r.magic == MIGRATION_MAGIC && r.version == MIGRATION_VERSION {
+        Some(r)
+    } else {
+        None
+    }
+}
+
+/// Clear the slot (called by intake after copying the record
+/// out — the slot holds no locks and must not survive the boot
+/// that consumed it).
+pub fn migration_consume() {
+    core::sync::atomic::fence(Ordering::SeqCst);
+    migration_ptr().magic = 0;
 }

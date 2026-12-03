@@ -907,6 +907,20 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 Err(_) => ERR_OUT_OF_RESOURCES,
             }
         }
+        // SYNTHOS-086 slice (c3): migrate a process out of cell 0
+        // for the next rotation (arg2 = pid). Authority-restricted
+        // (cell 0 only — enforced in migration::migrate_process);
+        // the process is quiesced + snapshotted into the shared
+        // migration slot and detached without resource cleanup.
+        // HONEST GAP: like staging/rotation, NOT capability-gated
+        // (any process may migrate any PID on its cell) — the
+        // admission-control follow-up (slice (d) tier).
+        INFO_MIGRATE_PROCESS => {
+            match crate::migration::migrate_process(arg2) {
+                Ok(()) => 0,
+                Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
         INFO_PCI_DEVICE_COUNT => {
             crate::pci::device_count() as u64
         }

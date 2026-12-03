@@ -194,6 +194,15 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/patch_agent.poly" \
             "$PROJECT_ROOT/examples/live-upgrade/patch_agent/patch_agent.poly" 2>/dev/null && \
             echo "    patch_agent.poly" || echo "    SKIP: patch_agent.poly (synthfs-tool error)"
+        # SYNTHOS-086 slice (c3): the MIGRANT (the trivial
+        # heartbeat process the patch agent migrates across the
+        # patched rotation). Same gate as the patch agent (only
+        # the cells gauntlet wants it — it runs forever).
+        if [ -f "$PROJECT_ROOT/examples/live-upgrade/migrant/migrant.poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/migrant.poly" \
+                "$PROJECT_ROOT/examples/live-upgrade/migrant/migrant.poly" 2>/dev/null && \
+                echo "    migrant.poly" || echo "    SKIP: migrant.poly (synthfs-tool error)"
+        fi
     fi
 
     # User programs (shell, ping, arp, ifconfig)

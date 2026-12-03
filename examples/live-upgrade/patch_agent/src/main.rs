@@ -8,7 +8,13 @@
 //!      verifies the ML-DSA-44 signature (fail-closed), copies
 //!      the sections onto cell 1's grant, and builds the image's
 //!      own PML4 (loader/cell_image.rs);
-//!   2. request the rotation: the kernel runs the full rotation
+//!   2. resolve + migrate the MIGRANT process (SYNTHOS-086
+//!      slice (c3)): lookup b"migrant0", call migrate_process
+//!      — the kernel quiesces + snapshots the process into the
+//!      shared-region migration slot and detaches it from cell
+//!      0 (order: stage -> MIGRATE -> rotate; the replacement
+//!      image's ap_init intake consumes the slot);
+//!   3. request the rotation: the kernel runs the full rotation
 //!      sequence (quiesce-ack -> state reset -> trampoline slot
 //!      override -> re-SIPI) and cell 1 reboots INTO THE GEN2
 //!      IMAGE — its serial marker ("CELL 1: PATCHED IMAGE online")
@@ -61,14 +67,54 @@ pub extern "C" fn _start() -> ! {
     // spawns us from the standard disk during discovery).
     process::sleep(50);
 
+    // SYNTHOS-086 slice (c3): resolve the MIGRANT's pid before
+    // staging. The migrant (a trivial heartbeat process) must
+    // have registered b"migrant0" by now; retry a bounded number
+    // of times in case the primer spawned it after us.
+    let mut migrant_pid: u64 = 0;
+    for _ in 0..100 {
+        match services::lookup(b"migrant0") {
+            Ok(pid) if pid > 0 => {
+                migrant_pid = pid;
+                break;
+            }
+            _ => process::sleep(10),
+        }
+    }
+    if migrant_pid == 0 {
+        print(b"PATCHAGENT: MIGRANT_NOT_FOUND (lookup failed - rotation skipped)\n");
+        process::exit(1);
+    }
+
+    // SYNTHOS-086 slice (c3): give the migrant a moment to run on
+    // cell 0 BEFORE the migration — the gauntlet must prove the
+    // process was alive and executing on the OLD cell first (the
+    // stage->migrate sequence itself takes only ~tens of ms — the
+    // ML-DSA verify included — which raced the migrant's first
+    // 100ms heartbeat sleep down to a single line).
+    process::sleep(30);
+
     print_u64_mid(
         b"PATCHAGENT: staging gen2 image (",
         GEN2_POLY.len() as u64,
         b" bytes)\n",
     );
-
     match services::stage_cell_image(GEN2_POLY) {
         Ok(()) => {
+            // SYNTHOS-086 slice (c3): ORDER MATTERS —
+            // stage -> MIGRATE -> rotate. The migration
+            // snapshot must be in the shared slot before the
+            // rotation re-SIPIs the replacement image (its
+            // ap_init intake consumes the slot).
+            print_u64_mid(
+                b"PATCHAGENT: migrating process ",
+                migrant_pid,
+                b" before rotation\n",
+            );
+            if let Err(_) = services::migrate_process(migrant_pid) {
+                print(b"PATCHAGENT: MIGRATE_FAILED (rotation skipped)\n");
+                process::exit(1);
+            }
             print(b"PATCHAGENT: image staged - requesting cell rotation\n");
             match services::rotate_cell() {
                 Ok(()) => {

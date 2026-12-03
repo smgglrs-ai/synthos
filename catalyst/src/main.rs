@@ -83,6 +83,7 @@ mod cells;  // SYNTHOS-085: per-cell kernel state registry
 mod cell_protocol;  // SYNTHOS-085 slice (c): inter-cell transport
 mod cell_info;  // SYNTHOS-086 slice (c2b): .cell_info entry ABI
 mod rotation;  // SYNTHOS-086 slices (c1)/(c2c): cell rotation sequence
+mod migration;  // SYNTHOS-086 slice (c3): process migration across a rotation
 mod trace;
 mod audit;
 mod compiler_builtins;

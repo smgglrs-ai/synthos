@@ -84,6 +84,13 @@ pub const INFO_STAGE_CELL_IMAGE: u64 = 0x3A;
 /// image. Requires a successful stage first; the sequence is the
 /// c1 rotation with the trampoline CR3/entry slots overwritten.
 pub const INFO_ROTATE_CELL: u64 = 0x3B;
+/// SYNTHOS-086 slice (c3): migrate a process out of cell 0 into
+/// the shared-region migration slot, ready for the replacement
+/// image's intake at the next rotation (arg2 = pid). The process
+/// is quiesced (forced Blocked if runnable), snapshotted (cr3,
+/// saved context, stacks, labels), and detached WITHOUT resource
+/// cleanup — the frames become the new image's.
+pub const INFO_MIGRATE_PROCESS: u64 = 0x3C;
 
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;

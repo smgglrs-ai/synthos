@@ -382,6 +382,37 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // Enable interrupts on this AP (needed for timer-driven preemption)
     x86_64::instructions::interrupts::enable();
 
+    // SYNTHOS-086 slice (c3): the gen2 (patched-image) build SETS
+    // ITS OWN scheduling gate early in bring-up. Pre-existing
+    // honest gap (recorded in 085 slice (b), commit a966018): the
+    // NORMAL build never sets SCHEDULING_ENABLED ("AP scheduling
+    // disabled pending lock-order hardening") — that gap predates
+    // cells and is 087's overlap; this is the ROTATION-SCOPED
+    // enable only (the replacement image schedules its own cell
+    // — per-cell locks (085 slice (a)) are why this is now
+    // plausible: cell 1's scheduler takes only cell 1's locks).
+    // The normal build's APs stay gated (unchanged behavior).
+    #[cfg(feature = "gen2")]
+    {
+        enable_scheduling();
+        crate::serial_println!("GEN2: AP scheduling enabled (rotation-scoped)");
+        // PID 0 is a bookkeeping entry (registered by scheduler::init
+        // with no user context — the BSP clears it from the ready
+        // queue via reset_to_idle before start_scheduler). The AP
+        // path must do the same BEFORE anything schedules here, or
+        // the first schedule() dequeues PID 0 and wedges in
+        // perform_context_switch ("Process has no context").
+        crate::scheduler::reset_to_idle();
+    }
+
+    // SYNTHOS-086 slice (c3): process-migration intake — AFTER
+    // ensure_cell_tables (this cell's scheduler/labels/IPC exist)
+    // and AFTER the IDT/APIC bring-up above (the migrant's timer
+    // wake needs this cell's tick to fire). Consumes the shared
+    // migration slot exactly once; no-op when nothing was
+    // migrated into this rotation.
+    crate::migration::intake();
+
     // Signal BSP that this AP is fully initialized
     if cpu_idx < MAX_CPUS {
         AP_STARTED[cpu_idx].store(true, Ordering::Release);
@@ -399,6 +430,105 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     ap_schedule_loop();
 }
 
+/// Handle one command from this cell's CH_COMMANDS poll.
+/// DIVERGES on KIND_ROTATE (the rotation quiesce: ack + drain
+/// proof, then cli + hlt forever — the caller never returns).
+/// SYNTHOS-086 slice (c3): extracted from ap_schedule_loop so
+/// the POST-gate scheduling loop (gen2, which enables its own
+/// gate) services the cell protocol from its idle path too —
+/// without this, a rotated cell running processes would stop
+/// answering pings and the rotation's round trip would hang.
+fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
+    if m.kind == crate::cell_protocol::KIND_ROTATE {
+        // SYNTHOS-086 slice (c1): the rotation quiesce. Ack
+        // FIRST, then the DRAIN-PROOF follow-up (slice (c3):
+        // the second-to-last and last messages this cell ever
+        // sends — the authority consumes only the ack before
+        // the reset; the drain proof stays in-flight and the
+        // channel-drain protocol must carry it into the new
+        // epoch), then go silent forever — cli + hlt. The INIT
+        // IPI resets the core regardless of this state; holding
+        // no locks is what makes the authority's state reset
+        // safe.
+        log_info!("CELL 1: rotation ACK (quiescing for handoff)\n\r");
+        let _ = crate::cell_protocol::send(
+            crate::cell_protocol::CH_REPLIES,
+            crate::cell_protocol::KIND_ROTATE_ACK,
+            m.payload,
+        );
+        // The drain-proof ping (distinctive payload; see
+        // rotation.rs for the post-rotation delivery check).
+        let _ = crate::cell_protocol::send(
+            crate::cell_protocol::CH_REPLIES,
+            crate::cell_protocol::KIND_ECHO,
+            crate::rotation::DRAIN_PROOF_PAYLOAD,
+        );
+        x86_64::instructions::interrupts::disable();
+        loop {
+            x86_64::instructions::hlt();
+        }
+    } else if m.kind == crate::cell_protocol::KIND_LOAD {
+        // Temporal-isolation gauntlet: go interrupt-dark
+        // (cli spin) for the requested number of this
+        // cell's tick periods. The authority's health
+        // monitor must detect the stall, and this cell
+        // must recover cleanly afterwards.
+        // Go interrupt-dark and spin until the authority
+        // releases us. Polling the (spinlock-protected)
+        // channel works with interrupts masked — no
+        // deadlock: the BSP holds the protocol lock only
+        // briefly per send. The dark duration is therefore
+        // exactly the BSP's choice — deterministic.
+        log_info!("CELL 1: load engaged (interrupts dark until release)\n\r");
+        let _ = crate::cell_protocol::send(
+            crate::cell_protocol::CH_REPLIES,
+            crate::cell_protocol::KIND_ECHO,
+            m.payload,
+        );
+        x86_64::instructions::interrupts::disable();
+        loop {
+            if let Some(r) = crate::cell_protocol::try_receive(
+                crate::cell_protocol::CH_COMMANDS,
+            ) {
+                if r.kind == crate::cell_protocol::KIND_RELEASE {
+                    break;
+                }
+            }
+            core::hint::spin_loop();
+        }
+        x86_64::instructions::interrupts::enable();
+        log_info!("CELL 1: load released, heartbeat resumed\n\r");
+    } else {
+        log_info!("CELL 1: received ping (kind=");
+        crate::kprint::print_u64(m.kind);
+        log_info!(" seq=");
+        crate::kprint::print_u64(m.seq);
+        log_info!(" payload=");
+        crate::kprint::print_hex(m.payload);
+        log_info!(")\n\r");
+        let _ = crate::cell_protocol::send(
+            crate::cell_protocol::CH_REPLIES,
+            crate::cell_protocol::KIND_ECHO,
+            m.payload,
+        );
+        log_info!("CELL 1: echo sent over cell protocol\n\r");
+    }
+}
+
+/// Poll this cell's command channel (non-blocking). The
+/// non-authority cell's protocol duty — used by the gated loop
+/// (all builds) and the idle paths of an UNGATED cell (gen2,
+/// slice (c3)). Cell 0 NEVER polls: its round-trip waits consume
+/// CH_REPLIES and must not race another poller.
+pub fn poll_cell_commands() {
+    if crate::cells::id() == 0 {
+        return;
+    }
+    if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
+        service_cell_command(m);
+    }
+}
+
 /// AP scheduling loop — wait for BSP to load programs, then pick processes.
 fn ap_schedule_loop() -> ! {
     use catalyst_verified::SchedulerDecision;
@@ -407,11 +537,12 @@ fn ap_schedule_loop() -> ! {
     // runs in ITS OWN cell's context (cells::current() routes by
     // this CPU's cell; its timer ticks land in cell 1's scheduler
     // and tick counter). Note (pre-existing, discovered this
-    // slice): SCHEDULING_ENABLED is never set — main.rs has
-    // enable_scheduling() commented out — so ALL APs have always
-    // halted at this gate; the system is BSP-scheduled. The
-    // scheduling loop below is therefore not yet reached by any
-    // AP; recorded in the item as an honest gap for slice (c).
+    // slice): SCHEDULING_ENABLED is never set in the NORMAL
+    // build — main.rs has enable_scheduling() commented out —
+    // so those APs have always halted at this gate; the system
+    // is BSP-scheduled. SYNTHOS-086 slice (c3): the GEN2 build
+    // sets its own gate in ap_init (rotation-scoped enable; see
+    // the comment there).
     //
     // SYNTHOS-086 slice (c2c): the gen2 (patched-image) build
     // prints a DIFFERENT marker here — the old/new images are
@@ -430,83 +561,34 @@ fn ap_schedule_loop() -> ! {
     // Wakes on timer ticks (100 Hz, SYNTHOS-082), so a round trip
     // completes within ~10 ms.
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
-        if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
-            if m.kind == crate::cell_protocol::KIND_ROTATE {
-                // SYNTHOS-086 slice (c1): the rotation quiesce.
-                // Ack FIRST (this send is the last lock this cell
-                // ever touches), then go silent forever — cli +
-                // hlt. The INIT IPI resets the core regardless of
-                // this state; holding no locks is what makes the
-                // authority's state reset safe.
-                log_info!("CELL 1: rotation ACK (quiescing for handoff)\n\r");
-                let _ = crate::cell_protocol::send(
-                    crate::cell_protocol::CH_REPLIES,
-                    crate::cell_protocol::KIND_ROTATE_ACK,
-                    m.payload,
-                );
-                x86_64::instructions::interrupts::disable();
-                loop {
-                    x86_64::instructions::hlt();
-                }
-            } else if m.kind == crate::cell_protocol::KIND_LOAD {
-                // Temporal-isolation gauntlet: go interrupt-dark
-                // (cli spin) for the requested number of this
-                // cell's tick periods. The authority's health
-                // monitor must detect the stall, and this cell
-                // must recover cleanly afterwards.
-                // Go interrupt-dark and spin until the authority
-                // releases us. Polling the (spinlock-protected)
-                // channel works with interrupts masked — no
-                // deadlock: the BSP holds the protocol lock only
-                // briefly per send. The dark duration is therefore
-                // exactly the BSP's choice — deterministic.
-                log_info!("CELL 1: load engaged (interrupts dark until release)\n\r");
-                let _ = crate::cell_protocol::send(
-                    crate::cell_protocol::CH_REPLIES,
-                    crate::cell_protocol::KIND_ECHO,
-                    m.payload,
-                );
-                x86_64::instructions::interrupts::disable();
-                loop {
-                    if let Some(r) = crate::cell_protocol::try_receive(
-                        crate::cell_protocol::CH_COMMANDS,
-                    ) {
-                        if r.kind == crate::cell_protocol::KIND_RELEASE {
-                            break;
-                        }
-                    }
-                    core::hint::spin_loop();
-                }
-                x86_64::instructions::interrupts::enable();
-                log_info!("CELL 1: load released, heartbeat resumed\n\r");
-            } else {
-                log_info!("CELL 1: received ping (kind=");
-                crate::kprint::print_u64(m.kind);
-                log_info!(" seq=");
-                crate::kprint::print_u64(m.seq);
-                log_info!(" payload=");
-                crate::kprint::print_hex(m.payload);
-                log_info!(")\n\r");
-                let _ = crate::cell_protocol::send(
-                    crate::cell_protocol::CH_REPLIES,
-                    crate::cell_protocol::KIND_ECHO,
-                    m.payload,
-                );
-                log_info!("CELL 1: echo sent over cell protocol\n\r");
-            }
-        }
+        poll_cell_commands();
         x86_64::instructions::hlt();
     }
 
+    // SYNTHOS-086 slice (c3): the UNGATED loop (gen2). On
+    // SwitchTo, perform_context_switch NEVER RETURNS (control
+    // transfers to the process; its block paths re-enter the
+    // scheduler through idle_wait_for_switch, which — on a
+    // non-authority cell — also polls the cell protocol, so the
+    // channel keeps being serviced after the loop is abandoned).
+    // The Idle branch polls too (the quiet-system case before
+    // the first switch).
     loop {
         if SHUTDOWN.load(Ordering::Acquire) {
-            loop { x86_64::instructions::hlt(); }
+            loop {
+                x86_64::instructions::hlt();
+            }
         }
         match crate::scheduler::schedule() {
             SchedulerDecision::SwitchTo(pid) => {
+                // SYNTHOS-086 slice (c3): one-time evidence that
+                // the migrated process EXECUTES on the new image
+                // (not just registered).
+                crate::migration::note_scheduled(pid);
                 unsafe { crate::scheduler::perform_context_switch(None, pid) }
             }
             _ => {
+                poll_cell_commands();
                 x86_64::instructions::hlt();
             }
         }

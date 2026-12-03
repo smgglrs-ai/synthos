@@ -124,20 +124,31 @@ fn spawn_from_disk(name: &[u8]) -> bool {
     path[prefix.len()..prefix.len() + name.len()].copy_from_slice(name);
     path[prefix.len() + name.len()..total].copy_from_slice(suffix);
 
+    // SYNTHOS-086 slice (c3): failure evidence (previously silent —
+    // the flaky large-file disk read was invisible before this).
+    let dbg_fail = |why: &[u8]| -> bool {
+        print_str(b"[PRIMER] spawn_from_disk(");
+        process::debug_print(name).ok();
+        print_str(b") FAILED: ");
+        print_str(why);
+        print_str(b"\n");
+        false
+    };
+
     let fd = match fs::open(&path[..total], fs::O_RDONLY) {
         Ok(fd) => fd,
-        Err(_) => return false,
+        Err(_) => return dbg_fail(b"open"),
     };
 
     let file_size = match fs::stat(&path[..total]) {
         Ok((size, _)) => size as usize,
-        Err(_) => { fs::close(fd).ok(); return false; }
+        Err(_) => { fs::close(fd).ok(); return dbg_fail(b"stat"); }
     };
 
     let pages_needed = ((file_size + 4095) / 4096) as u64;
     if file_size == 0 || pages_needed > LOAD_BUF_PAGES {
         fs::close(fd).ok();
-        return false;
+        return dbg_fail(b"too-large");
     }
 
     let load_vaddr = unsafe { LOAD_BUF_NEXT };
@@ -145,21 +156,32 @@ fn spawn_from_disk(name: &[u8]) -> bool {
 
     let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
         Ok(r) => r,
-        Err(_) => { fs::close(fd).ok(); return false; }
+        Err(_) => { fs::close(fd).ok(); return dbg_fail(b"shm"); }
     };
 
     let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
         Ok(n) => n,
-        Err(_) => { fs::close(fd).ok(); return false; }
+        Err(_) => { fs::close(fd).ok(); return dbg_fail(b"read-err"); }
     };
     fs::close(fd).ok();
 
-    if bytes_read == 0 { return false; }
+    if bytes_read == 0 { return dbg_fail(b"read-0"); }
+    if bytes_read != file_size {
+        print_str(b"[PRIMER] spawn_from_disk SHORT READ: ");
+        print_u64(bytes_read as u64);
+        print_str(b" of ");
+        print_u64(file_size as u64);
+        print_str(b"\n");
+    }
 
     let data = unsafe {
         core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
     };
-    process::spawn_data(data).is_ok()
+    if process::spawn_data(data).is_ok() {
+        true
+    } else {
+        dbg_fail(b"spawn_data")
+    }
 }
 
 /// Parse a ProcessManifest's service graph fields from raw manifest bytes.

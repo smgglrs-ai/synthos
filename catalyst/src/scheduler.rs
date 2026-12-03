@@ -1434,6 +1434,148 @@ pub fn only_idle_remain() -> bool {
     true
 }
 
+/// SYNTHOS-086 slice (c3): detach a process from THIS cell's
+/// scheduler for migration across a rotation — the OPPOSITE of
+/// the resource-freeing paths (mark_dead preserves descriptors
+/// for reclaim_dead_slot's lazy free; migration NULLS them: the
+/// frames are now OWNED BY THE NEW IMAGE and must never be
+/// freed through this cell's pool arithmetic). Returns the
+/// snapshot the authority publishes into the shared-region
+/// migration slot.
+///
+/// Quiesce: a Running/Runnable process is forced Blocked (it
+/// can never run on this cell again — the caller is the current
+/// process on the BSP, and only the BSP schedules cell 0, so
+/// "Running" here is bookkeeping residue, never a live CPU); a
+/// Blocked process (e.g. mid-sleep, context already saved on
+/// the syscall path) is the simple case. A process with no
+/// saved context (never blocked) is rejected — there is nothing
+/// image-independent to resume from.
+///
+/// HONEST GAPS (recorded in shared_region::MigrationRecord too):
+///  - IPC messages queued to this process on this cell's
+///    IpcSystem are NOT transferred;
+///  - its service-registry registration stays on this cell
+///    (lookups after migration resolve to a detached PID);
+///  - exit-path ownership: see the record's doc — the PT-tree
+///    rebuild in the target pool is the follow-up slice.
+pub fn detach_for_migration(
+    pid: ProcessId,
+) -> Result<crate::shared_region::MigrationRecord, &'static str> {
+    let mut sched = cell().scheduler.lock();
+    let idx = pid.as_u64() as usize;
+    if idx >= table_capacity() || !sched.processes[idx].active {
+        return Err("Process not found");
+    }
+
+    // RT hygiene (mark_dead's discipline): a migrating RT task
+    // returns its utilization — the budget must not leak across
+    // the rotation. (The gauntlet's migrant is not RT.)
+    let dead_task = sched.processes[idx].rt.take();
+    if let Some(task) = dead_task {
+        sched.rt_queue.remove(pid);
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+            sched.rt_utilization_fp = sched.rt_utilization_fp.saturating_sub(task_fp);
+            sched.rt_admitted_count = sched.rt_admitted_count.saturating_sub(1);
+        }
+    }
+
+    let (record, was_runnable) = {
+        let entry = &mut sched.processes[idx];
+        let context = entry
+            .context
+            .ok_or("Process has no saved context (never blocked)")?;
+        let cr3 = entry.cr3.ok_or("Process has no CR3")?;
+        let record = crate::shared_region::MigrationRecord {
+            magic: 0, // the caller seals
+            version: 0,
+            _pad0: 0,
+            pid: pid.as_u64(),
+            cr3,
+            context,
+            stack_base: entry.stack_base.map(|v| v.as_usize() as u64).unwrap_or(0),
+            kernel_stack_top: entry.kernel_stack_top.unwrap_or(0),
+            kernel_stack_base: entry.kernel_stack_base.unwrap_or(0),
+            allocated_frames: entry.allocated_frames as u64,
+            security_label: entry.security_label,
+        };
+        (record, entry.state == ProcessState::Runnable)
+    };
+
+    // Detach, WITHOUT resource cleanup (the resources are the
+    // new image's now — nulling the descriptors is what makes
+    // reclaim_dead_slot on a reused PID a no-op for them).
+    if was_runnable {
+        sched.ready_queue.remove(pid);
+    }
+    let entry = &mut sched.processes[idx];
+    entry.state = ProcessState::Blocked;
+    entry.active = false;
+    entry.context = None;
+    entry.cr3 = None;
+    entry.stack_base = None;
+    entry.kernel_stack_top = None;
+    entry.kernel_stack_base = None;
+    entry.manifest = None;
+    entry.waiting_on_events = false;
+    entry.wait_events = WaitEventsState::new();
+    Ok(record)
+}
+
+/// SYNTHOS-086 slice (c3): the replacement image's intake —
+/// register a migrated process into THIS cell's scheduler from
+/// the shared-region record. Judgment call (documented): the
+/// process is inserted RUNNABLE (wake_tick is cell-0-relative
+/// and meaningless here; the migrant loses at most one sleep
+/// period), on a FRESH ProcessEntry (the stale-wait_events
+/// hazard register_process already guards against), with
+/// console_pid zeroed (serial-only — the console service lives
+/// on cell 0; cross-cell IPC does not exist yet).
+pub fn register_migrated(
+    rec: &crate::shared_region::MigrationRecord,
+) -> Result<(), &'static str> {
+    let pid = ProcessId::new(rec.pid);
+    let idx = pid.as_u64() as usize;
+    if idx == 0 || idx >= table_capacity() {
+        return Err("PID out of range");
+    }
+    let mut sched = cell().scheduler.lock();
+    if sched.slot_used[idx] && sched.processes[idx].active {
+        return Err("PID slot occupied");
+    }
+    sched.processes[idx] = ProcessEntry::new();
+    sched.slot_used[idx] = true;
+    {
+        let e = &mut sched.processes[idx];
+        e.pid = pid;
+        e.state = ProcessState::Runnable;
+        e.active = true;
+        e.cr3 = Some(rec.cr3);
+        e.context = Some(rec.context);
+        if rec.stack_base != 0 {
+            e.stack_base = Some(VirtAddr::new(rec.stack_base as usize));
+        }
+        if rec.kernel_stack_top != 0 {
+            e.kernel_stack_top = Some(rec.kernel_stack_top);
+        }
+        if rec.kernel_stack_base != 0 {
+            e.kernel_stack_base = Some(rec.kernel_stack_base);
+        }
+        e.allocated_frames = rec.allocated_frames as usize;
+        e.security_label = rec.security_label;
+        // console_pid stays 0 (serial-only) — see the doc above.
+    }
+    sched
+        .ready_queue
+        .enqueue(pid)
+        .map_err(|_| "Ready queue full")?;
+    drop(sched);
+    // The security-label ARRAY is per-cell; re-install the value
+    // into THIS cell's array (check_ifc reads it lock-free).
+    label_write(idx, rec.security_label);
+    Ok(())
+}
+
 pub fn mark_dead(pid: ProcessId) {
     let mut sched = cell().scheduler.lock();
     // SYNTHOS-082: a dying RT task returns its utilization to
@@ -1826,6 +1968,17 @@ pub fn idle_wait_for_switch() -> ! {
     x86_64::instructions::interrupts::enable();
     loop {
         x86_64::instructions::hlt();
+        // SYNTHOS-086 slice (c3): a NON-AUTHORITY cell that runs
+        // processes (the rotated gen2 image, whose scheduling
+        // gate is set) services the cell protocol from this idle
+        // path — its ap_schedule_loop was abandoned at the first
+        // context switch (perform_context_switch never returns),
+        // so without this the post-rotation round trip would hang
+        // once the migrated process blocks. Cell 0 never polls:
+        // its round-trip waits consume CH_REPLIES and must not
+        // race another consumer (poll_cell_commands enforces the
+        // cell-0 exclusion itself).
+        crate::smp::poll_cell_commands();
         let next = {
             let mut sched = cell().scheduler.lock();
             match sched.schedule() {
