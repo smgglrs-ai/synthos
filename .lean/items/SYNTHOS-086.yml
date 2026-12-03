@@ -110,6 +110,64 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-03: SLICES (c2b)+(c2c) DONE — CELL ROTATION ONTO A
+    PATCHED KERNEL IMAGE. The capstone: a patch agent (user
+    program, primer-spawned) embeds the SIGNED gen2 kernel build
+    (feature-flagged — one log line differs), stages it via
+    INFO_STAGE_CELL_IMAGE (kernel-side loader: strict signature
+    gate — the 086d fail-closed ML-DSA path; poly parse; .cell_
+    info discovery at the fixed 0x3F000000 vaddr — the entry
+    ABI; one contiguous grant block from CELL 1's grant carrying
+    sections + page tables; raw PML4 builder — identity 0-4GB
+    2MB pages, sections at 4KB, APIC pre-mapped), then requests
+    rotation (INFO_ROTATE_CELL). The rotation: quiesce-ack →
+    state reset (handoff now carries the image-block
+    reservation) → trampoline CR3/ENTRY slots pointed at the
+    staged image → re-SIPI → THE NEW IMAGE BOOTS: GEN2:
+    ap_entry reached → grant installed from handoff (the c2a
+    inert path LIVE) → tables re-carved → CELL 1: PATCHED IMAGE
+    online (generation 2) — DIFFERENT CODE on the rotated core —
+    → post-rotation round trip at seq=1 → ROTATION COMPLETE
+    (generation 3). GAUNTLET: test-cells.sh --headless end-to-
+    end green (boot, stall/recovery, c1 same-image rotation as
+    fallback path, patched rotation); host tests green.
+  - 2026-12-03: (c2b/c2c) ENGINEERING FINDINGS: (1) the
+    designed pre-rotation wait in kernel_main was IMPOSSIBLE —
+    user processes cannot run before start_scheduler (never
+    returns; no kernel-mode preemption); the rotation became
+    syscall-driven instead (the honest adaptation). (2) kernel
+    stacks grew 128K->192K — ML-DSA verify (~70K of fips204
+    frames) nested under sys_get_info+stage overflowed the stack
+    and SMASHED THE GUARD CANARY mid-verify (found via the
+    canary — the guard doing its job). (3) a patched image
+    needs fresh-statics bring-up: its IDT is zeroed (any
+    interrupt = triple fault) and APIC_VIRT_ADDR unset (no
+    timer = no heartbeat = hlt forever); setup_idt +
+    ensure_apic_mapped added to ap_init's fresh-image path.
+    (4) start_one_ap now waits on the SHARED heartbeat, not
+    AP_STARTED, when rotating onto a patched image (the new
+    image sets its own array; the heartbeat is the strictly
+    stronger cross-image signal). (5) .cell_info must ride as
+    its own poly section (merging into .rodata would span a
+    ~1GB hole to the fixed vaddr) — polymer-link extended.
+    (6) the normal build's .cell_info is an orphan sharing a
+    page with .rodata and the bootloader's shared-page union
+    DROPS its bytes — only the staged poly's .cell_info bytes
+    are consumed (constants, never the running static).
+  - 2026-12-03: (c2b/c2c) HONEST GAPS: failed staging leaks the
+    grant block (cross-cell free = c3); staging/rotation
+    syscalls are NOT authority-gated (image must be signed, but
+    any process can trigger — admission follow-up); a
+    syscall-driven rotation stalls the system for its duration
+    (bounded-stall theorem = slice (e), interlocked with 088);
+    the staged PML4 leaves PML4[1..511] empty (no UEFI runtime
+    mappings; unused at PHYS_MEM_OFFSET==0); ACPI statics in
+    the new image are empty (APIC ID reports 0 — cosmetic); the
+    old image's frames are abandoned, not deliberately
+    retained for rollback (slice (e)); generation hardcoded per
+    call site (2 boot-time, 3 patched). Kani: 3 new cell_image
+    harnesses (vaddr placement, magic stability, block page
+    arithmetic) — ALL GREEN (capped 6G local run, 3/3).
   - 2026-12-03: SLICE (c2a) DONE — the inter-cell SHARED REGION
     (fixed low physical memory, identity-mapped in every address
     space; an image ABI): handoff block at 0x500000 (the
