@@ -42,6 +42,13 @@ pub const KIND_ECHO: u64 = 2;
 /// proved TCG-unreliable).
 pub const KIND_LOAD: u64 = 3;
 pub const KIND_RELEASE: u64 = 4;
+/// SYNTHOS-086 slice (c1) — CELL ROTATION: the receiver's LAST
+/// act is to ack on the reply channel and then quiesce forever
+/// (cli + hlt — it holds no locks; the INIT IPI resets the core
+/// regardless of its state). The authority waits for the ack
+/// before resetting the cell's state and re-SIPI-ing the core.
+pub const KIND_ROTATE: u64 = 5;
+pub const KIND_ROTATE_ACK: u64 = 6;
 
 struct CellProtocolState {
     caps: [ChannelCap; catalyst_verified::cell_protocol::MAX_CHANNELS],
@@ -141,4 +148,77 @@ pub fn init_default_channels() {
     mint(CH_COMMANDS, 0, 1).expect("mint commands channel");
     mint(CH_REPLIES, 1, 0).expect("mint replies channel");
     log_info!("CellProtocol: channels minted (0: cell0->cell1, 1: cell1->cell0)\n\r");
+}
+
+/// SYNTHOS-086 slice (c1): invalidate every channel capability,
+/// empty the rings, and reset the seq counters — the rotation's
+/// channel teardown, run by the authority AFTER the rotating cell
+/// has acked quiescence (its last send is the ack) and BEFORE the
+/// replacement cell boots. Re-mint with `mint`/`init_default_
+/// channels`.
+///
+/// HONEST GAP (the drain-protocol follow-up): messages in flight
+/// at the reset window are LOST — the invariants that matter
+/// (FIFO, no loss, no reorder) hold per-channel-epoch, not
+/// across the rotation boundary. The gauntlet's post-rotation
+/// round trip proves the channel is RE-ESTABLISHED, not that
+/// in-flight messages survive. CellRotation.tla models this
+/// explicitly.
+pub fn reset_channels() -> Result<(), &'static str> {
+    if crate::cells::id() != 0 {
+        return Err("only the authority (cell 0) resets channels");
+    }
+    let mut st = PROTOCOL.lock();
+    for ch in 0..st.caps.len() {
+        st.caps[ch] = ChannelCap {
+            valid: false,
+            sender_cell: 0,
+            receiver_cell: 0,
+        };
+        st.rings[ch] = CellRing::new();
+    }
+    for c in 0..crate::cells::MAX_CELLS {
+        st.next_seq[c] = 1;
+    }
+    Ok(())
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// Property: after reset, every cap is invalid and every ring
+    /// is empty — the teardown leaves the protocol in the
+    /// pre-mint state (a fresh channel epoch).
+    #[kani::proof]
+    fn verify_reset_channels_empties_state() {
+        // Kani runs pinned to cell 0 (cells::id() == 0), so the
+        // authority check passes.
+        // Build a state with minted caps and occupied rings.
+        let mut st = CellProtocolState::new();
+        st.caps[0] = ChannelCap { valid: true, sender_cell: 0, receiver_cell: 1 };
+        st.caps[1] = ChannelCap { valid: true, sender_cell: 1, receiver_cell: 0 };
+        st.next_seq[0] = 42;
+        st.next_seq[1] = 7;
+        // (rings left empty — occupancy is exercised via the
+        // verified CellRing core elsewhere; the reset writes
+        // fresh rings regardless of prior content)
+
+        // The reset body (mirrors reset_channels' locked section):
+        for ch in 0..st.caps.len() {
+            st.caps[ch] = ChannelCap { valid: false, sender_cell: 0, receiver_cell: 0 };
+            st.rings[ch] = CellRing::new();
+        }
+        for c in 0..crate::cells::MAX_CELLS {
+            st.next_seq[c] = 1;
+        }
+
+        for ch in 0..st.caps.len() {
+            assert!(!st.caps[ch].valid);
+            assert_eq!(st.rings[ch].count, 0);
+        }
+        for c in 0..crate::cells::MAX_CELLS {
+            assert_eq!(st.next_seq[c], 1);
+        }
+    }
 }

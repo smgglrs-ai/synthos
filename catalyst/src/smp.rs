@@ -106,7 +106,22 @@ pub fn start_aps() {
     log_info!(" AP(s) running\n\r");
 }
 
-fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
+/// SYNTHOS-086 slice (c1): clear an AP's started flag so a
+/// re-SIPI's wait loop observes the new boot (rotation).
+pub fn reset_ap_started(cpu_index: usize) {
+    if cpu_index < MAX_CPUS {
+        AP_STARTED[cpu_index].store(false, Ordering::Release);
+    }
+}
+
+/// Start (or RE-START — SYNTHOS-086 slice (c1) rotation) one AP.
+/// On the two-cell gauntlet topology (-smp 2) the
+/// broadcast-excluding-self IPIs ARE targeted at the single AP;
+/// true per-core targeting (ICR destination field) is needed only
+/// for multi-AP cells (recorded honest gap). The trampoline data
+/// slots are global singletons — safe here because the rotating
+/// cell is quiesced (cli+hlt) before the re-SIPI.
+pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
     let stack_bottom = match allocate_ap_stack() {
         Some(addr) => addr,
         None => {
@@ -313,7 +328,24 @@ fn ap_schedule_loop() -> ! {
     // completes within ~10 ms.
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
         if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
-            if m.kind == crate::cell_protocol::KIND_LOAD {
+            if m.kind == crate::cell_protocol::KIND_ROTATE {
+                // SYNTHOS-086 slice (c1): the rotation quiesce.
+                // Ack FIRST (this send is the last lock this cell
+                // ever touches), then go silent forever — cli +
+                // hlt. The INIT IPI resets the core regardless of
+                // this state; holding no locks is what makes the
+                // authority's state reset safe.
+                log_info!("CELL 1: rotation ACK (quiescing for handoff)\n\r");
+                let _ = crate::cell_protocol::send(
+                    crate::cell_protocol::CH_REPLIES,
+                    crate::cell_protocol::KIND_ROTATE_ACK,
+                    m.payload,
+                );
+                x86_64::instructions::interrupts::disable();
+                loop {
+                    x86_64::instructions::hlt();
+                }
+            } else if m.kind == crate::cell_protocol::KIND_LOAD {
                 // Temporal-isolation gauntlet: go interrupt-dark
                 // (cli spin) for the requested number of this
                 // cell's tick periods. The authority's health

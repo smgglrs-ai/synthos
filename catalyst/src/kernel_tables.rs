@@ -200,6 +200,21 @@ pub fn process_capacity_for(cell_id: usize, per_process_bytes: usize) -> usize {
     (region_end_for(cell_id) - region_base_for(cell_id)) / per_process_bytes
 }
 
+/// SYNTHOS-086 slice (c1): reset a cell's bump region for
+/// ROTATION (authority-only via cells::reset_cell_for_rotation).
+/// Valid by construction: the rotating cell has acked quiescence
+/// and hosted nothing — its tables are abandoned (no processes,
+/// no shared objects reference them), so re-carving from the
+/// region start is sound. The 085 "half-existing tables" hazard
+/// is exactly what the quiesce-ack gate rules out.
+pub fn reset_region(cell_id: usize) {
+    if cell_id >= crate::cells::MAX_CELLS {
+        return;
+    }
+    NEXT_OFFSET[cell_id].store(0, Ordering::Release);
+    ALLOCATED[cell_id].store(0, Ordering::Release);
+}
+
 /// The boot limit (cell 0: the BSP carves the boot-time tables
 /// from cell 0's grant).
 pub fn process_capacity(per_process_bytes: usize) -> usize {

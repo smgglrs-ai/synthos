@@ -364,6 +364,53 @@ pub fn sample_health() {
     }
 }
 
+/// SYNTHOS-086 slice (c1): reset a cell's boot state for
+/// ROTATION. Authority-only (cell 0), and ONLY valid against a
+/// cell that has ACKED quiescence (KIND_ROTATE ack received —
+/// the rotating cell holds no locks and its core is cli+hlt).
+///
+/// What resets: the tables once-flags (the replacement cell's
+/// first AP re-runs ensure_cell_tables → the subsystem inits
+/// wholesale-rebuild the per-cell state), the health monitor's
+/// view (fresh NeverSeen → the monitor re-learns the replacement
+/// cell like a first boot), the cell's heartbeat counter, the
+/// kernel-tables bump region (valid because the rotating cell
+/// hosted nothing — its tables were empty), and the AP-started
+/// flag (so the re-SIPI's wait loop observes the new boot).
+///
+/// What does NOT reset (deliberate): the cell's MEMORY GRANT and
+/// PT pool (089) — the grant is the cell's identity across a
+/// rotation; the replacement cell re-inherits them. Honest gap:
+/// the old AP stacks (a few pages per rotation) are not freed —
+/// cross-cell free is the migration-protocol's job (follow-up
+/// slice).
+///
+/// The 085 state-reset question ("what does it mean to restart a
+/// cell whose tables half-exist?") is answered by construction:
+/// the quiesce-ack gate means the old cell's tables are ABANDONED
+/// (nothing references them — no processes, no shared objects),
+/// so wholesale re-carving from the region start is sound.
+pub fn reset_cell_for_rotation(cell_id: usize) -> Result<(), &'static str> {
+    if id() != 0 {
+        return Err("only the authority (cell 0) rotates cells");
+    }
+    if cell_id == 0 || cell_id >= MAX_CELLS {
+        return Err("cannot rotate the authority or a nonexistent cell");
+    }
+
+    // Quiesce gate: the caller must have received the rotation
+    // ack BEFORE calling this (protocol-level evidence; the gate
+    // itself lives in the supervisor sequence).
+    CELL_TABLES_READY[cell_id].store(false, Ordering::Release);
+    CELL_TABLES_INIT_DONE[cell_id].store(false, Ordering::Release);
+    HEALTH.status[cell_id].store(0, Ordering::Relaxed); // NeverSeen
+    HEALTH.stale_for[cell_id].store(0, Ordering::Relaxed);
+    CELLS[cell_id].tick_count.store(0, Ordering::Relaxed);
+    crate::kernel_tables::reset_region(cell_id);
+    crate::smp::reset_ap_started(cell_id);
+    Ok(())
+}
+
 /// Query a cell's health (best-effort, lock-free).
 pub fn health(cell_id: usize) -> CellHealth {
     match HEALTH.status[cell_id].load(Ordering::Relaxed) {

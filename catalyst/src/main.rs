@@ -466,6 +466,102 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         } else {
             log_info!("CELL 0: cell 1 did NOT recover — degraded but isolated\n\r");
         }
+
+        // =================================================================
+        // SYNTHOS-086 slice (c1): CELL ROTATION — the restart
+        // primitive (085's deferred "re-SIPI machinery plus a
+        // state-reset proof"). The authority (cell 0) rotates cell
+        // 1: quiesce-ack → state reset → re-SIPI → re-mint →
+        // health → round trip. Same kernel image this slice (the
+        // patched-image tier is the follow-up); the MECHANISM —
+        // the 085 "what does it mean to restart a cell whose
+        // tables half-exist" question — is what this proves: the
+        // quiesce-ack gate means the old cell's state is
+        // abandoned (no processes, no shared objects), so the
+        // wholesale re-carve is sound by construction.
+        // =================================================================
+        log_info!("CELL 0: rotation begin (generation 1 -> 2)\n\r");
+        let _ = cell_protocol::send(
+            cell_protocol::CH_COMMANDS,
+            cell_protocol::KIND_ROTATE,
+            2, // target generation
+        );
+        // Wait for the quiesce ack (bounded; the cell polls at
+        // 100 Hz). The ack is the LAST message the old cell 1
+        // ever sends — after it, the core is cli+hlt and holds
+        // no locks.
+        let mut acked = false;
+        for _ in 0..300 {
+            if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
+                if m.kind == cell_protocol::KIND_ROTATE_ACK {
+                    acked = true;
+                    break;
+                }
+            }
+            x86_64::instructions::hlt();
+        }
+        if !acked {
+            log_info!("CELL 0: ROTATION FAILED — no quiesce ack (cell 1 not rotated)\n\r");
+        } else {
+            log_info!("CELL 0: rotation ack received — cell 1 quiesced\n\r");
+
+            // State reset (authority): flags, health, heartbeat,
+            // tables bump region, AP-started. The memory grant and
+            // PT pool are INHERITED by the replacement cell (089).
+            cells::reset_cell_for_rotation(1).expect("rotation reset");
+
+            // Channel teardown + re-mint: a fresh channel epoch.
+            // (Honest gap: in-flight messages at the boundary are
+            // lost — the drain protocol is the follow-up slice.)
+            cell_protocol::reset_channels().expect("channel reset");
+            cell_protocol::init_default_channels();
+
+            // Re-SIPI cell 1's core. On -smp 2 the
+            // broadcast-excluding-self IPIs ARE targeted at the
+            // single AP. The re-booted AP re-runs ap_init:
+            // per-CPU setup, ensure_cell_tables (re-carve), TSS
+            // stacks from cell 1's OWN grant (089), APIC, then
+            // the schedule loop.
+            if let Some(apic_virt) = interrupts::apic_virt_addr() {
+                smp::start_one_ap(1, 1, apic_virt);
+            } else {
+                log_info!("CELL 0: ROTATION FAILED — no APIC\n\r");
+            }
+            log_info!("CELL 0: cell 1 re-SIPI complete (generation 2)\n\r");
+
+            // Wait for the replacement cell's health, then prove
+            // the re-established channel with a round trip.
+            let mut online = false;
+            for _ in 0..300 {
+                if cells::health(1) == cells::CellHealth::Online {
+                    online = true;
+                    break;
+                }
+                x86_64::instructions::hlt();
+            }
+            if online
+                && cell_protocol::send(
+                    cell_protocol::CH_COMMANDS,
+                    cell_protocol::KIND_PING,
+                    0xFEED_C0D2, // generation 2
+                )
+                .is_ok()
+            {
+                for _ in 0..100 {
+                    if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
+                        if m.payload == 0xFEED_C0D2 {
+                            log_info!("CELL 0: post-rotation round trip (payload=");
+                            kprint::print_hex(m.payload);
+                            log_info!(") — ROTATION COMPLETE (generation 2)\n\r");
+                            break;
+                        }
+                    }
+                    x86_64::instructions::hlt();
+                }
+            } else {
+                log_info!("CELL 0: replacement cell did not come online\n\r");
+            }
+        }
     }
 
     log_info!("Starting scheduler (");

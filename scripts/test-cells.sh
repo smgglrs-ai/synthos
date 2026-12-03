@@ -82,6 +82,22 @@ grep -q "channel intact" "$SERIAL" \
     || fail "post-recovery channel-intact confirmation missing"
 grep -q "CELL 1: echo sen" "$SERIAL" \
     || fail "cell 1 post-recovery echo missing"
+# SYNTHOS-086 slice (c1): CELL ROTATION — the restart primitive.
+grep -q "CELL 0: rotation begin (generation 1 -> 2)" "$SERIAL" \
+    || fail "rotation never began"
+grep -q "CELL 1: rotation ACK (quiescing for handoff)" "$SERIAL" \
+    || fail "cell 1 never acked the rotation quiesce"
+grep -q "CELL 0: rotation ack received — cell 1 quiesced" "$SERIAL" \
+    || fail "authority never observed the quiesce ack"
+grep -q "CELL 1: initializing tables" "$SERIAL" \
+    || fail "replacement cell did not re-carve its tables"
+grep -q "CELL 0: cell 1 re-SIPI complete (generation 2)" "$SERIAL" \
+    || fail "re-SIPI never completed"
+grep -q "post-rotation round trip (payload=0x00000000feedc0d2)" "$SERIAL" \
+    || fail "post-rotation round trip not proven"
+grep -q "ROTATION COMPLETE (generation 2)" "$SERIAL" \
+    || fail "rotation never completed"
 
 echo "✓ PASS: two-cell boot, capability-gated round trip, stall detection,"
-echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact"
+echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact,"
+echo "✓       and CELL ROTATION (quiesce-ack, state reset, re-SIPI, re-mint, gen-2 round trip)"
