@@ -41,8 +41,19 @@ CAT_CFG="catalyst/.cargo/config.toml"
 CAT_BAK="catalyst/.cargo/config.toml.hosttest-bak"
 if [ -f "$CAT_CFG" ]; then
     mv "$CAT_CFG" "$CAT_BAK"
+    # Robustness (found during 086 c2a): a failed cargo test here
+    # used to leave the config moved aside — fold the restore
+    # into the script's EXIT trap so it always runs.
+    cleanup() {
+        mv "$BACKUP" "$CONFIG"
+        [ -f "$CAT_BAK" ] && mv "$CAT_BAK" "$CAT_CFG"
+    }
     cargo test --manifest-path catalyst/Cargo.toml "$@"
     mv "$CAT_BAK" "$CAT_CFG"
+    # restore the original single-restore cleanup for the tail
+    cleanup() {
+        mv "$BACKUP" "$CONFIG"
+    }
 fi
 
 echo ""

@@ -174,6 +174,28 @@ pub fn init(boot_info: &'static BootInfo) {
         }
     }
 
+    // SYNTHOS-086 slice (c2a): same exotic-layout robustness for
+    // the inter-cell shared region (phys 0x500000, three pages:
+    // handoff + channels + heartbeat) — mark it used so no data
+    // allocation can ever land on cross-image state.
+    {
+        let base = cell().frame_base_addr.load(Ordering::Acquire);
+        let shared_end = crate::shared_region::HANDOFF_PHYS
+            + crate::shared_region::REGION_PAGES * PAGE_SIZE;
+        if base < shared_end {
+            let lo = if crate::shared_region::HANDOFF_PHYS > base {
+                (crate::shared_region::HANDOFF_PHYS - base) / PAGE_SIZE
+            } else {
+                0
+            };
+            let hi = (shared_end - base) / PAGE_SIZE;
+            let alloc = unsafe { &mut *allocator_mut_ptr };
+            for f in lo..hi {
+                alloc.mark_used(PageFrame::new(f));
+            }
+        }
+    }
+
     cell().pt_frame_base_addr.store(PT_POOL_BASE, Ordering::Release);
     *cell().pt_frame_allocator.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
 
@@ -214,6 +236,9 @@ pub fn init(boot_info: &'static BootInfo) {
             let alloc = unsafe { &mut *allocator_mut_ptr };
             debug_assert!(c0_start == 0);
             alloc.set_num_frames(c0_count);
+            // SYNTHOS-086 slice (c2a): record the grant size for the
+            // rotation handoff (see reset_cell_for_rotation).
+            cell().frame_grant_frames.store(c0_count, Ordering::Release);
         }
 
         // Cell 1: build its allocator over the high grant.
@@ -253,6 +278,9 @@ pub fn init(boot_info: &'static BootInfo) {
 
             let cell1 = crate::cells::for_cpu(1);
             cell1.frame_base_addr.store(c1_base_addr, Ordering::Release);
+            // SYNTHOS-086 slice (c2a): record the grant size for the
+            // rotation handoff (see reset_cell_for_rotation).
+            cell1.frame_grant_frames.store(c1_count, Ordering::Release);
             *cell1.frame_allocator.lock() = Some(AllocatorPtr(c1_alloc_ptr));
 
             crate::serial_println!(
@@ -468,6 +496,94 @@ pub fn alloc_contiguous_for_cell(cell_id: usize, count: usize) -> Option<PhysAdd
         }
         None => None,
     }
+}
+
+/// SYNTHOS-086 slice (c2a): install a cell's frame grant from the
+/// rotation handoff block (called by a rotated cell's early AP
+/// path — its CELLS[cell_id] allocator pointers were never
+/// initialized in THIS image, because the BSP that ran
+/// memory::init belongs to the OLD image).
+///
+/// The grant is treated as abandoned-but-inherited: the rotating
+/// cell quiesced (cli+hlt, no locks) before the INIT IPI, so
+/// nothing in the grant is live — a FRESH allocator over the full
+/// range is sound. The struct + bitmap pages are self-bootstrapped
+/// at the grant start (unlike memory::init's cell-1 bootstrap,
+/// which provisions them from cell 0's grant: post-rotation there
+/// is no authority bootstrap available this early, and the first
+/// pages of the abandoned grant are as free as any). Those
+/// bootstrap pages are mark_used'd so the allocator never hands
+/// out its own metadata.
+pub fn install_grant_from_handoff(
+    cell_id: usize,
+    base: usize,
+    frames: usize,
+) -> Result<(), &'static str> {
+    if cell_id == 0 {
+        return Err("cell 0's grant is installed by memory::init, not the handoff");
+    }
+    if frames == 0 {
+        return Err("handoff grant is empty");
+    }
+    let cell = crate::cells::for_cpu(cell_id);
+    let bitmap_words = (frames + 63) / 64;
+    let struct_pages =
+        (core::mem::size_of::<DynamicPageFrameAllocator>() + PAGE_SIZE - 1) / PAGE_SIZE;
+    let bitmap_pages = (bitmap_words * 8 + PAGE_SIZE - 1) / PAGE_SIZE;
+    let alloc_ptr = crate::paging::phys_to_virt(base) as *mut DynamicPageFrameAllocator;
+    let bitmap_ptr = (base + struct_pages * PAGE_SIZE) as *mut u64;
+    unsafe {
+        core::ptr::write_bytes(
+            alloc_ptr as *mut u8,
+            0,
+            core::mem::size_of::<DynamicPageFrameAllocator>(),
+        );
+        core::ptr::write_bytes(bitmap_ptr as *mut u8, 0, bitmap_words * 8);
+        (*alloc_ptr).init(bitmap_ptr, bitmap_words, frames);
+        for f in 0..(struct_pages + bitmap_pages) {
+            (*alloc_ptr).mark_used(PageFrame::new(f));
+        }
+    }
+    cell.frame_base_addr.store(base, Ordering::Release);
+    cell.frame_grant_frames.store(frames, Ordering::Release);
+    *cell.frame_allocator.lock() = Some(AllocatorPtr(alloc_ptr));
+    Ok(())
+}
+
+/// SYNTHOS-086 slice (c2a): install a cell's PT pool from the
+/// rotation handoff block. Mirrors memory::init's pool seeding:
+/// the PageFrameAllocator struct comes from the cell's JUST-
+/// INSTALLED frame grant (allocate_contiguous_frames routes
+/// through cells::current() — on the rotated cell's AP that is
+/// this cell), NOT from the pool range it manages, and
+/// set_num_frames covers the handoff's pool frames (base set via
+/// pt_frame_base_addr, the same per-cell arithmetic as boot).
+pub fn install_pt_pool_from_handoff(
+    cell_id: usize,
+    base: usize,
+    frames: usize,
+) -> Result<(), &'static str> {
+    if cell_id == 0 {
+        return Err("cell 0's PT pool is installed by memory::init, not the handoff");
+    }
+    if frames == 0 {
+        return Err("handoff PT pool is empty");
+    }
+    let cell = crate::cells::for_cpu(cell_id);
+    let pt_struct = allocate_contiguous_frames(3)
+        .map_err(|_| "PT pool handoff: cannot allocate struct from grant")?;
+    let pt_ptr = crate::paging::phys_to_virt(pt_struct.as_usize()) as *mut PageFrameAllocator;
+    unsafe {
+        core::ptr::write_bytes(
+            pt_ptr as *mut u8,
+            0,
+            core::mem::size_of::<PageFrameAllocator>(),
+        );
+        (*pt_ptr).set_num_frames(frames);
+    }
+    cell.pt_frame_base_addr.store(base, Ordering::Release);
+    *cell.pt_frame_allocator.lock() = Some(FixedAllocatorPtr(pt_ptr));
+    Ok(())
 }
 
 /// Free a contiguous block of physical page frames

@@ -259,6 +259,45 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // static topology)
     crate::per_cpu::init_ap(cpu_id as u8, apic_id);
 
+    // SYNTHOS-086 slice (c2a): if this cell's grant state was never
+    // initialized in THIS image (a rotated cell running a patched
+    // image — the BSP that ran memory::init belongs to the old
+    // image), install it from the rotation handoff block. Must run
+    // BEFORE ensure_cell_tables and the TSS stack allocations below
+    // — both allocate from this cell's grant. (Same-image rotation:
+    // the allocator is already Some, so the install path is a no-op
+    // and the handoff is simply left written for evidence.)
+    if crate::cells::id() != 0 {
+        let cell = crate::cells::current();
+        let need_install = cell.frame_allocator.lock().is_none();
+        if need_install {
+            if let Some(h) = crate::shared_region::read_handoff() {
+                crate::memory::install_grant_from_handoff(
+                    crate::cells::id(),
+                    h.frame_grant_base as usize,
+                    h.frame_grant_frames as usize,
+                )
+                .expect("grant install from rotation handoff");
+                // PT pool from the handoff too — the struct page is
+                // allocated FROM the just-installed grant (the
+                // memory.rs helper routes through cells::current(),
+                // which on this AP is this cell).
+                crate::memory::install_pt_pool_from_handoff(
+                    crate::cells::id(),
+                    h.pt_pool_base as usize,
+                    h.pt_pool_frames as usize,
+                )
+                .expect("PT pool install from rotation handoff");
+                crate::serial_println!(
+                    "CELL {}: grant installed from handoff (base={:#x} frames={})",
+                    crate::cells::id(),
+                    h.frame_grant_base,
+                    h.frame_grant_frames
+                );
+            }
+        }
+    }
+
     // SYNTHOS-085 slice (b): if this AP belongs to a non-zero
     // cell, carve that cell's tables now — BEFORE the timer is
     // enabled (the tick handler locks this cell's scheduler, so

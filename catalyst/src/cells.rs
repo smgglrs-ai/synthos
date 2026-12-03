@@ -81,6 +81,10 @@ pub struct Cell {
     /// Base address of the managed memory region (frame numbers
     /// are offsets from this base). Set once at boot, before SMP.
     pub frame_base_addr: AtomicUsize,
+    /// Size of the cell's frame grant in frames (SYNTHOS-086
+    /// slice (c2a): recorded at grant install so the rotation
+    /// handoff can describe the grant to a replacement image).
+    pub frame_grant_frames: AtomicUsize,
     pub pt_frame_allocator: Mutex<Option<FixedAllocatorPtr>>,
     pub pt_frame_base_addr: AtomicUsize,
     /// Diagnostics: total PT frames handed out.
@@ -109,6 +113,7 @@ impl Cell {
             vma_table: Mutex::new(VmaTableInner::new(), crate::lock_order::LockId::VmaTable),
             frame_allocator: Mutex::new(None, crate::lock_order::LockId::FrameAllocator),
             frame_base_addr: AtomicUsize::new(0),
+            frame_grant_frames: AtomicUsize::new(0),
             pt_frame_allocator: Mutex::new(None, crate::lock_order::LockId::PtFrameAllocator),
             pt_frame_base_addr: AtomicUsize::new(0),
             pt_alloc_count: AtomicUsize::new(0),
@@ -323,7 +328,12 @@ pub fn sample_health() {
         return;
     }
     for c in 1..MAX_CELLS {
-        let beat = CELLS[c].tick_count.load(Ordering::Acquire);
+        // SYNTHOS-086 slice (c2a): non-authority cells publish
+        // their heartbeat to the SHARED slot (the authority cannot
+        // read a replacement image's statics after a rotation —
+        // tick_count is image-local). Cell 0 keeps its own
+        // tick_count below (the monitor runs in cell 0's image).
+        let beat = crate::shared_region::heartbeat(c).load(Ordering::Relaxed);
         let prev = HEALTH.last_seen[c].swap(beat, Ordering::AcqRel);
         let stale = HEALTH.stale_for[c].load(Ordering::Relaxed);
         let advanced = beat != prev;
@@ -408,6 +418,21 @@ pub fn reset_cell_for_rotation(cell_id: usize) -> Result<(), &'static str> {
     CELLS[cell_id].tick_count.store(0, Ordering::Relaxed);
     crate::kernel_tables::reset_region(cell_id);
     crate::smp::reset_ap_started(cell_id);
+
+    // SYNTHOS-086 slice (c2a): write the rotation handoff — the
+    // replacement image's early AP path installs its CELLS[cell_id]
+    // allocator pointers from this block (its own statics were
+    // never initialized: the BSP that ran memory::init belongs to
+    // the OLD image). Generation 2: the gauntlet rotates once —
+    // the counter becomes per-rotation state when multi-rotation
+    // lands (follow-up slice).
+    crate::shared_region::write_handoff(
+        CELLS[cell_id].frame_base_addr.load(Ordering::Acquire) as u64,
+        CELLS[cell_id].frame_grant_frames.load(Ordering::Acquire) as u64,
+        CELLS[cell_id].pt_frame_base_addr.load(Ordering::Acquire) as u64,
+        crate::memory::PT_POOL_FRAMES_PER_CELL as u64,
+        2,
+    );
     Ok(())
 }
 

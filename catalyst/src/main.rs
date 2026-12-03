@@ -70,6 +70,7 @@ mod acpi;
 mod pci;
 mod msix;
 mod kernel_tables;
+mod shared_region;  // SYNTHOS-086 slice (c2a): inter-cell shared state
 mod system_limits;
 mod per_cpu;
 #[allow(dead_code)]
@@ -351,6 +352,15 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     x86_64::instructions::interrupts::enable();
     emit_coverage();
+
+    // SYNTHOS-086 slice (c2a): zero the inter-cell shared region,
+    // then construct the CellProtocol state in it — BEFORE
+    // smp::start_aps (an AP's first try_receive takes the shared
+    // spinlock, so the lock word and state must exist first) and
+    // before init_default_channels below (which mints into it).
+    // Order matters: zero pages, then construct state, then mint.
+    shared_region::init();
+    cell_protocol::init_shared_state();
 
     // Start Application Processors (if more than 1 CPU)
     smp::start_aps();

@@ -97,6 +97,10 @@ grep -q "post-rotation round trip (payload=0x00000000feedc0d2)" "$SERIAL" \
     || fail "post-rotation round trip not proven"
 grep -q "ROTATION COMPLETE (generation 2)" "$SERIAL" \
     || fail "rotation never completed"
+# SYNTHOS-086 slice (c2a): the inter-cell shared region (fixed
+# physical state shared across kernel images) is initialized.
+grep -q "SharedRegion: handoff=" "$SERIAL" \
+    || fail "shared region not initialized"
 
 echo "✓ PASS: two-cell boot, capability-gated round trip, stall detection,"
 echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact,"

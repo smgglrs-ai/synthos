@@ -22,7 +22,6 @@
 //!   = 8, MAX_CHANNELS = 4): no proof-bound/deployed-bound drift
 //!   in this module.
 
-use crate::lock_order::{LockId, TrackedMutex as Mutex};
 use catalyst_verified::cell_protocol::{
     authorized_receive, authorized_send, CellMessage, CellRing, ChannelCap,
 };
@@ -80,32 +79,58 @@ impl CellProtocolState {
     }
 }
 
-/// The protocol state. A level-0 leaf lock: never held while
-/// taking any other lock (checked by the lock-order tracker).
-static PROTOCOL: Mutex<CellProtocolState> =
-    Mutex::new(CellProtocolState::new(), LockId::CellProtocol);
+/// The protocol state lives in the INTER-CELL SHARED REGION
+/// (SYNTHOS-086 slice (c2a), phys 0x501000): with a rotated cell
+/// running a patched image (c2b/c2c), the authority and the
+/// replacement share NO statics — a per-image Mutex would give
+/// two locks over two copies of the rings (no mutual exclusion,
+/// split state). The shared spinlock (the lock word at the head
+/// of the channels page) keeps the old leaf discipline — never
+/// held across another lock — but the per-image lock-order
+/// tracker cannot see it (recorded honest gap; enforced by the
+/// same code structure as before: send/receive/mint take no
+/// other lock while holding it).
+fn state() -> &'static mut CellProtocolState {
+    unsafe {
+        &mut *(crate::shared_region::channels_state_ptr() as *mut CellProtocolState)
+    }
+}
+
+/// Initialize the shared protocol state (BSP, once, after
+/// shared_region::init zeroes the pages — a zeroed Option slot
+/// is not guaranteed to be None, so the state is explicitly
+/// constructed, not relied on zeroing).
+pub fn init_shared_state() {
+    let st = state();
+    *st = CellProtocolState::new();
+}
 
 /// Mint a channel capability (authority only: cell 0).
 pub fn mint(channel: usize, sender: u8, receiver: u8) -> Result<(), &'static str> {
     if crate::cells::id() != 0 {
         return Err("only the authority (cell 0) mints channels");
     }
-    let mut st = PROTOCOL.lock();
-    if channel >= st.caps.len() {
-        return Err("channel out of range");
-    }
-    if st.caps[channel].valid {
-        return Err("channel already minted");
-    }
-    if sender == receiver {
-        return Err("self-channels are meaningless");
-    }
-    st.caps[channel] = ChannelCap {
-        valid: true,
-        sender_cell: sender,
-        receiver_cell: receiver,
-    };
-    Ok(())
+    crate::shared_region::lock_channels();
+    let st = state();
+    let result = (|| {
+        if channel >= st.caps.len() {
+            return Err("channel out of range");
+        }
+        if st.caps[channel].valid {
+            return Err("channel already minted");
+        }
+        if sender == receiver {
+            return Err("self-channels are meaningless");
+        }
+        st.caps[channel] = ChannelCap {
+            valid: true,
+            sender_cell: sender,
+            receiver_cell: receiver,
+        };
+        Ok(())
+    })();
+    crate::shared_region::unlock_channels();
+    result
 }
 
 /// Capability-checked send from the calling cell. The seq is
@@ -113,33 +138,43 @@ pub fn mint(channel: usize, sender: u8, receiver: u8) -> Result<(), &'static str
 /// verified FIFO discipline always holds.
 pub fn send(channel: usize, kind: u64, payload: u64) -> Result<(), &'static str> {
     let cell = crate::cells::id() as u8;
-    let mut st = PROTOCOL.lock();
-    if channel >= st.caps.len() {
-        return Err("channel out of range");
-    }
-    let seq = st.next_seq[cell as usize];
-    let msg = CellMessage { kind, seq, payload };
-    // Copy the small cap table out so the ring can be borrowed
-    // mutably through the guard (field splitting doesn't apply
-    // through Deref).
-    let caps = st.caps;
-    if authorized_send(&caps, channel, cell, &mut st.rings[channel], msg) {
-        st.next_seq[cell as usize] = seq + 1;
-        Ok(())
-    } else {
-        Err("send rejected (unauthorized or ring full)")
-    }
+    crate::shared_region::lock_channels();
+    let st = state();
+    let result = (|| {
+        if channel >= st.caps.len() {
+            return Err("channel out of range");
+        }
+        let seq = st.next_seq[cell as usize];
+        let msg = CellMessage { kind, seq, payload };
+        // Copy the small cap table out so the ring can be borrowed
+        // mutably through the shared state (field splitting doesn't
+        // apply through the raw static reference either).
+        let caps = st.caps;
+        if authorized_send(&caps, channel, cell, &mut st.rings[channel], msg) {
+            st.next_seq[cell as usize] = seq + 1;
+            Ok(())
+        } else {
+            Err("send rejected (unauthorized or ring full)")
+        }
+    })();
+    crate::shared_region::unlock_channels();
+    result
 }
 
 /// Capability-checked receive by the calling cell (non-blocking).
 pub fn try_receive(channel: usize) -> Option<CellMessage> {
     let cell = crate::cells::id() as u8;
-    let mut st = PROTOCOL.lock();
-    if channel >= st.caps.len() {
-        return None;
-    }
-    let caps = st.caps;
-    authorized_receive(&caps, channel, cell, &mut st.rings[channel])
+    crate::shared_region::lock_channels();
+    let st = state();
+    let result = (|| {
+        if channel >= st.caps.len() {
+            return None;
+        }
+        let caps = st.caps;
+        authorized_receive(&caps, channel, cell, &mut st.rings[channel])
+    })();
+    crate::shared_region::unlock_channels();
+    result
 }
 
 /// Mint the default topology's two channels (called by the BSP
@@ -168,19 +203,24 @@ pub fn reset_channels() -> Result<(), &'static str> {
     if crate::cells::id() != 0 {
         return Err("only the authority (cell 0) resets channels");
     }
-    let mut st = PROTOCOL.lock();
-    for ch in 0..st.caps.len() {
-        st.caps[ch] = ChannelCap {
-            valid: false,
-            sender_cell: 0,
-            receiver_cell: 0,
-        };
-        st.rings[ch] = CellRing::new();
-    }
-    for c in 0..crate::cells::MAX_CELLS {
-        st.next_seq[c] = 1;
-    }
-    Ok(())
+    crate::shared_region::lock_channels();
+    let st = state();
+    let result = (|| {
+        for ch in 0..st.caps.len() {
+            st.caps[ch] = ChannelCap {
+                valid: false,
+                sender_cell: 0,
+                receiver_cell: 0,
+            };
+            st.rings[ch] = CellRing::new();
+        }
+        for c in 0..crate::cells::MAX_CELLS {
+            st.next_seq[c] = 1;
+        }
+        Ok(())
+    })();
+    crate::shared_region::unlock_channels();
+    result
 }
 
 #[cfg(kani)]

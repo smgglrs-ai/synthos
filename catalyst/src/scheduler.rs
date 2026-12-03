@@ -603,6 +603,15 @@ impl Scheduler {
     pub fn tick(&mut self) {
         let cpu = Self::cpu();
         let now = cell().tick_count.fetch_add(1, Ordering::Relaxed) + 1;
+        // SYNTHOS-086 slice (c2a): non-authority cells publish
+        // their heartbeat to the shared slot — the authority's
+        // monitor cannot read a replacement image's statics after
+        // a rotation, so the beat must cross images via fixed
+        // physical memory (see cells::sample_health).
+        if crate::cells::id() != 0 {
+            crate::shared_region::heartbeat(crate::cells::id())
+                .fetch_add(1, Ordering::Relaxed);
+        }
         // SYNTHOS-082: hoisted RT fast-path guard (plain stack state
         // — concretely trackable; see rt_admitted_count). With no
         // admitted RT tasks, every RT branch below is dead code.
