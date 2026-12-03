@@ -110,6 +110,72 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-04: SLICE (c3) DONE — PROCESS MIGRATION + the CHANNEL
+    DRAIN PROTOCOL. MIGRATION: a trivial process (the migrant
+    example, service migrant0) moves from cell 0 to the ROTATED
+    PATCHED image: INFO_MIGRATE_PROCESS (0x3C) quiesces +
+    snapshots the ProcessEntry into the shared-region migration
+    slot (0x503000) + detaches with resource descriptors NULLED
+    (a future PID reuse on cell 0 can never free the new image's
+    frames); the new image's ap_init intakes it Runnable. THE
+    NON-OBVIOUS CROSS-IMAGE HAZARD (found and fixed):
+    clone_page_tables_for_process shares the OLD kernel's PT
+    subtrees into every user address space, and syscall_entry
+    executes THROUGH the process's CR3 — unpatched, the
+    migrant's first syscall would run OLD-image code with
+    NEW-image GS. patch_kernel_mappings re-points the migrant's
+    PML4[1..511] (except its own MMIO/stack PDPTs) and its
+    kernel-span PD entries from the staged PML4. SCHEDULING:
+    the gen2 image enables its own schedule loop (the
+    rotation-scoped first attempt at the a966018 gate —
+    per-cell locks made it stable; TWO consecutive green runs;
+    087 owns the old-image enablement). Two stability fixes:
+    reset_to_idle before scheduling (PID 0 is a bookkeeping
+    entry — first schedule() wedged), and the post-gate loop +
+    idle_wait service the cell protocol (perform_context_switch
+    never returns). GAUNTLET: 359 MIGRANT-alive lines, the last
+    at serial line 28124 vs ROTATION COMPLETE at 17366 — the
+    process KEPT RUNNING across the rotation onto the patched
+    image. DRAIN: reset_channels now CARRIES OVER undelivered
+    ring contents (authority drain + replay with fresh per-
+    epoch seqs; carry buffer = MAX_CHANNELS x RING_SLOTS so the
+    drain can never drop); proven by a deliberate drain-proof
+    message (0x0D2A1E12) enqueued by the old cell at quiesce
+    and delivered after the rotation. CellRotation.tla updated:
+    in_flight transfers across the reset (the honest-loss gap
+    CLOSED; residual scope: only already-enqueued messages;
+    senders not yet enqueued still lose; per-epoch seq restart
+    must be tolerated by receivers). TLC: 54 distinct states
+    green; negative control still violates (the gate remains
+    load-bearing). Kani: the reset harness (drain+replay model)
+    green.
+  - 2026-12-04: (c3) BUGS FOUND: (1) POLYMER-LINK RODATA
+    CORRUPTION (the blocker): scan_and_fix_unrelocated_addresses
+    rewrote every 8-aligned rodata qword matching 0xFFFFFFFF__
+    ______ to kernel_base+offset — the patch agent's embedded
+    signed image legitimately contains such constants and ~40
+    were silently mangled (staging then failed CLOSED on a
+    valid image — the 086d fix refusing to load it, which is
+    the correct failure). Verified the catalyst kernel link
+    needs ZERO fixes from this pass — it only ever damaged
+    user binaries, build-to-build luck-dependent (this explains
+    c2c's green: a lucky binary). Pass disabled at the call
+    site, function kept dead with a do-not-reenable-without-a-
+    discriminator note. (2) PID-0 scheduling wedge (above).
+    Also: the primer's spawn_from_disk failures were silent —
+    now prints evidence, which exposed a PRE-EXISTING FLAKE:
+    the large-file disk-read path occasionally stalls (storage
+    server maps N pages then N block-read IPCs; when it hangs
+    the primer blocks forever in ipc::call) — load-dependent,
+    NOT root-caused this slice, RECOMMENDED follow-up.
+  - 2026-12-04: (c3) HONEST GAPS: exit-path ownership (the
+    migrant's PTs live in cell 0's pool; exit on the new image
+    would free through the wrong pool arithmetic — tree
+    rebuild in the target pool is the follow-up); the migrant's
+    IPC queue and service registration stay on cell 0; not
+    carried: manifest, wait_events state, console routing,
+    wake_tick; migrate/stage/rotate syscalls not authority-
+    gated (admission follow-up); drain scope as above.
   - 2026-12-03: SLICES (c2b)+(c2c) DONE — CELL ROTATION ONTO A
     PATCHED KERNEL IMAGE. The capstone: a patch agent (user
     program, primer-spawned) embeds the SIGNED gen2 kernel build
