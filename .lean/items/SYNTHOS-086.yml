@@ -110,6 +110,40 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-03: SLICE (c2a) DONE — the inter-cell SHARED REGION
+    (fixed low physical memory, identity-mapped in every address
+    space; an image ABI): handoff block at 0x500000 (the
+    authority's message to a replacement image — cell 1's grant
+    descriptors + shared-state pointers; a patched image's CELLS
+    [1] allocator pointers are uninitialized because the BSP
+    that ran memory::init belongs to the OLD image),
+    CellProtocol state at 0x501000 (the rings/caps/seqs MOVED
+    out of the kernel static — with a rotated cell running a
+    different image, a per-image Mutex is two locks over two
+    copies: no mutual exclusion, split state; now a shared
+    spinlock with the same leaf discipline, enforced by code
+    structure since the per-image lock-order tracker cannot see
+    shared memory — recorded honest gap), heartbeat slots at
+    0x502000 (non-authority cells publish from their timer tick;
+    the authority's monitor samples the slot — it cannot read a
+    replacement image's statics). GAUNTLET: the c1 rotation
+    re-run GREEN through the new plumbing — including the
+    post-rotation health ONLINE transition proving the shared
+    heartbeat end-to-end. The handoff-install path in ap_init
+    (build grant + PT pool from the handoff when this image's
+    allocator is None) is INERT in the same-image rotation (the
+    allocator is Some — inherited) and becomes live for a
+    patched image (c2b). The 5-6MB range is marked used in the
+    main allocator (exotic-layout robustness).
+  - 2026-12-03: SLICE (c2) PLAN recorded: (c2a) shared region
+    (this); (c2b) the kernel-side image loader — parse + SIGN
+    a .poly kernel image at runtime, copy sections to grant
+    frames, build its PML4, point the trampoline CR3/entry slots
+    at it; (c2c) the patched-image gauntlet — a feature-flag
+    catalyst build (changed serial marker) loaded from the boot
+    disk by a patch-agent user program (the LU supervisor's
+    fs-read + stage pattern), rotated onto, with the old/new
+    image distinguishable in serial evidence.
   - 2026-12-03: SLICE (c1) DONE — the CELL ROTATION restart
     primitive (085's deferred "re-SIPI machinery plus a
     state-reset proof"; the patched-image tier is c2, the
