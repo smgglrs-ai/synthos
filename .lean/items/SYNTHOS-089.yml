@@ -90,6 +90,43 @@ description: |
     used in cell 0's bitmap so accidental double-handout is
     structurally impossible even if num_frames were regressed.
 notes: |
+  - 2026-12-03: FULL-CRATE KANI SWEEP COMPLETE — 479/479, ZERO
+    failures, at 8a4f6af (catalyst code identical to 2b52214;
+    only scripts changed between). Evidence (three reconciled
+    segments, preserved on fishtank at ~/synthos-sweep-logs-202612/):
+    interrupted segment 286 SUCCESSFUL; resume 182 unique (188
+    verdict occurrences — kani checked 6 harnesses twice, the
+    duplicate-worker phenomenon); final-12 11 SUCCESSFUL. Total
+    479 = every real harness (the 480th in the .out-derived list
+    was a STALE artifact of verify_round_robin_fairness, removed
+    in 080 — replaced by verify_aging_forces_preemption + TLA+
+    StarvationFreedom). Includes: both 086 loader security fixes
+    re-validated, all 086 service-transfer harnesses, all 089
+    grant harnesses, the whole scheduler family.
+  - 2026-12-03: OPERATIONAL LESSONS (the sweep's saga, recorded
+    so it never replays):
+    (1) SHARED-MACHINE POLICY: the first sweep ran uncapped
+        (082-era habit) and let verify_multiple_process_registration
+        climb past 61.7 GB on a shared fishtank — killed by hand.
+        Both kani scripts now watchdog-cap (default 32G).
+        Notably the giant PASSED under the cap on re-run — its
+        memory profile is nondeterministic; the cap is the policy
+        regardless (today's luck is not a plan).
+    (2) RESUME PROTOCOL: done-lists must be VERDICT-PAIRED
+        (name -> SUCCESSFUL), never "Checking" lines — the killed
+        and in-flight harnesses register FAILED verdicts (kill
+        artifacts) and would otherwise be silently skipped.
+        Reconcile done + remaining == full before launching.
+    (3) KANI SUMMARY UNRELIABLE AT SCALE: --harness-filter
+        summaries miscount (claimed 193/193 while 182 of 194 ran;
+        11/12 while 11 ran with the 12th nonexistent) and the
+        .out-file-derived full list includes STALE artifacts —
+        the verdict-paired reconciliation against BOTH is the
+        required closing check.
+    (4) The four ambiguous FAILURES from the interrupted run
+        (multiple_process_registration, quantum_one,
+        unblock_nonexistent, unblock_requires_blocked) were all
+        kill-artifacts — every one green on clean re-run.
   - 2026-12-01: DONE — all three slices in one pass (the changes
     are one coherent initialization restructure). GAUNTLET
     (test-cells.sh, extended): standard boot green with the split
