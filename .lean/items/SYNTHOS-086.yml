@@ -110,6 +110,41 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-04: SLICE (d2) DONE — AUTHORITY GATING of the
+    live-patch control plane (the repeatedly-recorded admission
+    follow-up). INFO_REGISTER_PATCH_AUTHORITY (0x3D, first-wins,
+    the policy-server pattern; stored per the BSP-global design
+    via cells::authority_cell() — never current(), so a cell-1
+    caller cannot consult a replacement image's never-set copy);
+    the three live-patch syscalls (STAGE/ROTATE/MIGRATE) gated
+    FIRST on the registered authority; fail-closed on the
+    no-authority state (the boot-time c1 rotation calls
+    kernel code directly, unaffected). The patch agent
+    registers before staging; a ROGUE program (the negative
+    control) attempts rotation and is refused.
+  - 2026-12-04: (d2) BUG FOUND BY THE NEGATIVE CONTROL (the
+    gauntlet doing its job): the authority slot was not cleared
+    on exit, and PID REUSE handed the rogue the exited patch
+    agent's PID — the gate matched and passed it through. Fix:
+    ipc::clear_patch_authority wired into sys_exit's cleanup
+    and the page-fault kill (the same two sites as
+    clear_policy_server — if other kill paths exist, they are
+    equally uncovered for BOTH slots; recorded). Final serial
+    evidence: the rogue inherited PID 24, hit the cleared slot,
+    refused fail-closed ('no patch authority registered').
+  - 2026-12-04: (d2) HONEST SCOPE: gates WHO may call the
+    control plane, not WHAT they do — staging still enforces
+    the ML-DSA-44 signature (fail-closed since (d)); the
+    kernel-image contract-registry closure check remains a
+    further follow-up. Registration has no
+    manifest/privilege prerequisite (the agent is manifest-less
+    like every example; a stolen slot fails the system closed).
+    Kernel-direct serial lines can drop under console-server
+    UART traffic (write_byte without THR-empty polling — the
+    load-bearing rogue assertion checks the error CLASS, not
+    the kernel line). Two consecutive full gauntlet runs green
+    (one earlier run hit the known pre-existing large-file
+    disk-read flake, not root-caused — c3 record stands).
   - 2026-12-04: SLICE (c3) DONE — PROCESS MIGRATION + the CHANNEL
     DRAIN PROTOCOL. MIGRATION: a trivial process (the migrant
     example, service migrant0) moves from cell 0 to the ROTATED
