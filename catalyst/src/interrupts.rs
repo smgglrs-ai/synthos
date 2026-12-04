@@ -629,6 +629,9 @@ extern "x86-interrupt" fn page_fault_handler(
             crate::ipc::unregister_services_for_pid(pid);
             crate::ipc::unregister_process(pid);
             crate::ipc::clear_policy_server(pid);
+            // SYNTHOS-086 slice (d2): release the patch authority
+            // on kill (same PID-reuse hazard as the exit path).
+            crate::ipc::clear_patch_authority(pid);
             let _ = crate::scheduler::block(pid);
             crate::scheduler::mark_dead(pid);
 

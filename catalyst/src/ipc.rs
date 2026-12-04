@@ -1047,6 +1047,41 @@ pub fn clear_policy_server(pid: ProcessId) {
     }
 }
 
+// --- Patch authority PID tracking (SYNTHOS-086 slice (d2)) ---
+// The live-patch control plane (INFO_STAGE_CELL_IMAGE /
+// INFO_ROTATE_CELL / INFO_MIGRATE_PROCESS) is callable ONLY by the
+// first process that registered as the patch authority — the
+// policy-server pattern (first-registered-wins, later
+// registrations refused). Deliberately a CELL-0 global: the
+// authority lives on the BSP, so the slot is read through
+// cells::authority_cell() rather than the running cell.
+
+pub fn register_patch_authority(pid: ProcessId) -> Result<(), IpcError> {
+    let mut guard = crate::cells::authority_cell().patch_authority_pid.lock();
+    if guard.is_some() {
+        return Err(IpcError::CapabilityTableFull);
+    }
+    *guard = Some(pid);
+    Ok(())
+}
+
+pub fn get_patch_authority_pid() -> Option<ProcessId> {
+    *crate::cells::authority_cell().patch_authority_pid.lock()
+}
+
+/// Clear the patch-authority slot if `pid` holds it (exit/kill
+/// path — the clear_policy_server pattern). LOAD-BEARING, found by
+/// the (d2) negative control: without this, PID REUSE resurrects
+/// the authority — the rogue inherited the exited patch agent's
+/// PID and the gate matched it through. Clearing on exit fails the
+/// system closed (a new agent must re-register).
+pub fn clear_patch_authority(pid: ProcessId) {
+    let mut guard = crate::cells::authority_cell().patch_authority_pid.lock();
+    if *guard == Some(pid) {
+        *guard = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -67,6 +67,16 @@ pub extern "C" fn _start() -> ! {
     // spawns us from the standard disk during discovery).
     process::sleep(50);
 
+    // SYNTHOS-086 slice (d2): acquire the live-patch control-plane
+    // authority FIRST — the stage/migrate/rotate syscalls are
+    // refused for every other process (the negative control is the
+    // rogue example on the same disk). Must precede staging.
+    if services::register_patch_authority().is_err() {
+        print(b"PATCHAGENT: patch authority REFUSED (another process holds it)\n");
+        process::exit(1);
+    }
+    print(b"PATCHAGENT: patch authority acquired\n");
+
     // SYNTHOS-086 slice (c3): resolve the MIGRANT's pid before
     // staging. The migrant (a trivial heartbeat process) must
     // have registered b"migrant0" by now; retry a bounded number

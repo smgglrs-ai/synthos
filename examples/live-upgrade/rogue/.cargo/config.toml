@@ -1,0 +1,7 @@
+# Rogue build configuration (mirrors the migrant exactly — see
+# examples/live-upgrade/migrant/.cargo/config.toml; the target/std
+# flags come from the ROOT .cargo/config.toml discovery plus the
+# crate-local link script).
+
+[target.x86_64-synthos-catalyst]
+rustflags = ["-C", "link-arg=--script=../../user.ld"]

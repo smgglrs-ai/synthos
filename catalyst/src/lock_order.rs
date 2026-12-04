@@ -33,6 +33,10 @@ pub enum LockId {
     Pics = 12,
     KeyboardState = 13,
     ApicVirtAddr = 14,
+    // SYNTHOS-086 slice (d2): the live-patch control-plane
+    // authority (first-registered-wins, like PolicyServerPid — a
+    // leaf lock over one Option<ProcessId>).
+    PatchAuthorityPid = 18,
     // Level 1
     PageTable = 15,
     CellProtocol = 17,

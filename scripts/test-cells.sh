@@ -94,6 +94,23 @@ if [ $NO_BUILD -eq 0 ]; then
         exit 1
     fi
     echo "✓ migrant.poly created"
+
+    # SYNTHOS-086 slice (d2): the ROGUE (negative control for the
+    # patch-authority gate — an unprivileged process attempts
+    # rotate_cell and must be refused). Same build/link chain.
+    echo "=== Building rogue ==="
+    (cd examples/live-upgrade/rogue && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/live-upgrade/rogue/target/x86_64-synthos-catalyst/release/rogue \
+        -o examples/live-upgrade/rogue/rogue.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/live-upgrade/rogue/rogue.poly ]; then
+        echo "✗ CELL TEST FAILED: rogue.poly was not produced"
+        exit 1
+    fi
+    echo "✓ rogue.poly created"
     echo ""
 fi
 
@@ -258,6 +275,35 @@ grep -q "drain proof delivered across rotation (payload=0x000000000d2a1e12)" "$S
 grep -q "drain protocol carried" "$SERIAL" \
     || fail "drain carry-over evidence missing"
 
+# =====================================================================
+# SYNTHOS-086 slice (d2): the AUTHORITY GATE on the live-patch
+# control plane. The patch agent registers as the authority
+# (first-registered-wins), and the rogue — an unprivileged process
+# in the SAME boot — is refused when it attempts the rotation.
+# NEGATIVE control: the SECURITY HOLE line must NOT appear.
+# =====================================================================
+grep -q "PATCH AUTHORITY: PID .* registered" "$SERIAL" \
+    || fail "patch authority was never registered"
+grep -q "PATCHAGENT: patch authority acquired" "$SERIAL" \
+    || fail "patch agent did not acquire the patch authority"
+# The rogue's REFUSED line is emitted ONLY on ERR_PERMISSION_DENIED
+# (the error-class check in its main) — a staged()-path
+# ERR_INVALID_ARGUMENT prints a distinct NON-AUTHORITY line and
+# exits 1, which fails the assertion below. NOTE: the kernel's own
+# "PATCH AUTHORITY: PID N refused rotation" line is NOT
+# hard-asserted — direct COM1 writes race the console server and
+# can be dropped under heavy UART traffic (observed during (d2)
+# bring-up; serial.rs write_byte does not poll THR-empty); the
+# rogue's error-class check is the deterministic evidence.
+grep -q "ROGUE: rotation REFUSED (as it should be)" "$SERIAL" \
+    || fail "rogue negative control did not observe the authority-gate refusal"
+if grep -q "SECURITY HOLE" "$SERIAL"; then
+    fail "SECURITY HOLE: the rogue performed a rotation (gate is broken)"
+fi
+if grep -q "NON-AUTHORITY error" "$SERIAL"; then
+    fail "rogue's rotation failed with a non-authority error (refusal not proven)"
+fi
+
 echo "✓ PASS: two-cell boot, capability-gated round trip, stall detection,"
 echo "✓       temporal isolation (cell 0 unaffected), recovery, channel intact,"
 echo "✓       and CELL ROTATION (quiesce-ack, state reset, re-SIPI, re-mint, gen-2 round trip)"
@@ -267,3 +313,5 @@ echo "✓       and PROCESS MIGRATION (trivial process detached on cell 0, regis
 echo "✓       + scheduled + STILL RUNNING on the patched image)"
 echo "✓       and the CHANNEL DRAIN PROTOCOL (in-flight message carried across"
 echo "✓       the rotation boundary)"
+echo "✓       and the AUTHORITY GATE (patch agent registered as the patch"
+echo "✓       authority; the rogue's unprivileged rotation REFUSED)"

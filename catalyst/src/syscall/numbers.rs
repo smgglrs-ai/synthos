@@ -91,6 +91,12 @@ pub const INFO_ROTATE_CELL: u64 = 0x3B;
 /// saved context, stacks, labels), and detached WITHOUT resource
 /// cleanup — the frames become the new image's.
 pub const INFO_MIGRATE_PROCESS: u64 = 0x3C;
+/// SYNTHOS-086 slice (d2): register the caller as the live-patch
+/// control-plane authority. First process to register wins (later
+/// registrations refused with an error); the stage/rotate/migrate
+/// subcommands above are then callable ONLY by that PID. Mirrors
+/// INFO_REGISTER_POLICY_SERVER's first-registered-wins semantics.
+pub const INFO_REGISTER_PATCH_AUTHORITY: u64 = 0x3D;
 
 /// PCI device discovery (0x40-0x4F)
 pub const INFO_PCI_DEVICE_COUNT: u64 = 0x40;

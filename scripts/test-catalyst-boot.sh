@@ -203,6 +203,17 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 "$PROJECT_ROOT/examples/live-upgrade/migrant/migrant.poly" 2>/dev/null && \
                 echo "    migrant.poly" || echo "    SKIP: migrant.poly (synthfs-tool error)"
         fi
+        # SYNTHOS-086 slice (d2): the ROGUE (negative control for
+        # the patch-authority gate). Same gate as the patch agent
+        # (only the cells gauntlet wants it). Added AFTER the agent
+        # so disk-discovery spawn order favors the agent; the rogue
+        # itself never registers, so the order is belt-and-braces
+        # only (see its header comment).
+        if [ -f "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/rogue.poly" \
+                "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" 2>/dev/null && \
+                echo "    rogue.poly" || echo "    SKIP: rogue.poly (synthfs-tool error)"
+        fi
     fi
 
     # User programs (shell, ping, arp, ifconfig)

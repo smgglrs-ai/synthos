@@ -68,6 +68,13 @@ pub struct Cell {
     pub io_cap_table: Mutex<IoCapTable>,
     pub service_registry: Mutex<ServiceRegistry>,
     pub policy_server_pid: Mutex<Option<ProcessId>>,
+    /// SYNTHOS-086 slice (d2): the live-patch control-plane
+    /// authority (stage/rotate/migrate gate). A CELL-0 GLOBAL —
+    /// the authority lives on the BSP like the policy server;
+    /// access it via [`cells::authority_cell`], never
+    /// [`cells::current`] (a cell-1 caller must not consult its
+    /// own cell's copy, which a replacement image never set).
+    pub patch_authority_pid: Mutex<Option<ProcessId>>,
 
     // ---- ramfs.rs ----
     pub ramfs: Mutex<RamFs>,
@@ -108,6 +115,7 @@ impl Cell {
                 crate::lock_order::LockId::ServiceRegistry,
             ),
             policy_server_pid: Mutex::new(None, crate::lock_order::LockId::PolicyServerPid),
+            patch_authority_pid: Mutex::new(None, crate::lock_order::LockId::PatchAuthorityPid),
             ramfs: Mutex::new(RamFs::new(), crate::lock_order::LockId::Ramfs),
             fd_table: Mutex::new(FdTable::new(), crate::lock_order::LockId::FdTable),
             vma_table: Mutex::new(VmaTableInner::new(), crate::lock_order::LockId::VmaTable),
@@ -159,6 +167,17 @@ pub fn id() -> usize {
 #[inline]
 pub fn current() -> &'static Cell {
     &CELLS[id()]
+}
+
+/// The BSP (authority) cell, explicitly cell 0.
+///
+/// SYNTHOS-086 slice (d2): the live-patch control-plane authority
+/// is a cell-0 global (the patch authority lives on the BSP like
+/// the policy server). Gate checks must read THIS cell's slot even
+/// when invoked from a non-BSP cell.
+#[inline]
+pub fn authority_cell() -> &'static Cell {
+    &CELLS[0]
 }
 
 /// The cell for a given (possibly not-yet-started) CPU.

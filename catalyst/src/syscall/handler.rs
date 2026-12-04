@@ -417,6 +417,10 @@ fn sys_exit(code: u32) -> ! {
         // If this was the PolicyServer, resume any held processes
         let was_policy = is_policy_server(p);
         crate::ipc::clear_policy_server(p);
+        // SYNTHOS-086 slice (d2): release the patch authority if
+        // the holder exited (PID-reuse resurrection — see
+        // clear_patch_authority).
+        crate::ipc::clear_patch_authority(p);
         if was_policy {
             crate::scheduler::resume_all_held_for_policy();
         }
@@ -605,6 +609,48 @@ fn send_to_console(caller: catalyst_verified::ProcessId, console_pid: u64,
 
 fn is_policy_server(pid: catalyst_verified::ProcessId) -> bool {
     crate::ipc::get_policy_server_pid() == Some(pid)
+}
+
+/// SYNTHOS-086 slice (d2): the live-patch control-plane authority
+/// gate. Returns true iff `pid` is the registered patch authority;
+/// otherwise prints the refusal evidence and returns false (the
+/// caller returns ERR_PERMISSION_DENIED). Fail-closed: with NO
+/// authority registered, every control-plane call is refused — the
+/// boot-time rotation path does not go through these syscalls
+/// (kernel_main calls rotation::rotate_cell directly), so refusing
+/// the un-registered state breaks nothing.
+///
+/// HONEST SCOPE (recorded per the slice plan): this gates WHO may
+/// call the control plane, not WHAT they may do. Image-level
+/// admission — the ML-DSA-44 signature (already enforced at
+/// staging, fail-closed since slice (d)) and a kernel-image
+/// contract-registry closure check — is separate; the contract
+/// closure check for kernel images is a further follow-up, NOT
+/// attempted here. Also note: the registration itself is
+/// first-registered-wins with no manifest/privilege prerequisite
+/// (the patch agent is manifest-less, like every example — the
+/// policy-server manifest check would be vacuous for it); the
+/// race for the slot is bounded by boot order, and a stolen slot
+/// fails the system CLOSED (the agent's registration errors out
+/// and it never stages).
+fn patch_authority_gate(pid: catalyst_verified::ProcessId, operation: &str) -> bool {
+    match crate::ipc::get_patch_authority_pid() {
+        Some(authority) if authority == pid => true,
+        Some(authority) => {
+            crate::serial_println!(
+                "PATCH AUTHORITY: PID {} refused {} (authority is PID {})",
+                pid.as_u64(), operation, authority.as_u64()
+            );
+            false
+        }
+        None => {
+            crate::serial_println!(
+                "PATCH AUTHORITY: PID {} refused {} (no patch authority registered)",
+                pid.as_u64(), operation
+            );
+            false
+        }
+    }
 }
 
 fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
@@ -874,10 +920,13 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
         // the next cell rotation. arg2 = data_ptr, arg3 = data_len
         // (the sys_spawn_data copy pattern). On any failure the
         // old image keeps running — staging is pure addition.
-        // HONEST GAP: not authority-gated (any process may call
-        // it); the patched image itself must be signed, but the
-        // TRIGGER is admission-control follow-up (slice (d)).
+        // SYNTHOS-086 slice (d2): AUTHORITY-GATED — only the
+        // registered patch authority may stage (the gap recorded
+        // in the (c2b)/(c3) notes is closed here).
         INFO_STAGE_CELL_IMAGE => {
+            if !patch_authority_gate(pid, "staging") {
+                return ERR_PERMISSION_DENIED;
+            }
             match crate::loader::cell_image::stage_image(arg2, arg3) {
                 Ok(()) => 0,
                 Err(_) => ERR_INVALID_ARGUMENT,
@@ -898,7 +947,13 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
         // rotation is therefore agent-driven from syscall context;
         // the boot-time rotation stays as the same-image fallback
         // (c1, unchanged).
+        // SYNTHOS-086 slice (d2): AUTHORITY-GATED — only the
+        // registered patch authority may trigger a rotation (the
+        // gap recorded in the (c2b)/(c3) notes is closed here).
         INFO_ROTATE_CELL => {
+            if !patch_authority_gate(pid, "rotation") {
+                return ERR_PERMISSION_DENIED;
+            }
             if !crate::loader::cell_image::staged() {
                 return ERR_INVALID_ARGUMENT;
             }
@@ -912,13 +967,46 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
         // (cell 0 only — enforced in migration::migrate_process);
         // the process is quiesced + snapshotted into the shared
         // migration slot and detached without resource cleanup.
-        // HONEST GAP: like staging/rotation, NOT capability-gated
-        // (any process may migrate any PID on its cell) — the
-        // admission-control follow-up (slice (d) tier).
+        // SYNTHOS-086 slice (d2): AUTHORITY-GATED on the CALLER
+        // too — only the registered patch authority may migrate
+        // (the gap recorded in the (c3) notes is closed here; the
+        // cell-0 restriction inside migrate_process stays as
+        // defense in depth).
         INFO_MIGRATE_PROCESS => {
+            if !patch_authority_gate(pid, "migration") {
+                return ERR_PERMISSION_DENIED;
+            }
             match crate::migration::migrate_process(arg2) {
                 Ok(()) => 0,
                 Err(_) => ERR_INVALID_ARGUMENT,
+            }
+        }
+        // SYNTHOS-086 slice (d2): register the caller as the
+        // live-patch control-plane authority (the policy-server
+        // pattern: first registration wins, later ones refused).
+        // The patch agent calls this BEFORE staging; the three
+        // control-plane subcommands above then check the gate
+        // FIRST. No manifest/privilege prerequisite — see the
+        // honest-scope note on patch_authority_gate.
+        INFO_REGISTER_PATCH_AUTHORITY => {
+            match crate::ipc::register_patch_authority(pid) {
+                Ok(()) => {
+                    crate::serial_println!("PATCH AUTHORITY: PID {} registered", pid.as_u64());
+                    0
+                }
+                Err(_) => {
+                    // First-registered-wins: a second registration
+                    // is refused (fail-closed — the incumbent keeps
+                    // the authority).
+                    let incumbent = crate::ipc::get_patch_authority_pid()
+                        .map(|p| p.as_u64())
+                        .unwrap_or(0);
+                    crate::serial_println!(
+                        "PATCH AUTHORITY: registration REFUSED (already PID {})",
+                        incumbent
+                    );
+                    ERR_OUT_OF_RESOURCES
+                }
             }
         }
         INFO_PCI_DEVICE_COUNT => {

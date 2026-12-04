@@ -13,6 +13,7 @@ const INFO_TRANSFER_SERVICE: u64 = 0x39;
 const INFO_STAGE_CELL_IMAGE: u64 = 0x3A;
 const INFO_ROTATE_CELL: u64 = 0x3B;
 const INFO_MIGRATE_PROCESS: u64 = 0x3C;
+const INFO_REGISTER_PATCH_AUTHORITY: u64 = 0x3D;
 
 pub fn register(name: &[u8]) -> Result<(), SyscallError> {
     let ret = unsafe {
@@ -126,6 +127,26 @@ pub fn rotate_cell() -> Result<(), SyscallError> {
         syscall::invoke(
             SYS_GET_INFO,
             INFO_ROTATE_CELL,
+            0, 0, 0, 0, 0,
+        )
+    };
+    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+}
+
+/// Register the caller as the live-patch control-plane authority
+/// (SYNTHOS-086 slice (d2)). First process to register wins; the
+/// staging / rotation / migration syscalls above are then callable
+/// ONLY by the registered PID. Call BEFORE stage_cell_image (the
+/// patch agent pattern: register -> stage -> migrate -> rotate).
+///
+/// # Errors
+/// Returns error if another process already holds the authority
+/// (fail-closed: the incumbent keeps it).
+pub fn register_patch_authority() -> Result<(), SyscallError> {
+    let ret = unsafe {
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_REGISTER_PATCH_AUTHORITY,
             0, 0, 0, 0, 0,
         )
     };
