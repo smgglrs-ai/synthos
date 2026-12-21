@@ -1,6 +1,6 @@
 id: "SYNTHOS-087"
 title: "Enable AP scheduling with lock-order hardening (pre-082-slice-d blocker)"
-status: planned
+status: done
 priority: medium
 effort: XL
 component: catalyst scheduler + smp + lock_order
@@ -52,6 +52,75 @@ description: |
     where true parallelism gets exercised; record as gauntlet-only
     coverage until then.
 notes: |
+  - 2026-12-21: DONE — audit-first enablement, all gauntlets green.
+    STAGE 1 (docs/AP_SCHEDULING_AUDIT.md — the deliverable): the
+    a966018 hazard RECONSTRUCTED — it was an honest statement of
+    an UNAUDITED discipline, not a known deadlock: a966018 itself
+    created the tight IPC->SCHED coupling (receive-blocks-holding-
+    IPC; send-unblocks-holding-IPC) and only_idle_remain held
+    SCHEDULER across SERVICE_REGISTRY — the kernel's only
+    ASCENDING pair. Audit verdict: the in-cell nesting graph is
+    ACYCLIC (six edges, no reverse partners); with one CPU per
+    cell every cell-lock instance has exactly one possible holder
+    CPU; the only cross-CPU locks (cell-protocol spinlock,
+    APIC_VIRT_ADDR, KEYBOARD_STATE) are leaf globals never held
+    across another acquisition — NO unguarded cross-CPU inversion
+    exists on the boot topology (pair tables in the audit doc).
+    Per-CPU state verified by construction (PENDING_TICKS,
+    per_cpu_current/quantum, GS slots). The cross-CPU wake hazard
+    reduces to cross-CELL wakes, already owner-gated (085-d).
+  - 2026-12-21: STAGE 2 HARDENING (only what the audit demanded):
+    (1) only_idle_remain no longer holds SCHEDULER across
+    SERVICE_REGISTRY (collect-then-probe; reorder, never a big
+    lock). (2) the TLA+ WITNESS: SchedulerIPC_LockOrder.tla
+    extended with the Unguarded constant, the a966018-era
+    negative-control action, and NoOppositeOrderWait (the
+    cross-CPU AB-BA witness). GUARDED: exhaustive 222,794,840
+    distinct states / depth 169 / 66 min, ZERO errors. NEGATIVE
+    CONTROL: violated at depth 19 — the genuine mutual-wait
+    (cpu1 holds IPC at SendMaybeUnblock, cpu2 holds SCHED at
+    ExitIpcAcquire, both blocked). The discipline is
+    load-bearing. (3) cell-1 PID-0 hygiene: reset_to_idle in
+    ensure_cell_tables (all builds — the c3 gen2 fix generalized;
+    without it the first schedule() on a fresh cell wedges).
+  - 2026-12-21: STAGE 3 ENABLE (global, documented choice):
+    kernel_main calls enable_scheduling() after the boot gauntlet;
+    the gen2 rotation-scoped self-enable stays (a replacement
+    image never runs kernel_main). EVIDENCE via boot-time
+    kernel-autonomous migration: the ESP MIGRANT.POLY loaded
+    kernel-side (load_program_into extraction, rollback-on-
+    failure), migrated to cell 1 pre-start_scheduler, intaken by
+    the gated loop's poll (gated-only, deliberately, so a mid-run
+    record is never stolen from a replacement image's ap_init
+    intake): 'MIGRATION: process 2 detached' -> 'CELL 1: process 2
+    migrated in' -> 'SMP: AP scheduling enabled (SYNTHOS-087)' ->
+    'CELL 1: scheduled migrated process 2' -> 'CELL 0: AP
+    scheduling evidence confirmed'. -smp 1 boots skip the block.
+  - 2026-12-21: STAGE 4 GAUNTLETS: cells chain x2 consecutive
+    (+a third) green, standard boot green, RT deadlines green
+    (3/3 zero misses), process-limit spawn storm green (58@1G /
+    90@3G), MNIST green, host tests green (38+34+6). One
+    interleave flake debugged forward (run #2: the BSP's
+    post-rollback line byte-interleaved with the resumed
+    migrant's heartbeat — the 089 line-atomic gap again; fixed
+    per precedent with cell-1-side roundtrip_evidence assertions,
+    since cell 1's ping handler and the migrant share one core
+    and never interleave).
+  - 2026-12-21: HONEST GAPS: TCG does not truly parallelize —
+    the argument is static + model-checked; gauntlet-only coverage
+    until 071 hardware. MULTI-AP CELLS (-smp 3+): one-CPU-per-cell
+    argument gone, the wake hazard re-opens — re-run the audit
+    before enabling; no gauntlet exercises it. Line-atomic serial
+    (089 gap) — residual BSP-side flake risk (~1 in 5 observed,
+    hardened to cell-1-side assertions). MIGRANT.POLY absence
+    degrades gracefully.
+  - 2026-12-21: 088 HANDOFF: cell 1 has a live scheduler with a
+    real process — per-cell admission tests run against a
+    non-empty cell 1 with no new scaffolding; the boot-migration
+    path is the template for placing test workloads on cell 1;
+    rt_* state is per-cell already (per-cell budget assertions
+    suffice); the negative-control TLA+ flow is the 088
+    admission-ordering witness pattern.
   - 2026-11-30: Filed from the SYNTHOS-082 slice-(d) evaluation. The
     evaluation found AP scheduling to be the dominant unknown —
     bigger than slice (d) itself — and correctly sequenced as its
