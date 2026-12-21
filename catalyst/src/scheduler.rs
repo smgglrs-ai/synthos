@@ -1235,6 +1235,27 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     }
 }
 
+/// SYNTHOS-086 slice (e)-rollback: undo a spawn that failed AFTER
+/// registration (binary load / user-stack allocation) — found by
+/// the rollback gauntlet, where the primer RETRIES spawn_data
+/// under load and every post-registration failure used to leak a
+/// held-for-policy zombie entry plus its cloned PT-tree frames
+/// (the PT pool drained, the scheduler wedged on a contextless
+/// entry). The process NEVER RAN: no user context, no IPC state
+/// worth keeping — mark it dead (clears held_for_policy, preserves
+/// cr3) and reclaim the slot IMMEDIATELY (frees the whole PT tree
+/// now rather than lazily on PID reuse — the slot may never be
+/// reused).
+pub fn abandon_failed_spawn(pid: ProcessId) {
+    // The pool was init'd before the failure — return its backing
+    // pages (the sys_exit discipline: pools are plain data here,
+    // we run on the SPAWNER's stack, never the victim's).
+    crate::process_pools::cleanup(pid);
+    mark_dead(pid);
+    reclaim_dead_slot(pid);
+    crate::ipc::unregister_process(pid);
+}
+
 /// Register a process with its page table root (CR3)
 pub fn register_process(pid: ProcessId, cr3: u64) -> Result<(), &'static str> {
     reclaim_dead_slot(pid);

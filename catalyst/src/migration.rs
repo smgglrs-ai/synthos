@@ -140,6 +140,58 @@ pub fn note_scheduled(pid: ProcessId) {
     }
 }
 
+/// SYNTHOS-086 slice (e)-rollback: re-attach a migrated process
+/// to CELL 0's scheduler after a failed rotation was rolled back
+/// onto the OLD image. Mirrors [`intake`] but runs on the
+/// AUTHORITY cell (the caller is the BSP mid-rollback): the
+/// process's tables/stacks were never freed — the c3 detach
+/// NULLED the descriptors on cell 0's entry, so the re-attach
+/// registers on a FRESH entry exactly like intake does. The
+/// record comes from the kernel-side ROLLBACK COPY (the shared
+/// slot was consumed by the failed image's intake — or by this
+/// rotation's own intake attempt).
+///
+/// The load-bearing step is the same as intake's: re-point the
+/// migrant's KERNEL page-table mappings at THIS image — the
+/// failed image's intake may have patched them at ITSELF, and
+/// the process must take its next syscall on the OLD image's
+/// code with the OLD image's GS.
+///
+/// Honest gap: this path is implemented but NOT exercised by the
+/// gauntlet (the bad-image negative control deliberately
+/// migrates nobody — the migration slot is empty for the bad
+/// rotation, so the rollback has no record to re-attach).
+/// Exercising it needs a second trivial process migrated in the
+/// bad phase — the follow-up.
+pub fn reattach_rollback(
+    rec: &crate::shared_region::MigrationRecord,
+) -> Result<(), &'static str> {
+    // Restrict to cell 0, the authority (the rollback sequence
+    // runs on the BSP).
+    if crate::cells::id() != 0 {
+        return Err("rollback re-attach is authority-only");
+    }
+    if crate::scheduler::register_migrated(rec).is_err() {
+        log_info!("CELL 0: rollback re-attach REFUSED (pid ");
+        crate::kprint::print_u64(rec.pid);
+        log_info!(")\n\r");
+        return Err("re-attach refused (slot occupied or PID invalid)");
+    }
+    // Re-register with cell 0's IPC tables (same rationale as
+    // intake: keep "every active pid is ipc-known" locally true).
+    let _ = crate::ipc::register_process(ProcessId::new(rec.pid));
+
+    // Re-point the kernel mappings at THIS (old) image.
+    unsafe { patch_kernel_mappings(rec.cr3) };
+
+    log_info!("CELL 0: process ");
+    crate::kprint::print_u64(rec.pid);
+    log_info!(" re-attached after rollback (cr3=0x");
+    crate::kprint::print_hex(rec.cr3);
+    log_info!(")\n\r");
+    Ok(())
+}
+
 /// Re-point a migrated address space's KERNEL mappings at THIS
 /// image. SYNTHOS-086 slice (c3), the critical detail.
 ///
@@ -178,8 +230,10 @@ pub fn note_scheduled(pid: ProcessId) {
 /// SAFETY: `migrant_cr3` must be a present PML4 frame whose
 /// PML4[0] chain has the clone_page_tables_for_process shape
 /// (per-process PDPT0 with per-process PD0); the current CR3
-/// must be this image's kernel PML4. Both hold at intake.
-unsafe fn patch_kernel_mappings(migrant_cr3: u64) {
+/// must be this image's kernel PML4. Both hold at intake, and
+/// both hold at the rollback re-attach (the BSP never leaves the
+/// old image's PML4 — slice (e)-rollback).
+pub(crate) unsafe fn patch_kernel_mappings(migrant_cr3: u64) {
     const USER_PD_START: usize =
         (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize;
     const USER_PD_END: usize = ((crate::loader::polymer::USER_MIN_VADDR

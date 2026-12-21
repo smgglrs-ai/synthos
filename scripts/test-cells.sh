@@ -64,6 +64,23 @@ if [ $NO_BUILD -eq 0 ]; then
     fi
     echo "✓ catalyst-gen2.poly created and signed ($(ls -lh catalyst-gen2.poly | awk '{print $5}'))"
 
+    # SYNTHOS-086 slice (e)-rollback: the NEGATIVE-CONTROL image —
+    # gen2 + a deliberate boot hang at ap_init's top (feature
+    # badboot = ["gen2"]). Same chain: build (overwrites the gen2
+    # target — the gen2 poly is already on disk), sign, embed in
+    # the patch agent alongside the good image.
+    echo "=== Building badboot (negative-control) catalyst image ==="
+    (cd catalyst && cargo build --features badboot 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    (cd catalyst && cargo build --features badboot 2>&1 | tail -1)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link target/x86_64-synthos-catalyst/debug/catalyst \
+        -o catalyst-badboot.poly --sign examples/test.key 2>&1 | grep -E "Successfully" || true
+    if [ ! -s catalyst-badboot.poly ]; then
+        echo "✗ CELL TEST FAILED: catalyst-badboot.poly was not produced"
+        exit 1
+    fi
+    echo "✓ catalyst-badboot.poly created and signed ($(ls -lh catalyst-badboot.poly | awk '{print $5}'))"
+
     echo "=== Building patch agent ==="
     (cd examples/live-upgrade/patch_agent && \
      cargo build --release --target ../../../x86_64-synthos-catalyst.json \
@@ -120,6 +137,12 @@ echo "=== SYNTHOS-085 cell gauntlet: boot test (includes gauntlet) ==="
 # test-catalyst-boot.sh — other gauntlets share that script and
 # must keep their boots unchanged).
 export SYNTHOS_CELLS_PATCHED_ROTATION=1
+# SYNTHOS-086 slice (e)-rollback: the agent embeds TWO signed kernel
+# images (gen2 + badboot, ~1.2 MB through the per-page disk-read
+# path) and the boot runs TWO patched rotations plus the bounded
+# bad-rotation window and the rollback — 300 s instead of the
+# 120 s default (see test-catalyst-boot.sh).
+export SYNTHOS_BOOT_TIMEOUT_TICKS=600
 ./scripts/test-catalyst-boot.sh "${ARGS[@]}"
 
 echo ""
@@ -276,6 +299,69 @@ grep -q "drain protocol carried" "$SERIAL" \
     || fail "drain carry-over evidence missing"
 
 # =====================================================================
+# SYNTHOS-086 slice (e)-rollback: ROLLBACK RESIDENCY + the STABILITY
+# GATE + the NEGATIVE CONTROL. After the good (gen3) rotation passes
+# its stability gate, the patch agent stages the SIGNED badboot
+# image (gen2 + a deliberate boot hang at ap_init's top) and
+# rotates AGAIN (generation 4). The bad image must NEVER come
+# healthy: its timer never runs (IF never enabled), the rotation's
+# bounded health window times out, and the kernel engages the
+# ROLLBACK — cell 1 is restored onto the previous (gen2) image,
+# health returns ONLINE, the channel round trip is re-proven in the
+# restored epoch, and the SYSTEM survives (cell 0 unaffected).
+# HONEST GAP (recorded in the item): the bad-rotation phase
+# migrates NOBODY — the migrant's fate is process-level rollback's
+# follow-up; the c3 migration assertions above already prove
+# migration works across a GOOD rotation.
+# =====================================================================
+grep -q "CELL 0: rollback residency ARMED" "$SERIAL" \
+    || fail "the rotation never armed the rollback residency window"
+grep -q "CELL 0: rollback residency window CLOSED (stability gate passed)" "$SERIAL" \
+    || fail "the good rotation never closed its rollback window (stability gate)"
+grep -q "PATCHAGENT: staging badboot image (" "$SERIAL" \
+    || fail "patch agent never staged the badboot image"
+grep -q "CELL 0: rotation begin (generation 3 -> 4)" "$SERIAL" \
+    || fail "the bad-image rotation never began"
+grep -q "GEN3-BAD: deliberate boot hang (rollback gauntlet)" "$SERIAL" \
+    || fail "the badboot image's hang marker missing (bad image never booted?)"
+if grep -q "BAD IMAGE CAME ONLINE" "$SERIAL"; then
+    fail "the BAD image came online (the stability gate is broken)"
+fi
+if grep -q "BADBOOT STAGE_FAILED" "$SERIAL"; then
+    fail "the badboot image was refused at staging (negative control broken)"
+fi
+grep -q "CELL 0: ROLLBACK engaged — old image restored" "$SERIAL" \
+    || fail "the rollback never engaged (stability-gate timeout did not fire)"
+grep -q "CELL 0: rollback trampoline restored" "$SERIAL" \
+    || fail "the rollback never restored the stashed trampoline slots"
+grep -q "CELL 0: rollback re-SIPI complete" "$SERIAL" \
+    || fail "the rollback never re-SIPI'd the old image"
+grep -q "post-rollback round trip (payload=0x00000000feedc0d3)" "$SERIAL" \
+    || fail "post-rollback round trip not proven on the restored image"
+grep -q "ROLLBACK COMPLETE (generation 3 restored)" "$SERIAL" \
+    || fail "the rollback never completed (old image not restored + proven)"
+grep -q "PATCHAGENT: bad-image rotation rolled back" "$SERIAL" \
+    || fail "patch agent did not observe the rollback"
+# BONUS EVIDENCE beyond the design's floor: the design expected the
+# migrant to DIE with the quiesced gen2 image ("rollback restores the
+# cell, not migrated processes" — the recorded honest gap). In fact
+# the restored gen2 image re-runs ap_init over PERSISTED statics (a
+# re-SIPI does not re-zero BSS): its scheduling gate stays open, its
+# tables once-flags stay set, and the BLOCKED migrant (mid-sleep at
+# the quiesce) RESUMES on the restored image — the last "MIGRANT:
+# alive" line lands AFTER the ROLLBACK COMPLETE line.
+RBL_LINE=$(grep -n "ROLLBACK COMPLETE" "$SERIAL" | tail -1 | cut -d: -f1)
+ML_LINE=$(grep -n "MIGRANT: alive" "$SERIAL" | tail -1 | cut -d: -f1)
+if [ -z "$RBL_LINE" ] || [ -z "$ML_LINE" ] || [ "$ML_LINE" -le "$RBL_LINE" ]; then
+    fail "migrant did not resume on the restored image (last alive line $ML_LINE vs rollback-complete line $RBL_LINE)"
+fi
+# The system recovered: cell 1's health returned ONLINE after the
+# rollback (>= 4 ONLINE lines: recovery, c1 rotation, good patched
+# rotation, rollback restore).
+grep -c "CELL 1 health: ONLINE" "$SERIAL" | grep -q "^[4-9]" \
+    || fail "no post-rollback ONLINE transition (need >= 4 ONLINE lines)"
+
+# =====================================================================
 # SYNTHOS-086 slice (d2): the AUTHORITY GATE on the live-patch
 # control plane. The patch agent registers as the authority
 # (first-registered-wins), and the rogue — an unprivileged process
@@ -313,5 +399,10 @@ echo "✓       and PROCESS MIGRATION (trivial process detached on cell 0, regis
 echo "✓       + scheduled + STILL RUNNING on the patched image)"
 echo "✓       and the CHANNEL DRAIN PROTOCOL (in-flight message carried across"
 echo "✓       the rotation boundary)"
+echo "✓       and ROLLBACK RESIDENCY + the STABILITY GATE (old image stashed"
+echo "✓       resident; good rotation closes the window; the BAD-IMAGE negative"
+echo "✓       control never comes healthy, the gate times out, the ROLLBACK"
+echo "✓       restores the old image and re-proves health + round trip — and"
+echo "✓       the migrated process RESUMES on the restored image)"
 echo "✓       and the AUTHORITY GATE (patch agent registered as the patch"
 echo "✓       authority; the rogue's unprivileged rotation REFUSED)"

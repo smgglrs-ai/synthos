@@ -83,14 +83,17 @@ fn print_str(s: &[u8]) {
 }
 
 fn print_u64(val: u64) {
-    let mut buf = [b'0'; 10];
+    // 20 digits max (u64); SYNTHOS-086 slice (e)-rollback: the
+    // old 10-byte buffer silently TRUNCATED syscall error codes
+    // (0xFFFF...FFFB printed as "709551611", hiding the real
+    // OutOfResources failure during rollback bring-up).
+    let mut buf = [b'0'; 20];
     let mut v = val;
     if v == 0 { process::debug_print(b"0").ok(); return; }
-    let mut i = 9;
+    let mut i = 19;
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
         i -= 1;
     }
     process::debug_print(&buf[i + 1..]).ok();
@@ -103,14 +106,17 @@ fn print_name(name: &[u8; 16]) {
 
 // Virtual address for the program load buffer
 const LOAD_BUF_BASE: u64 = 0x210_0000;
-// SYNTHOS-086 slice (c2c): 256 pages (1MB) per file — the patch
+// SYNTHOS-086 slice (c2c): 384 pages (1.5MB) per file — the patch
 // agent embeds the ~600KB signed gen2 kernel poly and must be
 // spawnable from disk (128 pages silently refused it; the disk
 // discovery just skips a program whose read fails). The buffer
 // lives in the user identity hole ([33MB, 48MB) budget), and only
 // the ACTUAL per-file pages are consumed (LOAD_BUF_NEXT bumps by
 // pages_needed, not by the cap).
-const LOAD_BUF_PAGES: u64 = 256;
+// SYNTHOS-086 slice (e)-rollback: raised 256 -> 384 pages — the
+// agent now embeds TWO signed kernel images (gen2 + badboot,
+// ~1.2MB total).
+const LOAD_BUF_PAGES: u64 = 384;
 static mut LOAD_BUF_NEXT: u64 = LOAD_BUF_BASE;
 
 fn spawn_from_disk(name: &[u8]) -> bool {
@@ -177,11 +183,37 @@ fn spawn_from_disk(name: &[u8]) -> bool {
     let data = unsafe {
         core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
     };
-    if process::spawn_data(data).is_ok() {
-        true
-    } else {
-        dbg_fail(b"spawn_data")
+    // SYNTHOS-086 slice (e)-rollback: RETRY on transient resource
+    // exhaustion — the flood/churn gauntlet programs hold the
+    // process table (and frames) at a peak while the primer's
+    // disk scan runs, and a spawn that lands in the peak used to
+    // be silently SKIPPED (the agent's bigger embedded image —
+    // two kernel polys now — slows the scan into the peak).
+    // Bounded: 200 x 50ms = 10s per program, then give up (the
+    // skip behavior stands for genuinely broken programs).
+    let mut spawned = false;
+    for _attempt in 0..200 {
+        match process::spawn_data(data) {
+            Ok(_) => { spawned = true; break; }
+            Err(e) if e == libsynthos::SyscallError::OutOfResources => {
+                process::sleep(5); // 50ms
+            }
+            Err(e) => {
+                print_str(b"[PRIMER] spawn_from_disk(");
+                process::debug_print(name).ok();
+                print_str(b") FAILED: spawn_data (code=");
+                print_u64(e.code());
+                print_str(b")\n");
+                break;
+            }
+        }
     }
+    if !spawned {
+        print_str(b"[PRIMER] spawn_from_disk(");
+        process::debug_print(name).ok();
+        print_str(b") FAILED: spawn_data (resource-exhausted retries exhausted)\n");
+    }
+    spawned
 }
 
 /// Parse a ProcessManifest's service graph fields from raw manifest bytes.

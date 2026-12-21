@@ -71,6 +71,21 @@ impl SyscallError {
             _ => None,  // Not an error
         }
     }
+
+    /// The raw syscall error code (SYNTHOS-086 slice (e)-rollback:
+    /// user-side diagnostics — the primer prints it on
+    /// spawn_data failure instead of an opaque boolean).
+    pub fn code(&self) -> u64 {
+        match self {
+            SyscallError::InvalidSyscall => 0xFFFF_FFFF_FFFF_FFFF,
+            SyscallError::InvalidCapability => 0xFFFF_FFFF_FFFF_FFFE,
+            SyscallError::PermissionDenied => 0xFFFF_FFFF_FFFF_FFFD,
+            SyscallError::InvalidArgument => 0xFFFF_FFFF_FFFF_FFFC,
+            SyscallError::OutOfResources => 0xFFFF_FFFF_FFFF_FFFB,
+            SyscallError::ManifestDenied => 0xFFFF_FFFF_FFFF_FFFA,
+            SyscallError::Unknown(v) => *v,
+        }
+    }
 }
 
 impl fmt::Display for SyscallError {

@@ -22,8 +22,19 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
     };
 
     if crate::scheduler::register_process_held(new_pid, process_cr3).is_err() {
+        // SYNTHOS-086 slice (e)-rollback: registration failed — free
+        // the freshly cloned PT tree immediately (it previously
+        // leaked: nothing referenced it and the PID slot was never
+        // taken, so the lazy reclaim could never see it).
+        unsafe { crate::paging::free_process_page_tables(process_cr3); }
         return ERR_OUT_OF_RESOURCES;
     }
+
+    // SYNTHOS-086 slice (e)-rollback: from here on the process is
+    // REGISTERED — every failure below must abandon_failed_spawn
+    // (a half-spawned entry used to leak: held-for-policy zombie,
+    // PT frames, pool pages — found by the rollback gauntlet's
+    // spawn retry under load).
 
     if crate::ipc::register_process(new_pid).is_err() {
         crate::serial_println!("SYS_SPAWN: Failed to register with IPC");
@@ -68,10 +79,16 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
                     }
                     new_pid.as_u64()
                 }
-                Err(_) => ERR_OUT_OF_RESOURCES,
+                Err(_) => {
+                    crate::scheduler::abandon_failed_spawn(new_pid);
+                    ERR_OUT_OF_RESOURCES
+                }
             }
         }
-        Err(_) => ERR_OUT_OF_RESOURCES,
+        Err(_) => {
+            crate::scheduler::abandon_failed_spawn(new_pid);
+            ERR_OUT_OF_RESOURCES
+        }
     }
 }
 

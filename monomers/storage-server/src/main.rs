@@ -632,7 +632,20 @@ pub extern "C" fn _start() -> ! {
 
                 // Map the caller's physical page into our address space
                 // Use a high user address to avoid conflicting with identity-mapped 2MB pages
-                const XFER_VADDR: u64 = 0x210_0000; // SYNTHOS-080: user workspace moved above 16MB
+                // SYNTHOS-086 slice (e)-rollback: moved 0x2100000 ->
+                // 0x2300000. The old base COLLIDED with the NVMe DMA
+                // buffer's fixed mapping (blkio::SHARED_BUF_VADDR =
+                // 0x2200000): any file >= 256 pages (1MB) extended the
+                // transfer window OVER the DMA vaddr — the map loop
+                // re-pointed it at the caller's frames (tail blocks
+                // read garbage) and the unmap cleanup DESTROYED the
+                // DMA mapping (the next block read page-faulted the
+                // server). Found by the rollback gauntlet: its patch
+                // agent is ~1.2MB (two embedded kernel images) — the
+                // first file ever to cross 256 pages. 0x2300000 leaves
+                // 13MB of window below the 48MB user-hole ceiling —
+                // far beyond the primer's 384-page per-file cap.
+                const XFER_VADDR: u64 = 0x230_0000;
                 let num_pages = ((max_len + 4095) / 4096) as u64;
                 let frame_idx = phys_addr / 4096;
                 let flags: u64 = 0x8000000000000007; // PRESENT | WRITABLE | USER | NO_EXECUTE

@@ -164,11 +164,32 @@ if [ -x "$SYNTHFS_TOOL" ]; then
     done
 
     # Test programs and examples
-    for dir in examples/stress examples/memory examples/capabilities \
-               examples/heap examples/services examples/drivers \
-               examples/spawn examples/filesystem examples/storage \
-               examples/security examples/network examples/display \
-               examples/manifest examples/input examples/shm examples/rt; do
+    # SYNTHOS-086 slice (e)-rollback: the CELLS gauntlet's disk
+    # drops the spawn-storm programs (examples/stress = flood/
+    # churn, examples/spawn, examples/rt) — the patch agent is
+    # now ~1.2MB (two embedded kernel images) and its spawn
+    # contended with the storm's process-table/frame peak: the
+    # primer's spawn_data hit resource exhaustion and the disk
+    # scan SKIPPED the agent entirely (the rotation never ran).
+    # The cells gauntlet asserts nothing on those programs, and
+    # the inverse perturbation is already gated the same way
+    # (the rotation must not perturb the RT gauntlets' boots —
+    # see the SYNTHOS_CELLS_PATCHED_ROTATION note above); their
+    # load must not perturb the rotation gauntlet either.
+    if [ -n "$SYNTHOS_CELLS_PATCHED_ROTATION" ]; then
+        EXAMPLE_DIRS="examples/memory examples/capabilities \
+                      examples/heap examples/services examples/drivers \
+                      examples/filesystem examples/storage \
+                      examples/security examples/network examples/display \
+                      examples/manifest examples/input examples/shm"
+    else
+        EXAMPLE_DIRS="examples/stress examples/memory examples/capabilities \
+                      examples/heap examples/services examples/drivers \
+                      examples/spawn examples/filesystem examples/storage \
+                      examples/security examples/network examples/display \
+                      examples/manifest examples/input examples/shm examples/rt"
+    fi
+    for dir in $EXAMPLE_DIRS; do
         for poly in "$PROJECT_ROOT"/$dir/*/*.poly; do
             [ -f "$poly" ] || continue
             name=$(basename "$poly")
@@ -344,11 +365,17 @@ else
     # SYNTHOS-086 slice (c2c): 240 ticks (120 s) — the cells gauntlet's
     # patched rotation (agent staging + second rotation) pushes the full
     # standard-disk boot past the old 60 s cap.
+    # SYNTHOS-086 slice (e)-rollback: the cap is now ENV-PARAMETERIZED
+    # (SYNTHOS_BOOT_TIMEOUT_TICKS, 0.5 s per tick) — the rollback gauntlet
+    # embeds TWO kernel images in the patch agent (~1.2 MB through the
+    # per-page disk-read path) plus a second staging and the bounded
+    # bad-rotation window, pushing past the 120 s default.
+    BOOT_TIMEOUT_TICKS="${SYNTHOS_BOOT_TIMEOUT_TICKS:-240}"
     qemu-system-x86_64 "${QEMU_ARGS[@]}" > "$TMPDIR/serial.log" 2>&1 &
     QEMU_PID=$!
 
-    # Wait up to 120s for QEMU to exit, then check serial for results
-    for _tick in $(seq 1 240); do
+    # Wait up to the timeout for QEMU to exit, then check serial for results
+    for _tick in $(seq 1 "$BOOT_TIMEOUT_TICKS"); do
         kill -0 $QEMU_PID 2>/dev/null || break
         sleep 0.5
     done

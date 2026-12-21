@@ -110,6 +110,18 @@ pub fn take_staged() -> Option<(u64, u64)> {
     ))
 }
 
+/// SYNTHOS-086 slice (e)-rollback: drop the staged image's
+/// grant-block RESERVATION RECORD after a rollback abandons the
+/// image (so the rotation handoff written by the next
+/// reset_cell_for_rotation does not tell the restored image to
+/// reserve a block it must skip). The block itself stays marked
+/// used in the LIVE allocator (abandoned, never freed — the
+/// cross-cell-free honest gap, unchanged).
+pub fn forget_image_block() {
+    IMAGE_BLOCK_BASE.store(0, Ordering::Release);
+    IMAGE_BLOCK_FRAMES.store(0, Ordering::Release);
+}
+
 /// Staging failure reasons (serial evidence + syscall error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageError {

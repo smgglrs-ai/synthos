@@ -162,7 +162,19 @@ pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
     .load(Ordering::Relaxed) as u64;
     // A patched boot re-carves everything from a fresh image —
     // give it a longer budget than the same-image re-SIPI.
-    let wait_cap: u32 = if crate::loader::cell_image::staged() { 5000 } else { 1000 };
+    // SYNTHOS-086 slice (e)-rollback: the armed-rollback window
+    // ALSO implies a fresh-image boot (the rotation just steered
+    // the trampoline onto a staged image, whose AP_STARTED this
+    // image cannot observe — the heartbeat is the only signal;
+    // the same holds for the ROLLBACK re-SIPI, which stays armed
+    // until the rollback completes).
+    let wait_cap: u32 = if crate::loader::cell_image::staged()
+        || crate::rotation::rollback_armed()
+    {
+        5000
+    } else {
+        1000
+    };
 
     let mut waited = 0u32;
     loop {
@@ -287,6 +299,27 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     #[cfg(feature = "gen2")]
     {
         crate::serial_println!("GEN2: ap_entry reached (patched image boot)");
+    }
+
+    // SYNTHOS-086 slice (e)-rollback: the NEGATIVE-CONTROL image
+    // (badboot = gen2 + this gate) — a deliberately BROKEN
+    // replacement that never comes healthy, proving the rotation
+    // sequence's STABILITY GATE and ROLLBACK are load-bearing.
+    // Placement is at ap_init's very top, BEFORE per-CPU setup,
+    // the grant install, and especially BEFORE the APIC/timer
+    // bring-up: with IF never enabled the timer never runs, the
+    // shared heartbeat NEVER advances, and the authority's
+    // health-wait window is guaranteed to time out (the rollback
+    // trigger) deterministically — a hang further down (e.g. at
+    // the schedule loop) would race the monitor's ONLINE
+    // transition instead.
+    #[cfg(feature = "badboot")]
+    {
+        crate::serial_println!("GEN3-BAD: deliberate boot hang (rollback gauntlet)");
+        x86_64::instructions::interrupts::disable();
+        loop {
+            x86_64::instructions::hlt();
+        }
     }
 
     let apic_id = acpi::get_cpu_info(cpu_idx)

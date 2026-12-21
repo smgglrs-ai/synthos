@@ -957,8 +957,18 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if !crate::loader::cell_image::staged() {
                 return ERR_INVALID_ARGUMENT;
             }
-            match crate::rotation::rotate_cell(3, true) {
+            // SYNTHOS-086 slice (e)-rollback: the generation is
+            // now counted (rotate_patched) — the gauntlet runs a
+            // SECOND patched rotation (the bad-image negative
+            // control) in the same boot; the c2b hardcoded 3 was
+            // the honest gap this closes for the agent tier.
+            match crate::rotation::rotate_patched() {
                 Ok(()) => 0,
+                // A SUCCESSFUL rollback also lands here: the
+                // rotation's goal (the replacement live) failed,
+                // the system was restored — the kernel serial
+                // ("ROLLBACK engaged" / "ROLLBACK COMPLETE") is
+                // the authoritative evidence.
                 Err(_) => ERR_OUT_OF_RESOURCES,
             }
         }

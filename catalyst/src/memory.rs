@@ -579,6 +579,53 @@ pub fn install_grant_from_handoff(
     Ok(())
 }
 
+/// SYNTHOS-086 slice (e)-rollback: after a successful PATCHED
+/// rotation, the AUTHORITY adopts the replacement image's LIVE
+/// grant allocator as its own view of the target cell's grant.
+///
+/// WHY: the two images' views have DIVERGED — the replacement
+/// self-bootstrapped a fresh `DynamicPageFrameAllocator` AT THE
+/// GRANT BASE (see install_grant_from_handoff) and allocates
+/// from it, while the authority's own view is the boot-time one
+/// (provisioned from cell 0's grant at memory::init). A LATER
+/// staging (the bad-image negative control stages WHILE the
+/// patched image runs) that allocates through the authority's
+/// stale view would hand out frames the live image is using —
+/// its TSS stacks, its tables — corrupting the running cell for
+/// the wrong reason. Adopting re-points the authority's
+/// CELLS[cell] allocator at the live struct, so staging
+/// allocates from the SAME bitmap the running image allocates
+/// from.
+///
+/// HONEST GAP (recorded): the authority's per-cell Mutex and the
+/// replacement's per-cell Mutex now guard the SAME underlying
+/// struct through TWO different locks — no mutual exclusion
+/// between images. Safe in the rotation flow by protocol
+/// ordering (the authority only allocates from the rotated
+/// cell's grant during STAGING, and the replacement never
+/// allocates while its cell is being rotated), but a structurally
+/// sound cross-image allocator lock (shared-region lock word, the
+/// CellProtocol discipline) is the follow-up. Also assumes the
+/// allocator struct layout is identical across images (same
+/// crate, one serial-line feature delta — the image ABI note in
+/// loader/cell_image.rs).
+pub fn adopt_rotation_grant(cell_id: usize) -> Result<(), &'static str> {
+    if crate::cells::id() != 0 {
+        return Err("only the authority adopts a rotated grant");
+    }
+    if cell_id == 0 || cell_id >= crate::cells::MAX_CELLS {
+        return Err("cannot adopt the authority's own grant");
+    }
+    let cell = crate::cells::for_cpu(cell_id);
+    let base = cell.frame_base_addr.load(Ordering::Acquire);
+    if base == 0 {
+        return Err("target grant was never installed");
+    }
+    let alloc_ptr = crate::paging::phys_to_virt(base) as *mut DynamicPageFrameAllocator;
+    *cell.frame_allocator.lock() = Some(AllocatorPtr(alloc_ptr));
+    Ok(())
+}
+
 /// SYNTHOS-086 slice (c2a): install a cell's PT pool from the
 /// rotation handoff block. Mirrors memory::init's pool seeding:
 /// the PageFrameAllocator struct comes from the cell's JUST-

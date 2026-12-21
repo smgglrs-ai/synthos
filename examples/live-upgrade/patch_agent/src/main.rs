@@ -1,4 +1,4 @@
-//! Patch agent — SYNTHOS-086 slice (c2c).
+//! Patch agent — SYNTHOS-086 slices (c2c)/(c3)/(e)-rollback.
 //!
 //! The user-space half of the patched-image rotation gauntlet:
 //!
@@ -18,16 +18,29 @@
 //!      sequence (quiesce-ack -> state reset -> trampoline slot
 //!      override -> re-SIPI) and cell 1 reboots INTO THE GEN2
 //!      IMAGE — its serial marker ("CELL 1: PATCHED IMAGE online")
-//!      proves different code is running on the rotated core.
+//!      proves different code is running on the rotated core;
+//!   4. SYNTHOS-086 slice (e)-rollback — the NEGATIVE CONTROL:
+//!      after the good rotation's stability window passes (the
+//!      kernel closes the rollback residency window on success),
+//!      stage the SIGNED badboot image (gen2 + a deliberate
+//!      boot hang at ap_init's top) and rotate AGAIN. The bad
+//!      image must NEVER come healthy: the kernel's stability
+//!      gate times out and the ROLLBACK fires — cell 1 is
+//!      restored onto the previous image, the channel round
+//!      trip is re-proven, and the SYSTEM survives. This phase
+//!      deliberately migrates NOBODY (the migrant stays on cell
+//!      1 under the gen2 image until the bad rotation quiesces
+//!      it — process-level rollback is the recorded honest gap).
 //!
 //! The agent itself is UNSIGNED (like every example — absent
-//! manifest = unrestricted); the IMAGE it embeds is signed. A
+//! manifest = unrestricted); the IMAGES it embeds are signed. A
 //! corrupted or unsigned embedded image is refused by the kernel
 //! and the old image keeps running (the fail-closed path).
 //!
-//! Build order matters (scripts/test-cells.sh): the gen2 poly is
-//! built from a `--features gen2` catalyst BEFORE this crate
-//! compiles, because the poly is embedded via include_bytes!.
+//! Build order matters (scripts/test-cells.sh): the gen2 and
+//! badboot polys are built from feature-flagged catalyst builds
+//! BEFORE this crate compiles, because the polys are embedded
+//! via include_bytes!.
 
 #![no_std]
 #![no_main]
@@ -39,6 +52,12 @@ use libsynthos::{process, services};
 /// (include_bytes is relative to THIS file: src/ -> patch_agent ->
 /// live-upgrade -> examples -> repo root.)
 const GEN2_POLY: &[u8] = include_bytes!("../../../../catalyst-gen2.poly");
+
+/// SYNTHOS-086 slice (e)-rollback: the signed badboot image (gen2
+/// + a deliberate boot hang at ap_init's top) — the NEGATIVE
+/// CONTROL for the stability gate. Built by scripts/test-cells.sh
+/// from `cargo build --features badboot` + polymer-link --sign.
+const BADBOOT_POLY: &[u8] = include_bytes!("../../../../catalyst-badboot.poly");
 
 fn print(s: &[u8]) {
     process::debug_print(s).ok();
@@ -126,12 +145,67 @@ pub extern "C" fn _start() -> ! {
                 process::exit(1);
             }
             print(b"PATCHAGENT: image staged - requesting cell rotation\n");
-            match services::rotate_cell() {
+            let good_rotation_ok = match services::rotate_cell() {
                 Ok(()) => {
                     print(b"PATCHAGENT: rotation complete (gen2 image live on cell 1)\n");
+                    true
                 }
                 Err(_) => {
                     print(b"PATCHAGENT: ROTATE_FAILED (rotation sequence failed)\n");
+                    false
+                }
+            };
+
+            // =========================================================
+            // SYNTHOS-086 slice (e)-rollback: the NEGATIVE CONTROL.
+            // Only if the GOOD rotation passed the stability gate
+            // (the kernel closed the rollback residency window —
+            // health ONLINE + round trip): stage the badboot image
+            // and rotate AGAIN. The bad image hangs at ap_init's
+            // top; the kernel's stability gate must time out and
+            // engage the ROLLBACK. This phase migrates NOBODY (the
+            // migrant stays on cell 1 until the bad rotation
+            // quiesces it — process-level rollback is the
+            // recorded honest gap).
+            // =========================================================
+            if good_rotation_ok {
+                // Let the migrant settle on the patched image first
+                // (the c3 ordering proof needs alive lines past the
+                // gen-3 rotation-complete marker — a few beats is
+                // ample).
+                process::sleep(30);
+
+                print_u64_mid(
+                    b"PATCHAGENT: staging badboot image (",
+                    BADBOOT_POLY.len() as u64,
+                    b" bytes)\n",
+                );
+                match services::stage_cell_image(BADBOOT_POLY) {
+                    Ok(()) => {
+                        print(b"PATCHAGENT: badboot staged - requesting rotation (rollback expected)\n");
+                        match services::rotate_cell() {
+                            Ok(()) => {
+                                // Unreachable by construction: the
+                                // badboot image never enables its
+                                // timer, so health can never go
+                                // ONLINE. If this prints, the
+                                // stability gate is broken.
+                                print(b"PATCHAGENT: BAD IMAGE CAME ONLINE (stability gate broken)\n");
+                            }
+                            Err(_) => {
+                                // The expected outcome: the rotation
+                                // failed AND the kernel restored the
+                                // old image (the serial "ROLLBACK
+                                // engaged"/"ROLLBACK COMPLETE" lines
+                                // are the authoritative evidence,
+                                // asserted by the gauntlet).
+                                print(b"PATCHAGENT: bad-image rotation rolled back (system recovered on old image)\n");
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        print(b"PATCHAGENT: BADBOOT STAGE_FAILED (unexpected - negative control broken)\n");
+                    }
                 }
             }
         }

@@ -45,6 +45,15 @@ verification = []
 # (from catalyst/ so catalyst/.cargo/config.toml applies the
 # linker script with the fixed .cell_info vaddr — see linker.ld).
 gen2 = []
+# SYNTHOS-086 slice (e)-rollback: the NEGATIVE-CONTROL image for
+# the ROLLBACK gauntlet — gen2 PLUS a deliberate boot hang at the
+# very top of ap_init (see smp.rs): the image boots far enough to
+# print its marker, then cli+hlt forever. The health monitor never
+# sees a heartbeat, the rotation's stability gate times out, and
+# the kernel must engage the ROLLBACK onto the previous image.
+# Implies gen2 (the bad image is "the patched image, broken").
+# Built with: cd catalyst && cargo build --features badboot
+badboot = ["gen2"]
 coverage = ["minicov"]
 debug-log = []
 trace-log = ["debug-log"]

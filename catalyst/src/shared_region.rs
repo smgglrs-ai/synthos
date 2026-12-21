@@ -322,6 +322,20 @@ pub fn migration_take() -> Option<&'static MigrationRecord> {
     }
 }
 
+/// SYNTHOS-086 slice (e)-rollback: PEEK the migration record
+/// WITHOUT consuming it — the rotation sequence snapshots the
+/// record into a kernel static BEFORE the re-SIPI (the shared
+/// slot is consumed by the replacement image's intake; a rollback
+/// must be able to re-attach the process from the COPY).
+pub fn migration_peek() -> Option<&'static MigrationRecord> {
+    let r = migration_ptr();
+    if r.magic == MIGRATION_MAGIC && r.version == MIGRATION_VERSION {
+        Some(r)
+    } else {
+        None
+    }
+}
+
 /// Clear the slot (called by intake after copying the record
 /// out — the slot holds no locks and must not survive the boot
 /// that consumed it).
