@@ -1444,15 +1444,42 @@ pub fn active_process_count() -> usize {
 /// Returns true when all non-service, non-init processes are dead.
 /// Blocked processes count as alive — they may resume when a reply arrives.
 pub fn only_idle_remain() -> bool {
-    let sched = cell().scheduler.lock();
-    for entry in sched.processes.iter() {
-        if !entry.active { continue; }
-        if entry.pid.as_u64() == 0 || entry.pid.as_u64() == 1 { continue; }
-        if entry.state == ProcessState::Dead { continue; }
-        if crate::ipc::has_registered_service(entry.pid) { continue; }
-        return false;
+    // SYNTHOS-087 (lock-order audit, docs/AP_SCHEDULING_AUDIT.md
+    // edge 4): this used to hold the SCHEDULER lock across the
+    // service-registry probe — the kernel's only ASCENDING lock
+    // pair (a966018), one register/unblock helper away from a
+    // cross-CPU inversion against send's IPC -> SCHEDULER
+    // nesting. Collect the next candidate under the scheduler
+    // lock, release it, THEN probe the registry (lock-order is
+    // the house style: reorder, never add a big lock). The
+    // split is a shutdown heuristic, not an atomic decision —
+    // the release/acquire window can only shift one exit
+    // decision, never drop a resource.
+    let mut idx = 0usize;
+    loop {
+        let next = {
+            let sched = cell().scheduler.lock();
+            let mut found = None;
+            for i in idx..table_capacity().min(sched.processes.len()) {
+                let e = &sched.processes[i];
+                if !e.active { continue; }
+                if e.pid.as_u64() == 0 || e.pid.as_u64() == 1 { continue; }
+                if e.state == ProcessState::Dead { continue; }
+                found = Some((i + 1, e.pid));
+                break;
+            }
+            found
+        };
+        match next {
+            None => return true,
+            Some((next_idx, pid)) => {
+                if !crate::ipc::has_registered_service(pid) {
+                    return false;
+                }
+                idx = next_idx;
+            }
+        }
     }
-    true
 }
 
 /// SYNTHOS-086 slice (c3): detach a process from THIS cell's

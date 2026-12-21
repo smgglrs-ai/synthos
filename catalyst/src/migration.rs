@@ -38,6 +38,27 @@ use catalyst_verified::ProcessId;
 /// loop. 0 = nothing migrated (or already reported).
 static MIGRANT_PID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// SYNTHOS-087: one-shot flags the BSP's boot gauntlet can wait
+/// on (same image, so plain statics — unlike a rotated cell's
+/// cross-image state, which must cross via the shared region).
+/// Set by [`intake`] / [`note_scheduled`] on the INTAKING cell's
+/// AP; read by kernel_main's boot-time migration block.
+static INTAKE_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SCHEDULED_EVIDENCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// SYNTHOS-087: has the (normal-image) intake consumed the shared
+/// migration slot? Boot-block witness for the BSP.
+pub fn intake_done() -> bool {
+    INTAKE_DONE.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// SYNTHOS-087: has the intaken migrant actually been SCHEDULED?
+/// Boot-block witness for the BSP ("CELL 1: scheduled migrated
+/// process N" has fired).
+pub fn scheduled_evidence() -> bool {
+    SCHEDULED_EVIDENCE.load(core::sync::atomic::Ordering::Acquire)
+}
+
 /// The authority side: quiesce, snapshot, and detach `pid` from
 /// cell 0's scheduler. Called from the INFO_MIGRATE_PROCESS
 /// syscall (the patch agent, before it requests the rotation).
@@ -113,6 +134,10 @@ pub fn intake() {
 
     // First-schedule evidence hook for the schedule loop.
     MIGRANT_PID.store(snapshot.pid, core::sync::atomic::Ordering::Release);
+    // SYNTHOS-087: the BSP's boot-time migration block waits on
+    // this (it publishes into the slot BEFORE enabling AP
+    // scheduling; the gated loop's intake poll lands here).
+    INTAKE_DONE.store(true, core::sync::atomic::Ordering::Release);
 
     log_info!("CELL 1: process ");
     crate::kprint::print_u64(snapshot.pid);
@@ -136,6 +161,10 @@ pub fn note_scheduled(pid: ProcessId) {
             log_info!("CELL 1: scheduled migrated process ");
             crate::kprint::print_u64(pid.as_u64());
             log_info!("\n\r");
+            // SYNTHOS-087: witness for the BSP's boot-time
+            // evidence wait (same-image static; the rotated-core
+            // gen2 flow never waits on it).
+            SCHEDULED_EVIDENCE.store(true, core::sync::atomic::Ordering::Release);
         }
     }
 }

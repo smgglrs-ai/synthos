@@ -235,6 +235,16 @@ pub fn ensure_cell_tables(cell_id: usize) {
     crate::ramfs::init();
     crate::scheduler::init();
 
+    // SYNTHOS-087: clear the bookkeeping PID 0 from this cell's
+    // ready queue at carve time (the BSP does the same for cell 0
+    // in kernel_main). scheduler::init registers PID 0 Runnable;
+    // the first schedule() on this cell would otherwise dequeue
+    // it and wedge in perform_context_switch ("Process has no
+    // context"). Once-per-carve (this whole block), so a second
+    // AP of the cell — or the persisted-statics re-SIPI path —
+    // can never clear a live queue.
+    crate::scheduler::reset_to_idle();
+
     log_info!("CELL ");
     crate::kprint::print_u64(cell_id as u64);
     log_info!(": ready\n\r");

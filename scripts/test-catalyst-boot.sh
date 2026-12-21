@@ -75,7 +75,23 @@ if [ $NO_BUILD -eq 0 ]; then
     cargo build --release 2>&1 | grep -E "Compiling synthos-boot|Finished" || echo "  (cached)"
     cd ..
     echo "✓ Bootloader built"
-    echo 
+    echo
+
+    # SYNTHOS-087: the migrant — the boot-time AP-scheduling
+    # evidence process (kernel_main migrates it into cell 1).
+    # Same build/link chain as test-cells.sh's migrant step; a
+    # stale/absent build only degrades the evidence (the ESP
+    # copy below is skipped and the kernel skips the migration).
+    echo "Building migrant (AP-scheduling evidence process)..."
+    (cd examples/live-upgrade/migrant && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/live-upgrade/migrant/target/x86_64-synthos-catalyst/release/migrant \
+        -o examples/live-upgrade/migrant/migrant.poly 2>&1 | grep -E "Successfully" || echo "  (migrant link skipped)"
+    echo "✓ Migrant built"
+    echo
 else
     echo "Skipping build steps..."
 fi
@@ -111,7 +127,8 @@ for src_dst in \
     "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
     "monomers/net-driver/net_driver.poly:NET_DRV.POLY" \
     "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
-    "examples/services/shm_server/shm_server.poly:SHM_SRV.POLY"; do
+    "examples/services/shm_server/shm_server.poly:SHM_SRV.POLY" \
+    "examples/live-upgrade/migrant/migrant.poly:MIGRANT.POLY"; do
     src="${src_dst%%:*}"; dst="${src_dst##*:}"
     if [ -f "$PROJECT_ROOT/$src" ]; then
         cp "$PROJECT_ROOT/$src" "$TMPDIR/esp/EFI/SYNTHOS/PROGRAMS/$dst"

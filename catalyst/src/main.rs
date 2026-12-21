@@ -500,8 +500,61 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     kprint::print_u64(scheduler::get_ready_queue_count() as u64);
     log_info!(" processes)\n\r");
 
-    // Let APs start picking up processes
-    // smp::enable_scheduling();
+    // =================================================================
+    // SYNTHOS-087: ENABLE AP SCHEDULING. Commit a966018 disabled
+    // this pending a lock-order audit; that audit is now
+    // docs/AP_SCHEDULING_AUDIT.md. Verdict: on every gauntlet
+    // topology there is ONE CPU PER CELL, so each cell's lock
+    // instances (scheduler, IPC, tables, allocators — 085 slice
+    // (a)) have exactly one possible holder CPU, and the locks
+    // two CPUs can hold at once are leaf-only globals (audit
+    // section 3) — no cross-CPU opposite-order pair exists. The
+    // one ascending nesting the old code had (only_idle_remain's
+    // SCHEDULER -> SERVICE_REGISTRY, itself from a966018) is
+    // fixed in this change. A global enable: cell 1's AP
+    // schedules cell 1's Scheduler instance (cells::current()
+    // routing), the BSP keeps scheduling cell 0's.
+    //
+    // Serial evidence requirement: an AP scheduling a USER
+    // process in the NORMAL image. Cell 1 hosts none (all
+    // primer spawns are cell 0's), so the boot gauntlet hands it
+    // one through the 086 migration machinery BEFORE opening the
+    // gate (the gated loop's intake poll consumes it; the
+    // ungated loop deliberately does not — mid-run migration
+    // records belong to a replacement image's ap_init intake).
+    // =================================================================
+    let migrated = if acpi::cpu_count() >= 2 {
+        boot_migrate_migrant(boot_info)
+    } else {
+        false
+    };
+    smp::enable_scheduling();
+    log_info!("SMP: AP scheduling enabled (SYNTHOS-087)\n\r");
+    if migrated {
+        // Bounded wait for the one-time "CELL 1: scheduled
+        // migrated process N" evidence (tick-woken; ~3 s bound).
+        let mut ok = false;
+        for _ in 0..300 {
+            if migration::scheduled_evidence() {
+                ok = true;
+                break;
+            }
+            x86_64::instructions::hlt();
+        }
+        if ok {
+            // Decouple this print from the migrant's STARTUP
+            // burst (service registration fires within
+            // microseconds of the evidence flag; without the
+            // delay the two cells byte-interleave this exact
+            // line — the 089 line-atomic-serial gap).
+            for _ in 0..3 {
+                x86_64::instructions::hlt();
+            }
+            log_info!("CELL 0: AP scheduling evidence confirmed (migrant running on cell 1)\n\r");
+        } else {
+            log_error!("CELL 0: AP scheduling evidence TIMEOUT — boot continues\n\r");
+        }
+    }
 
     // Start scheduler and switch to first process
     // This never returns - processes run forever or call SYS_EXIT
@@ -589,6 +642,7 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
 
     for program_info in boot_info.iter_programs() {
         // PID 0 means "don't auto-start" — available for SYS_SPAWN only
+        // (and for SYNTHOS-087's kernel-side boot-migration load)
         if program_info.pid == 0 {
             continue;
         }
@@ -606,38 +660,6 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         // Create ProcessId
         let pid = ProcessId::new(program_info.pid);
 
-        // Create per-process page tables (Phase 8)
-        let process_cr3 = match unsafe { paging::clone_page_tables_for_process() } {
-            Ok(cr3) => cr3,
-            Err(_) => {
-                log_error!("Failed to create page tables\n\r");
-                continue;
-            }
-        };
-
-        match scheduler::register_process_held(pid, process_cr3) {
-            Ok(()) => {}
-            Err(e) => {
-                log_error!("Failed to register with scheduler: ");
-                kprint::print_str(e);
-                kprint::print_str("\n\r");
-                continue;
-            }
-        }
-
-        if ipc::register_process(pid).is_err() {
-            log_error!("Failed to register with IPC\n\r");
-        }
-
-        process_pools::init(pid);
-
-        match ipc::grant_initial_capability(pid) {
-            Ok(_) => {}
-            Err(_) => {
-                log_error!("Failed to grant initial capability\n\r");
-            }
-        }
-
         // Get program binary from physical memory
         // This works in kernel's CR3 which has full memory access
         let program_data = unsafe {
@@ -647,34 +669,142 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
             )
         };
 
-        // Load binary into process's own page tables
-        match loader::polymer::load_binary(program_data, pid, Some(process_cr3)) {
-            Ok((entry_point, manifest_opt)) => {
-                if let Some(manifest) = manifest_opt {
-                    scheduler::set_manifest(pid, manifest);
-                }
-                log_debug_val!("    Entry: ", hex entry_point.as_usize() as u64);
-                match scheduler::allocate_user_stack(pid, entry_point) {
-                    Ok(()) => {
-                        let _ = scheduler::unblock(pid);
-                        log_info!("  Loaded PID ");
-                        kprint::print_u64(program_info.pid);
-                        log_info!("\n\r");
-                    }
-                    Err(e) => {
-                        log_error!("Failed to allocate user stack: ");
-                        kprint::print_str(e);
-                        kprint::print_str("\n\r");
-                    }
-                }
+        // Load binary into process's own page tables. On success
+        // the process is Blocked+held with a full context (stack
+        // allocated) — unblock it to make it Runnable here.
+        match load_program_into(pid, program_data) {
+            Ok(()) => {
+                let _ = scheduler::unblock(pid);
+                log_info!("  Loaded PID ");
+                kprint::print_u64(program_info.pid);
+                log_info!("\n\r");
             }
             Err(e) => {
-                log_error!("Failed to load binary: ");
-                kprint::print_load_error(e);
+                log_error!("  Failed to load PID ");
+                kprint::print_u64(program_info.pid);
+                log_error!(": ");
+                kprint::print_str(e);
                 kprint::print_str("\n\r");
             }
         }
     }
+}
+
+/// The shared body of a boot-program load (SYNTHOS-087: extracted
+/// from load_user_programs so the boot-time migration path loads
+/// its migrant through the IDENTICAL sequence). Registers the
+/// process as Blocked+held, loads the Polymer image into its own
+/// page tables, and allocates its stacks + initial context.
+///
+/// On any post-registration failure the partial spawn is rolled
+/// back (the 086 slice-(e) abandon_failed_spawn discipline —
+/// never leak a held-for-policy zombie or its PT-tree frames).
+fn load_program_into(
+    pid: catalyst_verified::ProcessId,
+    program_data: &[u8],
+) -> Result<(), &'static str> {
+    // Create per-process page tables (Phase 8)
+    let process_cr3 = unsafe { crate::paging::clone_page_tables_for_process() }
+        .map_err(|_| "Failed to create page tables")?;
+
+    scheduler::register_process_held(pid, process_cr3)?;
+
+    if ipc::register_process(pid).is_err() {
+        log_error!("Failed to register with IPC\n\r");
+    }
+
+    process_pools::init(pid);
+
+    if ipc::grant_initial_capability(pid).is_err() {
+        log_error!("Failed to grant initial capability\n\r");
+    }
+
+    match loader::polymer::load_binary(program_data, pid, Some(process_cr3)) {
+        Ok((entry_point, manifest_opt)) => {
+            if let Some(manifest) = manifest_opt {
+                scheduler::set_manifest(pid, manifest);
+            }
+            match scheduler::allocate_user_stack(pid, entry_point) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    scheduler::abandon_failed_spawn(pid);
+                    Err(e)
+                }
+            }
+        }
+        Err(e) => {
+            kprint::print_load_error(e);
+            kprint::print_str("\n\r");
+            scheduler::abandon_failed_spawn(pid);
+            Err("Failed to load binary")
+        }
+    }
+}
+
+/// SYNTHOS-087: boot-time kernel-autonomous migration of the ESP
+/// `migrant` program into cell 1 — the NORMAL image's AP
+/// scheduling evidence (mirrors the gen2 rotation's c3 flow: the
+/// process is loaded, detached from cell 0, and published into
+/// the shared migration slot; cell 1's gated loop intakes it, and
+/// the post-gate schedule loop runs it — "CELL 1: scheduled
+/// migrated process N"). Returns true when cell 1 has CONSUMED
+/// the record; the caller then opens the scheduling gate and
+/// waits for the one-time scheduled-evidence flag.
+///
+/// No-op (false) on single-CPU boots (no cell 1 exists) and when
+/// the program is absent from the ESP (older images). The migrant
+/// never runs on cell 0: it is detached before start_scheduler,
+/// so this never perturbs cell 0's process set.
+fn boot_migrate_migrant(boot_info: &'static boot::BootInfo) -> bool {
+    let program = boot_info
+        .iter_programs()
+        .find(|p| p.pid == 0 && p.name.starts_with(b"migrant"));
+    let Some(program) = program else {
+        log_info!("CELL 0: no migrant program on ESP — skipping boot migration\n\r");
+        return false;
+    };
+    let Some(pid) = scheduler::allocate_pid() else {
+        log_error!("CELL 0: boot migration — no free PID\n\r");
+        return false;
+    };
+
+    let program_data = unsafe {
+        core::slice::from_raw_parts(
+            crate::paging::phys_to_virt(program.phys_addr as usize) as *const u8,
+            program.size as usize,
+        )
+    };
+    if let Err(e) = load_program_into(pid, program_data) {
+        log_error!("CELL 0: boot migration load failed: ");
+        kprint::print_str(e);
+        kprint::print_str("\n\r");
+        return false;
+    }
+
+    // Detach + publish (the 086 c3 authority-side sequence — the
+    // BSP is cell 0). The process has never run: no user context
+    // executed, its IPC queues are empty — exactly the
+    // trivial-process tier the migration slice scoped.
+    if let Err(e) = migration::migrate_process(pid.as_u64()) {
+        log_error!("CELL 0: boot migration failed: ");
+        kprint::print_str(e);
+        kprint::print_str("\n\r");
+        return false;
+    }
+
+    // Bounded wait for cell 1's gated-loop intake (tick-woken;
+    // 300 hlt iterations ~ 3 s at the 100 Hz tick).
+    for _ in 0..300 {
+        if migration::intake_done() {
+            log_info!("CELL 0: boot migrant intaken by cell 1 (pid ");
+            kprint::print_u64(pid.as_u64());
+            log_info!(")\n\r");
+            return true;
+        }
+        x86_64::instructions::hlt();
+    }
+    log_error!("CELL 0: boot migration intake TIMEOUT (AP not polling?)\n\r");
+    false
 }
 
 

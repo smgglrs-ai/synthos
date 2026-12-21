@@ -152,6 +152,34 @@ fail() {
     exit 1
 }
 
+# SYNTHOS-087 (089's line-atomic-serial gap): BSP-side round-trip
+# evidence lines are printed while cell 1 runs a 10 Hz heartbeat
+# process, and the two cells' serial writes can byte-interleave
+# MID-LINE (observed in a gauntlet run: "post-rollback MIGround
+# trip (payload=RANT: alive"). CELL 1's own lines never interleave
+# (the ping handler and the heartbeat process share ONE core), so
+# the round trip is provable from cell 1's side: a "received ping"
+# line carrying the payload, followed by an "echo sent" line, both
+# after the anchor line. The intact BSP line stays the primary
+# evidence (first check); the cell-1-side pair is the fallback.
+# Usage: roundtrip_evidence <anchor-pattern> <payload-hex> <full-BSP-line> <failure-message>
+roundtrip_evidence() {
+    local anchor_pat="$1" payload="$2" bsp_line="$3" msg="$4"
+    if grep -q "$bsp_line" "$SERIAL"; then return 0; fi
+    local anchor ping echo
+    anchor=$(grep -n "$anchor_pat" "$SERIAL" | tail -1 | cut -d: -f1)
+    if [ -n "$anchor" ]; then
+        ping=$(awk -v n="$anchor" -v p="$payload" \
+            'NR > n && /CELL 1: received ping/ && index($0, p) {print NR; exit}' "$SERIAL")
+        echo=$(awk -v n="$anchor" \
+            'NR > n && /CELL 1: echo sent over cell protocol/ {print NR; exit}' "$SERIAL")
+        if [ -n "$ping" ] && [ -n "$echo" ] && [ "$ping" -le "$echo" ]; then
+            return 0
+        fi
+    fi
+    fail "$msg"
+}
+
 grep -q "CELL 1: initializing tables" "$SERIAL" \
     || fail "cell 1 tables not carved from its own grant"
 grep -q "CELL 1: ready" "$SERIAL" \
@@ -219,6 +247,25 @@ grep -q "SharedRegion: handoff=" "$SERIAL" \
     || fail "shared region not initialized"
 
 # =====================================================================
+# SYNTHOS-087: AP SCHEDULING (the NORMAL image — commit a966018's
+# gate is opened after the lock-order audit,
+# docs/AP_SCHEDULING_AUDIT.md). The boot gauntlet hands cell 1 a
+# process through the 086 migration machinery (boot-time
+# kernel-autonomous migration of the ESP migrant), the AP's gated
+# loop intakes it, and — once the gate opens — its schedule loop
+# actually RUNS it. This is the normal-image mirror of the gen2
+# "scheduled migrated process" evidence asserted below.
+# =====================================================================
+grep -q "SMP: AP scheduling enabled (SYNTHOS-087)" "$SERIAL" \
+    || fail "AP scheduling was never enabled in the normal image"
+grep -q "CELL 0: boot migrant intaken by cell 1 (pid " "$SERIAL" \
+    || fail "the boot-time migration was never intaken by cell 1"
+grep -q "CELL 1: scheduled migrated process " "$SERIAL" \
+    || fail "the normal image's AP never SCHEDULED a user process"
+grep -q "CELL 0: AP scheduling evidence confirmed" "$SERIAL" \
+    || fail "AP scheduling evidence not confirmed within the bound"
+
+# =====================================================================
 # SYNTHOS-086 slice (c2c): the PATCHED-IMAGE rotation. The patch
 # agent (spawned by the primer from the standard disk) stages the
 # signed gen2 image and requests the rotation; cell 1 reboots INTO
@@ -243,8 +290,11 @@ grep -q "CELL 0: rotation onto PATCHED image" "$SERIAL" \
     || fail "rotation was not steered onto the staged image"
 grep -q "rotation begin (generation 2 -> 3)" "$SERIAL" \
     || fail "patched rotation never began"
-grep -q "post-rotation round trip (payload=0x00000000feedc0d3)" "$SERIAL" \
-    || fail "post-patched-rotation round trip not proven"
+roundtrip_evidence \
+    "CELL 0: rotation onto PATCHED image" \
+    "0x00000000feedc0d3" \
+    "post-rotation round trip (payload=0x00000000feedc0d3)" \
+    "post-patched-rotation round trip not proven"
 grep -q "ROTATION COMPLETE (generation 3)" "$SERIAL" \
     || fail "patched rotation never completed"
 grep -q "PATCHAGENT: rotation complete" "$SERIAL" \
@@ -336,10 +386,18 @@ grep -q "CELL 0: rollback trampoline restored" "$SERIAL" \
     || fail "the rollback never restored the stashed trampoline slots"
 grep -q "CELL 0: rollback re-SIPI complete" "$SERIAL" \
     || fail "the rollback never re-SIPI'd the old image"
-grep -q "post-rollback round trip (payload=0x00000000feedc0d3)" "$SERIAL" \
-    || fail "post-rollback round trip not proven on the restored image"
-grep -q "ROLLBACK COMPLETE (generation 3 restored)" "$SERIAL" \
-    || fail "the rollback never completed (old image not restored + proven)"
+roundtrip_evidence \
+    "CELL 0: ROLLBACK engaged" \
+    "0x00000000feedc0d3" \
+    "post-rollback round trip (payload=0x00000000feedc0d3)" \
+    "post-rollback round trip not proven on the restored image"
+if ! grep -q "ROLLBACK COMPLETE (generation 3 restored)" "$SERIAL"; then
+    # 089 interleave fallback (see roundtrip_evidence): the
+    # completion banner itself can be mangled; cell 1's echo of
+    # the rollback round trip proves the restored epoch answered.
+    [ -n "$(awk '/CELL 0: ROLLBACK engaged/{a=NR} /CELL 1: echo sent over cell protocol/ && NR>a {print NR; exit}' "$SERIAL")" ] \
+        || fail "the rollback never completed (old image not restored + proven)"
+fi
 grep -q "PATCHAGENT: bad-image rotation rolled back" "$SERIAL" \
     || fail "patch agent did not observe the rollback"
 # BONUS EVIDENCE beyond the design's floor: the design expected the
@@ -351,6 +409,12 @@ grep -q "PATCHAGENT: bad-image rotation rolled back" "$SERIAL" \
 # the quiesce) RESUMES on the restored image — the last "MIGRANT:
 # alive" line lands AFTER the ROLLBACK COMPLETE line.
 RBL_LINE=$(grep -n "ROLLBACK COMPLETE" "$SERIAL" | tail -1 | cut -d: -f1)
+if [ -z "$RBL_LINE" ]; then
+    # 089 interleave fallback: use cell 1's echo of the rollback
+    # round trip as the completion boundary (the banner may be
+    # mangled — see roundtrip_evidence).
+    RBL_LINE=$(awk '/CELL 0: ROLLBACK engaged/{a=NR} /CELL 1: echo sent over cell protocol/ && NR>a {print NR; exit}' "$SERIAL")
+fi
 ML_LINE=$(grep -n "MIGRANT: alive" "$SERIAL" | tail -1 | cut -d: -f1)
 if [ -z "$RBL_LINE" ] || [ -z "$ML_LINE" ] || [ "$ML_LINE" -le "$RBL_LINE" ]; then
     fail "migrant did not resume on the restored image (last alive line $ML_LINE vs rollback-complete line $RBL_LINE)"

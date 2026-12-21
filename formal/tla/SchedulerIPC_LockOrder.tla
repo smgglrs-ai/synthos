@@ -29,7 +29,12 @@ EXTENDS Naturals, FiniteSets, Sequences, TLC
 CONSTANTS
     Procs,              \* Set of user process IDs (e.g. {1, 2})
     MaxQueueSize,       \* Max IPC queue depth per process
-    MaxSkippedTicks     \* Bound for checking quantum over-extension
+    MaxSkippedTicks,    \* Bound for checking quantum over-extension
+    Unguarded           \* SYNTHOS-087 negative control: TRUE enables the
+                        \* a966018-era UNGUARDED exit path (SCHEDULER ->
+                        \* IPC, the opposite of send's IPC -> SCHEDULER).
+                        \* FALSE models the audited kernel, where no path
+                        \* acquires IPC while holding SCHEDULER.
 
 (* --algorithm SchedulerIPC_LockOrder
 
@@ -345,6 +350,36 @@ CpuLoop:
                 release_ipc();
                 target := 0;
 
+        or
+            \* --- SYNTHOS-087 NEGATIVE CONTROL: the UNGUARDED exit path ---
+            \* Models the a966018-era only_idle_remain nesting: acquire
+            \* SCHEDULER, then — while holding it — IPC (the OPPOSITE of
+            \* send's IPC -> SCHEDULER). With Unguarded = TRUE this is the
+            \* classic cross-CPU inversion: two CPUs in opposite orders
+            \* spin forever. With FALSE (the audited kernel, after the
+            \* SYNTHOS-087 hardening) the branch never takes a lock.
+            \* Witness: the NoOppositeOrderWait invariant (defined after
+            \* the translation — it reads the generated `pc`).
+            ExitSchedAcquire:
+                if Unguarded then
+                    acquire_sched(self);
+                else
+                    goto CpuLoop;
+                end if;
+            ExitIpcAcquire:
+                if current_cpu[self] # 0 then
+                    acquire_ipc(self);
+                else
+                    goto ExitRelease;
+                end if;
+            ExitProbe:
+                \* the scheduler-holding registry probe (no-op read)
+                my_proc := current_cpu[self];
+            ExitIpcRelease:
+                release_ipc();
+            ExitRelease:
+                release_sched();
+
         end either;
     end while;
 end process;
@@ -475,6 +510,7 @@ CpuLoop(self) == /\ pc[self] = "CpuLoop"
                     \/ /\ pc' = [pc EXCEPT ![self] = "RecvIpcAcquire"]
                     \/ /\ pc' = [pc EXCEPT ![self] = "CallSendIpc"]
                     \/ /\ pc' = [pc EXCEPT ![self] = "ReplyIpcAcquire"]
+                    \/ /\ pc' = [pc EXCEPT ![self] = "ExitSchedAcquire"]
                  /\ UNCHANGED << ipc_lock, sched_lock, proc_state, current_cpu, 
                                  quantum, MaxQuantum, ipc_queue, ipc_blocked, 
                                  call_target, skipped_ticks, 
@@ -903,6 +939,58 @@ ReplyIpcRelease(self) == /\ pc[self] = "ReplyIpcRelease"
                                          skipped_ticks, max_consecutive_skips, 
                                          my_proc, unblock_pid >>
 
+ExitSchedAcquire(self) == /\ pc[self] = "ExitSchedAcquire"
+                          /\ IF Unguarded
+                                THEN /\ sched_lock = "free"
+                                     /\ sched_lock' = self
+                                     /\ pc' = [pc EXCEPT ![self] = "ExitIpcAcquire"]
+                                ELSE /\ pc' = [pc EXCEPT ![self] = "CpuLoop"]
+                                     /\ UNCHANGED sched_lock
+                          /\ UNCHANGED << ipc_lock, proc_state, current_cpu, 
+                                          quantum, MaxQuantum, ipc_queue, 
+                                          ipc_blocked, call_target, 
+                                          skipped_ticks, max_consecutive_skips, 
+                                          my_proc, target, unblock_pid >>
+
+ExitIpcAcquire(self) == /\ pc[self] = "ExitIpcAcquire"
+                        /\ IF current_cpu[self] # 0
+                              THEN /\ ipc_lock = "free"
+                                   /\ ipc_lock' = self
+                                   /\ pc' = [pc EXCEPT ![self] = "ExitProbe"]
+                              ELSE /\ pc' = [pc EXCEPT ![self] = "ExitRelease"]
+                                   /\ UNCHANGED ipc_lock
+                        /\ UNCHANGED << sched_lock, proc_state, current_cpu, 
+                                        quantum, MaxQuantum, ipc_queue, 
+                                        ipc_blocked, call_target, 
+                                        skipped_ticks, max_consecutive_skips, 
+                                        my_proc, target, unblock_pid >>
+
+ExitProbe(self) == /\ pc[self] = "ExitProbe"
+                   /\ my_proc' = [my_proc EXCEPT ![self] = current_cpu[self]]
+                   /\ pc' = [pc EXCEPT ![self] = "ExitIpcRelease"]
+                   /\ UNCHANGED << ipc_lock, sched_lock, proc_state, 
+                                   current_cpu, quantum, MaxQuantum, ipc_queue, 
+                                   ipc_blocked, call_target, skipped_ticks, 
+                                   max_consecutive_skips, target, unblock_pid >>
+
+ExitIpcRelease(self) == /\ pc[self] = "ExitIpcRelease"
+                        /\ ipc_lock' = "free"
+                        /\ pc' = [pc EXCEPT ![self] = "ExitRelease"]
+                        /\ UNCHANGED << sched_lock, proc_state, current_cpu, 
+                                        quantum, MaxQuantum, ipc_queue, 
+                                        ipc_blocked, call_target, 
+                                        skipped_ticks, max_consecutive_skips, 
+                                        my_proc, target, unblock_pid >>
+
+ExitRelease(self) == /\ pc[self] = "ExitRelease"
+                     /\ sched_lock' = "free"
+                     /\ pc' = [pc EXCEPT ![self] = "CpuLoop"]
+                     /\ UNCHANGED << ipc_lock, proc_state, current_cpu, 
+                                     quantum, MaxQuantum, ipc_queue, 
+                                     ipc_blocked, call_target, skipped_ticks, 
+                                     max_consecutive_skips, my_proc, target, 
+                                     unblock_pid >>
+
 cpu(self) == CpuLoop(self) \/ SchedAcquire(self) \/ SchedPick(self)
                 \/ SchedRelease(self) \/ SendIpcAcquire(self)
                 \/ SendEnqueue(self) \/ SendMaybeUnblock(self)
@@ -919,7 +1007,9 @@ cpu(self) == CpuLoop(self) \/ SchedAcquire(self) \/ SchedPick(self)
                 \/ CallSetBlockedRelease(self) \/ ReplyIpcAcquire(self)
                 \/ ReplyEnqueue(self) \/ ReplyMaybeUnblock(self)
                 \/ ReplyDoUnblock(self) \/ ReplySchedRelease(self)
-                \/ ReplyIpcRelease(self)
+                \/ ReplyIpcRelease(self) \/ ExitSchedAcquire(self)
+                \/ ExitIpcAcquire(self) \/ ExitProbe(self)
+                \/ ExitIpcRelease(self) \/ ExitRelease(self)
 
 TimerLoop == /\ pc["timer"] = "TimerLoop"
              /\ pc' = [pc EXCEPT !["timer"] = "TimerTryLock"]
@@ -994,5 +1084,32 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(timer)
 
 \* END TRANSLATION
+
+\* END TRANSLATION
+
+\* SYNTHOS-087: cross-CPU opposite-order deadlock witness. It must
+\* never be the case that one CPU holds SCHEDULER and is waiting to
+\* acquire IPC while the other holds IPC and is waiting to acquire
+\* SCHEDULER (both spin forever; the timer process stays enabled, so
+\* TLC never reports a terminal state - this invariant IS the
+\* witness). Unguarded = FALSE (the audited kernel): holds trivially
+\* - no action acquires IPC while holding SCHEDULER. Unguarded =
+\* TRUE (negative control, SchedulerIPC_LockOrder-negative.cfg):
+\* TLC finds a violating state.
+NoOppositeOrderWait ==
+    ~ \E c1, c2 \in {"cpu1", "cpu2"} :
+        /\ c1 # c2
+        /\ sched_lock = c1
+        /\ ipc_lock = c2
+        /\ current_cpu[c1] # 0
+        /\ pc[c1] = "ExitIpcAcquire"
+        \* c1's next action awaits ipc_lock (held by c2) - blocked.
+        \* c2's next action awaits sched_lock (held by c1) - blocked:
+        /\ ( \/ /\ pc[c2] \in {"SendMaybeUnblock", "CallMaybeUnblock",
+                           "ReplyMaybeUnblock"}
+               /\ unblock_pid[c2] # 0
+            \/ /\ pc[c2] = "RecvMaybeBlock"
+               /\ my_proc[c2] = current_cpu[c2]
+               /\ ipc_blocked[my_proc[c2]] )
 
 =============================================================================

@@ -102,6 +102,21 @@ The limit is enforced at PID allocation (`scheduler::allocate_pid`) and process
 registration; a small-memory boot (including the 1 GB QEMU CI) behaves exactly
 like the historical compile-time-64 kernel.
 
+## SMP: per-cell AP scheduling
+
+Each CPU schedules **its own cell's** `Scheduler` instance — the
+BSP (cell 0) schedules cell 0's processes, and each AP runs
+`ap_schedule_loop` against its cell's instance
+(`cells::current()` routing; `smp::enable_scheduling()` opens the
+gate from `kernel_main` after the boot gauntlet). Processes reach a
+non-authority cell only via the SYNTHOS-086 migration machinery —
+at boot the kernel autonomously migrates the ESP `migrant` program
+into cell 1 as scheduling evidence (`MIGRANT.POLY`, pid 0 =
+kernel-side load). The lock-order audit backing this is
+`docs/AP_SCHEDULING_AUDIT.md` (SYNTHOS-087): on the one-CPU-per-cell
+topology every cell-lock instance has exactly one possible holder
+CPU, and the only locks two CPUs share are leaf globals.
+
 ## Formally verified properties
 
 The TLA+ `Scheduler.tla` specification verifies:

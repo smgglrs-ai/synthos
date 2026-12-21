@@ -27,7 +27,6 @@ static SCHEDULING_ENABLED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 /// Called by BSP after loading user programs to let APs start scheduling.
-#[allow(dead_code)]
 pub fn enable_scheduling() {
     SCHEDULING_ENABLED.store(true, Ordering::Release);
 }
@@ -416,26 +415,18 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     x86_64::instructions::interrupts::enable();
 
     // SYNTHOS-086 slice (c3): the gen2 (patched-image) build SETS
-    // ITS OWN scheduling gate early in bring-up. Pre-existing
-    // honest gap (recorded in 085 slice (b), commit a966018): the
-    // NORMAL build never sets SCHEDULING_ENABLED ("AP scheduling
-    // disabled pending lock-order hardening") — that gap predates
-    // cells and is 087's overlap; this is the ROTATION-SCOPED
-    // enable only (the replacement image schedules its own cell
-    // — per-cell locks (085 slice (a)) are why this is now
-    // plausible: cell 1's scheduler takes only cell 1's locks).
-    // The normal build's APs stay gated (unchanged behavior).
+    // ITS OWN scheduling gate early in bring-up (a rotated cell's
+    // replacement image never runs kernel_main, so the normal
+    // path's enable in kernel_main cannot reach it). SYNTHOS-087:
+    // the NORMAL build now enables the gate from kernel_main after
+    // the lock-order audit (docs/AP_SCHEDULING_AUDIT.md) — this
+    // gen2 enable is unchanged and still required for rotation
+    // boots. PID 0's queue-clearing that used to live here moved
+    // to ensure_cell_tables (once-per-carve, all builds).
     #[cfg(feature = "gen2")]
     {
         enable_scheduling();
         crate::serial_println!("GEN2: AP scheduling enabled (rotation-scoped)");
-        // PID 0 is a bookkeeping entry (registered by scheduler::init
-        // with no user context — the BSP clears it from the ready
-        // queue via reset_to_idle before start_scheduler). The AP
-        // path must do the same BEFORE anything schedules here, or
-        // the first schedule() dequeues PID 0 and wedges in
-        // perform_context_switch ("Process has no context").
-        crate::scheduler::reset_to_idle();
     }
 
     // SYNTHOS-086 slice (c3): process-migration intake — AFTER
@@ -569,13 +560,11 @@ fn ap_schedule_loop() -> ! {
     // SYNTHOS-085 slice (b): per-cell serial evidence — this AP
     // runs in ITS OWN cell's context (cells::current() routes by
     // this CPU's cell; its timer ticks land in cell 1's scheduler
-    // and tick counter). Note (pre-existing, discovered this
-    // slice): SCHEDULING_ENABLED is never set in the NORMAL
-    // build — main.rs has enable_scheduling() commented out —
-    // so those APs have always halted at this gate; the system
-    // is BSP-scheduled. SYNTHOS-086 slice (c3): the GEN2 build
-    // sets its own gate in ap_init (rotation-scoped enable; see
-    // the comment there).
+    // and tick counter). SYNTHOS-087: the NORMAL build now opens
+    // this gate from kernel_main (commit a966018's "pending
+    // lock-order hardening" audit is docs/AP_SCHEDULING_AUDIT.md);
+    // the GEN2 build sets its own gate in ap_init (rotation-scoped;
+    // see the comment there).
     //
     // SYNTHOS-086 slice (c2c): the gen2 (patched-image) build
     // prints a DIFFERENT marker here — the old/new images are
@@ -585,7 +574,7 @@ fn ap_schedule_loop() -> ! {
     log_info!("CELL ");
     crate::kprint::print_u64(crate::cells::id() as u64);
     #[cfg(not(feature = "gen2"))]
-    log_info!(": AP online in cell context (scheduling gated)\n\r");
+    log_info!(": AP online in cell context\n\r");
     #[cfg(feature = "gen2")]
     log_info!(": PATCHED IMAGE online (generation 2)\n\r");
 
@@ -593,7 +582,18 @@ fn ap_schedule_loop() -> ! {
     // inter-cell protocol — poll this cell's command channel.
     // Wakes on timer ticks (100 Hz, SYNTHOS-082), so a round trip
     // completes within ~10 ms.
+    //
+    // SYNTHOS-087: the gated loop ALSO polls the migration
+    // intake — kernel_main's boot-time migration publishes into
+    // the shared slot BEFORE opening the gate, and this is where
+    // the normal image consumes it (mirroring gen2's ap_init
+    // intake). GATED-ONLY, deliberately: an UNGATED cell must not
+    // steal a mid-run migration record that belongs to a
+    // replacement image (the c3 flow: agent publishes, THEN
+    // requests the rotation — only the new image's ap_init
+    // intake may consume it).
     while !SCHEDULING_ENABLED.load(Ordering::Acquire) {
+        crate::migration::intake();
         poll_cell_commands();
         x86_64::instructions::hlt();
     }

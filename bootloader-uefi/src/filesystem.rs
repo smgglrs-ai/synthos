@@ -78,7 +78,7 @@ pub fn load_user_program(filename: &CStr16) -> Result<Vec<u8>> {
 pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
     use uefi::cstr16;
 
-    static PROGRAMS: [(u64, &CStr16, &[u8]); 36] = [
+    static PROGRAMS: [(u64, &CStr16, &[u8]); 37] = [
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP1.POLY"),  b"cpu_loop1"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\CPU_LOOP2.POLY"),  b"cpu_loop2"),
         (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MEM_TEST.POLY"),   b"mem_test"),
@@ -128,6 +128,17 @@ pub fn get_user_programs() -> &'static [(u64, &'static CStr16, &'static [u8])] {
         // (its exit is special-cased as system shutdown). Skipped when
         // absent, like the flood entry.
         (1, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\FLOOD_CHR.POLY"), b"churn_tst"),
+        // SYNTHOS-087: the boot-time AP-scheduling evidence
+        // process. pid 0 = don't auto-start; kernel_main's
+        // boot-migration block loads it kernel-side, detaches it
+        // from cell 0, and publishes it into the shared
+        // migration slot for cell 1's gated-loop intake (the 086
+        // c3 machinery, exercised by the NORMAL image). Absent on
+        // older ESPs and single-CPU gauntlet images — the entry
+        // is skipped when the file is missing (the flood/churn
+        // precedent). Listed last so BootInfo indices of the
+        // other programs are unchanged.
+        (0, cstr16!("\\EFI\\SYNTHOS\\PROGRAMS\\MIGRANT.POLY"), b"migrant"),
     ];
 
     &PROGRAMS
