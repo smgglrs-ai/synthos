@@ -110,6 +110,63 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-21: SLICE (e)-rollback DONE — ROLLBACK RESIDENCY +
+    the HEALTH-GAUNTLET STABILITY GATE (the bounded-stall-under-
+    RT half remains gated on 088, not attempted). MECHANISM: the
+    rotation stashes the pre-rotation trampoline slots + a
+    kernel-side MIGRATION RECORD COPY (non-consuming peek) and
+    arms ROLLBACK; the existing post-rotation health wait IS the
+    gate — on timeout, execute_rollback mirrors the forward
+    sequence (state reset -> trampoline restore -> channel
+    teardown+drain rerun -> re-SIPI onto the OLD image ->
+    health -> post-rollback round trip). NEGATIVE CONTROL:
+    feature badboot (=gen2 + a cli+hlt hang at the VERY TOP of
+    ap_init, before APIC/timer so the heartbeat provably never
+    advances) — the patch agent drives both phases in one boot:
+    good rotation -> stability window closes -> badboot staging
+    -> gen-4 rotation -> hang -> gate timeout -> ROLLBACK ->
+    system recovered. TLA+ CellRotation.tla extended (stable /
+    Stabilize / Rollback / RollbackRequiresGate): TLC 175 states
+    green, negative control still violating. GAUNTLET green
+    twice consecutively; host tests 78 green.
+  - 2026-12-21: (e)-rollback MIGRANT RESURRECTION (beyond the
+    design's floor): the restored old image RESUMES the migrant
+    via persisted statics (re-SIPI does not re-zero BSS — the
+    gate stays open, tables flags set, the blocked migrant
+    rescheduled) — the gauntlet ASSERTS alive lines past
+    ROLLBACK COMPLETE, deterministically grounded.
+  - 2026-12-21: (e)-rollback BUGS FOUND (the gauntlet doing its
+    job): (1) ALLOCATOR-VIEW DIVERGENCE — after a patched
+    rotation the authority's STALE cell-1 grant view would have
+    handed the bad image's block to staging ON TOP OF the live
+    image's stacks/tables; fixed with memory::adopt_rotation_
+    grant (the authority adopts the replacement's live
+    self-bootstrapped allocator; two-locks-over-one-struct risk
+    recorded). (2) SPAWN-FAILURE LEAK — every post-registration
+    failure in spawn_from_bytes leaked a held-for-policy zombie
+    + its PT tree; fixed with scheduler::abandon_failed_spawn
+    (+ the pre-registration clone leak). (3) STORAGE-SERVER VMA
+    COLLISION — FS_CMD_READ_INTO's window at 0x2100000 overlapped
+    the NVMe DMA buffer's fixed mapping at 0x2200000; any file
+    >= 1MB re-mapped then UNMAPPED the DMA buffer mid-read,
+    killing the server — THE ROOT CAUSE of the primer
+    large-file disk-read flake recorded since c3. Moved to
+    0x2300000. Plus: primer per-file cap 384 pages, spawn retry
+    on transient OutOfResources, a print_u64 truncation bug
+    hiding error codes, boot timeout parameterized (300s for the
+    cells gauntlet — two rotations + the bad window exceed the
+    default), and the cells-gauntlet disk drops the spawn-storm
+    programs (gated inverse of the RT gate).
+  - 2026-12-21: (e)-rollback HONEST GAPS: rollback returns Err
+    even on success (the rotation's goal failed; kernel serial
+    is the authoritative evidence); reattach_rollback implemented
+    but NOT exercised (the bad rotation migrates nobody — needs
+    a second trivial process, follow-up); restored-image
+    once-flags coherence is sound ONLY because badboot hangs
+    before carving — a failed image that got further into
+    bring-up would expose the stale-flags hazard (shared-region
+    rollback generation counter is the follow-up); the failed
+    image's grant block stays marked used (abandoned).
   - 2026-12-04: SLICE (d2) DONE — AUTHORITY GATING of the
     live-patch control plane (the repeatedly-recorded admission
     follow-up). INFO_REGISTER_PATCH_AUTHORITY (0x3D, first-wins,
