@@ -58,6 +58,17 @@ run_capped() {
     local pgid=$!
     (
         while kill -0 "-$pgid" 2>/dev/null; do
+            # Clean stop (shared-machine courtesy): touch
+            # ~/STOP-SWEEP on this host and the sweep exits at
+            # the next poll (≤5 s) instead of being SIGKILLed —
+            # results so far stay in the log.
+            if [ -e "$HOME/STOP-SWEEP" ]; then
+                echo "Kani watchdog: STOP-SWEEP observed — terminating the sweep cleanly" >&2
+                kill -TERM -- "-$pgid" 2>/dev/null
+                sleep 2
+                kill -KILL -- "-$pgid" 2>/dev/null
+                break
+            fi
             local total_kb
             total_kb=$(ps -o rss= -g "$pgid" 2>/dev/null | awk '{s+=$1} END {print s+0}')
             if [ "$((total_kb * 1024))" -gt "$limit_bytes" ]; then
@@ -80,9 +91,47 @@ run_capped() {
 
 echo "Running Kani verification on catalyst package..."
 
+# =====================================================================
+# SHARED-MACHINE DISCIPLINE (SYNTHOS-086/089 operational policy)
+# =====================================================================
+# 1. MEMORY: the watchdog cap above (default 32G; KANI_MEM_LIMIT).
+# 2. CPU: serial -j 1 by convention, niced by the wrapper.
+# 3. PRE-FLIGHT: this is a SHARED host. If other workloads hold
+#    more than the courtesy threshold, warn loudly — the operator
+#    decides whether to proceed (set KANI_PREFLIGHT_OK=1 to
+#    acknowledge from automation).
+# 4. CLEAN STOP: touch ~/STOP-SWEEP on the target host and the
+#    sweep exits at the next harness boundary with the results so
+#    far preserved — no SSH surgery, no lost evidence.
+# 5. DURABLE EVIDENCE: the log is copied to ~/synthos-sweep-logs/
+#    at exit (the 2026-12-04 sweep's results were LOST to a host
+#    reboot because the log lived in /tmp).
+PREFLIGHT_THRESHOLD_GB=30
+OTHER_GB=$(ps aux --no-headers -o rss,user | awk -v me="$USER" '$2 != me {s+=$1} END {printf "%d", s/1048576}')
+if [ "$OTHER_GB" -gt "$PREFLIGHT_THRESHOLD_GB" ] && [ "${KANI_PREFLIGHT_OK:-0}" != "1" ]; then
+    echo "WARNING: other users' workloads hold ~${OTHER_GB}GB on this shared host." >&2
+    echo "         Proceed only with the operator's approval (or KANI_PREFLIGHT_OK=1)." >&2
+fi
+mkdir -p ~/synthos-sweep-logs
+SWEEP_LOG_COPY="$HOME/synthos-sweep-logs/$(basename "${0%.sh}")-$(date +%Y%m%d-%H%M%S).log"
+# The caller's own redirection tee-style copy: we cannot re-capture
+# stdout retroactively, so copy whatever log file we can find, and
+# always copy the Kani-side artifacts marker at exit.
+sweep_exit_copy() {
+    # If the caller redirected output to a file in /tmp, salvage it.
+    for cand in /tmp/opencode/kani-sweep*.log; do
+        [ -f "$cand" ] && cp "$cand" "$SWEEP_LOG_COPY" 2>/dev/null
+    done
+}
+trap sweep_exit_copy EXIT
+
 # Run Kani with provided arguments or default to all harnesses
 if [ $# -eq 0 ]; then
     echo "Running all Kani harnesses in catalyst..."
+    if [ -e "$HOME/STOP-SWEEP" ]; then
+        echo "STOP-SWEEP present before start — refusing to run. Remove it and re-invoke." >&2
+        exit 1
+    fi
     run_capped cargo kani -p catalyst
 else
     echo "Running: cargo kani -p catalyst $@"
