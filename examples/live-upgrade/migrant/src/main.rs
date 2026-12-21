@@ -25,7 +25,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, services};
+use libsynthos::{process, rt, services};
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -36,7 +36,18 @@ pub extern "C" fn _start() -> ! {
         process::debug_print(b"MIGRANT: service registration FAILED\n").ok();
     }
 
+    // SYNTHOS-088 (086 slice (e) demand case): the migrant is the
+    // RT LOAD of the live-patching arc. It admits as hard RT
+    // (50-tick period, 2-tick WCET — trivial next to a 10-tick
+    // sleep loop) wherever it runs, and RE-ADMITS every loop:
+    // migration strips RT state at detach (the budget must not
+    // leak across a rotation), so the re-admit lands on the NEW
+    // cell's budget once the process resumes there. This is what
+    // exercises the ADMISSION-AWARE ROTATION GATE: a rotation of
+    // a cell hosting this task must demote it first (the serial
+    // line "ROTATION RT GATE" is the gauntlet evidence).
     loop {
+        rt::admit(50, 2).ok();
         process::debug_print(b"MIGRANT: alive\n").ok();
         // 100ms cadence (not 500ms): the gauntlet needs >= 2
         // pre-rotation lines deterministically — the patch agent's

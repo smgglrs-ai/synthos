@@ -17,7 +17,7 @@
 //! destination, and the segment to process on arrival with
 //! `segments_left == n` is `seglist[n-1]` after decrementing.
 
-use crate::ipv6::{OFF_DST, IPV6_FRAME_MIN};
+use crate::ipv6::OFF_DST;
 
 /// Next-header value for the routing header.
 pub const NEXT_HEADER_ROUTING: u8 = 43;

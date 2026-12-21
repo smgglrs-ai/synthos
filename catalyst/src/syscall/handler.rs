@@ -282,7 +282,7 @@ extern "C" fn syscall_dispatcher(
         SYS_GET_PID => sys_get_pid(),
         SYS_SPAWN => super::process_syscalls::sys_spawn(arg1),
         SYS_SPAWN_DATA => super::process_syscalls::sys_spawn_data(arg1, arg2),
-        SYS_RT_ADMIT => super::rt_syscalls::sys_rt_admit(arg1, arg2),
+        SYS_RT_ADMIT => super::rt_syscalls::sys_rt_admit(arg1, arg2, arg3),
         SYS_RT_RELEASE => super::rt_syscalls::sys_rt_release(),
         SYS_RT_UTILIZATION => super::rt_syscalls::sys_rt_utilization(),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),
@@ -428,31 +428,87 @@ fn sys_exit(code: u32) -> ! {
         crate::ipc::unregister_services_for_pid(p);
         crate::ipc::unregister_process(p);
 
-        let _ = crate::scheduler::block(p);
-        crate::scheduler::mark_dead(p);
-
-        // When only services + init remain, signal PID 1 to shut down.
-        // PID 1's yield loop receives this and calls exit(0).
-        if p.as_u64() != 1 && crate::scheduler::only_idle_remain() {
-            log_info!("All client processes exited, signaling init\n\r");
-            let init = catalyst_verified::ProcessId::new(1);
-            let mut msg = catalyst_verified::Message::new(
-                catalyst_verified::ProcessId::new(0), init,
-            );
-            msg.data[0] = 0xFF; // shutdown signal
-            msg.len = 1;
-            let cap = catalyst_verified::Capability::new(
-                catalyst_verified::ProcessId::new(0), init,
-            );
-            let _ = crate::ipc::send(msg, &cap);
+        // SYNTHOS-088 (the fourth in-cell race, tail): PIVOT to
+        // this CPU's idle stack BEFORE the death makes the slot
+        // and its frames reclaimable. The old tail ran
+        // block+mark_dead, the only_idle_remain probe, a possible
+        // shutdown IPC send, and a full schedule() ON THE EXITING
+        // PROCESS'S KERNEL STACK — after mark_dead, the sibling
+        // core could reuse the PID (reclaim_dead_slot frees the
+        // kernel-stack/user-stack/PT frames) while this CPU still
+        // executed on them: mutual corruption (the observed
+        // user-state damage — a smoltcp struct read as null mid-
+        // poll after the frames were handed to a new owner).
+        // Everything below is stack-independent (locks + table
+        // ops + the never-returning dispatch).
+        // BISECT-11: single-CPU boots run the tail in place (the
+        // pre-088 path); multi-CPU pivots (the stack-lifetime
+        // hardening).
+        if crate::acpi::cpu_count() > 1 {
+            unsafe {
+                let idle_top = crate::per_cpu::idle_stack_top();
+                if idle_top != 0 {
+                    core::arch::asm!(
+                        "mov rsp, {r}",
+                        "mov rdi, {p}",
+                        "mov rsi, {c}",
+                        "call {f}",
+                        r = in(reg) idle_top,
+                        p = in(reg) p.as_u64(),
+                        c = in(reg) code as u64,
+                        f = sym sys_exit_tail,
+                        options(noreturn),
+                    );
+                }
+            }
         }
+        sys_exit_tail(p.as_u64(), code as u64);
+    }
+    // No exiting process (current() == None): idle-dispatch.
+    crate::scheduler::idle_wait_for_switch()
+}
+
+/// SYNTHOS-088: the post-pivot exit tail — runs on the CPU's
+/// IDLE stack (see sys_exit). `pid_raw` arrives in RDI from the
+/// pivot asm. Kills the process, signals shutdown if last, and
+/// dispatches (never returns). Also the PAGE-FAULT KILLER's tail
+/// (interrupts.rs) — the same post-mark_dead stack-lifetime
+/// hazard, the fifth instance of the in-cell race family.
+pub fn sys_exit_tail(pid_raw: u64, code: u64) -> ! {
+    let p = catalyst_verified::ProcessId::new(pid_raw);
+
+    let _ = crate::scheduler::block(p);
+    crate::scheduler::mark_dead(p);
+
+    // When only services + init remain, signal PID 1 to shut down.
+    // PID 1's yield loop receives this and calls exit(0).
+    if p.as_u64() != 1 && crate::scheduler::only_idle_remain() {
+        log_info!("All client processes exited, signaling init\n\r");
+        let init = catalyst_verified::ProcessId::new(1);
+        let mut msg = catalyst_verified::Message::new(
+            catalyst_verified::ProcessId::new(0), init,
+        );
+        msg.data[0] = 0xFF; // shutdown signal
+        msg.len = 1;
+        let cap = catalyst_verified::Capability::new(
+            catalyst_verified::ProcessId::new(0), init,
+        );
+        let _ = crate::ipc::send(msg, &cap);
     }
 
+    // SYNTHOS-088: pass NONE to perform_context_switch — a dead
+    // process's kernel context is never resumed, and the old
+    // Some(pid) "save" wrote a kernel-mode context into a slot
+    // the sibling could have re-registered (PID reuse) — the
+    // stale write corrupted the NEW process's context (observed:
+    // user code executing at CPL0). With no Some-caller left,
+    // resume_to_user's 8-byte-tagged old-save asm (mismatching
+    // the 152-byte niche-packed Option layout) is dead code.
     match crate::scheduler::schedule() {
         catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
             unsafe {
                 x86_64::instructions::interrupts::enable();
-                crate::scheduler::perform_context_switch(pid, next_pid)
+                crate::scheduler::perform_context_switch(None, next_pid)
             }
         }
         catalyst_verified::SchedulerDecision::Idle => {
@@ -465,65 +521,60 @@ fn sys_exit(code: u32) -> ! {
                     crate::ExitCode::Failed
                 });
             }
-            // Active processes exist but none are Runnable right now.
-            // Enable interrupts and poll schedule() — a process may
-            // have been unblocked by the shutdown signal above.
-            x86_64::instructions::interrupts::enable();
-            loop {
-                x86_64::instructions::hlt();
-                match crate::scheduler::schedule() {
-                    catalyst_verified::SchedulerDecision::SwitchTo(next) => {
-                        unsafe { crate::scheduler::perform_context_switch(None, next) }
-                    }
-                    _ => {}
-                }
-            }
+            crate::scheduler::idle_wait_for_switch()
         }
         catalyst_verified::SchedulerDecision::Continue => {
-            loop { x86_64::instructions::hlt(); }
+            // Cannot happen — block() cleared current above.
+            crate::scheduler::idle_wait_for_switch()
         }
     }
 }
 
 fn sys_yield() -> u64 {
     let old_pid = crate::scheduler::current();
+    // SYNTHOS-088 (multi-AP cells): save the re-entry context
+    // BEFORE yield_current — the yield makes this process
+    // requeueable (it goes back to the ready queue), and with two
+    // CPUs in one cell the sibling core can dequeue and resume it
+    // before a post-yield save finishes (the same mid-clobber
+    // window as sys_receive; see the comment there). This also
+    // fixes the Idle arm's pre-existing stale-context gap (the
+    // 086 finding-(a) class — the save used to live in the
+    // SwitchTo arm only).
+    if let Some(pid) = old_pid {
+        let mut ctx = crate::scheduler::ProcessContext::new(
+            catalyst_verified::VirtAddr::new(0),
+            catalyst_verified::VirtAddr::new(0),
+        );
+        unsafe { save_user_context_to(&mut ctx); }
+        ctx.rax = 0; // yield returns success
+        crate::scheduler::update_context(pid, ctx);
+    }
+
     crate::scheduler::yield_current();
 
-    match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            if let Some(pid) = old_pid {
-                let mut ctx = crate::scheduler::ProcessContext::new(
-                    catalyst_verified::VirtAddr::new(0),
-                    catalyst_verified::VirtAddr::new(0),
-                );
-                unsafe { save_user_context_to(&mut ctx); }
-                ctx.rax = 0; // yield returns success
-                crate::scheduler::update_context(pid, ctx);
-            }
-            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
-        }
-        _ => crate::scheduler::idle_wait_for_switch(),
-    }
+    // SYNTHOS-088: pivot STRAIGHT to the idle path — the
+    // block above already made this process requeueable, and
+    // every instruction still executed on its kernel stack is a
+    // window the sibling core can smash by resuming it. The
+    // pivot happens inside idle_wait_for_switch before any
+    // further stack use; the idle loop schedules immediately.
+    crate::scheduler::idle_wait_for_switch()
 }
 
 fn sys_sleep(ticks: u64) -> u64 {
     if ticks == 0 { return 0; }
 
     let old_pid = crate::scheduler::current();
-    crate::scheduler::sleep_current(ticks);
 
-    // SYNTHOS-086 slice (a) bug fix: save the caller's context
-    // BEFORE dispatching, in BOTH branches. The save used to live
-    // inside the SwitchTo arm only — on the Idle arm (quiet system:
-    // every other process blocked), idle_wait_for_switch() later
-    // dispatched the sleeper from its STALE previous context (or
-    // none at all on a first block). The stale rip/rsp look
-    // plausible (same function, same stack depth) but the user
-    // stack frame was rewritten by intervening calls, so the
-    // restored callee-saved registers were garbage — observed as a
-    // live ProcessId becoming 0 after process::sleep. sys_receive
-    // and sys_call already save before schedule(); sys_sleep now
-    // matches.
+    // SYNTHOS-088 (multi-AP cells): save the re-entry context
+    // BEFORE sleep_current — the sleep makes this process
+    // requeueable (the next tick's wake loop can requeue it, on
+    // EITHER CPU of the cell), and a post-sleep save can read a
+    // stack the resumed process already re-entered (the
+    // mid-clobber window; see sys_receive's comment). This
+    // preserves the SYNTHOS-086 slice (a) fix: the save happens
+    // in BOTH branches (the Idle arm included).
     if let Some(pid) = old_pid {
         let mut ctx = crate::scheduler::ProcessContext::new(
             catalyst_verified::VirtAddr::new(0),
@@ -534,12 +585,15 @@ fn sys_sleep(ticks: u64) -> u64 {
         crate::scheduler::update_context(pid, ctx);
     }
 
-    match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
-        }
-        _ => crate::scheduler::idle_wait_for_switch(),
-    }
+    crate::scheduler::sleep_current(ticks);
+
+    // SYNTHOS-088: pivot STRAIGHT to the idle path — the
+    // block above already made this process requeueable, and
+    // every instruction still executed on its kernel stack is a
+    // window the sibling core can smash by resuming it. The
+    // pivot happens inside idle_wait_for_switch before any
+    // further stack use; the idle loop schedules immediately.
+    crate::scheduler::idle_wait_for_switch()
 }
 
 fn sys_get_time() -> u64 {

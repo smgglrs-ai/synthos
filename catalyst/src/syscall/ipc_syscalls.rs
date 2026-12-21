@@ -121,6 +121,33 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
     #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.as_u64());
     log_trace!("\n\r");
 
+    // SYNTHOS-088 (multi-AP cells): install the re-entry context
+    // BEFORE the call that can block. The block inside
+    // receive_or_block makes this process REQUEUEABLE the moment
+    // it runs — with two CPUs in one cell, the sibling core can
+    // resume it (and re-enter its per-process kernel stack from
+    // the top) before this CPU finished saving, so a save placed
+    // AFTER the block reads a half-clobbered stack (observed: a
+    // primer resumed with all-zero registers from a mid-clobber
+    // save). Saving while still current is safe: nothing reads
+    // the table context of a current process, and a non-blocking
+    // return simply overwrites it at the next suspension.
+    // BISECT-12: save position is topology-gated (multi-CPU:
+    // before the block; single-CPU: the pre-088 after-block
+    // position below).
+    let save_before_block = crate::acpi::cpu_count() > 1;
+    if save_before_block {
+        unsafe {
+            let mut ctx = crate::scheduler::ProcessContext::new(
+                catalyst_verified::VirtAddr::new(0),
+                catalyst_verified::VirtAddr::new(0),
+            );
+            super::handler::save_user_context_to(&mut ctx);
+            ctx.rip = super::handler::user_return_rip() - 2;
+            crate::scheduler::update_context(receiver, ctx);
+        }
+    }
+
     // Atomic receive-or-block: holds IPC lock across queue check + block
     // to prevent TOCTOU race (TLA+ IPCScheduler finding).
     match crate::ipc::receive_or_block(receiver) {
@@ -139,23 +166,27 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
             0
         }
         Ok(None) => {
-            // Blocked — save context and context switch.
-            unsafe {
-                let mut ctx = crate::scheduler::ProcessContext::new(
-                    catalyst_verified::VirtAddr::new(0),
-                    catalyst_verified::VirtAddr::new(0),
-                );
-                super::handler::save_user_context_to(&mut ctx);
-                ctx.rip = super::handler::user_return_rip() - 2;
-                crate::scheduler::update_context(receiver, ctx);
-            }
-
-            match crate::scheduler::schedule() {
-                catalyst_verified::SchedulerDecision::SwitchTo(next) => {
-                    unsafe { crate::scheduler::perform_context_switch(None, next) }
+            // Blocked — save the re-entry context (pre-088 position
+            // at single-CPU; already saved at multi-CPU).
+            if !save_before_block {
+                unsafe {
+                    let mut ctx = crate::scheduler::ProcessContext::new(
+                        catalyst_verified::VirtAddr::new(0),
+                        catalyst_verified::VirtAddr::new(0),
+                    );
+                    super::handler::save_user_context_to(&mut ctx);
+                    ctx.rip = super::handler::user_return_rip() - 2;
+                    crate::scheduler::update_context(receiver, ctx);
                 }
-                _ => crate::scheduler::idle_wait_for_switch(),
             }
+            // SYNTHOS-088: pivot STRAIGHT to the idle path — the
+            // block above already made this process requeueable,
+            // and every instruction still executed on its kernel
+            // stack is a window the sibling core can smash by
+            // resuming it (the pivot happens inside
+            // idle_wait_for_switch before further stack use; the
+            // idle loop schedules immediately).
+            crate::scheduler::idle_wait_for_switch()
         }
         Err(_) => ERR_INVALID_ARGUMENT,
     }
@@ -285,6 +316,33 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
 
     let cap = Capability::new(caller, target);
 
+    // SYNTHOS-088 (multi-AP cells): install the re-entry context
+    // BEFORE the send-and-block — the block makes this process
+    // requeueable, and with two CPUs in one cell the sibling core
+    // can resume it before a post-block save finishes (the same
+    // mid-clobber window as sys_receive; see the comment there).
+    // The context tweaks (re-entry at SYS_RECEIVE with the reply
+    // pointer) are the pre-088 values, unchanged. The reply can
+    // only be SENT after our send lands (IPC lock serialization)
+    // — by then the fresh context is already in the table.
+    // BISECT-12: the save POSITION (before vs after the block) is
+    // gated on the boot topology — multi-CPU needs the save BEFORE
+    // the block (the mid-clobber window); single-CPU keeps the
+    // pre-088 save-after-block (the bisect suspect for the -smp 1
+    // phase-1 regression).
+    let save_before_block = crate::acpi::cpu_count() > 1;
+    if save_before_block {
+        let mut ctx = crate::scheduler::ProcessContext::new(
+            catalyst_verified::VirtAddr::new(0),
+            catalyst_verified::VirtAddr::new(0),
+        );
+        unsafe { super::handler::save_user_context_to(&mut ctx); }
+        ctx.rip -= 2;
+        ctx.rax = 0x11; // SYS_RECEIVE
+        ctx.rdi = reply_ptr;
+        crate::scheduler::update_context(caller, ctx);
+    }
+
     // Atomic send-and-block: holds IPC lock across send + block to prevent
     // TOCTOU race where server replies before caller blocks.
     match crate::ipc::send_and_block_for_reply(msg, &cap, caller) {
@@ -293,26 +351,25 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
         Err(_) => return ERR_INVALID_ARGUMENT,
     }
 
-    // Blocked — save context so re-entry uses SYS_RECEIVE to collect the reply.
-    let mut ctx = crate::scheduler::ProcessContext::new(
-        catalyst_verified::VirtAddr::new(0),
-        catalyst_verified::VirtAddr::new(0),
-    );
-    unsafe { super::handler::save_user_context_to(&mut ctx); }
-    ctx.rip -= 2;
-    ctx.rax = 0x11; // SYS_RECEIVE
-    ctx.rdi = reply_ptr;
-    crate::scheduler::update_context(caller, ctx);
-
-    match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            unsafe { crate::scheduler::perform_context_switch(None, next_pid) }
-        }
-        // SYNTHOS-080 bug (a): the plain hlt loop never re-checked
-        // schedule() — the timer handler does not preempt in kernel
-        // mode, so a CPU reaching this arm would never have resumed.
-        _ => crate::scheduler::idle_wait_for_switch(),
+    if !save_before_block {
+        let mut ctx = crate::scheduler::ProcessContext::new(
+            catalyst_verified::VirtAddr::new(0),
+            catalyst_verified::VirtAddr::new(0),
+        );
+        unsafe { super::handler::save_user_context_to(&mut ctx); }
+        ctx.rip -= 2;
+        ctx.rax = 0x11; // SYS_RECEIVE
+        ctx.rdi = reply_ptr;
+        crate::scheduler::update_context(caller, ctx);
     }
+
+    // SYNTHOS-088: pivot STRAIGHT to the idle path — the
+    // block above already made this process requeueable, and
+    // every instruction still executed on its kernel stack is a
+    // window the sibling core can smash by resuming it. The
+    // pivot happens inside idle_wait_for_switch before any
+    // further stack use; the idle loop schedules immediately.
+    crate::scheduler::idle_wait_for_switch()
 }
 
 /// SYS_REPLY - Send reply to a blocked caller

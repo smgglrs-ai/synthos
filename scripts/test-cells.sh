@@ -143,6 +143,17 @@ export SYNTHOS_CELLS_PATCHED_ROTATION=1
 # bad-rotation window and the rollback — 300 s instead of the
 # 120 s default (see test-catalyst-boot.sh).
 export SYNTHOS_BOOT_TIMEOUT_TICKS=600
+# SYNTHOS-088: the 2x2 PARTITIONED topology is INTERLEAVED
+# (cell 0 = {0,2}, cell 1 = {1,3}) — at the DEFAULT -smp 2 each
+# cell hosts ONE CPU (the 087-audited world; the open in-cell
+# race blocks two-CPUs-per-cell execution — audit §10.8), so the
+# full chain (rotation, migration, drain, rollback, authority,
+# and the 088 RT gate) runs single-core-per-cell. Set
+# SYNTHOS_BOOT_SMP=4 to attempt the multi-AP topology (the
+# -smp 4-only assertions below are gated on it).
+# examples/rt rides the cells disk again (added in
+# test-catalyst-boot.sh) so cell-0 RT load runs THROUGH the
+# rotations.
 ./scripts/test-catalyst-boot.sh "${ARGS[@]}"
 
 echo ""
@@ -264,6 +275,77 @@ grep -q "CELL 1: scheduled migrated process " "$SERIAL" \
     || fail "the normal image's AP never SCHEDULED a user process"
 grep -q "CELL 0: AP scheduling evidence confirmed" "$SERIAL" \
     || fail "AP scheduling evidence not confirmed within the bound"
+
+# =====================================================================
+# SYNTHOS-088: the PARTITIONED TOPOLOGY's AP-boot evidence.
+# At the default -smp 2 (interleaved map: one CPU per cell) only
+# AP 1 exists; the multi-AP assertions (both cell-1 cores, the
+# per-CPU quiesce acks) run only when the gauntlet is given
+# SYNTHOS_BOOT_SMP=4 — the two-CPUs-per-cell world the open
+# in-cell race currently blocks (audit §10.8).
+# =====================================================================
+grep -q "SMP: AP 1 (APIC ID 1) started" "$SERIAL" \
+    || fail "cell 1's AP (CPU 1) never started (targeted-IPI boot broken?)"
+# The GOOD rotations' re-SIPIs (boot-time gen-2 and the patched
+# gen-3) must NOT time out. A timeout INSIDE the gen-4 window is
+# the badboot negative control's DESIGNED behavior (it hangs at
+# ap_init's top before the ap_online signal; the stability gate
+# then fires the rollback) — not a failure.
+GEN4_LINE=$(grep -n "rotation begin (generation 3 -> 4)" "$SERIAL" | tail -1 | cut -d: -f1)
+TIMEOUT_LINE=$(grep -n "timed out" "$SERIAL" | head -1 | cut -d: -f1)
+if [ -n "$TIMEOUT_LINE" ]; then
+    if [ -z "$GEN4_LINE" ] || [ "$TIMEOUT_LINE" -lt "$GEN4_LINE" ]; then
+        fail "an AP start timed out BEFORE the badboot rotation (per-CPU ap_online wait broken?)"
+    fi
+fi
+if [ "${SYNTHOS_BOOT_SMP:-2}" == "4" ]; then
+    grep -q "SMP: AP 2 (APIC ID 2) started" "$SERIAL" \
+        || fail "cell 0's second AP (CPU 2) never started"
+    grep -q "SMP: AP 3 (APIC ID 3) started" "$SERIAL" \
+        || fail "cell 1's second AP (CPU 3) never started"
+    grep -q "SMP: 3 AP(s) running" "$SERIAL" \
+        || fail "not all three APs are running"
+fi
+
+# =====================================================================
+# SYNTHOS-088 Stage 4: the ADMISSION-AWARE ROTATION GATE. The
+# migrant re-admits as RT wherever it runs (its loop re-admits
+# after the RT state is stripped at migration-detach), so cell 1
+# carries admitted RT load across the gen-4 (badboot) rotation —
+# the rotation must DEMOTE it first (the documented policy) with
+# this serial line. The gate is the 086-(e) bounded-stall
+# interlock: no RT deadline guarantee may be outstanding across
+# the rotation's bounded stall window.
+# =====================================================================
+grep -q "CELL 0: ROTATION RT GATE — demoted 1 RT task(s) on cell 1" "$SERIAL" \
+    || fail "the admission-aware rotation gate never fired (cell-1 RT load missing or gate broken)"
+
+# =====================================================================
+# SYNTHOS-088 Stage 4 (composition evidence): cell-0 RT load ran
+# THROUGH the cell-1 rotations — rt_edf_test's three workers
+# reported ZERO deadline misses in the SAME boot that executed
+# the boot-time rotation, the gen-3 patched rotation, the gen-4
+# bad rotation, and the rollback (085's structural isolation:
+# a cell-1 rotation cannot perturb cell 0's admission/deadlines).
+# =====================================================================
+RT_OK=$(grep -c "RT_WORKER_OK .* n_misses=0" "$SERIAL" || true)
+[ "$RT_OK" -eq 3 ] \
+    || fail "expected 3 RT_WORKER_OK zero-miss lines on the cells disk, found $RT_OK"
+grep -q "RT_TEST_COMPLETE" "$SERIAL" \
+    || fail "the rt_edf_test parent never completed on the cells disk"
+if grep -q "RT_WORKER_FAIL" "$SERIAL"; then
+    grep "RT_WORKER_FAIL" "$SERIAL"
+    fail "a cell-0 RT worker missed deadlines through a cell-1 rotation (isolation broken?)"
+fi
+# HONEST SCOPE (recorded): the strict "cell-0 RT deadlines met
+# DURING a rotation window" overlap is NOT asserted — rt_edf_test's
+# ~9s worker run completes before the patch agent's 1.2MB staging
+# drives the mid-boot rotations. The through-rotation RT evidence
+# that IS present: cell 0's workers met every deadline in the
+# same boot that ran FOUR cell-1 rotations + the rollback
+# (structural isolation), and cell 1 carried RT load into the
+# gen-4 boundary — the ROTATION RT GATE line above proves it
+# (the migrant re-admits every loop; the gate demoted exactly 1).
 
 # =====================================================================
 # SYNTHOS-086 slice (c2c): the PATCHED-IMAGE rotation. The patch

@@ -9,6 +9,9 @@
 //!   data[0]      = role (0 = good citizen, 1 = overrunner)
 //!   data[1..9]   = period (ticks, LE)
 //!   data[9..17]  = wcet (ticks, LE)
+//!   data[17]     = SYNTHOS-088 pin request (0xFF = first-fit
+//!                  across the cell; else an explicit global CPU
+//!                  id in the caller's cell)
 //!
 //! Good citizen: admits as RT, then runs N periodic jobs (busy burst
 //! well under WCET + sleep(period)); each job must complete by its
@@ -65,15 +68,18 @@ pub extern "C" fn _start() -> ! {
     let role = msg.data[0];
     let period = le_u64(&msg.data[1..9]);
     let wcet = le_u64(&msg.data[9..17]);
+    // SYNTHOS-088: the pin request (0xFF default for old-style
+    // 17-byte configs — first-fit).
+    let pin = if msg.data.len() > 17 { msg.data[17] as u64 } else { 0xFF };
 
     match role {
-        1 => overrunner(period, wcet),
-        _ => good_citizen(period, wcet),
+        1 => overrunner(period, wcet, pin),
+        _ => good_citizen(period, wcet, pin),
     }
 }
 
-fn good_citizen(period: u64, wcet: u64) -> ! {
-    if rt::admit(period, wcet).is_err() {
+fn good_citizen(period: u64, wcet: u64, pin: u64) -> ! {
+    if rt::admit_pinned(period, wcet, pin).is_err() {
         process::debug_print(b"RT_WORKER_FAIL period=").ok();
         print_u64(period);
         process::debug_print(b" reason=admit_rejected\n").ok();
@@ -140,12 +146,12 @@ fn good_citizen(period: u64, wcet: u64) -> ! {
     }
 }
 
-fn overrunner(period: u64, wcet: u64) -> ! {
+fn overrunner(period: u64, wcet: u64, pin: u64) -> ! {
     // Admit (small WCET), then violate it every period by spinning
     // without sleeping. The kernel's overrun demotion must kick the
     // task down to round-robin while the good citizens keep their
     // deadlines.
-    if rt::admit(period, wcet).is_err() {
+    if rt::admit_pinned(period, wcet, pin).is_err() {
         process::debug_print(b"RT_OVERRUNNER_FAIL admit_rejected\n").ok();
         process::exit(1);
     }

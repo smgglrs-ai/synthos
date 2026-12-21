@@ -9,11 +9,7 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
         None => return ERR_OUT_OF_RESOURCES,
     };
 
-    // SYNTHOS-080 slice (n): reclaim the previous occupant of this PID
-    // slot BEFORE cloning. register_process_held reclaims too, but that
-    // is too late: with a full PT pool, clone_page_tables_for_process
-    // draws its 5 frames BEFORE registration and would fail the spawn
-    // even though recycling the dead occupant returns ~8 frames.
+    // BISECT-10: reservation reverted; original reclaim+clone.
     crate::scheduler::reclaim_dead_slot(new_pid);
 
     let process_cr3 = match unsafe { crate::paging::clone_page_tables_for_process() } {

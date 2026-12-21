@@ -33,9 +33,14 @@ pub fn rt_params_valid(period: u64, wcet: u64) -> bool {
 /// Arguments:
 /// - arg1: period in ticks (also the relative deadline)
 /// - arg2: declared worst-case execution time in ticks per period
+/// - arg3: SYNTHOS-088 pin request — rt::RT_PIN_AUTO (0xFF) for
+///   first-fit across the caller's cell (caller's CPU first), or
+///   an explicit global CPU id that must belong to the caller's
+///   cell (rejected otherwise — a cross-cell pin would route the
+///   task to a queue this cell's scheduler never drains).
 ///
 /// Returns: 0 on success, error code otherwise.
-pub fn sys_rt_admit(period: u64, wcet: u64) -> u64 {
+pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64) -> u64 {
     let pid = match scheduler::current() {
         Some(pid) => pid,
         None => return ERR_INVALID_ARGUMENT,
@@ -44,8 +49,14 @@ pub fn sys_rt_admit(period: u64, wcet: u64) -> u64 {
     if !rt_params_valid(period, wcet) {
         return ERR_INVALID_ARGUMENT;
     }
+    // The pin must be a valid global CPU id or the AUTO sentinel;
+    // cell membership is checked under the scheduler lock
+    // (against the caller's cell).
+    if pin != crate::rt::RT_PIN_AUTO as u64 && pin >= crate::acpi::MAX_CPUS as u64 {
+        return ERR_INVALID_ARGUMENT;
+    }
 
-    match scheduler::rt_admit(pid, period, wcet) {
+    match scheduler::rt_admit(pid, period, wcet, pin as u8) {
         Ok(()) => {
             crate::audit::rt_admitted(pid.as_u64(), period, wcet);
             0

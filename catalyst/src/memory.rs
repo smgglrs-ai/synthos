@@ -847,16 +847,45 @@ pub fn note_pml4_entry_cloned(subtree_root_phys: u64) {
 /// consider freeing. Returns true if this is the last reference (the
 /// caller may free the subtree); otherwise decrements and returns
 /// false (other trees still reference it).
+///
+/// SYNTHOS-088: ATOMIC release (CAS loop). The old
+/// load/branch/fetch_sub sequence lost updates when two CPUs
+/// released the same shared subtree concurrently (multi-CPU
+/// spawn/exit churn): both loaded n=2, both took the decrement
+/// branch, the double fetch_sub drove the count to 0 while other
+/// trees still referenced the frame — it was then freed and
+/// recycled while live, ALIASING page tables across processes
+/// (the observed cross-process corruption: a primer executing
+/// another process's code from stale stack data, kernel-mode
+/// jumps into .data, and the -smp 4 boot's triple faults).
 pub fn release_pml4_entry_ref(subtree_root_phys: u64) -> bool {
     use core::sync::atomic::Ordering;
     match pool_frame_index(subtree_root_phys) {
         Some(idx) => {
-            let n = cell().share_counts[idx].load(Ordering::Relaxed);
-            match release_count(n) {
-                None => true,
-                Some(_) => {
-                    cell().share_counts[idx].fetch_sub(1, Ordering::Relaxed);
-                    false
+            // SYNTHOS-088: ATOMIC release (CAS loop) — the old
+            // load/branch/fetch_sub lost updates when two CPUs
+            // released the same shared subtree concurrently,
+            // freeing live page-table frames (aliased tables ->
+            // cross-process corruption).
+            loop {
+                let n = cell().share_counts[idx].load(Ordering::Relaxed);
+                match release_count(n) {
+                    None => {
+                        if cell().share_counts[idx]
+                            .compare_exchange(n, 0, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                        {
+                            return true;
+                        }
+                    }
+                    Some(_) => {
+                        if cell().share_counts[idx]
+                            .compare_exchange(n, n - 1, Ordering::Relaxed, Ordering::Relaxed)
+                            .is_ok()
+                        {
+                            return false;
+                        }
+                    }
                 }
             }
         }

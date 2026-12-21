@@ -69,10 +69,8 @@ pub fn sys_irq_wait() -> u64 {
     }
 
     crate::scheduler::yield_current();
-    match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next) => {
-            unsafe { crate::scheduler::perform_context_switch(None, next) }
-        }
-        _ => crate::scheduler::idle_wait_for_switch(),
-    }
+    // SYNTHOS-088: pivot straight to the idle path (the yield
+    // above already made this process requeueable — see
+    // ipc_syscalls.rs).
+    crate::scheduler::idle_wait_for_switch()
 }

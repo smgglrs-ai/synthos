@@ -32,6 +32,35 @@
 //! frames is the honest gap; what ends is the armed-rollback
 //! capability).
 //!
+//! SYNTHOS-088 (multi-AP cells): the sequence generalizes to a
+//! cell with TWO CPUs — the quiesce is cell-wide (the receiving
+//! core publishes the request in the shared coordination region;
+//! every core of the cell acks per-CPU from its poll path or its
+//! timer tick; the authority waits for ALL acks before the
+//! reset), and the re-SIPI loops start_one_ap over the cell's
+//! CPUs (targeted IPIs — a broadcast would reset a live cell-0
+//! core). The reset force-unlocks the cell's mutexes: a core
+//! acked-and-halted from its timer tick may have been INIT-reset
+//! mid-critical-section (audit §10.8 honest gap).
+//!
+//! SYNTHOS-088 Stage 4: the ADMISSION-AWARE ROTATION GATE (086
+//! slice (e)'s bounded-stall interlock). A rotation stalls the
+//! target cell's CPUs for the sequence's bounded duration B
+//! (quiesce-ack wait + state reset + re-SIPI + boot + health
+//! wait + round trip — every wait is hlt-bounded at 100 Hz, so
+//! B is a sum of bounded waits, ~seconds worst case). An
+//! admitted RT task on the target cell would MISS DEADLINES
+//! through the window. POLICY (documented judgment): the
+//! authority DEMOTES the target cell's RT tasks before the
+//! quiesce (rt_release_all — their guarantees are explicitly
+//! relinquished; refusing would force the operator to do the
+//! same by hand). With no outstanding RT guarantee on the
+//! target cell, B needs not fold into that cell's admission;
+//! cell 0's admission is structurally unaffected (085 isolation
+//! — the sequence never touches cell 0's scheduler; the cells
+//! gauntlet asserts cell-0 RT workers meet deadlines THROUGH
+//! cell-1 rotations).
+//!
 //! HONEST GAPS (inherited from c1, restated):
 //!  - in-flight channel messages at the boundary are CARRIED
 //!    OVER by the drain protocol (SYNTHOS-086 slice (c3)) — the
@@ -298,7 +327,7 @@ fn execute_rollback(failed_generation: u64) -> Result<(), &'static str> {
             return Err("rollback failed: no APIC");
         }
     };
-    smp::start_one_ap(1, 1, apic_virt);
+    smp::start_cell_aps(1, apic_virt);
     log_info!("CELL 0: rollback re-SIPI complete (generation ");
     kprint::print_u64(restored_generation);
     log_info!(" restored)\n\r");
@@ -384,6 +413,24 @@ fn execute_rollback(failed_generation: u64) -> Result<(), &'static str> {
 pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'static str> {
     let current_generation = target_generation - 1;
 
+    // SYNTHOS-088 Stage 4: ADMISSION-AWARE ROTATION GATE. Demote
+    // the target cell's admitted RT tasks FIRST (see the module
+    // header): a rotation stalls the cell's CPUs for a bounded
+    // window, and no RT task may hold a deadline guarantee
+    // across it. Bare cross-cell scheduler acquisition (leaf
+    // usage, no other lock held — audit §10.4).
+    let demoted = {
+        let cell = cells::for_cpu(1);
+        let mut sched = cell.scheduler.lock();
+        sched.rt_release_all()
+    };
+    if demoted > 0 {
+        log_info!("CELL 0: ROTATION RT GATE — demoted ");
+        kprint::print_u64(demoted as u64);
+        log_info!(" RT task(s) on cell 1 (admission-aware rotation, SYNTHOS-088)
+\r");
+    }
+
     // Consume the staged image (if any and allowed). One-shot:
     // take_staged clears the flag, so a failed rotation cannot
     // re-use stale staged state.
@@ -425,6 +472,28 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
         return Err("no quiesce ack");
     }
     log_info!("CELL 0: rotation ack received — cell 1 quiesced\n\r");
+
+    // SYNTHOS-088: with TWO CPUs in cell 1 the channel ack only
+    // proves the RECEIVING core. Wait for every cell-1 CPU's
+    // per-CPU quiesce ack (the sibling learns from its tick or
+    // poll path; bounded ~3 s) — the "cell holds no locks"
+    // reset premise requires ALL cores halted.
+    let mut all_quiesced = false;
+    for _ in 0..300 {
+        all_quiesced = cells::cell_cpus(1).all(|cpu| {
+            crate::shared_region::ack_quiesce(cpu)
+                .load(core::sync::atomic::Ordering::Acquire)
+                == target_generation
+        });
+        if all_quiesced {
+            break;
+        }
+        x86_64::instructions::hlt();
+    }
+    if !all_quiesced {
+        log_info!("CELL 0: ROTATION FAILED — cell 1 quiesce acks missing (multi-AP)\n\r");
+        return Err("cell quiesce acks missing");
+    }
 
     // State reset (authority): flags, health, heartbeat,
     // tables bump region, AP-started. The memory grant and
@@ -495,13 +564,15 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
         log_info!(")\n\r");
     }
 
-    // Re-SIPI cell 1's core. On -smp 2 the
-    // broadcast-excluding-self IPIs ARE targeted at the single
-    // AP. The re-booted AP re-runs ap_init: per-CPU setup,
+    // Re-SIPI cell 1's CPUs. SYNTHOS-088: start_cell_aps loops
+    // the TARGETED start over every CPU of the cell (serialized
+    // by the shared ap_online wait — the trampoline slots are
+    // single-use; a broadcast would also reset a live cell-0
+    // core). The re-booted APs re-run ap_init: per-CPU setup,
     // ensure_cell_tables (re-carve), TSS stacks from cell 1's
     // OWN grant (089), APIC, then the schedule loop.
     match interrupts::apic_virt_addr() {
-        Some(apic_virt) => smp::start_one_ap(1, 1, apic_virt),
+        Some(apic_virt) => smp::start_cell_aps(1, apic_virt),
         None => {
             log_info!("CELL 0: ROTATION FAILED — no APIC\n\r");
             return Err("no APIC");

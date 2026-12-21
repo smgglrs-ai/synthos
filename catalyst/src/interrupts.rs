@@ -578,6 +578,17 @@ extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     _error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
+    #[cfg(feature = "debug-log")]
+    {
+        let cur = crate::scheduler::try_current().map(|p| p.as_u64()).unwrap_or(0);
+        let cr3: u64;
+        unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3); }
+        let _ = &_error_code;
+        crate::serial_println!("[DBG]PGFLT cpu={} pid={} cr3={:#x} rip={:#x} err={:#x}",
+            crate::per_cpu::current_cpu_id(), cur, cr3,
+            stack_frame.instruction_pointer.as_u64(), _error_code.bits());
+    }
+
     use x86_64::registers::control::Cr2;
 
     let fault_addr = Cr2::read_raw();
@@ -632,35 +643,40 @@ extern "x86-interrupt" fn page_fault_handler(
             // SYNTHOS-086 slice (d2): release the patch authority
             // on kill (same PID-reuse hazard as the exit path).
             crate::ipc::clear_patch_authority(pid);
-            let _ = crate::scheduler::block(pid);
-            crate::scheduler::mark_dead(pid);
-
-            if crate::scheduler::only_idle_remain() {
-                log_info!("All client processes exited, signaling init\n\r");
-                let init = catalyst_verified::ProcessId::new(1);
-                let mut msg = catalyst_verified::Message::new(
-                    catalyst_verified::ProcessId::new(0), init,
-                );
-                msg.data[0] = 0xFF;
-                msg.len = 1;
-                let cap = catalyst_verified::Capability::new(
-                    catalyst_verified::ProcessId::new(0), init,
-                );
-                let _ = crate::ipc::send(msg, &cap);
-            }
-
-            match crate::scheduler::schedule() {
-                catalyst_verified::SchedulerDecision::SwitchTo(next) => {
-                    unsafe { crate::scheduler::perform_context_switch(None, next) }
-                }
-                _ => {
-                    if crate::scheduler::only_idle_remain() {
-                        log_info!("All processes exited\n\r");
-                        crate::exit_qemu(crate::ExitCode::Success);
+            // SYNTHOS-088 (the fifth and last instance of the
+            // in-cell stack-lifetime race): the KILL TAIL used to
+            // run block+mark_dead, only_idle_remain, a possible
+            // shutdown IPC send, and a full schedule() ON THE
+            // VICTIM'S KERNEL STACK — after mark_dead the sibling
+            // core could reuse the PID and reclaim the frames
+            // (user stack, PT tree, kernel stack) while this CPU
+            // still executed on them: mutual corruption (the
+            // observed PT-frame/data damage and the kernel-mode
+            // chaos that followed). Same fix as sys_exit: PIVOT
+            // to this CPU's idle stack BEFORE the death, then the
+            // shared exit tail (block/mark_dead/shutdown/dispatch)
+            // runs stack-independently. Exit code 1 (killed).
+            // BISECT-17: the killer-tail pivot is multi-CPU only
+            // (single-CPU keeps the pre-088 in-place tail).
+            if crate::acpi::cpu_count() > 1 {
+                unsafe {
+                    let idle_top = crate::per_cpu::idle_stack_top();
+                    if idle_top != 0 {
+                        core::arch::asm!(
+                            "mov rsp, {r}",
+                            "mov rdi, {p}",
+                            "mov rsi, {c}",
+                            "call {f}",
+                            r = in(reg) idle_top,
+                            p = in(reg) pid.as_u64(),
+                            c = in(reg) 1u64,
+                            f = sym crate::syscall::handler::sys_exit_tail,
+                            options(noreturn),
+                        );
                     }
-                    loop { x86_64::instructions::hlt(); }
                 }
             }
+            crate::syscall::handler::sys_exit_tail(pid.as_u64(), 1)
         }
     }
 
@@ -1001,13 +1017,31 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
             update_context(pid, ctx);
         }
 
-        yield_current();
-
-        match schedule() {
-            SchedulerDecision::SwitchTo(next_pid) => {
-                unsafe { perform_context_switch(None, next_pid) }
+        // SYNTHOS-088 (the fourth in-cell race): pivot to the
+        // idle stack BEFORE the requeue — see
+        // scheduler::preempt_to_idle. The user context was saved
+        // above (while the process was still current); nothing
+        // below touches the preempted process's kernel stack.
+        //
+        // BISECT-8 / SYNTHOS-088 latency split: SINGLE-CPU boots
+        // keep the pre-088 direct preempt path (yield + one
+        // schedule + switch, falling through to the trampoline's
+        // IRET when nothing else is runnable) — the pivot route
+        // is the multi-CPU hardening (a sibling core can steal the
+        // requeued process; single-CPU boots have none, and the
+        // pivot route's extra dispatch pass cost the -smp 1 RT
+        // gauntlet a large dispatch-latency regression).
+        if crate::acpi::cpu_count() > 1 {
+            crate::scheduler::preempt_to_idle();
+        } else {
+            use crate::scheduler::{yield_current, schedule, perform_context_switch};
+            yield_current();
+            match schedule() {
+                SchedulerDecision::SwitchTo(next_pid) => {
+                    unsafe { perform_context_switch(None, next_pid) }
+                }
+                _ => {} // fall through to the trampoline's IRET
             }
-            _ => {} // No switch needed — fall through to normal IRET
         }
     }
 }

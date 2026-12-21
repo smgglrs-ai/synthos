@@ -102,6 +102,20 @@ echo "Running Kani verification..."
 # them ("not found in this workspace").
 standalone_pkgs="catalyst-verified bootloader-uefi-verify polymer-format-verify harness-stubs libsynthos"
 
+# SYNTHOS-088 (issue fix, 2026-12-21): local cargo-kani 0.67.0
+# refuses to compile the catalyst BIN crate — "contains global
+# ASM, which is not supported by Kani" (ap_trampoline.rs's
+# core::arch::global_asm!, present since Phase 18C-F — the
+# 2026-12-03 full-crate sweep that verified 479/479 ran on
+# FISHTANK, whose environment built it; the local host did not).
+# Kani's own error message prescribes the bypass:
+#   -Z unstable-options --ignore-global-asm
+# Soundness note: no catalyst harness touches the global asm
+# (every harness is pure host-testable Rust); the flag only
+# skips translating the asm itself. Applied to catalyst only —
+# the other packages build without it.
+CATALYST_KANI_EXTRA="-Z unstable-options --ignore-global-asm"
+
 run_kani_pkg() {
     local pkg="$1"; shift
     if echo "$standalone_pkgs" | grep -qw "$pkg"; then
@@ -127,8 +141,13 @@ run_kani_pkg() {
         fi
     else
         echo "=== Verifying package: $pkg ==="
-        run_capped cargo kani -p "$pkg" "$@" \
-            || echo "Warning: $pkg verification failed"
+        if [ "$pkg" == "catalyst" ]; then
+            run_capped cargo kani -p "$pkg" "$@" $CATALYST_KANI_EXTRA \
+                || echo "Warning: $pkg verification failed"
+        else
+            run_capped cargo kani -p "$pkg" "$@" \
+                || echo "Warning: $pkg verification failed"
+        fi
     fi
 }
 
@@ -180,7 +199,20 @@ else
             run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
         fi
     else
-        echo "Running: cargo kani $*"
-        run_capped cargo kani "$@" || exit 1
+        # SYNTHOS-088: catalyst (workspace member) needs the
+        # global-asm bypass — see CATALYST_KANI_EXTRA above.
+        wants_catalyst=0
+        for ((i=0; i<${#args[@]}-1; i++)); do
+            if [ "${args[$i]}" == "-p" ] && [ "${args[$((i+1))]}" == "catalyst" ]; then
+                wants_catalyst=1
+            fi
+        done
+        if [ "$wants_catalyst" == "1" ]; then
+            echo "Running: cargo kani $* $CATALYST_KANI_EXTRA"
+            run_capped cargo kani "$@" $CATALYST_KANI_EXTRA || exit 1
+        else
+            echo "Running: cargo kani $*"
+            run_capped cargo kani "$@" || exit 1
+        fi
     fi
 fi

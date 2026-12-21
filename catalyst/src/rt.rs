@@ -44,6 +44,36 @@ pub const UTIL_SCALE: u64 = 1u64 << UTIL_SHIFT;
 /// interrupt storms (recorded honest gap).
 pub const U_MAX_DEFAULT: u64 = (19 * UTIL_SCALE) / 20; // 0.95
 
+/// SYNTHOS-088: pin request sentinel for sys_rt_admit's third
+/// argument — first-fit across the caller's cell (caller's CPU
+/// first). Any other value is an EXPLICIT pin (the global CPU
+/// id); it must belong to the caller's cell.
+pub const RT_PIN_AUTO: u8 = 0xFF;
+
+/// SYNTHOS-088: pure FIRST-FIT admission decision — the index of
+/// the first budget (in candidate order) that admits (wcet,
+/// period), or None. Partitioned-EDF admission control: never
+/// returns an index whose post-admission budget would exceed
+/// U_MAX (the guarantee direction); first-fit can REJECT an
+/// admissible set (bin-packing availability loss — the recorded
+/// 088 honest gap).
+#[inline]
+pub const fn first_fit_admit(u_fps: &[u64], wcet: u64, period: u64) -> Option<usize> {
+    // Loop bound CACHED in a local (the EdfQueue insert lesson,
+    // SYNTHOS-082 sweep 5): re-reading the bound through the
+    // slice per iteration made CBMC unwind the loop past 6000
+    // iterations instead of the concrete 2.
+    let n = u_fps.len();
+    let mut i = 0;
+    while i < n {
+        if admission_accepts(u_fps[i], wcet, period) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Per-process RT state. Carried in ProcessEntry (`rt: Option<RtTask>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RtTask {
@@ -484,6 +514,46 @@ mod verification {
         let now: u64 = kani::any();
         let deadline: u64 = kani::any();
         assert!(period_expired(now, deadline) == (now >= deadline));
+    }
+
+    /// SYNTHOS-088: PARTITIONED first-fit never overcommits — the
+    /// chosen budget's post-admission total stays <= U_MAX (the
+    /// guarantee direction of partitioned admission), and a
+    /// rejection is always justified (no budget had headroom).
+    /// Two budgets model the cell's CPUs (CPUS_PER_CELL = 2);
+    /// ranges as in the 082 harnesses (no overflow in range).
+    #[kani::proof]
+    fn verify_first_fit_never_overcommits() {
+        let wcet: u64 = kani::any();
+        let period: u64 = kani::any();
+        kani::assume(wcet >= 1 && wcet <= 1000);
+        kani::assume(period >= 1 && period <= 1000);
+        let u0: u64 = kani::any();
+        let u1: u64 = kani::any();
+        kani::assume(u0 <= U_MAX_DEFAULT);
+        kani::assume(u1 <= U_MAX_DEFAULT);
+        let fps = [u0, u1];
+
+        let r = first_fit_admit(&fps, wcet, period);
+        let share = wcet * UTIL_SCALE / period; // exact, no overflow in range
+        match r {
+            Some(i) => {
+                assert!(i < 2);
+                // The guarantee direction: the CHOSEN CPU's budget
+                // (with the share added) stays within the ceiling.
+                assert!(fps[i] + share <= U_MAX_DEFAULT);
+                // First-fit ORDER: any EARLIER budget must have
+                // rejected (else a smaller index would have won).
+                for j in 0..i {
+                    assert!(fps[j] + share > U_MAX_DEFAULT);
+                }
+            }
+            None => {
+                // Rejection justified: NO budget had headroom.
+                assert!(u0 + share > U_MAX_DEFAULT);
+                assert!(u1 + share > U_MAX_DEFAULT);
+            }
+        }
     }
 
     /// Property: EdfQueue insert/pop yields (deadline, pid) order —

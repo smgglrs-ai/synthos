@@ -117,11 +117,15 @@ fn spawn_configured(
         None => return false,
     };
 
-    // Config: [role][period LE][wcet LE].
-    let mut config = [0u8; 17];
+    // Config: [role][period LE][wcet LE][pin]. SYNTHOS-088: pin
+    // 0xFF = first-fit (the parent's layout must not depend on
+    // the boot topology — the pinned variant lives in
+    // rt_partition_test).
+    let mut config = [0u8; 18];
     config[0] = role;
     config[1..9].copy_from_slice(&period.to_le_bytes());
     config[9..17].copy_from_slice(&wcet.to_le_bytes());
+    config[17] = 0xFF;
 
     if ipc::send(pid, &config).is_err() {
         return false;

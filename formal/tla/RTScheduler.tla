@@ -4,6 +4,37 @@
  * (SYNTHOS-082 slice (c)): uniprocessor, fully preemptive EDF with
  * utilization-based admission control and WCET-overrun demotion.
  *
+ * SYNTHOS-088 COMPOSITION NOTE (the multi-CPU theorem shape):
+ * this model is the PER-CPU theorem and is UNCHANGED by 088's
+ * partitioned per-CPU EDF — that is the point. The deployed
+ * scheduler instantiates exactly this model once per CPU
+ * (per-CPU rt_queue / rt_utilization_fp / rt_admitted_count;
+ * schedule() pops only the calling CPU's queue; wake routing
+ * inserts only into the owner's queue; RT tasks never migrate),
+ * so every CPU's EDF admission/demission behavior is an
+ * independent instance of this spec. The end-to-end guarantee
+ * composes in two steps and NO new global proof is added:
+ *   (1) WITHIN a cell: each CPU's instance guarantees
+ *       NoHonestMiss for its own admitted tasks in isolation;
+ *       partitioning (no migration, per-CPU budgets) makes the
+ *       instances non-interfering — a lying task can only
+ *       spend its own CPU's budget (its WCET overrun demotes it
+ *       there). The cross-CPU interference channels (lock
+ *       convoy, tick latency) are bounded outside the model and
+ *       covered by the admission margin + the gauntlet
+ *       (docs/AP_SCHEDULING_AUDIT.md §10.3).
+ *   (2) ACROSS cells: SYNTHOS-085's structural temporal
+ *       isolation (disjoint memory grants, per-cell lock
+ *       instances, the inter-cell channel protocol) — a
+ *       rotation/stall in one cell cannot perturb another
+ *       cell's admission or deadlines (asserted in the cells
+ *       gauntlet: cell-0 RT workers meet deadlines through
+ *       cell-1 rotations).
+ * Honest gaps: QEMU/TCG does not truly parallelize CPUs
+ * (gauntlet-only coverage of the interleavings until 071
+ * hardware); first-fit admission can reject admissible sets
+ * (bin-packing availability loss); no load balancing.
+ *
  * THE THEOREM (checked by TLC as invariant NoHonestMiss / temporal
  * property AlwaysNoHonestMiss): every admitted, NON-DEMOTED task
  * completes each of its jobs by that job's absolute deadline.

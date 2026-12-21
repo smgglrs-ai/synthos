@@ -149,6 +149,11 @@ struct ProcessEntry {
 }
 
 impl ProcessEntry {
+    /// Unused since SYNTHOS-080 slice (b) moved the fresh-entry
+    /// construction to the scheduler's table (register_process
+    /// builds entries in place). Kept as the constructor of
+    /// record for the IPC-side entry shape.
+    #[allow(dead_code)]
     const fn new() -> Self {
         ProcessEntry {
             pid: ProcessId::new(0),

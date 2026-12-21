@@ -11,6 +11,12 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
+# SYNTHOS-088 (issue fix, 2026-12-21): without ~/.cargo/bin first
+# on PATH, cargo resolved to the distro STABLE toolchain here and
+# every host-test build failed (x86_64's #![feature] -> E0554).
+# test-cells.sh already does this; run-tests.sh must too.
+export PATH="$HOME/.cargo/bin:$PATH"
+
 CONFIG=".cargo/config.toml"
 BACKUP=".cargo/config.toml.bak"
 

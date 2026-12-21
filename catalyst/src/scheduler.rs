@@ -212,11 +212,28 @@ struct ProcessEntry {
     wait_events: WaitEventsState,
     /// True when this process is blocked via SYS_WAIT_EVENTS
     waiting_on_events: bool,
+    /// SYNTHOS-088: PID RESERVATION flag — allocate_pid installs a
+    /// placeholder entry (active=true, reserved=true) so a
+    /// CONCURRENT allocate_pid on the sibling CPU cannot hand the
+    /// same PID to two spawns. The pre-088 allocate/register pair
+    /// was two separate lock windows: both CPUs could allocate PID
+    /// N, and the second register's `if active { return Ok(()) }`
+    /// silently proceeded to OVERWRITE the first process's
+    /// CR3/context/stack — two processes in one slot, executing
+    /// under the wrong address space (the fourth in-cell race's
+    /// root; see the audit §10.8).
+    reserved: bool,
     /// Tick at which a sleeping process should wake (0 = not sleeping)
     wake_tick: u64,
     /// Hard-RT state (SYNTHOS-082): Some(..) iff admitted via
     /// sys_rt_admit. None = ordinary round-robin task.
     rt: Option<crate::rt::RtTask>,
+    /// SYNTHOS-088: the OWNING CPU of this RT task (global cpu
+    /// id; meaningful while rt.is_some()). Partitioned EDF:
+    /// every enqueue routes to rt_queues[rt_cpu] and schedule()
+    /// pops only its own queue — a pinned task NEVER migrates
+    /// (migration is what breaks partitioned-EDF bounds).
+    rt_cpu: u8,
     /// SYNTHOS-082: while Some(deadline), this RT task is demoted to
     /// round-robin (WCET overrun) until its current deadline rolls
     /// over, at which point it is re-released into the EDF queue.
@@ -229,6 +246,7 @@ impl ProcessEntry {
             pid: ProcessId::new(0),
             state: ProcessState::Blocked,
             active: false,
+            reserved: false,
             context: None,
             stack_base: None,
             cr3: None,
@@ -245,6 +263,7 @@ impl ProcessEntry {
             waiting_on_events: false,
             wake_tick: 0,
             rt: None,
+            rt_cpu: 0,
             demoted_until_deadline: None,
         }
     }
@@ -396,25 +415,45 @@ pub struct Scheduler {
     slot_used: &'static mut [bool],
     processes: &'static mut [ProcessEntry],
     ready_queue: ReadyQueue,
-    /// EDF run queue for admitted RT tasks (SYNTHOS-082). Strictly
-    /// above ready_queue in the schedule path: RT tasks run whenever
-    /// ready; round-robin only when this queue is empty.
-    rt_queue: crate::rt::EdfQueue,
-    /// Total utilization of admitted RT tasks, Q32.32 fixed point
-    /// (SYNTHOS-082 admission budget). Monotonically tracked; the
-    /// admission test is `rt_utilization_fp + wcet/period <= U_MAX`.
-    rt_utilization_fp: u64,
-    /// Number of admitted RT tasks (plain stack state — concretely
-    /// tracked by CBMC, unlike table entries read through the raw
-    /// region). Guards every RT branch in the hot paths: a false
-    /// guard makes the EDF code dead on that path (kernel fast-path
-    /// when no RT tasks exist; and CBMC cannot explore EDF insert
-    /// under nondeterministic table reads, which made rt_queue.count
-    /// symbolic and OOM'd the solver — SYNTHOS-082 sweep 5).
-    rt_admitted_count: usize,
+    /// SYNTHOS-088: PARTITIONED per-CPU EDF run queues, indexed
+    /// by GLOBAL cpu id (each cell's Scheduler only ever sees its
+    /// own CPUs' indices — equivalent to cell-local indexing).
+    /// Strictly above ready_queue in the schedule path: RT tasks
+    /// run whenever ready on their OWNing CPU; round-robin only
+    /// when that CPU's EDF queue is empty. schedule() pops ONLY
+    /// the calling CPU's queue — the partitioned-EDF premise (no
+    /// work stealing, no migration). The pre-088 single per-cell
+    /// queue was global-EDF-within-cell, REJECTED (Dhall effect)
+    /// once a cell has more than one scheduling CPU.
+    rt_queues: [crate::rt::EdfQueue; crate::acpi::MAX_CPUS],
+    /// SYNTHOS-088: per-CPU utilization budgets of admitted RT
+    /// tasks, Q32.32 fixed point. Admission is first-fit across
+    /// the cell's CPUs (never admits inadmissible load on ANY
+    /// one CPU; first-fit availability loss is the recorded
+    /// honest gap).
+    rt_utilization_fp: [u64; crate::acpi::MAX_CPUS],
+    /// SYNTHOS-088: per-CPU admitted-RT counts (plain stack
+    /// state — concretely tracked by CBMC, the 082 guard pattern
+    /// generalized to arrays). The has_rt fast-path guard makes
+    /// every RT branch dead when no RT tasks exist anywhere in
+    /// the cell.
+    rt_admitted_count: [usize; crate::acpi::MAX_CPUS],
     per_cpu_current: [Option<ProcessId>; crate::acpi::MAX_CPUS],
     per_cpu_quantum: [TimeQuantum; crate::acpi::MAX_CPUS],
     quantum: TimeQuantum,
+}
+
+/// SYNTHOS-088: const array of fresh EDF queues (EdfQueue is not
+/// Copy — a const fn beats a repeat expression). The literal
+/// arity pins acpi::MAX_CPUS = 4 (a change there fails this
+/// compile, by design: the per-CPU arrays are topology-coupled).
+const fn rt_queues_new() -> [crate::rt::EdfQueue; crate::acpi::MAX_CPUS] {
+    [
+        crate::rt::EdfQueue::new(),
+        crate::rt::EdfQueue::new(),
+        crate::rt::EdfQueue::new(),
+        crate::rt::EdfQueue::new(),
+    ]
 }
 
 impl Scheduler {
@@ -423,9 +462,9 @@ impl Scheduler {
             slot_used: &mut [],
             processes: &mut [],
             ready_queue: ReadyQueue::new(),
-            rt_queue: crate::rt::EdfQueue::new(),
-            rt_utilization_fp: 0,
-            rt_admitted_count: 0,
+            rt_queues: rt_queues_new(),
+            rt_utilization_fp: [0; crate::acpi::MAX_CPUS],
+            rt_admitted_count: [0; crate::acpi::MAX_CPUS],
             per_cpu_current: [None; crate::acpi::MAX_CPUS],
             per_cpu_quantum: [0; crate::acpi::MAX_CPUS],
             quantum: DEFAULT_QUANTUM,
@@ -444,15 +483,22 @@ impl Scheduler {
         let queue: &'static mut [Option<ProcessId>] =
             crate::kernel_tables::alloc_slice(limit)
             .ok_or("process table region exhausted")?;
-        // SYNTHOS-082: one EDF slot per process slot (an RT task
-        // occupies both its table entry and at most one queue slot).
-        let rt_queue: &'static mut [Option<crate::rt::RtReady>] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("process table region exhausted")?;
+        // SYNTHOS-082/088: one EDF slot PER PROCESS SLOT, PER CPU
+        // (a partitioned queue per CPU; an RT task occupies its
+        // table entry and at most one slot of exactly ONE
+        // queue). 4x the 082 reservation — bounded by the
+        // process limit (4 * limit * 16 bytes).
+        let mut i = 0;
+        while i < self.rt_queues.len() {
+            let rt_queue: &'static mut [Option<crate::rt::RtReady>] =
+                crate::kernel_tables::alloc_slice(limit)
+                .ok_or("process table region exhausted")?;
+            self.rt_queues[i].attach(rt_queue);
+            i += 1;
+        }
         self.processes = processes;
         self.slot_used = slot_used;
         self.ready_queue.processes = queue;
-        self.rt_queue.attach(rt_queue);
         Ok(())
     }
 
@@ -500,10 +546,15 @@ impl Scheduler {
             }
         }
         self.ready_queue.clear();
-        // SYNTHOS-082: RT state resets with the tables.
-        self.rt_queue.clear();
-        self.rt_utilization_fp = 0;
-        self.rt_admitted_count = 0;
+        // SYNTHOS-082/088: RT state resets with the tables —
+        // every per-CPU queue and budget.
+        let mut i = 0;
+        while i < self.rt_queues.len() {
+            self.rt_queues[i].clear();
+            self.rt_utilization_fp[i] = 0;
+            self.rt_admitted_count[i] = 0;
+            i += 1;
+        }
         self.per_cpu_current = [None; crate::acpi::MAX_CPUS];
         self.per_cpu_quantum = [0; crate::acpi::MAX_CPUS];
     }
@@ -574,8 +625,10 @@ impl Scheduler {
             return SchedulerDecision::Continue;
         }
 
-        // EDF first: earliest absolute deadline
-        if let Some(ready) = self.rt_queue.pop_earliest() {
+        // SYNTHOS-088: PARTITIONED EDF — pop ONLY the calling
+        // CPU's queue (a pinned RT task never runs elsewhere; no
+        // work stealing, no migration).
+        if let Some(ready) = self.rt_queues[cpu].pop_earliest() {
             if let Some(entry) = self.find_process(ready.pid) {
                 entry.state = ProcessState::Running;
                 entry.ticks_waiting = 0;
@@ -605,23 +658,59 @@ impl Scheduler {
         SchedulerDecision::Idle
     }
 
+    /// SYNTHOS-088: the cell's DESIGNATED TICKER — its lowest
+    /// CPU per the static map. Only the designated ticker drives
+    /// the cell's SHARED tick work (time advance, heartbeat,
+    /// sleep wakes, demotion rollover, aging, IRQ-wakeup drain):
+    /// single-writer by construction. With two CPUs in one cell,
+    /// letting every core tick the shared state turned the wake
+    /// loop into a second scheduler-side requeue source racing
+    /// the preempt/yield path (root-caused via bisection: gating
+    /// the sibling's SCHEDULING did not fix the boot; gating its
+    /// TIMER did — the 088 in-cell race's last open instance).
+    /// Per-CPU work (the calling CPU's quantum, its RT budget
+    /// accounting) still runs on every core's own tick.
+    fn is_designated_ticker(&self) -> bool {
+        let cpu = Self::cpu();
+        let cell_id = crate::cells::cell_of_cpu(cpu);
+        (0..crate::acpi::MAX_CPUS).any(|c| crate::cells::cell_of_cpu(c) == cell_id) && {
+            // the cell's LOWEST cpu id is the ticker
+            let base = (0..crate::acpi::MAX_CPUS)
+                .find(|c| crate::cells::cell_of_cpu(*c) == cell_id)
+                .unwrap_or(0);
+            cpu == base
+        }
+    }
+
     /// Tick: decrement calling CPU's quantum, wake sleeping processes, age waiting.
     pub fn tick(&mut self) {
         let cpu = Self::cpu();
-        let now = cell().tick_count.fetch_add(1, Ordering::Relaxed) + 1;
+        // SYNTHOS-088: the shared tick work is the designated
+        // ticker's job (see is_designated_ticker). Non-tickers
+        // only advance their own quantum/RT accounting below.
+        let shared = self.is_designated_ticker();
+        let now = if shared {
+            cell().tick_count.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            cell().tick_count.load(Ordering::Relaxed)
+        };
         // SYNTHOS-086 slice (c2a): non-authority cells publish
         // their heartbeat to the shared slot — the authority's
         // monitor cannot read a replacement image's statics after
         // a rotation, so the beat must cross images via fixed
         // physical memory (see cells::sample_health).
-        if crate::cells::id() != 0 {
+        // SYNTHOS-088: the designated ticker publishes (once per
+        // cell tick — a sibling publishing too would double-count
+        // the beat and skew the health monitor's stall window).
+        if shared && crate::cells::id() != 0 {
             crate::shared_region::heartbeat(crate::cells::id())
                 .fetch_add(1, Ordering::Relaxed);
         }
-        // SYNTHOS-082: hoisted RT fast-path guard (plain stack state
-        // — concretely trackable; see rt_admitted_count). With no
-        // admitted RT tasks, every RT branch below is dead code.
-        let has_rt = self.rt_admitted_count > 0;
+        // SYNTHOS-082/088: hoisted RT fast-path guard (plain stack
+        // state — concretely trackable; see rt_admitted_count).
+        // With no admitted RT tasks on ANY of the cell's CPUs,
+        // every RT branch below is dead code.
+        let has_rt = self.rt_admitted_count.iter().any(|&c| c > 0);
 
         self.per_cpu_quantum[cpu] = tick_quantum_step(
             self.per_cpu_current[cpu].is_some(),
@@ -667,6 +756,8 @@ impl Scheduler {
         // Wake sleeping processes whose deadline has passed.
         // Queue inserts use direct disjoint-field access (a method
         // call on self would conflict with the processes borrow).
+        // SYNTHOS-088: designated-ticker only (shared state).
+        if shared {
         for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
                 entry.wake_tick = 0;
@@ -691,18 +782,25 @@ impl Scheduler {
                 let demoted = entry.demoted_until_deadline.is_some();
                 if rt_ready && !demoted {
                     let deadline = entry.rt.as_ref().unwrap().deadline;
-                    let _ = self.rt_queue.insert(crate::rt::RtReady { pid, deadline });
+                    // SYNTHOS-088: route to the OWNING CPU's queue —
+                    // a wake fired by this CPU's tick must land in
+                    // the queue the owner's schedule() drains (all
+                    // under the cell's scheduler lock).
+                    let owner = entry.rt_cpu as usize % crate::acpi::MAX_CPUS;
+                    let _ = self.rt_queues[owner].insert(crate::rt::RtReady { pid, deadline });
                 } else {
                     let _ = self.ready_queue.enqueue(pid);
                 }
             }
         }
 
+        }
         // SYNTHOS-082: demotion rollover — a demoted RT task is
         // re-released into the EDF queue when its period deadline
         // passes (fresh deadline, budget reset, demotion lifted).
         // Skipped entirely when no RT tasks exist (fast path).
-        if has_rt {
+        // SYNTHOS-088: designated-ticker only (shared state).
+        if shared && has_rt {
             for i in 0..self.processes.len() {
                 let re_release = match self.processes[i].demoted_until_deadline {
                     Some(d) if now >= d => true,
@@ -720,15 +818,17 @@ impl Scheduler {
                 self.processes[i].demoted_until_deadline = None;
                 if was_runnable && !self.per_cpu_current.contains(&Some(pid)) {
                     self.ready_queue.remove(pid);
-                    self.enqueue_ready_or_edf(pid);
+                    let _ = self.enqueue_ready_or_edf(pid);
                 }
             }
         }
 
         // Age all runnable processes waiting in the ready queue
         // (hoisted: current_is_rt reads self.processes, which the
-        // loop borrows mutably)
+        // loop borrows mutably). SYNTHOS-088: designated-ticker
+        // only (shared state).
         let cur_is_rt = self.current_is_rt(cpu);
+        if shared {
         for entry in self.processes.iter_mut() {
             if entry.active && entry.state == ProcessState::Runnable {
                 let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
@@ -747,15 +847,19 @@ impl Scheduler {
             }
         }
 
-        // Drain IRQ wakeup flags for processes blocked on wait_events
-        self.drain_irq_wakeups();
+        }
+        // Drain IRQ wakeup flags for processes blocked on wait_events.
+        // SYNTHOS-088: designated-ticker only (shared state).
+        if shared {
+            self.drain_irq_wakeups();
+        }
     }
 
     /// Enqueue a runnable process into the right queue: the EDF queue
     /// if it is a currently-RT (and not demoted) task, else the
     /// round-robin ready queue.
     fn enqueue_ready_or_edf(&mut self, pid: ProcessId) -> Result<(), ()> {
-        if self.rt_admitted_count == 0 {
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
             return self.ready_queue.enqueue(pid);
         }
         let idx = pid.as_u64() as usize;
@@ -765,7 +869,9 @@ impl Scheduler {
             && self.processes[idx].demoted_until_deadline.is_none();
         if use_edf {
             let deadline = self.processes[idx].rt.as_ref().unwrap().deadline;
-            self.rt_queue.insert(crate::rt::RtReady { pid, deadline })
+            // SYNTHOS-088: the OWNER's queue, not the caller's.
+            let owner = self.processes[idx].rt_cpu as usize % crate::acpi::MAX_CPUS;
+            self.rt_queues[owner].insert(crate::rt::RtReady { pid, deadline })
         } else {
             self.ready_queue.enqueue(pid)
         }
@@ -775,7 +881,7 @@ impl Scheduler {
     /// deadline one period out, budget reset, demotion lifted).
     /// No-op for non-RT tasks.
     fn release_rt_job(&mut self, pid: ProcessId) {
-        if self.rt_admitted_count == 0 {
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
             return;
         }
         let now = cell().tick_count.load(Ordering::Relaxed);
@@ -801,7 +907,7 @@ impl Scheduler {
     /// Is the given CPU currently running a live (undemoted) RT task?
     /// A demoted RT task competes as round-robin.
     fn current_is_rt(&self, cpu: usize) -> bool {
-        if self.rt_admitted_count == 0 {
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
             return false;
         }
         if let Some(pid) = self.per_cpu_current[cpu] {
@@ -817,7 +923,7 @@ impl Scheduler {
 
     /// Absolute deadline of the current job on this CPU, if RT.
     fn current_rt_deadline(&self, cpu: usize) -> Option<u64> {
-        if self.rt_admitted_count == 0 {
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
             return None;
         }
         let pid = self.per_cpu_current[cpu]?;
@@ -844,19 +950,21 @@ impl Scheduler {
             // keeps CBMC out of the EDF branch when no RT tasks
             // exist — nondeterministic table reads otherwise make
             // rt_queue.count symbolic and OOM the solver).
-            let is_rt_undemoted = self.rt_admitted_count > 0 && {
+            let is_rt_undemoted = self.rt_admitted_count.iter().any(|&c| c > 0) && {
                 let idx = current_pid.as_u64() as usize;
                 idx < self.processes.len()
                     && self.processes[idx].rt.is_some()
                     && self.processes[idx].demoted_until_deadline.is_none()
             };
             if is_rt_undemoted {
-                let deadline = self.processes[current_pid.as_u64() as usize]
-                    .rt
-                    .as_ref()
-                    .unwrap()
-                    .deadline;
-                let _ = self.rt_queue.insert(crate::rt::RtReady { pid: current_pid, deadline });
+                let idx2 = current_pid.as_u64() as usize;
+                let deadline = self.processes[idx2].rt.as_ref().unwrap().deadline;
+                // SYNTHOS-088: the owner's queue (== this CPU for a
+                // normally-pinned task; the admit-while-running-
+                // elsewhere transient re-roots on next yield).
+                let owner = self.processes[idx2].rt_cpu as usize % crate::acpi::MAX_CPUS;
+                let _ = self.rt_queues[owner]
+                    .insert(crate::rt::RtReady { pid: current_pid, deadline });
             } else {
                 let _ = self.ready_queue.enqueue(current_pid);
             }
@@ -985,8 +1093,9 @@ impl Scheduler {
 
     /// Check if calling CPU should call schedule().
     pub fn should_schedule(&self) -> bool {
-        self.per_cpu_current[Self::cpu()].is_none()
-            && (!self.ready_queue.is_empty() || !self.rt_queue.is_empty())
+        let cpu = Self::cpu();
+        self.per_cpu_current[cpu].is_none()
+            && (!self.ready_queue.is_empty() || !self.rt_queues[cpu].is_empty())
     }
 
     /// Check if calling CPU's current process should yield.
@@ -1003,26 +1112,40 @@ impl Scheduler {
             return false;
         }
         if self.current_is_rt(cpu) {
-            match (self.rt_queue.peek_earliest(), self.current_rt_deadline(cpu)) {
+            match (self.rt_queues[cpu].peek_earliest(), self.current_rt_deadline(cpu)) {
                 (Some(earliest), Some(cur_deadline)) => earliest.deadline < cur_deadline,
                 _ => false,
             }
         } else {
-            self.per_cpu_quantum[cpu] == 0 || !self.rt_queue.is_empty()
+            // SYNTHOS-088: partitioned — only THIS CPU's ready RT
+            // load preempts round-robin (another CPU's EDF queue
+            // is none of this CPU's business).
+            self.per_cpu_quantum[cpu] == 0 || !self.rt_queues[cpu].is_empty()
         }
     }
 
-    /// SYNTHOS-082: admit a process as hard real-time.
+    /// SYNTHOS-082/088: admit a process as hard real-time,
+    /// PINNED to one CPU of this cell.
     ///
-    /// The admission control IS the deadline guarantee: reject unless
-    /// total utilization stays <= U_MAX (0.95 default). Rejections:
-    /// unknown process, already RT, invalid parameters (period/wcet
-    /// zero, wcet > period), or the utilization test.
+    /// The admission control IS the deadline guarantee:
+    /// PARTITIONED first-fit across the cell's per-CPU budgets —
+    /// candidates are [explicit `pin`] or [the caller's CPU,
+    /// then the cell's other CPUs]; the first budget that keeps
+    /// that CPU's U <= U_MAX wins and the task is PINNED there
+    /// (`rt_cpu`; every wake/unblock routes to the owner's
+    /// queue; NO migration — migration is what breaks
+    /// partitioned-EDF bounds). Honest gap (088): first-fit can
+    /// REJECT an admissible set (bin packing); it never admits
+    /// inadmissible load on any one CPU. Rejections: unknown
+    /// process, already RT, invalid parameters (period/wcet
+    /// zero, wcet > period), pin outside the caller's cell, or
+    /// no budget in the cell fits.
     pub fn rt_admit(
         &mut self,
         pid: ProcessId,
         period: u64,
         wcet: u64,
+        pin: u8,
     ) -> Result<(), &'static str> {
         let idx = pid.as_u64() as usize;
         if idx >= self.processes.len() || !self.processes[idx].active {
@@ -1037,31 +1160,90 @@ impl Scheduler {
         if wcet > period {
             return Err("WCET exceeds period");
         }
-        if !crate::rt::admission_accepts(self.rt_utilization_fp, wcet, period) {
-            return Err("Utilization budget exhausted");
+
+        // Candidate CPUs, cell-local (the Scheduler instance is
+        // the caller's cell's — a pin in another cell would
+        // route the task to a queue this instance never drains).
+        let cpu = Self::cpu();
+        let cell_id = crate::cells::cell_of_cpu(cpu);
+        let mut candidates = [usize::MAX; crate::acpi::MAX_CPUS];
+        let mut n_cand = 0usize;
+        if pin != crate::rt::RT_PIN_AUTO {
+            let p = pin as usize;
+            if p >= crate::acpi::MAX_CPUS || crate::cells::cell_of_cpu(p) != cell_id {
+                return Err("Pin outside the caller's cell");
+            }
+            candidates[n_cand] = p;
+            n_cand += 1;
+        } else {
+            // First-fit from the caller (locality), then the
+            // cell's remaining CPUs.
+            candidates[n_cand] = cpu;
+            n_cand += 1;
+            for c in 0..crate::acpi::MAX_CPUS {
+                if c != cpu && crate::cells::cell_of_cpu(c) == cell_id {
+                    candidates[n_cand] = c;
+                    n_cand += 1;
+                }
+            }
         }
+
+        // The pure first-fit decision over the candidate budgets.
+        let mut chosen: Option<usize> = None;
+        for i in 0..n_cand {
+            let c = candidates[i];
+            if crate::rt::admission_accepts(self.rt_utilization_fp[c], wcet, period) {
+                chosen = Some(c);
+                break;
+            }
+        }
+        let target = chosen.ok_or("Utilization budget exhausted")?;
         let task_fp = crate::rt::task_utilization_fp(wcet, period)
             .ok_or("Utilization budget exhausted")?;
-        self.rt_utilization_fp = self.rt_utilization_fp + task_fp;
-        self.rt_admitted_count += 1;
+        self.rt_utilization_fp[target] += task_fp;
+        self.rt_admitted_count[target] += 1;
 
         let now = cell().tick_count.load(Ordering::Relaxed);
         let task = crate::rt::RtTask::new(period, wcet, now + period);
         self.processes[idx].rt = Some(task);
+        self.processes[idx].rt_cpu = target as u8;
         self.processes[idx].demoted_until_deadline = None;
 
         // If runnable and sitting in the round-robin queue, move it
-        // to the EDF queue (fresh job release).
+        // to the OWNER's EDF queue (fresh job release).
         if self.processes[idx].state == ProcessState::Runnable
             && !self.per_cpu_current.contains(&Some(pid))
         {
             self.ready_queue.remove(pid);
-            let _ = self.rt_queue.insert(crate::rt::RtReady {
+            let _ = self.rt_queues[target].insert(crate::rt::RtReady {
                 pid,
                 deadline: task.deadline,
             });
         }
         Ok(())
+    }
+
+    /// SYNTHOS-088 Stage 4 (086 slice (e) interlock): release
+    /// EVERY admitted RT task on this cell — the admission-aware
+    /// rotation gate. A rotation stalls the cell's CPUs for a
+    /// bounded window; no RT deadline guarantee may be
+    /// outstanding across it (the demotion is the documented
+    /// policy choice: refusing would force the operator to do
+    /// the same by hand). Returns how many tasks were demoted.
+    pub fn rt_release_all(&mut self) -> usize {
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
+            return 0; // fast path (concrete guard, CBMC-friendly)
+        }
+        let mut n = 0usize;
+        for i in 0..self.processes.len() {
+            if self.processes[i].active && self.processes[i].rt.is_some() {
+                let pid = self.processes[i].pid;
+                if self.rt_release(pid).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
     }
 
     /// SYNTHOS-082: release a process's RT status (voluntary or on
@@ -1076,14 +1258,16 @@ impl Scheduler {
             Some(t) => t,
             None => return Err("Process is not RT"),
         };
+        // SYNTHOS-088: return the share to the OWNING CPU's budget.
+        let owner = self.processes[idx].rt_cpu as usize % crate::acpi::MAX_CPUS;
         self.processes[idx].demoted_until_deadline = None;
-        self.rt_queue.remove(pid);
+        self.rt_queues[owner].remove(pid);
         // Return the utilization: recompute this task's share and
         // subtract, saturating (the budget must never underflow into
         // a false-accept for later admissions).
         if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
-            self.rt_utilization_fp = self.rt_utilization_fp.saturating_sub(task_fp);
-            self.rt_admitted_count = self.rt_admitted_count.saturating_sub(1);
+            self.rt_utilization_fp[owner] = self.rt_utilization_fp[owner].saturating_sub(task_fp);
+            self.rt_admitted_count[owner] = self.rt_admitted_count[owner].saturating_sub(1);
         }
         // If it was queued in EDF, re-enqueue into round-robin.
         if self.processes[idx].state == ProcessState::Runnable
@@ -1095,9 +1279,19 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Current total RT utilization (Q32.32 fixed point).
+    /// SYNTHOS-088: this CELL's total admitted RT utilization
+    /// (Q32.32 fixed point) — the sum over the cell's per-CPU
+    /// budgets (saturating: the sum can never exceed
+    /// CPUs_PER_CELL * U_MAX).
     pub fn rt_utilization(&self) -> u64 {
-        self.rt_utilization_fp
+        let cell_id = crate::cells::cell_of_cpu(Self::cpu());
+        let mut total = 0u64;
+        for c in 0..crate::acpi::MAX_CPUS {
+            if crate::cells::cell_of_cpu(c) == cell_id {
+                total = total.saturating_add(self.rt_utilization_fp[c]);
+            }
+        }
+        total
     }
 }
 
@@ -1348,13 +1542,17 @@ pub fn get_tick_count() -> u64 {
 /// means there is schedulable work).
 pub fn has_ready_processes() -> bool {
     let sched = cell().scheduler.lock();
-    sched.ready_queue.count > 0 || !sched.rt_queue.is_empty()
+    // SYNTHOS-088: the calling CPU's EDF queue (a ready RT task
+    // on a sibling CPU is that CPU's work).
+    sched.ready_queue.count > 0 || !sched.rt_queues[Scheduler::cpu()].is_empty()
 }
 
-/// SYNTHOS-082: admit the current process as hard real-time.
-/// Rejected when the utilization test would exceed U_MAX.
-pub fn rt_admit(pid: ProcessId, period: u64, wcet: u64) -> Result<(), &'static str> {
-    cell().scheduler.lock().rt_admit(pid, period, wcet)
+/// SYNTHOS-082/088: admit the current process as hard real-time,
+/// partitioned-first-fit across the cell's CPUs (or pinned — see
+/// rt::RT_PIN_AUTO). Rejected when no per-CPU budget in the cell
+/// would stay <= U_MAX.
+pub fn rt_admit(pid: ProcessId, period: u64, wcet: u64, pin: u8) -> Result<(), &'static str> {
+    cell().scheduler.lock().rt_admit(pid, period, wcet, pin)
 }
 
 /// SYNTHOS-082: release a process's RT status.
@@ -1519,12 +1717,13 @@ pub fn detach_for_migration(
     // RT hygiene (mark_dead's discipline): a migrating RT task
     // returns its utilization — the budget must not leak across
     // the rotation. (The gauntlet's migrant is not RT.)
-    let dead_task = sched.processes[idx].rt.take();
-    if let Some(task) = dead_task {
-        sched.rt_queue.remove(pid);
+    let dead_task = sched.processes[idx].rt.take().map(|t| (t, sched.processes[idx].rt_cpu));
+    if let Some((task, owner)) = dead_task {
+        let owner = owner as usize % crate::acpi::MAX_CPUS;
+        sched.rt_queues[owner].remove(pid);
         if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
-            sched.rt_utilization_fp = sched.rt_utilization_fp.saturating_sub(task_fp);
-            sched.rt_admitted_count = sched.rt_admitted_count.saturating_sub(1);
+            sched.rt_utilization_fp[owner] = sched.rt_utilization_fp[owner].saturating_sub(task_fp);
+            sched.rt_admitted_count[owner] = sched.rt_admitted_count[owner].saturating_sub(1);
         }
     }
 
@@ -1633,17 +1832,24 @@ pub fn mark_dead(pid: ProcessId) {
     let dead_task = {
         let idx = pid.as_u64() as usize;
         if idx < sched.processes.len() && sched.processes[idx].active {
-            sched.processes[idx].rt.take()
+            let t = sched.processes[idx].rt.take();
+            // SYNTHOS-088: capture the owner before the entry is
+            // cleared (rt.take() ends the mutable borrow).
+            match t {
+                Some(t) => Some((t, sched.processes[idx].rt_cpu)),
+                None => None,
+            }
         } else {
             None
         }
     };
-    if let Some(task) = dead_task {
-        sched.rt_queue.remove(pid);
+    if let Some((task, owner)) = dead_task {
+        let owner = owner as usize % crate::acpi::MAX_CPUS;
+        sched.rt_queues[owner].remove(pid);
         if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
-            sched.rt_utilization_fp = sched.rt_utilization_fp.saturating_sub(task_fp);
+            sched.rt_utilization_fp[owner] = sched.rt_utilization_fp[owner].saturating_sub(task_fp);
         }
-        sched.rt_admitted_count = sched.rt_admitted_count.saturating_sub(1);
+        sched.rt_admitted_count[owner] = sched.rt_admitted_count[owner].saturating_sub(1);
     }
     if let Some(entry) = sched.find_process(pid) {
         entry.demoted_until_deadline = None;
@@ -1902,6 +2108,16 @@ pub fn resume_all_held_for_policy() {
 
 /// Update a process's saved context (for voluntary context switch)
 pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
+    #[cfg(feature = "debug-log")]
+    {
+        crate::serial_println!(
+            "[DBG]SAVECTX cpu={} pid={} rip={:#x} rsp={:#x}",
+            crate::per_cpu::current_cpu_id(),
+            pid.as_u64(),
+            ctx.rip,
+            ctx.rsp
+        );
+    }
     let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.context = Some(ctx);
@@ -1939,6 +2155,13 @@ fn check_stack_guard_canary() {
 /// Called by timer interrupt handler to advance scheduling.
 /// Must be called with interrupts disabled (automatic in x86-interrupt context).
 pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame) {
+    // SYNTHOS-088: multi-AP cell coordination, BEFORE any lock —
+    // a cell-wide quiesce/dark request published in the shared
+    // region must reach a core that is running a process (it
+    // never polls). The quiesce branch diverges (cli+hlt); the
+    // dark branch spins until released (interrupts stay masked;
+    // iret restores IF on the tick path).
+    crate::smp::check_cell_coordination();
     check_stack_guard_canary();
 
     let cpu = crate::per_cpu::current_cpu_id() as usize;
@@ -2013,9 +2236,117 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
 /// woken by the timer or an IPC reply — becomes Runnable, switch to
 /// it. Never returns: the switch restores the target's saved context.
 pub fn idle_wait_for_switch() -> ! {
-    x86_64::instructions::interrupts::enable();
+    // SYNTHOS-088: PIVOT to this CPU's IDLE stack before the
+    // first hlt. The pre-088 single-CPU design ran this loop on
+    // the BLOCKED process's per-process kernel stack — sound
+    // only because the CPU that blocked a process was the ONLY
+    // one that could resume it. With TWO CPUs in one cell, the
+    // sibling core can unblock and resume the process, whose
+    // syscall entries re-enter the same per-process stack FROM
+    // THE TOP and overwrite this CPU's in-flight frames
+    // (observed on the 2x2 boot: instruction-fetch fault at a
+    // .data address from a smashed return; the triple-fault
+    // loop that reset the machine mid-boot). Pivoting abandons
+    // the process stack BEFORE the process can be resumed: its
+    // stack is exclusively the resuming CPU's from then on.
+    // Residual honest gap (recorded): the handful of
+    // instructions between block() and this pivot still run on
+    // the process stack — a resumed process needs several
+    // nested syscalls to reach that depth, so the window is
+    // effectively closed by stack depth (a deferral flag in
+    // schedule() is the follow-up if a gauntlet ever shows it).
+    // The blocking syscalls call THIS (not schedule()) after
+    // their block, keeping the on-stack tail to one call frame.
+    let idle_top = crate::per_cpu::idle_stack_top();
+    if idle_top != 0 {
+        unsafe {
+            core::arch::asm!(
+                "mov rsp, {r}",
+                "call {f}",
+                r = in(reg) idle_top,
+                f = sym idle_wait_inner,
+                options(noreturn),
+            );
+        }
+    }
+    idle_wait_inner()
+}
+
+/// SYNTHOS-088 (the fourth in-cell race's decisive fix): the
+/// TIMER-PREEMPT tail. Pivots to this CPU's IDLE stack BEFORE
+/// requeueing the preempted process. The preempt path used to
+/// run yield_current + schedule() on the PREEMPTED process's
+/// kernel stack — after the yield requeued it, the SIBLING core
+/// could dequeue and resume it, and the resumed process's
+/// syscall/page-fault entries re-enter that stack FROM THE TOP,
+/// overwriting the preempting CPU's in-flight frames (the
+/// observed corruption: an all-zero register file, then a
+/// mid-probe CPL0 execution and a kernel page fault). Pivoting
+/// FIRST is a ZERO-WINDOW structure: the pivot happens while
+/// the process is still CURRENT (untouchable by the sibling),
+/// and afterwards NOTHING of this CPU's lives on the process
+/// stack — the requeue, the dispatch, and the switch all run on
+/// the idle stack.
+pub fn preempt_to_idle() -> ! {
+    // SYNTHOS-088: mark the idle tail MASKED for this entry (ISR
+    // context; a nested timer mid-tail is the corruption vector —
+    // see idle_wait_inner).
+    crate::per_cpu::set_idle_tail_masked(true);
+    #[cfg(feature = "debug-log")]
+    {
+        let c = match crate::scheduler::current() {
+            Some(p) => p.as_u64(),
+            None => 0,
+        };
+        crate::serial_println!("[DBG]PREEMPT cpu={} pid={}", crate::per_cpu::current_cpu_id(), c);
+    }
+    // (the preempt SAVE itself goes through update_context — its
+    // [DBG]SAVECTX line carries the rip/rsp)
+    let idle_top = crate::per_cpu::idle_stack_top();
+    if idle_top != 0 {
+        unsafe {
+            core::arch::asm!(
+                "mov rsp, {r}",
+                "call {f}",
+                r = in(reg) idle_top,
+                f = sym preempt_inner,
+                options(noreturn),
+            );
+        }
+    }
+    preempt_inner()
+}
+
+/// The post-pivot preempt tail: requeue the preempted process
+/// (its user context was saved by the caller BEFORE the pivot)
+/// and enter the schedule-first idle loop.
+fn preempt_inner() -> ! {
+    yield_current();
+    idle_wait_inner()
+}
+
+/// The idle loop body, entered on the CPU's OWN stack (see
+/// idle_wait_for_switch's pivot).
+fn idle_wait_inner() -> ! {
+    // SYNTHOS-088: IF policy (see per_cpu::set_idle_tail_masked):
+    // entered from the TIMER-PREEMPT path (ISR context), the loop
+    // runs MASKED — a nested timer landing mid-tail was the
+    // corruption vector (bisect-proven) — with IF re-enabled only
+    // around the hlt. Entered from the BLOCK paths (IF on,
+    // latency-critical), the original behavior (enabled
+    // throughout) is kept: masking there cost a 100x
+    // dispatch-latency regression.
+    let preempt_entry = crate::per_cpu::take_idle_tail_masked();
+    if !preempt_entry {
+        x86_64::instructions::interrupts::enable();
+    }
     loop {
-        x86_64::instructions::hlt();
+        // SYNTHOS-088: SCHEDULE FIRST (was: hlt first) — the
+        // blocking syscalls now enter here directly after their
+        // block (the pivot in idle_wait_for_switch), so the
+        // first dispatch must not wait a tick: a reply that
+        // already arrived must be picked up immediately, or
+        // every IPC round trip would pay a full 10 ms.
         // SYNTHOS-086 slice (c3): a NON-AUTHORITY cell that runs
         // processes (the rotated gen2 image, whose scheduling
         // gate is set) services the cell protocol from this idle
@@ -2036,6 +2367,13 @@ pub fn idle_wait_for_switch() -> ! {
         }; // guard released before perform_context_switch takes the lock
         if let Some(next) = next {
             unsafe { perform_context_switch(None, next) }
+        }
+        if preempt_entry {
+            x86_64::instructions::interrupts::enable();
+            x86_64::instructions::hlt();
+            x86_64::instructions::interrupts::disable();
+        } else {
+            x86_64::instructions::hlt();
         }
     }
 }
@@ -2075,6 +2413,21 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
 
     // Release scheduler lock before context switch
     drop(sched);
+
+    // SYNTHOS-088 DEBUG (diagnostics for the in-cell race hunt —
+    // debug-log builds only).
+    #[cfg(feature = "debug-log")]
+    {
+        crate::serial_println!(
+            "[DBG]CTXSW cpu={} pid={} cr3={:#x} rip={:#x} um={} rsp={:#x}",
+            crate::per_cpu::current_cpu_id(),
+            new_pid.as_u64(),
+            new_cr3,
+            new_context.rip,
+            new_context.user_mode,
+            new_context.rsp
+        );
+    }
 
     #[cfg(feature = "trace-log")]
     {
@@ -2413,7 +2766,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2).is_ok());
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Overrun -> demoted until the current deadline.
@@ -2440,7 +2793,7 @@ mod tests {
         );
         assert!(sched.processes[idx].demoted_until_deadline.is_some());
         // And it competes in round-robin, not EDF.
-        assert!(!sched.rt_queue.contains(rt));
+        assert!(!sched.rt_queues[0].contains(rt));
         assert!(sched.ready_queue.contains(rt));
 
         // Past the deadline, the rollover re-release applies: fresh
@@ -2464,7 +2817,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 50, 5).is_ok());
+        assert!(sched.rt_admit(rt, 50, 5, crate::rt::RT_PIN_AUTO).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
         let idx = rt.as_u64() as usize;
         let d0 = sched.processes[idx].rt.as_ref().unwrap().deadline;
@@ -2479,7 +2832,7 @@ mod tests {
         let d1 = sched.processes[idx].rt.as_ref().unwrap().deadline;
         assert!(d1 > d0);
         assert_eq!(sched.processes[idx].rt.as_ref().unwrap().budget_used, 0);
-        assert!(sched.rt_queue.contains(rt));
+        assert!(sched.rt_queues[0].contains(rt));
     }
 
     // ---- SYNTHOS-082 slice (a): EDF + admission + demotion ----
@@ -2541,26 +2894,110 @@ mod tests {
         sched.register_process(p2, 0).unwrap();
 
         // p1: 50% utilization
-        assert!(sched.rt_admit(p1, 100, 50).is_ok());
+        assert!(sched.rt_admit(p1, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
         assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE / 2);
 
-        // p2 at 50% would land exactly at U_max = 0.95? No: 0.5+0.5
-        // = 1.0 > 0.95 — rejected.
-        assert!(sched.rt_admit(p2, 100, 50).is_err());
+        // SYNTHOS-088 (partitioned): p2 at 50% does NOT fit CPU 0
+        // (0.5 + 0.5 = 1.0 > 0.95) but first-fit moves to the
+        // cell's OTHER CPU — admitted, PINNED there. Host tests
+        // run as CPU 0 = cell 0, whose sibling under the
+        // interleaved 2x2 map is CPU 2 (rt_cpu == 2).
+        assert!(sched.rt_admit(p2, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
+        assert_eq!(sched.processes[2].rt_cpu, 2);
 
-        // A 40% task fits (0.5 + 0.4 = 0.9 <= 0.95).
-        assert!(sched.rt_admit(p2, 100, 40).is_ok());
+        // The per-CELL total now sums both budgets (0.5 + 0.5).
+        assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE);
+
+        // A third 50% task fits NOWHERE in the cell — rejected.
+        let p3 = ProcessId::new(3);
+        sched.register_process(p3, 0).unwrap();
+        assert!(sched.rt_admit(p3, 100, 50, crate::rt::RT_PIN_AUTO).is_err());
+
+        // Explicit pin to a FULL budget is rejected even though the
+        // OTHER CPU has room (no migration: the pin is the policy).
+        assert!(sched.rt_admit(p3, 100, 50, 0).is_err());
+
+        // An explicit pin to the other CPU works (pinned, not
+        // first-fit): 20% fits CPU 2's remaining headroom.
+        assert!(sched.rt_admit(p3, 100, 20, 2).is_ok());
+        assert_eq!(sched.processes[3].rt_cpu, 2);
+
+        // A pin outside the caller's cell (host tests run as cell
+        // 0; CPU 1 belongs to CELL 1 under the interleaved map)
+        // is rejected.
+        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1).is_err());
+        sched.register_process(ProcessId::new(4), 0).unwrap();
+        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1).is_err());
 
         // Invalid parameters are rejected before the budget test.
-        assert!(sched.rt_admit(ProcessId::new(3), 0, 1).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 0).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 101).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 1).is_err()); // unknown pid
+        assert!(sched.rt_admit(ProcessId::new(3), 0, 1, crate::rt::RT_PIN_AUTO).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 0, crate::rt::RT_PIN_AUTO).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 101, crate::rt::RT_PIN_AUTO).is_err());
+        assert!(sched.rt_admit(ProcessId::new(5), 100, 1, crate::rt::RT_PIN_AUTO).is_err()); // unknown pid
 
-        // Release returns the budget.
+        // Release returns the budget (p1's share to CPU 0's);
+        // the cell total keeps p2 (0.5) + p3 (0.2).
         assert!(sched.rt_release(p1).is_ok());
-        assert_eq!(sched.rt_utilization(), 2 * crate::rt::UTIL_SCALE / 5);
+        assert_eq!(sched.rt_utilization(), 7 * crate::rt::UTIL_SCALE / 10);
         assert!(sched.rt_release(p1).is_err()); // no longer RT
+
+        // SYNTHOS-088 Stage 4: the rotation gate releases EVERYTHING
+        // (per-cell: only the cell's own entries).
+        assert_eq!(sched.rt_release_all(), 2); // p2 + p3 (p1 released above)
+        assert_eq!(sched.rt_utilization(), 0);
+        assert!(sched.rt_admitted_count.iter().all(|&c| c == 0));
+    }
+
+    /// SYNTHOS-088: the within-cell partitioning property (the
+    /// gauntlet's within-cell isolation, host-level): RT tasks
+    /// pinned to DIFFERENT CPUs of one cell occupy disjoint
+    /// queues and disjoint budgets — an overrunning task on one
+    /// CPU can never consume another CPU's budget or steal its
+    /// queue slots.
+    #[test]
+    fn test_rt_partitioned_within_cell_isolation() {
+        let mut sched = Scheduler::with_capacity(8);
+        let a = ProcessId::new(1);
+        let b = ProcessId::new(2);
+
+        sched.register_process(a, 0).unwrap();
+        sched.register_process(b, 0).unwrap();
+
+        // a pinned to CPU 0, b pinned to CPU 2 (cell 0's two CPUs
+        // under the interleaved 2x2 map; host tests run as CPU 0).
+        assert!(sched.rt_admit(a, 100, 50, 0).is_ok());
+        assert!(sched.rt_admit(b, 100, 50, 2).is_ok());
+        assert_eq!(sched.processes[1].rt_cpu, 0);
+        assert_eq!(sched.processes[2].rt_cpu, 2);
+
+        // Disjoint budgets: each CPU at exactly 50%.
+        assert_eq!(sched.rt_utilization_fp[0], crate::rt::UTIL_SCALE / 2);
+        assert_eq!(sched.rt_utilization_fp[2], crate::rt::UTIL_SCALE / 2);
+
+        // a runs on CPU 0 (host tests pin cpu 0); its EDF entry
+        // sits in queue 0 — queue 2 (the cell-0 sibling under the
+        // interleaved map) holds b.
+        assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(a));
+        assert!(sched.rt_queues[2].contains(b));
+        assert!(!sched.rt_queues[0].contains(b));
+
+        // a overruns (demoted) — b's budget and queue untouched.
+        // Pin a's deadline far out first: the tick counter is a
+        // SHARED test global (parallel tests advance it), and the
+        // demotion-rollover pass would lift the demotion the
+        // moment `now` crossed the admit-time deadline.
+        sched.processes[1].rt.as_mut().unwrap().deadline = u64::MAX / 2;
+        for _ in 0..60 {
+            sched.tick();
+        }
+        assert!(sched.processes[1].demoted_until_deadline.is_some());
+        assert_eq!(sched.rt_utilization_fp[2], crate::rt::UTIL_SCALE / 2);
+        assert!(sched.rt_queues[2].contains(b));
+
+        // Releasing a returns ONLY CPU 0's budget.
+        assert!(sched.rt_release(a).is_ok());
+        assert_eq!(sched.rt_utilization_fp[0], 0);
+        assert_eq!(sched.rt_utilization_fp[2], crate::rt::UTIL_SCALE / 2);
     }
 
     #[test]
@@ -2571,7 +3008,7 @@ mod tests {
 
         sched.register_process(rr, 0).unwrap();
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 50).is_ok());
+        assert!(sched.rt_admit(rt, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
 
         // EDF strictly above RR: the RT task is picked first even
         // though rr was enqueued first.
@@ -2602,7 +3039,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2).is_ok());
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Two ticks: exactly at wcet — no demotion.
@@ -2638,13 +3075,13 @@ mod tests {
 
         sched.register_process(slow, 0).unwrap();
         sched.register_process(fast, 0).unwrap();
-        assert!(sched.rt_admit(slow, 200, 10).is_ok());
+        assert!(sched.rt_admit(slow, 200, 10, crate::rt::RT_PIN_AUTO).is_ok());
 
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(slow));
 
         // A second RT task with an earlier deadline arrives: the
         // current task must yield (EDF order).
-        assert!(sched.rt_admit(fast, 50, 10).is_ok());
+        assert!(sched.rt_admit(fast, 50, 10, crate::rt::RT_PIN_AUTO).is_ok());
         assert!(sched.should_yield());
 
         // Yield + reschedule hands the CPU to the earlier deadline.
@@ -3121,6 +3558,7 @@ mod verification {
             waiting_on_events: false,
             wake_tick: 0,
             rt: None,
+            rt_cpu: 0,
             demoted_until_deadline: None,
         };
 
@@ -3170,6 +3608,7 @@ mod verification {
             waiting_on_events: false,
             wake_tick: 0,
             rt: None,
+            rt_cpu: 0,
             demoted_until_deadline: None,
         };
 

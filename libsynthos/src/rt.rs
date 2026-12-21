@@ -47,17 +47,30 @@ impl core::fmt::Display for RtError {
     }
 }
 
-/// Admit the calling process as hard real-time (EDF).
+/// SYNTHOS-088: pin request sentinel — first-fit across the
+/// caller's cell (the caller's CPU first). Any other value is an
+/// explicit global CPU id, which must belong to the caller's cell.
+pub const PIN_AUTO: u64 = 0xFF;
+
+/// Admit the calling process as hard real-time (EDF),
+/// first-fit-pinned across the caller's CPUs (see [`PIN_AUTO`]).
 ///
 /// * `period_ticks` — period in ticks (also the relative deadline)
 /// * `wcet_ticks` — declared worst-case execution time in ticks per
 ///   period; the kernel ENFORCES this claim (overrun demotes the
 ///   process to round-robin for the rest of the period)
 ///
-/// Fails with `OutOfResources` if total admitted utilization would
-/// exceed 0.95.
+/// Fails with `OutOfResources` if no per-CPU budget in the cell
+/// would stay <= 0.95.
 pub fn admit(period_ticks: u64, wcet_ticks: u64) -> Result<(), RtError> {
-    let ret = unsafe { invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, 0, 0, 0, 0) };
+    admit_pinned(period_ticks, wcet_ticks, PIN_AUTO)
+}
+
+/// SYNTHOS-088: admit with an explicit CPU pin (the task is
+/// pinned to `pin_cpu` — global CPU id in the caller's cell —
+/// and never migrates; see the partitioned-EDF design).
+pub fn admit_pinned(period_ticks: u64, wcet_ticks: u64, pin_cpu: u64) -> Result<(), RtError> {
+    let ret = unsafe { invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, pin_cpu, 0, 0, 0) };
     match ret {
         0 => Ok(()),
         code => Err(RtError::from_code(code)),
