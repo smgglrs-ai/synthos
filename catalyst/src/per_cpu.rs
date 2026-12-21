@@ -208,10 +208,16 @@ pub fn idle_stack_top() -> u64 {
 /// masking preempt-path-only.
 pub fn set_idle_tail_masked(masked: bool) {
     unsafe {
-        let v = (masked as u8) as u64;
+        // BYTE store (SYNTHOS-088 recovery): the flag lives in the
+        // struct's padding at offset 42; an 8-byte store clobbered
+        // offsets 42..49 — bytes 48-49 are the NEXT PerCpuData
+        // entry's `syscall_stack_top` low bytes (harmless at
+        // -smp 1/2 where the next slot is CPU 1's, unused; REAL at
+        // -smp 4 where CPU N's flag write corrupts CPU N+1's
+        // syscall stack top). Wrong regardless of CPU count.
         core::arch::asm!(
-            "mov gs:[42], {v}",
-            v = in(reg) v,
+            "mov byte ptr gs:[42], {v}",
+            v = in(reg_byte) masked as u8,
             options(nostack, preserves_flags)
         );
     }

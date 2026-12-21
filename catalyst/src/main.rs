@@ -697,6 +697,15 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         // allocated) — unblock it to make it Runnable here.
         match load_program_into(pid, program_data) {
             Ok(()) => {
+                // SYNTHOS-088 RECOVERY: clear the hold flag on the
+                // boot-time auto-approve unblock — held_for_policy
+                // must mean BLOCKED-BY-HOLD (the kernel's
+                // unblock_for_event held guard and the PolicyServer
+                // resume both key off it; a process left
+                // held=true while RUNNING made later IPC deliveries
+                // to it skip the unblock and deadlock the service
+                // graph).
+                scheduler::set_held_for_policy(pid, false);
                 let _ = scheduler::unblock(pid);
                 log_info!("  Loaded PID ");
                 kprint::print_u64(program_info.pid);

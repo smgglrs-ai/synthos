@@ -759,8 +759,7 @@ impl Scheduler {
         // SYNTHOS-088: designated-ticker only (shared state).
         if shared {
         for entry in self.processes.iter_mut() {
-            if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {
-                entry.wake_tick = 0;
+            if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {                entry.wake_tick = 0;
                 entry.state = ProcessState::Runnable;
                 // SYNTHOS-082: waking an RT task starts a NEW job only
                 // at/after the deadline (job boundary — see the
@@ -1025,6 +1024,20 @@ impl Scheduler {
     pub fn unblock_for_event(&mut self, pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
         if let Some(entry) = self.find_process(pid) {
             if !entry.state.is_blocked() {
+                return Ok(());
+            }
+
+            // SYNTHOS-088 RECOVERY: a HELD-for-policy process
+            // stays blocked — a message delivered before the
+            // PolicyServer's approval must NOT run it (the
+            // spawn-hold protocol's whole point). The message
+            // stays queued; the policy's resume (INFO_RESUME_
+            // PROCESS) performs the unblock. Previously the
+            // !waiting_on_events branch below force-unblocked a
+            // held process on ANY send (the rt_gauntlet parent's
+            // config send ran the workers before approval and
+            // made the policy's resume fail "not blocked").
+            if entry.held_for_policy {
                 return Ok(());
             }
 

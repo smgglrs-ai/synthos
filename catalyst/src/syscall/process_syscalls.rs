@@ -68,9 +68,18 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
                             );
                             let _ = crate::ipc::send(msg, &cap);
                         } else {
+                            // SYNTHOS-088 RECOVERY: the policy server
+                            // itself is auto-approved here — CLEAR the
+                            // hold flag (held=true on a RUNNING process
+                            // breaks the held invariant; see main.rs's
+                            // boot-load unblock).
+                            crate::scheduler::set_held_for_policy(new_pid, false);
                             let _ = crate::scheduler::unblock(new_pid);
                         }
                     } else {
+                        // SYNTHOS-088 RECOVERY: same auto-approve
+                        // flag-clear (no PolicyServer yet).
+                        crate::scheduler::set_held_for_policy(new_pid, false);
                         let _ = crate::scheduler::unblock(new_pid);
                     }
                     new_pid.as_u64()

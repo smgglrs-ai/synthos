@@ -402,7 +402,23 @@ fn sys_exit(code: u32) -> ! {
     log_info!(")\n\r");
 
     if let Some(p) = pid {
-        let _preempt = crate::per_cpu::PreemptGuard::new();
+        // SYNTHOS-088 RECOVERY: preemption is masked with an
+        // EXPLICIT disable/enable pair, NOT a PreemptGuard — the
+        // exit tail DIVERGES (pivot + never-returning dispatch),
+        // so a guard's Drop never runs and its leaked increment
+        // permanently disabled timer preemption on this CPU.
+        // That leak was LATENT before 088's GS both-slots fix
+        // (the timer ISR read gs:[18] through the USER GS base —
+        // aliased zeros, so is_preempt_disabled() was always
+        // false); the fix made the ISR read the REAL counter, and
+        // the first process exit then turned preemption off for
+        // the rest of the boot (the -smp 1 RT gauntlet's 600-tick
+        // worker starvation: the spinning overrunner became
+        // unpreemptable while EDF-ready citizens sat queued).
+        // Kernel mode is never preempted by the timer (the ISR's
+        // preempt gate requires user mode), so re-enabling before
+        // the pivot is safe.
+        crate::per_cpu::preempt_disable();
 
         // PID 1 exit = system shutdown: terminate all other processes first
         if p.as_u64() == 1 {
@@ -441,6 +457,11 @@ fn sys_exit(code: u32) -> ! {
         // poll after the frames were handed to a new owner).
         // Everything below is stack-independent (locks + table
         // ops + the never-returning dispatch).
+        // SYNTHOS-088 RECOVERY: balance the explicit preempt
+        // disable above BEFORE the diverging tail (see the
+        // disable's comment) — everything past this point is
+        // stack-independent dispatch.
+        crate::per_cpu::preempt_enable();
         // BISECT-11: single-CPU boots run the tail in place (the
         // pre-088 path); multi-CPU pivots (the stack-lifetime
         // hardening).
