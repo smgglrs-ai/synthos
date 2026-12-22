@@ -232,6 +232,309 @@ pub fn period_expired(now: u64, deadline: u64) -> (r: bool)
 }
 
 // ===========================================================================
+// SYNTHOS-083 slice (a): SPEED-NORMALIZED ADMISSION (static asymmetry)
+// ===========================================================================
+//
+// Deployed: catalyst/src/rt.rs wcet_effective / task_utilization_
+// fp_class / admission_accepts_class + catalyst/src/topology.rs.
+//
+// WCET SEMANTICS: the declared wcet is execution time at the
+// FASTEST class's reference speed (CAP_SCALE, Q16.16). On a CPU
+// of capacity `cap`, the effective per-period budget is
+// ceil(wcet * CAP_SCALE / cap) — the CEILING is the sound
+// rounding direction (never under-estimates demand).
+//
+// MIGRATION POLICY: pin-to-class — an RT task never migrates
+// between speed classes (topology.rs), so wcet_eff is fixed at
+// admit time against a boot-constant capacity.
+
+/// Capacity fixed-point shift, matching the deployed
+/// topology::CAP_SHIFT = 16 (Q16.16).
+pub const CAP_SCALE: u64 = 0x1_0000;
+
+/// The effective wcet of a reference-speed `wcet` on a CPU of
+/// capacity `cap`, as an unbounded integer: the CEILING of
+/// wcet * CAP_SCALE / cap. Total for cap > 0.
+pub open spec fn wcet_eff_spec(wcet: int, cap: int) -> int {
+    (wcet * CAP_SCALE as int + cap - 1) / cap
+}
+
+/// The ceiling characterization: eff is the least integer with
+/// eff * cap >= wcet * CAP_SCALE, and eff - 1 < that bound.
+proof fn lemma_wcet_eff_floor(wcet: int, cap: int)
+    requires
+        wcet >= 0,
+        cap > 0,
+    ensures
+        wcet_eff_spec(wcet, cap) * cap >= wcet * CAP_SCALE as int,
+        (wcet_eff_spec(wcet, cap) - 1) * cap < wcet * CAP_SCALE as int,
+{
+    let a = wcet * CAP_SCALE as int + cap - 1;
+    lemma_fundamental_div_mod(a, cap);
+    let q = a / cap;
+    let r = a % cap;
+    assert(a == cap * q + r);
+    assert(0 <= r < cap);
+    assert(cap * q <= a) by (nonlinear_arith)
+        requires a == cap * q + r, r >= 0;
+    assert(cap * q >= a - cap + 1) by (nonlinear_arith)
+        requires a == cap * q + r, r < cap;
+    assert(a - cap + 1 == wcet * CAP_SCALE as int);
+    assert(q * cap >= wcet * CAP_SCALE as int) by (nonlinear_arith)
+        requires cap * q >= a - cap + 1, a - cap + 1 == wcet * CAP_SCALE as int;
+    assert((q - 1) * cap < wcet * CAP_SCALE as int) by (nonlinear_arith)
+        requires cap * q <= a, a == wcet * CAP_SCALE as int + cap - 1, cap > 0;
+}
+
+/// The normalization IDENTITY: on the reference class the
+/// effective wcet is EXACTLY the declared one (the
+/// uniform-hardware regression bar).
+proof fn lemma_wcet_eff_identity(wcet: u64)
+    ensures wcet_eff_spec(wcet as int, CAP_SCALE as int) == wcet as int,
+{
+    let a = wcet as int * CAP_SCALE as int + CAP_SCALE as int - 1;
+    lemma_fundamental_div_mod(a, CAP_SCALE as int);
+    assert(a == CAP_SCALE as int * wcet as int + CAP_SCALE as int - 1);
+    assert(a % CAP_SCALE as int == CAP_SCALE as int - 1);
+    assert(a / CAP_SCALE as int == wcet as int);
+}
+
+/// The normalization MONOTONICITY (the key new lemma class): a
+/// class at or below the reference capacity never yields a
+/// SMALLER effective wcet — a slower class's utilization is
+/// never below the fastest class's for the same task.
+proof fn lemma_wcet_eff_monotone(wcet: int, cap: int)
+    requires
+        wcet >= 0,
+        0 < cap <= CAP_SCALE as int,
+    ensures
+        wcet_eff_spec(wcet, cap) >= wcet,
+        wcet_eff_spec(wcet, cap) >= wcet_eff_spec(wcet, CAP_SCALE as int),
+{
+    lemma_wcet_eff_floor(wcet, cap);
+    lemma_wcet_eff_floor(wcet, CAP_SCALE as int);
+    assert(wcet_eff_spec(wcet, CAP_SCALE as int) * CAP_SCALE as int
+        == wcet * (CAP_SCALE as int)) by (nonlinear_arith)
+        requires (wcet_eff_spec(wcet, CAP_SCALE as int) * CAP_SCALE as int)
+            >= (wcet * (CAP_SCALE as int)),
+        ((wcet_eff_spec(wcet, CAP_SCALE as int) - 1) * CAP_SCALE as int)
+            < (wcet * (CAP_SCALE as int));
+    // wcet_eff(wcet, cap) is the CEILING of wcet*SCALE/cap >=
+    // wcet*SCALE/SCALE = wcet.
+    assert(wcet_eff_spec(wcet, cap) * cap >= wcet * cap) by (nonlinear_arith)
+        requires wcet_eff_spec(wcet, cap) * cap >= wcet * CAP_SCALE as int,
+        cap <= CAP_SCALE as int, cap > 0, wcet >= 0;
+    assert(wcet_eff_spec(wcet, cap) >= wcet) by (nonlinear_arith)
+        requires wcet_eff_spec(wcet, cap) * cap >= wcet * cap, cap > 0, wcet >= 0;
+    // And wcet_eff(wcet, SCALE) == wcet (identity), giving the
+    // second conjunct.
+}
+
+/// Integer division is monotone in the numerator (for a fixed
+/// positive denominator) — the bridge from wcet_eff monotonicity
+/// to UTILIZATION monotonicity.
+proof fn lemma_div_monotone(a: int, b: int, c: int)
+    requires
+        c > 0,
+        0 <= a <= b,
+    ensures a / c <= b / c,
+{
+    lemma_fundamental_div_mod(a, c);
+    lemma_fundamental_div_mod(b, c);
+    let qa = a / c;
+    let qb = b / c;
+    assert(a < c * (qa + 1)) by (nonlinear_arith)
+        requires a == c * qa + a % c, a % c < c;
+    assert(b >= c * qb);
+    if qa > qb {
+        assert(qa >= qb + 1);
+        assert(a >= c * qa) by (nonlinear_arith)
+            requires a == c * qa + a % c, a % c >= 0;
+        assert(c * qa >= c * (qb + 1)) by (nonlinear_arith)
+            requires qa >= qb + 1, c > 0;
+        assert(b < c * (qb + 1)) by (nonlinear_arith)
+            requires b == c * qb + b % c, b % c < c;
+        assert(a > b) by (nonlinear_arith)
+            requires a >= c * qa, c * qa >= c * (qb + 1), b < c * (qb + 1);
+        assert(false);
+    }
+}
+
+/// THE MONOTONICITY THEOREM: for a task (wcet, period), the
+/// speed-normalized utilization on a class at or below the
+/// reference capacity is >= the fastest class's utilization.
+proof fn lemma_util_monotone_in_class(wcet: u64, period: u64, cap: u64)
+    requires
+        wcet > 0,
+        period > 0,
+        0 < cap <= CAP_SCALE as int,
+    ensures
+        task_util_spec(wcet_eff_spec(wcet as int, cap as int), period as int)
+            >= task_util_spec(wcet as int, period as int),
+{
+    lemma_wcet_eff_monotone(wcet as int, cap as int);
+    lemma_wcet_eff_identity(wcet);
+    let eff = wcet_eff_spec(wcet as int, cap as int);
+    assert(eff >= wcet as int);
+    assert(eff >= 0);
+    assert(eff * UTIL_SCALE as int >= wcet as int * UTIL_SCALE as int) by (nonlinear_arith)
+        requires eff >= wcet as int, UTIL_SCALE as int >= 0;
+    // Numerator monotonicity of division (a <= b ==> a/p <= b/p).
+    lemma_div_monotone(
+        wcet as int * UTIL_SCALE as int,
+        eff * UTIL_SCALE as int,
+        period as int,
+    );
+}
+
+/// Overflow bound for the u64 product wcet * CAP_SCALE (the
+/// deployed checked_mul mirror — same shape as lemma_prod_bound).
+proof fn lemma_cap_prod_bound(wcet: u64)
+    requires wcet as int <= u64::MAX as int / CAP_SCALE as int,
+    ensures wcet as int * CAP_SCALE as int <= u64::MAX as int,
+{
+    let w = wcet as int;
+    let s = CAP_SCALE as int;
+    let lim = u64::MAX as int / s;
+    assert(w * s <= lim * s) by (nonlinear_arith)
+        requires w <= lim, s >= 0;
+    assert(lim * s <= u64::MAX as int);
+}
+
+/// The deployed effective-wcet arithmetic, verified unbounded:
+/// Some(eff) exactly when wcet > 0, cap > 0, the product does
+/// not overflow u64, and eff is the exact ceiling.
+pub fn wcet_effective(wcet: u64, cap: u64) -> (r: Option<u64>)
+    ensures
+        r.is_some() == (wcet > 0 && cap > 0
+            && wcet as int <= u64::MAX as int / CAP_SCALE as int),
+        r.is_some() ==> cap > 0,
+        r.is_some() ==> r.unwrap() == wcet_eff_spec(wcet as int, cap as int),
+        r.is_some() ==> {
+            let eff = r.unwrap();
+            &&& eff as int >= 0
+            &&& (cap as int <= CAP_SCALE as int ==> eff as int >= wcet as int)
+            &&& (cap == CAP_SCALE ==> eff == wcet)
+        },
+{
+    if wcet == 0 || cap == 0 {
+        return None;
+    }
+    if wcet > u64::MAX / CAP_SCALE {
+        return None;
+    }
+    proof {
+        lemma_cap_prod_bound(wcet);
+        lemma_wcet_eff_floor(wcet as int, cap as int);
+        if cap <= CAP_SCALE {
+            lemma_wcet_eff_monotone(wcet as int, cap as int);
+        }
+        if cap == CAP_SCALE {
+            lemma_wcet_eff_identity(wcet);
+        }
+    }
+    let prod = wcet * CAP_SCALE;
+    let q = prod / cap;
+    let rmd = prod % cap;
+    proof {
+        // The u64 product equals the unbounded one (no overflow —
+        // the guard above plus lemma_cap_prod_bound).
+        assert(prod as int == wcet as int * CAP_SCALE as int);
+        // Tie the exec division to the spec's ceiling: the spec
+        // numerator is t = prod + cap - 1 == cap*(q+1) + (rmd-1)
+        // when rmd > 0, so spec == q + 1; and t == cap*q + (cap-1)
+        // when rmd == 0, so spec == q.
+        let t = prod as int + cap as int - 1;
+        assert(t == wcet as int * CAP_SCALE as int + cap as int - 1);
+        lemma_fundamental_div_mod(prod as int, cap as int);
+        assert(prod as int == cap as int * q as int + rmd as int);
+        if rmd > 0 {
+            assert(t == cap as int * (q as int + 1) + (rmd as int - 1)) by (nonlinear_arith)
+                requires t == cap as int * q as int + rmd as int + cap as int - 1,
+                    rmd as int > 0;
+            assert(0 <= rmd as int - 1 < cap as int);
+            assert(t / cap as int == q as int + 1) by (nonlinear_arith)
+                requires t == cap as int * (q as int + 1) + (rmd as int - 1),
+                0 <= rmd as int - 1 < cap as int;
+        } else {
+            assert(t == cap as int * q as int + (cap as int - 1)) by (nonlinear_arith)
+                requires t == cap as int * q as int + rmd as int + cap as int - 1,
+                    rmd as int == 0;
+            assert(0 <= cap as int - 1 < cap as int);
+            assert(t / cap as int == q as int) by (nonlinear_arith)
+                requires t == cap as int * q as int + (cap as int - 1),
+                0 <= cap as int - 1 < cap as int;
+        }
+    }
+    if rmd > 0 {
+        proof {
+            // (q + 1) cannot overflow: prod <= u64::MAX and
+            // cap >= 2 (rmd > 0 < cap), so (q+1) <= (prod+1)/2.
+            assert((q as int + 1) <= u64::MAX as int) by (nonlinear_arith)
+                requires prod as int <= u64::MAX as int,
+                prod as int == cap as int * q as int + rmd as int,
+                rmd as int >= 1,
+                cap as int >= 2;
+        }
+        Some(q + 1)
+    } else {
+        Some(q)
+    }
+}
+
+/// The deployed speed-normalized utilization: the 082 arithmetic
+/// over the EFFECTIVE wcet. Some(q) exactly when valid, the
+/// effective product does not overflow, and q <= U_MAX.
+pub fn task_utilization_fp_class(wcet: u64, period: u64, cap: u64) -> (r: Option<u64>)
+    ensures
+        r.is_some() == (wcet > 0 && period > 0 && cap > 0
+            && wcet as int <= u64::MAX as int / CAP_SCALE as int
+            && wcet_eff_spec(wcet as int, cap as int)
+                <= u64::MAX as int / UTIL_SCALE as int
+            && task_util_spec(wcet_eff_spec(wcet as int, cap as int), period as int)
+                <= U_MAX as int),
+        r.is_some() ==> r.unwrap()
+            == task_util_spec(wcet_eff_spec(wcet as int, cap as int), period as int),
+        // The monotonicity corollary, as a callable guarantee: a
+        // class at or below the reference never admits MORE than
+        // the reference class would.
+        r.is_some() && cap <= CAP_SCALE ==>
+            r.unwrap() >= task_util_spec(wcet as int, period as int),
+{
+    let eff = match wcet_effective(wcet, cap) {
+        Option::Some(e) => e,
+        Option::None => return None,
+    };
+    if period == 0 {
+        return None;
+    }
+    proof {
+        lemma_wcet_eff_floor(wcet as int, cap as int);
+        // eff > 0 whenever wcet > 0: the ceiling of a positive
+        // numerator over a positive denominator is positive.
+        assert(eff as int * cap as int >= wcet as int * CAP_SCALE as int) by (nonlinear_arith)
+            requires eff as int == wcet_eff_spec(wcet as int, cap as int),
+                wcet_eff_spec(wcet as int, cap as int) * cap as int
+                    >= wcet as int * CAP_SCALE as int;
+        assert(eff as int > 0) by (nonlinear_arith)
+            requires eff as int * cap as int >= wcet as int * CAP_SCALE as int,
+                wcet as int > 0, cap as int > 0;
+        if cap <= CAP_SCALE {
+            lemma_util_monotone_in_class(wcet, period, cap);
+        }
+        assert(wcet_eff_spec(wcet as int, cap as int) == eff as int);
+    }
+    let q = match task_utilization_fp(eff, period) {
+        Option::Some(v) => v,
+        Option::None => return None,
+    };
+    proof {
+        assert(q == task_util_spec(eff as int, period as int));
+    }
+    Some(q)
+}
+
+// ===========================================================================
 // Utilization bookkeeping (deployed: rt_admit / rt_release budget)
 // ===========================================================================
 
@@ -1079,6 +1382,120 @@ impl CellBudgets {
         None
     }
 }
+
+impl CellBudgets {
+    /// SYNTHOS-083: CLASS-AWARE first-fit across the cell's CPUs
+    /// (the deployed rt_admit's pure core with per-CPU speed
+    /// classes). `caps[i]` is CPU i's Q16.16 capacity;
+    /// `allowed[i]` is the caller's class-mask resolved per CPU
+    /// (true = the class may host the task). The task's declared
+    /// `wcet` is at the reference speed; each candidate is
+    /// tested against its OWN class's normalized share. Adds to
+    /// the 088 guarantees:
+    ///  - the chosen CPU's class is ALLOWED (the capability-style
+    ///    class mask is never violated);
+    ///  - never admits inadmissible load under the CLASS-
+    ///    NORMALIZED arithmetic (the guarantee direction of
+    ///    heterogeneous admission);
+    ///  - rejection is free (no budget mutated).
+    /// Honest gap (carried from 088): first-fit availability loss.
+    pub fn first_fit_admit_classed(
+        &mut self,
+        slot: usize,
+        wcet: u64,
+        period: u64,
+        caps: [u64; CPUS_PER_CELL],
+        allowed: [bool; CPUS_PER_CELL],
+    ) -> (r: Option<usize>)
+        requires
+            budgets_inv(&*old(self)),
+            slot < MAX_RT_TASKS,
+            forall|i: int| 0 <= i < CPUS_PER_CELL as int ==> caps[i as int] > 0,
+        ensures
+            budgets_inv(&*final(self)),
+            // Nothing mutated on rejection.
+            r.is_none() ==> forall|j: int| 0 <= j < CPUS_PER_CELL as int ==>
+                {&&& final(self).budgets[j].u_total == old(self).budgets[j].u_total
+                 &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                     final(self).budgets[j].slots[k] == old(self).budgets[j].slots[k]},
+            r.is_some() ==> {
+                let i = r.unwrap();
+                &&& 0 <= i < CPUS_PER_CELL as int
+                &&& allowed[i as int]
+                &&& {
+                    let eff = wcet_eff_spec(wcet as int, caps[i as int] as int);
+                    &&& wcet > 0 && period > 0
+                        && eff <= u64::MAX as int / UTIL_SCALE as int
+                        && task_util_spec(eff, period as int) <= U_MAX as int
+                    &&& final(self).budgets[i as int].u_total as int
+                        == old(self).budgets[i as int].u_total as int
+                            + task_util_spec(eff, period as int)
+                    &&& final(self).budgets[i as int].u_total <= U_MAX
+                    // Exactly ONE budget mutated; every other
+                    // CPU's budget is untouched (field-wise).
+                    &&& forall|j: int| 0 <= j < CPUS_PER_CELL as int && j != i ==>
+                        {&&& final(self).budgets[j].u_total == old(self).budgets[j].u_total
+                         &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                             final(self).budgets[j].slots[k] == old(self).budgets[j].slots[k]}
+                }
+            },
+    {
+        let mut i: usize = 0;
+        while i < CPUS_PER_CELL
+            invariant
+                budgets_inv(self),
+                i <= CPUS_PER_CELL,
+                slot < MAX_RT_TASKS,
+                forall|j: int| 0 <= j < CPUS_PER_CELL as int ==> caps[j as int] > 0,
+                forall|j: int| 0 <= j < CPUS_PER_CELL as int ==>
+                    {&&& self.budgets[j].u_total == old(self).budgets[j].u_total
+                     &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                         self.budgets[j].slots[k] == old(self).budgets[j].slots[k]},
+            decreases CPUS_PER_CELL - i,
+        {
+            if allowed[i] {
+                let cap = caps[i];
+                // The class-normalized effective wcet for THIS
+                // candidate (overflow-rejects this candidate
+                // only; `continue` is avoided — Verus's frontend
+                // rejects it).
+                let eff_opt = wcet_effective(wcet, cap);
+                if eff_opt.is_some() {
+                    let eff = eff_opt.unwrap();
+                    assert(budget_inv(&self.budgets[i as int]));
+                    let mut b = self.budgets[i];
+                    assert(budget_inv(&b));
+                    #[allow(unused_variables)]
+                    let pre_total = b.u_total;
+                    let ok = b.admit(slot, eff, period);
+                    self.budgets[i] = b;
+                    if ok {
+                        assert(eff as int == wcet_eff_spec(wcet as int, cap as int));
+                        assert(self.budgets[i as int].u_total as int
+                            == pre_total as int
+                                + task_util_spec(eff as int, period as int));
+                        assert(pre_total == old(self).budgets[i as int].u_total);
+                        assert(self.budgets[i as int].u_total <= U_MAX);
+                        assert(budgets_inv(self));
+                        return Some(i);
+                    }
+                    // admit's !ok postcondition: byte-identical budget.
+                    assert(self.budgets[i as int].u_total
+                        == old(self).budgets[i as int].u_total);
+                    assert forall|k: int| 0 <= k < MAX_RT_TASKS as int implies
+                        self.budgets[i as int].slots[k] == old(self).budgets[i as int].slots[k]
+                    by {
+                        assert(b.slots[k] == self.budgets[i as int].slots[k]);
+                    };
+                    assert(budgets_inv(self));
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+}
+
 
 } // verus!
 

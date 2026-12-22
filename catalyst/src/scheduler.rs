@@ -739,7 +739,11 @@ impl Scheduler {
                     if let Some(rt) = self.processes[idx].rt.as_mut() {
                         let already_demoted = self.processes[idx].demoted_until_deadline.is_some();
                         rt.budget_used = rt.budget_used.saturating_add(1);
-                        if !already_demoted && crate::rt::should_demote(rt.budget_used, rt.wcet) {
+                        // SYNTHOS-083: the demotion boundary uses
+                        // the class-normalized effective wcet
+                        // (== the declared wcet on uniform
+                        // hardware — identical behavior).
+                        if !already_demoted && crate::rt::should_demote(rt.budget_used, rt.wcet_eff) {
                             rt.overruns = rt.overruns.saturating_add(1);
                             // Demoted for the rest of this period: the RT
                             // state stays (utilization still reserved) but
@@ -1137,7 +1141,7 @@ impl Scheduler {
         }
     }
 
-    /// SYNTHOS-082/088: admit a process as hard real-time,
+    /// SYNTHOS-082/088/083: admit a process as hard real-time,
     /// PINNED to one CPU of this cell.
     ///
     /// The admission control IS the deadline guarantee:
@@ -1147,18 +1151,35 @@ impl Scheduler {
     /// that CPU's U <= U_MAX wins and the task is PINNED there
     /// (`rt_cpu`; every wake/unblock routes to the owner's
     /// queue; NO migration — migration is what breaks
-    /// partitioned-EDF bounds). Honest gap (088): first-fit can
-    /// REJECT an admissible set (bin packing); it never admits
-    /// inadmissible load on any one CPU. Rejections: unknown
-    /// process, already RT, invalid parameters (period/wcet
-    /// zero, wcet > period), pin outside the caller's cell, or
-    /// no budget in the cell fits.
+    /// partitioned-EDF bounds).
+    ///
+    /// SYNTHOS-083 slice (a) — SPEED-NORMALIZED, CLASS-SCOPED:
+    /// the declared `wcet` is at the FASTEST class's reference
+    /// speed; a candidate CPU admits only if the task's
+    /// CLASS-NORMALIZED utilization (see rt::admission_accepts_
+    /// class, which uses topology::capacity_of(c)) fits that
+    /// CPU's remaining budget. `class_mask` is the
+    /// capability-style CPU-set constraint (bit b = class b
+    /// allowed; 0 = any class): a candidate whose class is not
+    /// allowed is never tried, and an explicit pin to a
+    /// disallowed class is rejected outright. PIN-TO-CLASS: the
+    /// task NEVER migrates between speed classes (topology.rs
+    /// module doc) — the stored `wcet_eff` is fixed at admit
+    /// time against the owning CPU's boot-constant capacity.
+    ///
+    /// Honest gap (088): first-fit can REJECT an admissible set
+    /// (bin packing); it never admits inadmissible load on any
+    /// one CPU. Rejections: unknown process, already RT, invalid
+    /// parameters (period/wcet zero, wcet > period), pin outside
+    /// the caller's cell, pin to a disallowed class, or no
+    /// allowed budget in the cell fits.
     pub fn rt_admit(
         &mut self,
         pid: ProcessId,
         period: u64,
         wcet: u64,
         pin: u8,
+        class_mask: u64,
     ) -> Result<(), &'static str> {
         let idx = pid.as_u64() as usize;
         if idx >= self.processes.len() || !self.processes[idx].active {
@@ -1199,6 +1220,12 @@ impl Scheduler {
             if p >= crate::acpi::MAX_CPUS || crate::cells::cell_of_cpu(p) != cell_id {
                 return Err("Pin outside the caller's cell");
             }
+            // SYNTHOS-083: the class constraint applies to an
+            // explicit pin too — a pinned admit onto a disallowed
+            // class would defeat the capability mask.
+            if !crate::topology::class_allowed(class_mask, crate::topology::class_of(p)) {
+                return Err("Pin to a disallowed speed class");
+            }
             candidates[n_cand] = p;
             n_cand += 1;
         } else {
@@ -1207,6 +1234,9 @@ impl Scheduler {
             // (the stranding hazard above applies to first-fit
             // too — a budget-forced fit onto an offline CPU's
             // queue would strand the task identically).
+            // SYNTHOS-083: so are CPUs whose speed class is
+            // EXCLUDED by the caller's class mask — the
+            // class-aware first-fit never even tries them.
             candidates[n_cand] = cpu;
             n_cand += 1;
             for c in 0..crate::acpi::MAX_CPUS {
@@ -1217,23 +1247,31 @@ impl Scheduler {
             }
         }
 
-        // The pure first-fit decision over the candidate budgets.
+        // The pure class-aware first-fit decision over the
+        // candidate budgets (each tested against ITS OWN class's
+        // capacity — the normalization is per candidate).
         let mut chosen: Option<usize> = None;
         for i in 0..n_cand {
             let c = candidates[i];
-            if crate::rt::admission_accepts(self.rt_utilization_fp[c], wcet, period) {
+            if !crate::topology::class_allowed(class_mask, crate::topology::class_of(c)) {
+                continue;
+            }
+            let cap = crate::topology::capacity_of(c);
+            if crate::rt::admission_accepts_class(self.rt_utilization_fp[c], wcet, period, cap) {
                 chosen = Some(c);
                 break;
             }
         }
         let target = chosen.ok_or("Utilization budget exhausted")?;
-        let task_fp = crate::rt::task_utilization_fp(wcet, period)
+        let wcet_eff = crate::rt::wcet_effective(wcet, crate::topology::capacity_of(target))
+            .ok_or("Utilization budget exhausted")?;
+        let task_fp = crate::rt::task_utilization_fp(wcet_eff, period)
             .ok_or("Utilization budget exhausted")?;
         self.rt_utilization_fp[target] += task_fp;
         self.rt_admitted_count[target] += 1;
 
         let now = cell().tick_count.load(Ordering::Relaxed);
-        let task = crate::rt::RtTask::new(period, wcet, now + period);
+        let task = crate::rt::RtTask::new_with_effective(period, wcet, wcet_eff, now + period);
         self.processes[idx].rt = Some(task);
         self.processes[idx].rt_cpu = target as u8;
         self.processes[idx].demoted_until_deadline = None;
@@ -1329,7 +1367,10 @@ impl Scheduler {
         // Return the utilization: recompute this task's share and
         // subtract, saturating (the budget must never underflow into
         // a false-accept for later admissions).
-        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+        // SYNTHOS-083: the share is the CLASS-NORMALIZED one the
+        // admit path charged (wcet_eff; == wcet on uniform
+        // hardware — identical behavior).
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet_eff, task.period) {
             self.rt_utilization_fp[owner] = self.rt_utilization_fp[owner].saturating_sub(task_fp);
             self.rt_admitted_count[owner] = self.rt_admitted_count[owner].saturating_sub(1);
         }
@@ -1611,12 +1652,21 @@ pub fn has_ready_processes() -> bool {
     sched.ready_queue.count > 0 || !sched.rt_queues[Scheduler::cpu()].is_empty()
 }
 
-/// SYNTHOS-082/088: admit the current process as hard real-time,
-/// partitioned-first-fit across the cell's CPUs (or pinned — see
-/// rt::RT_PIN_AUTO). Rejected when no per-CPU budget in the cell
-/// would stay <= U_MAX.
-pub fn rt_admit(pid: ProcessId, period: u64, wcet: u64, pin: u8) -> Result<(), &'static str> {
-    cell().scheduler.lock().rt_admit(pid, period, wcet, pin)
+/// SYNTHOS-082/088/083: admit the current process as hard
+/// real-time, partitioned-first-fit across the cell's CPUs (or
+/// pinned — see rt::RT_PIN_AUTO), speed-normalized per the
+/// candidate CPU's class. Rejected when no allowed per-CPU budget
+/// in the cell would stay <= U_MAX. `class_mask` is the
+/// capability-style speed-class constraint (bit b = class b
+/// allowed; 0 = any class).
+pub fn rt_admit(
+    pid: ProcessId,
+    period: u64,
+    wcet: u64,
+    pin: u8,
+    class_mask: u64,
+) -> Result<(), &'static str> {
+    cell().scheduler.lock().rt_admit(pid, period, wcet, pin, class_mask)
 }
 
 /// SYNTHOS-082: release a process's RT status.
@@ -1785,11 +1835,15 @@ pub fn detach_for_migration(
     if let Some((task, owner)) = dead_task {
         let owner = owner as usize % crate::acpi::MAX_CPUS;
         sched.rt_queues[owner].remove(pid);
-        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet_eff, task.period) {
             sched.rt_utilization_fp[owner] = sched.rt_utilization_fp[owner].saturating_sub(task_fp);
             sched.rt_admitted_count[owner] = sched.rt_admitted_count[owner].saturating_sub(1);
         }
     }
+
+    // The migration-record tail follows (unchanged by SYNTHOS-083:
+    // a migrating RT task returns its CLASS-NORMALIZED share —
+    // see the wcet_eff note in the detach doc above).
 
     let (record, was_runnable) = {
         let entry = &mut sched.processes[idx];
@@ -1910,7 +1964,8 @@ pub fn mark_dead(pid: ProcessId) {
     if let Some((task, owner)) = dead_task {
         let owner = owner as usize % crate::acpi::MAX_CPUS;
         sched.rt_queues[owner].remove(pid);
-        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet, task.period) {
+        // SYNTHOS-083: the class-normalized share (wcet_eff).
+        if let Some(task_fp) = crate::rt::task_utilization_fp(task.wcet_eff, task.period) {
             sched.rt_utilization_fp[owner] = sched.rt_utilization_fp[owner].saturating_sub(task_fp);
         }
         sched.rt_admitted_count[owner] = sched.rt_admitted_count[owner].saturating_sub(1);
@@ -2837,7 +2892,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Overrun -> demoted until the current deadline.
@@ -2888,7 +2943,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 50, 5, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(rt, 50, 5, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
         let idx = rt.as_u64() as usize;
         let d0 = sched.processes[idx].rt.as_ref().unwrap().deadline;
@@ -2965,7 +3020,7 @@ mod tests {
         sched.register_process(p2, 0).unwrap();
 
         // p1: 50% utilization
-        assert!(sched.rt_admit(p1, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(p1, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE / 2);
 
         // SYNTHOS-088 (partitioned): p2 at 50% does NOT fit CPU 0
@@ -2973,7 +3028,7 @@ mod tests {
         // cell's OTHER CPU — admitted, PINNED there. Host tests
         // run as CPU 0 = cell 0, whose sibling under the
         // interleaved 2x2 map is CPU 2 (rt_cpu == 2).
-        assert!(sched.rt_admit(p2, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(p2, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert_eq!(sched.processes[2].rt_cpu, 2);
 
         // The per-CELL total now sums both budgets (0.5 + 0.5).
@@ -2982,29 +3037,29 @@ mod tests {
         // A third 50% task fits NOWHERE in the cell — rejected.
         let p3 = ProcessId::new(3);
         sched.register_process(p3, 0).unwrap();
-        assert!(sched.rt_admit(p3, 100, 50, crate::rt::RT_PIN_AUTO).is_err());
+        assert!(sched.rt_admit(p3, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_err());
 
         // Explicit pin to a FULL budget is rejected even though the
         // OTHER CPU has room (no migration: the pin is the policy).
-        assert!(sched.rt_admit(p3, 100, 50, 0).is_err());
+        assert!(sched.rt_admit(p3, 100, 50, 0, 0).is_err());
 
         // An explicit pin to the other CPU works (pinned, not
         // first-fit): 20% fits CPU 2's remaining headroom.
-        assert!(sched.rt_admit(p3, 100, 20, 2).is_ok());
+        assert!(sched.rt_admit(p3, 100, 20, 2, 0).is_ok());
         assert_eq!(sched.processes[3].rt_cpu, 2);
 
         // A pin outside the caller's cell (host tests run as cell
         // 0; CPU 1 belongs to CELL 1 under the interleaved map)
         // is rejected.
-        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1).is_err());
+        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1, 0).is_err());
         sched.register_process(ProcessId::new(4), 0).unwrap();
-        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1).is_err());
+        assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1, 0).is_err());
 
         // Invalid parameters are rejected before the budget test.
-        assert!(sched.rt_admit(ProcessId::new(3), 0, 1, crate::rt::RT_PIN_AUTO).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 0, crate::rt::RT_PIN_AUTO).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 101, crate::rt::RT_PIN_AUTO).is_err());
-        assert!(sched.rt_admit(ProcessId::new(5), 100, 1, crate::rt::RT_PIN_AUTO).is_err()); // unknown pid
+        assert!(sched.rt_admit(ProcessId::new(3), 0, 1, crate::rt::RT_PIN_AUTO, 0).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 0, crate::rt::RT_PIN_AUTO, 0).is_err());
+        assert!(sched.rt_admit(ProcessId::new(3), 100, 101, crate::rt::RT_PIN_AUTO, 0).is_err());
+        assert!(sched.rt_admit(ProcessId::new(5), 100, 1, crate::rt::RT_PIN_AUTO, 0).is_err()); // unknown pid
 
         // Release returns the budget (p1's share to CPU 0's);
         // the cell total keeps p2 (0.5) + p3 (0.2).
@@ -3035,9 +3090,9 @@ mod tests {
         sched.register_process(c, 0).unwrap();
 
         // a and c on CPU 0 (the stalled caller), b on sibling CPU 2.
-        assert!(sched.rt_admit(a, 100, 50, 0).is_ok());
-        assert!(sched.rt_admit(b, 100, 50, 2).is_ok());
-        assert!(sched.rt_admit(c, 100, 20, 0).is_ok());
+        assert!(sched.rt_admit(a, 100, 50, 0, 0).is_ok());
+        assert!(sched.rt_admit(b, 100, 50, 2, 0).is_ok());
+        assert!(sched.rt_admit(c, 100, 20, 0, 0).is_ok());
 
         // The gate demotes ONLY the stalled CPU's tasks.
         assert_eq!(sched.rt_release_cpu(0), 2); // a + c
@@ -3072,8 +3127,8 @@ mod tests {
 
         // a pinned to CPU 0, b pinned to CPU 2 (cell 0's two CPUs
         // under the interleaved 2x2 map; host tests run as CPU 0).
-        assert!(sched.rt_admit(a, 100, 50, 0).is_ok());
-        assert!(sched.rt_admit(b, 100, 50, 2).is_ok());
+        assert!(sched.rt_admit(a, 100, 50, 0, 0).is_ok());
+        assert!(sched.rt_admit(b, 100, 50, 2, 0).is_ok());
         assert_eq!(sched.processes[1].rt_cpu, 0);
         assert_eq!(sched.processes[2].rt_cpu, 2);
 
@@ -3115,7 +3170,7 @@ mod tests {
 
         sched.register_process(rr, 0).unwrap();
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 50, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(rt, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
 
         // EDF strictly above RR: the RT task is picked first even
         // though rr was enqueued first.
@@ -3146,7 +3201,7 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Two ticks: exactly at wcet — no demotion.
@@ -3182,13 +3237,13 @@ mod tests {
 
         sched.register_process(slow, 0).unwrap();
         sched.register_process(fast, 0).unwrap();
-        assert!(sched.rt_admit(slow, 200, 10, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(slow, 200, 10, crate::rt::RT_PIN_AUTO, 0).is_ok());
 
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(slow));
 
         // A second RT task with an earlier deadline arrives: the
         // current task must yield (EDF order).
-        assert!(sched.rt_admit(fast, 50, 10, crate::rt::RT_PIN_AUTO).is_ok());
+        assert!(sched.rt_admit(fast, 50, 10, crate::rt::RT_PIN_AUTO, 0).is_ok());
         assert!(sched.should_yield());
 
         // Yield + reschedule hands the CPU to the earlier deadline.

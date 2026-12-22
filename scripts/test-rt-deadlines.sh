@@ -262,19 +262,18 @@ rm -rf "$TMPDIR"
 # phase is opt-in via SYNTHOS_RT_PARTITION=1 so the default
 # gauntlet run stays green while the topology machinery (pins,
 # per-CPU budgets, targeted IPIs) is exercised at -smp 2/1.
-if [ -z "$SYNTHOS_RT_PARTITION" ]; then
+if [ -z "$SYNTHOS_RT_PARTITION" ] && [ -z "$SYNTHOS_RT_HETERO" ]; then
     echo ""
-    echo "=== RT PHASE 2 SKIPPED (SYNTHOS_RT_PARTITION unset): the partitioned"
-    echo "    within-cell isolation gauntlet runs a -smp 4 QEMU (two CPUs per"
-    echo "    cell). SYNTHOS-088 recovery status (2026-12-21): phase 2 runs"
-    echo "    GREEN (2/2 good citizens zero misses, overrunner demoted) with"
-    echo "    the recovery fixes — opt-in because it doubles the gauntlet's"
-    echo "    wall time; see docs/AP_SCHEDULING_AUDIT.md §10.8."
+    echo "=== RT PHASE 2/3 SKIPPED (SYNTHOS_RT_PARTITION / SYNTHOS_RT_HETERO unset):"
+    echo "    the partitioned within-cell isolation gauntlet (-smp 4) and the"
+    echo "    heterogeneous class-aware admission gauntlet are opt-in phases"
+    echo "    (they double the gauntlet's wall time); see docs."
     exit 0
 fi
 
-echo ""
-echo "=== SYNTHOS-088 partitioned gauntlet: booting -smp 4 QEMU ==="
+if [ -n "$SYNTHOS_RT_PARTITION" ]; then
+    echo ""
+    echo "=== SYNTHOS-088 partitioned gauntlet: booting -smp 4 QEMU ==="
 
 TMPDIR2=$(mktemp -d /tmp/opencode/synthos-rt2-XXXXXX)
 mkdir -p "$TMPDIR2/esp/EFI/BOOT" "$TMPDIR2/esp/EFI/SYNTHOS/PROGRAMS"
@@ -370,4 +369,156 @@ echo ""
 echo "✓ RT PHASE 2 PASSED: partitioned per-CPU EDF — two 60% citizens pinned across"
 echo "✓   cell 0's CPUs (inadmissible on one CPU), lying overrunner demoted, 2/2 zero misses"
 rm -rf "$TMPDIR2"
+fi # SYNTHOS_RT_PARTITION
+
+# =====================================================================
+# SYNTHOS-083 PHASE 3: the HETEROGENEOUS-CLASS admission gauntlet.
+# Boots a kernel built with --features rt-test-topology (the
+# SYNTHETIC asymmetric table: CPU 0/1 = class 0 fast 1.0x, CPU 2/3 =
+# class 1 slow 0.5x) on -smp 4 (cell 0 = {CPU 0 fast, CPU 2 slow})
+# with ONLY rt_hetero_test on disk (the quiet-system doctrine).
+#
+# THE HONEST QEMU NOTE: TCG executes both classes at the SAME real
+# speed — this phase proves the ADMISSION ARITHMETIC (the slow
+# class's wcet_eff = 2*wcet breaks the U_MAX ceiling where the
+# reference-speed arithmetic admits) and the PINNING/class-mask
+# behavior, NOT real speed differences. Real heterogeneous
+# validation is SYNTHOS-071/084 territory (see
+# catalyst/src/topology.rs).
+# =====================================================================
+if [ -z "$SYNTHOS_RT_HETERO" ]; then
+    echo ""
+    echo "=== RT PHASE 3 SKIPPED (SYNTHOS_RT_HETERO unset): the heterogeneous"
+    echo "    class-aware admission gauntlet needs a second kernel build"
+    echo "    (--features rt-test-topology) — opt-in to keep the default"
+    echo "    gauntlet run fast."
+    exit 0
+fi
+
+echo ""
+echo "=== SYNTHOS-083 hetero gauntlet: building the test-topology kernel ==="
+
+HETERO_DIR="$PROJECT_ROOT/examples/rt/rt_hetero_test"
+HETERO_POLY="$HETERO_DIR/rt_hetero_test.poly"
+# The parent needs the worker first (embedded .poly).
+if [ ! -f "$WORKER_POLY" ]; then
+    echo "Error: missing $WORKER_POLY (run without --no-build)"
+    exit 1
+fi
+(cd "$HETERO_DIR" && \
+ cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+      -Z build-std=core,compiler_builtins \
+      -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "error|Finished" || true)
+"$PROJECT_ROOT/tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link" \
+    link "$HETERO_DIR/target/x86_64-synthos-catalyst/release/rt_hetero_test" \
+    -o "$HETERO_POLY" 2>&1 | grep -E "Successfully" || true
+[ -f "$HETERO_POLY" ] || { echo "Error: missing $HETERO_POLY"; exit 1; }
+
+# The synthetic-asymmetric KERNEL (separate .poly output — the
+# normal catalyst.poly must stay the uniform build).
+cargo build --package catalyst --features rt-test-topology 2>&1 \
+    | grep -E "error|Finished" || true
+TMPDIR3=$(mktemp -d /tmp/opencode/synthos-rt3-XXXXXX)
+if [ -f "$PROJECT_ROOT/examples/test.key" ]; then
+    "$PROJECT_ROOT/tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link" \
+        link "$PROJECT_ROOT/target/x86_64-synthos-catalyst/debug/catalyst" \
+        -o "$TMPDIR3/catalyst-hetero.poly" --sign "$PROJECT_ROOT/examples/test.key" 2>&1 \
+        | grep -E "Successfully" || true
+else
+    "$PROJECT_ROOT/tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link" \
+        link "$PROJECT_ROOT/target/x86_64-synthos-catalyst/debug/catalyst" \
+        -o "$TMPDIR3/catalyst-hetero.poly" 2>&1 | grep -E "Successfully" || true
+fi
+[ -f "$TMPDIR3/catalyst-hetero.poly" ] || { echo "Error: hetero kernel build failed"; exit 1; }
+
+mkdir -p "$TMPDIR3/esp/EFI/BOOT" "$TMPDIR3/esp/EFI/SYNTHOS/PROGRAMS"
+cp "$PROJECT_ROOT/bootloader-uefi/target/x86_64-unknown-uefi/release/synthos-boot.efi" \
+   "$TMPDIR3/esp/EFI/BOOT/BOOTX64.EFI"
+cp "$TMPDIR3/catalyst-hetero.poly" "$TMPDIR3/esp/EFI/SYNTHOS/CATALYST.POLY"
+
+for src_dst in \
+    "examples/init/primer/primer.poly:PRIMER.POLY" \
+    "monomers/policy-server/policy_server.poly:POLICY.POLY" \
+    "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
+    "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
+    "examples/services/shm_server/shm_server.poly:SHM_SRV.POLY"; do
+    src="${src_dst%%:*}"; dst="${src_dst##*:}"
+    [ -f "$PROJECT_ROOT/$src" ] && cp "$PROJECT_ROOT/$src" "$TMPDIR3/esp/EFI/SYNTHOS/PROGRAMS/$dst"
+done
+
+$SYNTHFS_TOOL create "$TMPDIR3/test-disk.raw" --size 32 >/dev/null
+$SYNTHFS_TOOL add "$TMPDIR3/test-disk.raw" "programs/rt_hetero_test.poly" "$HETERO_POLY" >/dev/null 2>&1 || true
+
+dd if=/dev/zero of="$TMPDIR3/esp.img" bs=1M count=33 >/dev/null 2>&1
+mkfs.fat -F 32 "$TMPDIR3/esp.img" >/dev/null 2>&1
+mcopy -i "$TMPDIR3/esp.img" -s "$TMPDIR3/esp/EFI" :: >/dev/null 2>&1
+
+echo ""
+echo "=== SYNTHOS-083 hetero gauntlet: booting -smp 4 test-topology QEMU ==="
+qemu-system-x86_64 \
+    -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE" \
+    -drive format=raw,file="$TMPDIR3/esp.img" \
+    -serial file:"$TMPDIR3/serial.log" \
+    -m 1G -smp 4 \
+    -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+    -device nvme,serial=synthos0,drive=disk0 \
+    -drive id=disk0,file="$TMPDIR3/test-disk.raw",format=raw,if=none \
+    -display none &
+QPID3=$!
+
+DONE=0
+for _ in $(seq 1 720); do
+    kill -0 $QPID3 2>/dev/null || break
+    if [ -f "$TMPDIR3/serial.log" ] && \
+       grep -q "RT_HETERO_TEST_COMPLETE\|RT_HETERO_FAIL" "$TMPDIR3/serial.log" 2>/dev/null; then
+        DONE=1
+        sleep 2
+        break
+    fi
+    sleep 0.5
+done
+kill $QPID3 2>/dev/null || true
+wait $QPID3 2>/dev/null || true
+
+cp "$TMPDIR3/serial.log" /tmp/opencode/last-rt3-serial.log
+SERIAL3=/tmp/opencode/last-rt3-serial.log
+
+fail3() {
+    echo "✗ RT HETERO TEST FAILED: $1"
+    echo "--- serial tail ---"
+    tail -25 "$SERIAL3" 2>/dev/null
+    rm -rf "$TMPDIR3"
+    exit 1
+}
+
+[ -f "$SERIAL3" ] || fail3 "no serial log"
+grep -q "SynthOS Catalyst Microkernel" "$SERIAL3" || fail3 "kernel did not boot"
+grep -q "\[PRIMER\] Starting" "$SERIAL3" || fail3 "primer did not start"
+# The TEST topology marker (topology::init under the feature).
+grep -q "Topology: TEST override installed" "$SERIAL3" \
+    || fail3 "test topology was NOT installed (feature build broken?)"
+grep -q "RT_HETERO_TEST_COMPLETE" "$SERIAL3" || fail3 "hetero gauntlet never completed"
+grep -q "RT_HETERO_FAIL" "$SERIAL3" && fail3 "hetero gauntlet reported failure"
+
+# (a) The mask probe: fast-only admit OK, slow-only refused.
+grep -q "RT_HETERO_MASK_FAST_OK" "$SERIAL3" \
+    || fail3 "fast-only masked admit failed (should land on the fast class)"
+grep -q "RT_HETERO_MASK_SLOW_REJECTED" "$SERIAL3" \
+    || fail3 "slow-only masked admit was not refused (normalization broken?)"
+# (b) The same wcet refused on the slow class.
+grep -q "RT_HETERO_REJECTED_ON_SLOW" "$SERIAL3" \
+    || fail3 "the slow-class pin was not refused (admission arithmetic broken?)"
+# (c) The fast-pinned good citizen admitted and met every deadline.
+grep -q "RT_WORKER_OK period=50 n_misses=0" "$SERIAL3" \
+    || fail3 "the fast-class good citizen missed deadlines or was not admitted"
+
+echo ""
+echo "=== Hetero gauntlet serial evidence ==="
+grep -E "RT_HETERO|RT_WORKER_OK|RT_WORKER_FAIL" "$SERIAL3"
+
+echo ""
+echo "✓ RT PHASE 3 PASSED: class-aware admission on the synthetic asymmetric"
+echo "✓   topology — fast-only mask admits and meets deadlines, slow-only mask and"
+echo "✓   the slow-class pin are refused by the class-normalized arithmetic"
+rm -rf "$TMPDIR3"
 exit 0

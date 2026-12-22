@@ -175,6 +175,78 @@ a sibling-CPU RT worker meets every deadline through the full
 patch chain) and the cells gauntlet's probe assertions. The B
 derivation is documented in `docs/LIVE_PATCHING_RESEARCH.md`.
 
+## Heterogeneous cores: speed classes (SYNTHOS-083 slice (a))
+
+Static asymmetric cores — big.LITTLE-style clusters — extend the
+admission arithmetic from a single wcet/period number to a
+per-(task, **CPU-class**) utilization. The design (locked in the
+item):
+
+- **Topology table** (`catalyst/src/topology.rs`): one entry per
+  CPU — a speed **class id** and a Q16.16 **capacity**, with the
+  FASTEST class as the 1.0 reference. Populated at boot: the BSP
+  and each AP probe CPUID for hybrid core types (leaf 0x1A under
+  the leaf-7 hybrid bit); uniform silicon — and every QEMU/TCG
+  boot — finalizes to a single class, where the arithmetic is
+  BIT-IDENTICAL to the 082/088 formulas (`wcet_eff == wcet`).
+  The `rt-test-topology` cargo feature installs a SYNTHETIC
+  asymmetric table (CPU 0/1 fast 1.0x, CPU 2/3 slow 0.5x) so the
+  class-aware paths are exercisable on uniform QEMU hardware.
+- **Speed-normalized admission**: a task's declared wcet is
+  "execution time at the FASTEST class's reference speed". On a
+  CPU of capacity `cap`, its effective budget is
+  `wcet_eff = ceil(wcet * 0x10000 / cap)` (the ceiling is the
+  SOUND rounding direction — never under-estimates demand), and
+  the utilization tested against that CPU's budget is
+  `wcet_eff / period`. `wcet_eff` is fixed at admit time and used
+  by the demotion boundary and every budget-return path.
+- **Capability-style class sets**: `sys_rt_admit`'s FOURTH
+  argument is a speed-class mask (bit b = class b allowed; 0 =
+  any class, the backward-compatible default). First-fit skips
+  excluded classes entirely; an explicit pin to a disallowed
+  class is rejected outright.
+- **Migration policy (this slice): pin-to-class** — an RT task
+  NEVER migrates between speed classes. The 088 no-migration
+  invariant, class-scoped: a class migration would invalidate the
+  admission arithmetic (a task admitted against a fast core's
+  budget and migrated to a slow one can miss deadlines the kernel
+  promised). Release-and-readmit across classes is slice (b)'s
+  decision, deliberately not implemented.
+- **Verification**: the Verus model (`rt_model.rs` twins) proves
+  the ceiling arithmetic, the **normalization monotonicity** (a
+  slower class's utilization is never below the fastest class's
+  for the same task), and the class-aware first-fit's
+  never-admits-inadmissible + mask-respected properties unbounded
+  (81 verified, 0 errors in `rt_model.rs`). TLA+
+  (`RTScheduler.tla`) gains per-class speed (`EffWcet`); the base
+  1/1-speed configs are UNCHANGED regressions (identical 151,949
+  states), and `RTScheduler-hetero.cfg` checks the per-class
+  theorem with an order-independent rejection witness (1,165
+  states, 0 violations; non-vacuous — the witness is violated at
+  full speed). Kani harnesses `verify_wcet_effective` and
+  `verify_class_aware_first_fit` pin the deployed pure decisions
+  (deferred to a Kani-capable host: the 090 toolchain refresh
+  pinned x86_64 0.16-rc, whose rustc gate rejects Kani 0.67's
+  bundled rustc — recorded in the 083 ledger).
+- **Gauntlet**: `scripts/test-rt-deadlines.sh` phase 3 (opt-in
+  `SYNTHOS_RT_HETERO=1`) boots the synthetic-asymmetric kernel at
+  `-smp 4`: a fast-only masked admit succeeds (and can only land
+  on the fast CPU), the same request slow-only-masked and the
+  same wcet pinned to the slow CPU are both REFUSED, and the
+  fast-pinned good citizen meets every deadline.
+
+**Honest gaps** (the item's ledger, restated in the module docs):
+TCG executes both classes at the SAME real speed — the gauntlet
+proves the admission arithmetic and the pinning, not real speed
+differences (real heterogeneous validation is SYNTHOS-071/084
+territory). Class capacities are CALIBRATION numbers, not
+theorems — enforced assumptions like WCET itself; the hybrid
+probe assigns distinct classes per CPUID core type with a
+conservative 0.5x placeholder for slower ranks, uncalibrated
+until hardware bring-up, and a core that proves slower than its
+class degrades the whole class's admissions (demotion extension
+for capacity violations is future work).
+
 ## Gauntlet recovery notes (SYNTHOS-088, 2026-12-21)
 
 The 088 red-tree recovery root-caused the phase-1 starvation to

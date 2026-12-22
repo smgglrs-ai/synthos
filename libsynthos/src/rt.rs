@@ -52,6 +52,15 @@ impl core::fmt::Display for RtError {
 /// explicit global CPU id, which must belong to the caller's cell.
 pub const PIN_AUTO: u64 = 0xFF;
 
+/// SYNTHOS-083: speed-class mask meaning "any class" (the
+/// backward-compatible default for `admit_pinned_masked`).
+pub const CLASS_MASK_ANY: u64 = 0;
+
+/// SYNTHOS-083: speed-class mask allowing ONLY class `c` (bit c).
+pub const fn class_mask_only(c: u8) -> u64 {
+    1u64 << (c & 63)
+}
+
 /// Admit the calling process as hard real-time (EDF),
 /// first-fit-pinned across the caller's CPUs (see [`PIN_AUTO`]).
 ///
@@ -70,7 +79,25 @@ pub fn admit(period_ticks: u64, wcet_ticks: u64) -> Result<(), RtError> {
 /// pinned to `pin_cpu` — global CPU id in the caller's cell —
 /// and never migrates; see the partitioned-EDF design).
 pub fn admit_pinned(period_ticks: u64, wcet_ticks: u64, pin_cpu: u64) -> Result<(), RtError> {
-    let ret = unsafe { invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, pin_cpu, 0, 0, 0) };
+    admit_pinned_masked(period_ticks, wcet_ticks, pin_cpu, CLASS_MASK_ANY)
+}
+
+/// SYNTHOS-083: admit with the capability-style speed-class
+/// constraint. `class_mask` bit b set = speed class b allowed;
+/// 0 ([`CLASS_MASK_ANY`], the backward-compatible default) = any
+/// class. An explicit pin to a disallowed class is rejected;
+/// first-fit skips disallowed classes entirely. The declared
+/// `wcet_ticks` are at the FASTEST class's reference speed — the
+/// kernel normalizes per the assigned CPU's class.
+pub fn admit_pinned_masked(
+    period_ticks: u64,
+    wcet_ticks: u64,
+    pin_cpu: u64,
+    class_mask: u64,
+) -> Result<(), RtError> {
+    let ret = unsafe {
+        invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, pin_cpu, class_mask, 0, 0)
+    };
     match ret {
         0 => Ok(()),
         code => Err(RtError::from_code(code)),

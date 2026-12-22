@@ -96,10 +96,33 @@ CONSTANTS
     Task,      \* Set of task ids (natural numbers; the id IS the EDF
                \* tie-break rank, mirroring the deployed lower-PID tie-break)
     P1, P2, P3,   \* Periods of tasks 1..3 (ticks == relative deadlines)
-    W1, W2, W3    \* Declared WCETs of tasks 1..3 (ticks)
+    W1, W2, W3,   \* Declared WCETs of tasks 1..3 (ticks, REFERENCE speed)
+    SpeedNum,     \* SYNTHOS-083: speed-class numerator — the CPU runs at
+                  \* SpeedNum/SpeedDen of the reference speed (1/1 = the
+                  \* fastest class; 2/1 = a 0.5x class)
+    SpeedDen      \* SYNTHOS-083: speed-class denominator (> 0)
 
 Period(t) == IF t = 1 THEN P1 ELSE IF t = 2 THEN P2 ELSE P3
 Wcet(t) == IF t = 1 THEN W1 ELSE IF t = 2 THEN W2 ELSE W3
+
+(* SYNTHOS-083 slice (a) — PER-CLASS SPEED. The declared WCET is
+   at the FASTEST class's reference speed; a CPU of a class
+   running at SpeedNum/SpeedDen of that speed executes the same
+   work in EffWcet(t) ticks — the CEILING of Wcet * SpeedNum /
+   SpeedDen, mirroring the deployed rt::wcet_effective (the sound
+   rounding direction: never under-estimates demand). With
+   SpeedNum = SpeedDen = 1 this is EXACTLY the pre-083 model —
+   the base configs are unchanged regressions. The deadline
+   theorem below is the PER-CLASS theorem: the deployed scheduler
+   instantiates this spec once per CPU with its class's
+   SpeedNum/SpeedDen, and RT tasks NEVER migrate between classes
+   (pin-to-class, catalyst/src/topology.rs) — a class migration
+   would invalidate the arithmetic, so none may span a
+   migration. The 088 composition note extends unchanged:
+   per-CPU instances are non-interfering within a cell and across
+   cells. Honest bounds: capacities are calibration, not
+   theorems (enforced assumptions, like WCET itself). *)
+EffWcet(t) == (Wcet(t) * SpeedNum + SpeedDen - 1) \div SpeedDen
 
 VARIABLES
     now,        \* Tick counter (bounded by CONSTRAINT now <= Cutoff)
@@ -107,11 +130,22 @@ VARIABLES
     demoted,    \* Set of currently-demoted admitted tasks
     U,          \* Utilization accumulator, units of 1/100
     job_active, \* [Task -> BOOLEAN] current job released and incomplete
-    budget,     \* [Task -> 0..Wcet(t)+1] execution consumed by current job
+    budget,     \* [Task -> 0..EffWcet(t)+1] execution consumed by current job
     deadline,   \* [Task -> Nat] absolute deadline of current job
     rel         \* [Task -> Nat] earliest next release (sporadic discipline)
 
 vars == <<now, admitted, demoted, U, job_active, budget, deadline, rel>>
+
+(* SYNTHOS-083 slice (a): rejection WITNESS for the heterogeneous
+   instance (RTScheduler-hetero.cfg only — NOT an invariant of the
+   general model): at 0.5x class speed, task 2's class-normalized
+   share (20) on top of task 1's (80) breaks the ceiling
+   (100 > 95), so the class-scaled admission must reject it in
+   EVERY state. At full speed the same task set is admittable
+   (40 + 10 = 50 <= 95), so this check is non-vacuous: a model
+   that forgot the EffWcet normalization admits task 2 and
+   violates it. *)
+HeteroAdmissionRejection == 2 \notin admitted
 
 -----------------------------------------------------------------------------
 (* Deployed-constant mirrors (see scaling note above) *)
@@ -130,7 +164,7 @@ ModelBound == now <= Cutoff
 
 \* Per-task utilization share, floor-scaled like the deployed
 \* task_utilization_fp (a single task above the ceiling is rejected).
-Share(t) == (UtilScale * Wcet(t)) \div Period(t)
+Share(t) == (UtilScale * EffWcet(t)) \div Period(t)
 
 RECURSIVE ShareSum(_)
 ShareSum(S) ==
@@ -162,7 +196,7 @@ TypeOK ==
     /\ U \in 0..UMax
     /\ job_active \in [Task -> BOOLEAN]
     /\ \A t \in Task : (t \notin admitted => ~job_active[t])
-    /\ \A t \in Task : budget[t] \in 0..(Wcet(t) + 1)
+    /\ \A t \in Task : budget[t] \in 0..(EffWcet(t) + 1)
     /\ deadline \in [Task -> 0..MaxDeadline]
     /\ rel \in [Task -> 0..MaxDeadline]
 
@@ -212,7 +246,7 @@ Tick ==
                  ELSE [budget EXCEPT ![c] = budget[c] + 1]
        IN
        /\ budget' = nb
-       /\ demoted' = IF c # 0 /\ nb[c] > Wcet(c)
+       /\ demoted' = IF c # 0 /\ nb[c] > EffWcet(c)
                      THEN demoted \union {c}
                      ELSE demoted
        /\ UNCHANGED <<admitted, U, job_active, deadline, rel>>
@@ -226,7 +260,7 @@ Complete(t) ==
     /\ CurrentTask = t
     /\ job_active[t]
     /\ t \notin demoted
-    /\ budget[t] <= Wcet(t)
+    /\ budget[t] <= EffWcet(t)
     /\ job_active' = [job_active EXCEPT ![t] = FALSE]
     /\ UNCHANGED <<now, admitted, demoted, U, budget, deadline, rel>>
 
@@ -309,7 +343,7 @@ DeadlineOrder ==
 (* Tick-atomic demotion: budget never exceeds wcet + 1 (the single
    overrun tick that triggers demotion). *)
 BudgetBound ==
-    \A t \in Task : budget[t] <= Wcet(t) + 1
+    \A t \in Task : budget[t] <= EffWcet(t) + 1
 
 -----------------------------------------------------------------------------
 (* TEMPORAL PROPERTIES *)

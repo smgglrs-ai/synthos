@@ -62,7 +62,7 @@ There are over 50 TLA+ specification files defining 115+ properties across the v
 |---|---|---|
 | `CellRotation.tla` | TypeOK, OneCellPerCoreSet, BootRequiresAck, RollbackRequiresGate, NoGuaranteeAcrossStall, DeadlinesSurviveRotation | Cell-rotation restart protocol: quiesce-ack gate, state reset, re-SIPI, channel drain, stability gate + rollback; the bounded-stall dimension (SYNTHOS-086 (e)): no RT deadline guarantee outstanding on the window's host CPU, no miss under an outstanding guarantee — negative controls: `AckGate = FALSE` (boot races the quiesce), `StallGate = FALSE` (the stall races an outstanding guarantee) |
 | `MonomerUpgrade.tla` | InFlightQueued, NoDanglingClients, ExactlyOnceService, SlotSoundness | Supervised monomer reincarnation: capability re-issue and exactly-once IPC across a version boundary (negative control: `Linger = FALSE`) |
-| `RTScheduler.tla` | NoHonestMiss (temporal), DemotionVacuity | Uniprocessor EDF with utilization admission and WCET-overrun demotion — the per-CPU theorem (unchanged by 088's partitioning; the composition note is in its header) |
+| `RTScheduler.tla` | NoHonestMiss (temporal), DemotionVacuity | Uniprocessor EDF with utilization admission and WCET-overrun demotion — the per-CPU theorem (unchanged by 088's partitioning; the composition note is in its header). SYNTHOS-083 adds per-class speed (`EffWcet = ceil(W * SpeedNum/SpeedDen)`): the base 1/1-speed configs are unchanged regressions; `RTScheduler-hetero.cfg` checks the 0.5x-class instance with an order-independent admission-rejection witness |
 
 ### Boot and Initialization
 

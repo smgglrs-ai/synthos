@@ -374,6 +374,12 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // static topology)
     crate::per_cpu::init_ap(cpu_id as u8, apic_id);
 
+    // SYNTHOS-083: each AP probes its OWN hybrid core type
+    // (CPUID must execute on the CPU being classified); the
+    // table finalizes lazily at the first topology query, which
+    // cannot precede user programs.
+    crate::topology::probe_self(cpu_idx);
+
     // SYNTHOS-086 slice (c2a): if this cell's grant state was never
     // initialized in THIS image (a rotated cell running a patched
     // image — the BSP that ran memory::init belongs to the old

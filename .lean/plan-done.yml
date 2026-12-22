@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 82 completed items
+# 83 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -519,6 +519,13 @@ Known limitations:
     priority: high
     effort: XL
     depends_on: ['SYNTHOS-080']
+
+  - id: "SYNTHOS-086"
+    title: "Live patching: verified component replacement for monomers and kernel cells"
+    status: done
+    priority: medium
+    effort: XL
+    depends_on: ['SYNTHOS-085']
 
   - id: "SYNTHOS-087"
     title: "Enable AP scheduling with lock-order hardening (pre-082-slice-d blocker)"

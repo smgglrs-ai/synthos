@@ -282,7 +282,7 @@ extern "C" fn syscall_dispatcher(
         SYS_GET_PID => sys_get_pid(),
         SYS_SPAWN => super::process_syscalls::sys_spawn(arg1),
         SYS_SPAWN_DATA => super::process_syscalls::sys_spawn_data(arg1, arg2),
-        SYS_RT_ADMIT => super::rt_syscalls::sys_rt_admit(arg1, arg2, arg3),
+        SYS_RT_ADMIT => super::rt_syscalls::sys_rt_admit(arg1, arg2, arg3, arg4),
         SYS_RT_RELEASE => super::rt_syscalls::sys_rt_release(),
         SYS_RT_UTILIZATION => super::rt_syscalls::sys_rt_utilization(),
         SYS_DEBUG_PRINT => sys_debug_print(arg1, arg2),

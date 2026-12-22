@@ -6,12 +6,15 @@
 //! primer never auto-starts it).
 //!
 //! Receives its configuration over IPC from the parent:
-//!   data[0]      = role (0 = good citizen, 1 = overrunner)
+//!   data[0]      = role (0 = good citizen, 1 = overrunner,
+//!                  2 = expected-reject probe, 3 = class-mask probe)
 //!   data[1..9]   = period (ticks, LE)
 //!   data[9..17]  = wcet (ticks, LE)
 //!   data[17]     = SYNTHOS-088 pin request (0xFF = first-fit
 //!                  across the cell; else an explicit global CPU
 //!                  id in the caller's cell)
+//!   data[18]     = SYNTHOS-083 class mask (bit b = speed class b
+//!                  allowed; 0 = any class)
 //!
 //! Good citizen: admits as RT, then runs N periodic jobs (busy burst
 //! well under WCET + sleep(period)); each job must complete by its
@@ -24,6 +27,17 @@
 //! demote it to round-robin; the good citizens must still meet their
 //! deadlines. Prints RT_OVERRUNNER_ACTIVE, spins for a bounded time
 //! (outliving the longest good citizen), then exits.
+//!
+//! SYNTHOS-083 roles (the heterogeneous gauntlet):
+//!   role 2 (expected-reject): the admit MUST fail with
+//!   OutOfResources — evidence that the class-normalized admission
+//!   refuses a task whose wcet fits only the fast class when it is
+//!   pinned to a slow-class CPU. Prints RT_HETERO_REJECTED_ON_SLOW
+//!   (or RT_HETERO_FAIL_SLOW_ADMITTED on violation).
+//!   role 3 (class-mask probe): admit with mask=fast-only (must
+//!   succeed — it can only land on the fast class), release, then
+//!   admit with mask=slow-only (must be refused). Prints
+//!   RT_HETERO_MASK_FAST_OK / RT_HETERO_MASK_SLOW_REJECTED.
 
 #![no_std]
 #![no_main]
@@ -71,6 +85,8 @@ pub extern "C" fn _start() -> ! {
     // SYNTHOS-088: the pin request (0xFF default for old-style
     // 17-byte configs — first-fit).
     let pin = if msg.data.len() > 17 { msg.data[17] as u64 } else { 0xFF };
+    // SYNTHOS-083: the class mask (0 = any class).
+    let mask = if msg.data.len() > 18 { msg.data[18] as u64 } else { 0 };
     // SYNTHOS-086 slice (e): the parent's pid (the DONE-handshake
     // fix — is_alive is unsound for exited children: their PIDs
     // get REUSED by later spawns (the d2 bug class; observed: the
@@ -78,8 +94,10 @@ pub extern "C" fn _start() -> ! {
     let parent = ProcessId::new(msg.from);
 
     match role {
-        1 => overrunner(period, wcet, pin, parent),
-        _ => good_citizen(period, wcet, pin, parent),
+        1 => overrunner(period, wcet, pin, mask, parent),
+        2 => expect_reject(period, wcet, pin, mask, parent),
+        3 => mask_probe(period, wcet, parent),
+        _ => good_citizen(period, wcet, pin, mask, parent),
     }
 }
 
@@ -91,8 +109,8 @@ fn done(parent: ProcessId) -> ! {
     process::exit(0)
 }
 
-fn good_citizen(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
-    if rt::admit_pinned(period, wcet, pin).is_err() {
+fn good_citizen(period: u64, wcet: u64, pin: u64, mask: u64, parent: ProcessId) -> ! {
+    if rt::admit_pinned_masked(period, wcet, pin, mask).is_err() {
         process::debug_print(b"RT_WORKER_FAIL period=").ok();
         print_u64(period);
         process::debug_print(b" reason=admit_rejected\n").ok();
@@ -159,12 +177,12 @@ fn good_citizen(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
     }
 }
 
-fn overrunner(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
+fn overrunner(period: u64, wcet: u64, pin: u64, mask: u64, parent: ProcessId) -> ! {
     // Admit (small WCET), then violate it every period by spinning
     // without sleeping. The kernel's overrun demotion must kick the
     // task down to round-robin while the good citizens keep their
     // deadlines.
-    if rt::admit_pinned(period, wcet, pin).is_err() {
+    if rt::admit_pinned_masked(period, wcet, pin, mask).is_err() {
         process::debug_print(b"RT_OVERRUNNER_FAIL admit_rejected\n").ok();
         done(parent);
     }
@@ -179,6 +197,76 @@ fn overrunner(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
     }
 
     process::debug_print(b"RT_OVERRUNNER_DONE\n").ok();
+    done(parent);
+}
+
+/// SYNTHOS-083 role 2: the admit MUST be refused — the pinned CPU
+/// belongs to a class whose normalized utilization (wcet_eff =
+/// 2*wcet at the synthetic 0.5x class) exceeds U_MAX even on an
+/// empty budget. This is the admission arithmetic working: the
+/// SAME wcet that admits on the fast class is refused here.
+fn expect_reject(period: u64, wcet: u64, pin: u64, mask: u64, parent: ProcessId) -> ! {
+    match rt::admit_pinned_masked(period, wcet, pin, mask) {
+        Err(rt::RtError::OutOfResources) => {
+            process::debug_print(b"RT_HETERO_REJECTED_ON_SLOW period=").ok();
+            print_u64(period);
+            process::debug_print(b" wcet=").ok();
+            print_u64(wcet);
+            process::debug_print(b"\n").ok();
+        }
+        Err(e) => {
+            process::debug_print(b"RT_HETERO_FAIL_SLOW wrong_error=").ok();
+            print_u64(match e { rt::RtError::InvalidArgument => 1, rt::RtError::PermissionDenied => 2, _ => 3 });
+            process::debug_print(b"\n").ok();
+        }
+        Ok(()) => {
+            process::debug_print(b"RT_HETERO_FAIL_SLOW_ADMITTED\n").ok();
+            let _ = rt::release();
+        }
+    }
+    done(parent);
+}
+
+/// SYNTHOS-083 role 3: the capability-style class mask. First
+/// admit with mask = FAST ONLY (bit 0) and pin AUTO — the admit
+/// can only land on the fast class (the mask structurally
+/// excludes the slow CPU from the candidate set). Then release
+/// and retry with mask = SLOW ONLY (bit 1) — the class-normalized
+/// share does not fit the slow class, so the request must be
+/// refused: a constrained request never lands on the slow class.
+fn mask_probe(period: u64, wcet: u64, parent: ProcessId) -> ! {
+    let mask_fast = rt::class_mask_only(0);
+    let mask_slow = rt::class_mask_only(1);
+
+    match rt::admit_pinned_masked(period, wcet, rt::PIN_AUTO, mask_fast) {
+        Ok(()) => {
+            process::debug_print(b"RT_HETERO_MASK_FAST_OK\n").ok();
+        }
+        Err(_) => {
+            process::debug_print(b"RT_HETERO_FAIL_MASK_FAST_REJECTED\n").ok();
+            done(parent);
+        }
+    }
+    // Release before the slow-only attempt so the budget state is
+    // clean (the slow class's budget was never charged, but keep
+    // the probe order-independent of the kernel's release path).
+    if rt::release().is_err() {
+        process::debug_print(b"RT_HETERO_FAIL_RELEASE\n").ok();
+        done(parent);
+    }
+
+    match rt::admit_pinned_masked(period, wcet, rt::PIN_AUTO, mask_slow) {
+        Err(rt::RtError::OutOfResources) => {
+            process::debug_print(b"RT_HETERO_MASK_SLOW_REJECTED\n").ok();
+        }
+        Err(_) => {
+            process::debug_print(b"RT_HETERO_FAIL_MASK_SLOW wrong_error\n").ok();
+        }
+        Ok(()) => {
+            process::debug_print(b"RT_HETERO_FAIL_MASK_SLOW_ADMITTED\n").ok();
+            let _ = rt::release();
+        }
+    }
     done(parent);
 }
 
