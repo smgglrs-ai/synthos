@@ -387,6 +387,50 @@ not yet isolated. All evidence is preserved in the session
 artifacts; the follow-up item candidate is "088a: close the
 in-cell stack-lifetime race and un-gate `-smp 4`".
 
+**RECOVERY UPDATE (2026-12-21, the phase-1/cells red-tree
+recovery): the open instance did NOT reproduce after the
+recovery fixes.** With the PreemptGuard leak fixed (below),
+`-smp 4` boots the full desktop green and the phase-2
+partitioned gauntlet (rt_partition_test, 2x2, two 60% citizens
+pinned across cell 0's CPUs) passes with 2/2 zero-miss workers
+— the first two-CPUs-per-cell deadline evidence. The corruption
+mechanism is thereby reinterpreted: the leak below disabled the
+timer preempt path on the BSP after the first process exit, and
+the "zeroed register file" signatures were downstream damage of
+unpreemptable cores running past their intended switch points —
+not a separate stack-lifetime window. The residual block→pivot
+window remains a recorded (window-sized) honest gap; the 088a
+candidate stays open until a second consecutive phase-2 pass
+and a -smp 4 cells run land.
+
+**THE LEAK (found the hard way — the interaction the
+seven-race bisect could not isolate):** `sys_exit` took a
+`PreemptGuard` on a path that DIVERGES (pivot +
+never-returning dispatch), so its Drop never ran — one leaked
+`gs:[18]` increment per exit. Pre-088 the timer ISR read
+`gs:[18]` through the USER GS base (aliased zeros — the very
+aliasing the both-slots fix documents), so
+`is_preempt_disabled()` was always false and the leak was
+INVISIBLE; the GS both-slots fix made the ISR read the REAL
+counter, and the first process exit then permanently disabled
+preemption on that CPU. At `-smp 1` this was the phase-1 red
+(the spinning overrunner unpreemptable, the EDF-ready good
+citizens starved ~600 ticks); at `-smp 4` it is a plausible
+contributor to the open-instance signature. Both halves are
+individually correct — the GS fix is the root-cause fix of the
+race family and MUST stay; the guard is now an explicit
+disable/enable pair balanced before the diverging tail. Two
+related invariant bugs fixed in the same recovery: the spawn
+auto-approve paths (boot load, no-policy-server, and the policy
+itself) now CLEAR `held_for_policy` (the policy ran with
+held=true — held must mean BLOCKED-BY-HOLD), and
+`unblock_for_event` no longer force-unblocks a HELD process on
+early IPC delivery (the spawn-hold protocol bypass: the
+parent's config send ran workers before PolicyServer approval).
+`set_idle_tail_masked` is a byte store (the 8-byte store
+clobbered the next PerCpuData entry's syscall_stack_top low
+bytes — real at `-smp 4`).
+
 Related structural change (kept — correct regardless of the
 open instance): `Scheduler::tick`'s SHARED work (time advance,
 heartbeat, sleep wakes, demotion rollover, aging, IRQ-drain) is

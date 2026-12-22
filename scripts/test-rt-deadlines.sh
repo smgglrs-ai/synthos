@@ -265,9 +265,11 @@ rm -rf "$TMPDIR"
 if [ -z "$SYNTHOS_RT_PARTITION" ]; then
     echo ""
     echo "=== RT PHASE 2 SKIPPED (SYNTHOS_RT_PARTITION unset): the partitioned"
-    echo "    within-cell isolation gauntlet needs -smp 4 (two CPUs per cell),"
-    echo "    blocked by the SYNTHOS-088 open in-cell race — see"
-    echo "    docs/AP_SCHEDULING_AUDIT.md §10.8 and the item notes."
+    echo "    within-cell isolation gauntlet runs a -smp 4 QEMU (two CPUs per"
+    echo "    cell). SYNTHOS-088 recovery status (2026-12-21): phase 2 runs"
+    echo "    GREEN (2/2 good citizens zero misses, overrunner demoted) with"
+    echo "    the recovery fixes — opt-in because it doubles the gauntlet's"
+    echo "    wall time; see docs/AP_SCHEDULING_AUDIT.md §10.8."
     exit 0
 fi
 
@@ -285,9 +287,13 @@ for src_dst in \
     "examples/init/primer/primer.poly:PRIMER.POLY" \
     "monomers/policy-server/policy_server.poly:POLICY.POLY" \
     "monomers/blk-driver/blk_driver.poly:BLK_DRV.POLY" \
-    "monomers/net-driver/net_driver.poly:NET_DRV.POLY" \
     "monomers/storage-server/storage_server.poly:STORAGE.POLY" \
     "examples/services/shm_server/shm_server.poly:SHM_SRV.POLY"; do
+    # SYNTHOS-088 recovery: NETDRV excluded (the phase-1 BISECT-18
+    # pattern) — this QEMU has no NIC, so the net driver exits(1)
+    # and its exit collapsed the boot ("all client processes
+    # exited" -> init shutdown) before rt_partition_test was
+    # ever spawned.
     src="${src_dst%%:*}"; dst="${src_dst##*:}"
     [ -f "$PROJECT_ROOT/$src" ] && cp "$PROJECT_ROOT/$src" "$TMPDIR2/esp/EFI/SYNTHOS/PROGRAMS/$dst"
 done

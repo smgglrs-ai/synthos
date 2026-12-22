@@ -161,6 +161,33 @@ guarantee may be outstanding across the window, and cell 0's RT
 admission is structurally unaffected (asserted by the cells
 gauntlet).
 
+## Gauntlet recovery notes (SYNTHOS-088, 2026-12-21)
+
+The 088 red-tree recovery root-caused the phase-1 starvation to
+an interaction, not a single fix: `sys_exit`'s `PreemptGuard`
+leaked its `gs:[18]` increment on the diverging exit tail, and
+088's GS both-slots fix made the timer ISR read that REAL
+counter for the first time (pre-088 it read through the user GS
+base — aliased zeros). After the first process exit, timer
+preemption was permanently disabled: the spinning overunner
+became unpreemptable while EDF-ready workers starved ~600
+ticks. The guard is now an explicit disable/enable pair
+balanced before the tail. Related fixes in the same recovery:
+the spawn-hold invariant (`held_for_policy` true ⟺
+blocked-by-hold — auto-approve unblocks now clear the flag, and
+a held process stays blocked on early IPC delivery) and the
+`set_idle_tail_masked` byte store (an 8-byte store clobbered
+the next PerCpuData entry). With these, all gauntlets are green
+including the previously-blocked phase-2 partitioned gauntlet
+(`SYNTHOS_RT_PARTITION=1`, `-smp 4`: two 60% citizens across
+cell 0's two CPUs, 2/2 zero misses). The strict zero-miss
+assertion lives on the QUIET phase-1 disk; the cells disk
+asserts composition with a bounded boot-storm tolerance
+(kernel-mode non-preemptability — e.g. a 314-page
+`SYS_SHM_CREATE` — can delay a woken EDF task past the 5%
+kernel-work margin; see `scripts/test-rt-deadlines.sh` and
+audit §10.8).
+
 ## Formally verified properties
 
 The TLA+ `Scheduler.tla` specification verifies:
