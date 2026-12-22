@@ -812,3 +812,8 @@
   action: note
   item: "SYNTHOS-089"
   summary: "Honest gap (4) closed: the serial line-atomicity fix (branch synthos-serial-hardening). Per-CPU, per-context (pid-keyed) line slots + a shared-region claim word => whole-line claim-atomic UART flushes; ISR-context slot keeps the health monitor's tick prints out of interrupted task lines; interrupts masked during the flush make same-CPU claim contention impossible and bound every wait to one line-flush (bounded-spin raw-write fallback — dark-cell safe, ISR-safe); THR polling fixes the 088 dropped-lines bug. Gauntlets now assert the contract (MIGRANT/health/worker/exit line-completeness proofs); interleave-tolerant workarounds tightened (echo-sen grep, boot-migrant fragment fallback, worker double-print reverted). Docs: console.md gains the line-atomic serial section."
+- timestamp: "2026-12-22T20:00:00Z"
+  actor: claude
+  action: note
+  item: "SYNTHOS-089"
+  summary: "LINE-ATOMICITY GAP CLOSED (merge a9feab3): the 089-era flake tax is gone. Per-CPU pid-keyed line slots + ISR slots + a shared-region claim (cross-image, covering rotation windows) + interrupt-masked flushes with bounded-spin fallback (degraded atomicity, never deadlock) + THR polling (the dropped-lines family). The 089 hard constraint answered: a dark cell holds no claim; ISR waits bounded by one flush. Gauntlet: ~1550 MIGRANT lines intact per run through the full rotation chain, 2x cells + strict RT-rotation with the double-print workaround REVERTED and exact-count assertions restored. No RT latency regression (max_late=3 ticks)."
