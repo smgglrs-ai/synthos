@@ -2443,6 +2443,13 @@ fn idle_wait_inner() -> ! {
 }
 
 pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: ProcessId) -> ! {
+    // 089 line-atomicity: maintain this CPU's current-pid slot
+    // (GS:[32]) — the ONE funnel every switch-in goes through. The
+    // serial line slots are keyed by it, so a process preempted
+    // mid-line resumes its own buffered fragments and never
+    // concatenates with its preemptor's lines.
+    crate::per_cpu::set_current_pid(new_pid.as_u64());
+
     let mut sched = cell().scheduler.lock();
 
     // Get mutable references to old and new process contexts

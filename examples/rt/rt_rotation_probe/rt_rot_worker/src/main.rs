@@ -158,26 +158,23 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // The report is printed TWICE (one tick apart): a single long
-    // line can byte-interleave with the kernel's direct serial
-    // writes (the recorded 089 line-atomicity gap — observed: a
-    // "Process N exited" line landed mid-report). Two independent
-    // copies make a total loss vanishingly unlikely; the gauntlet
-    // greps either.
-    for _copy in 0..2 {
-        process::debug_print(b"RT_ROTATION_WORKER pin=").ok();
-        print_u64(pin);
-        process::debug_print(b" hard=").ok();
-        print_u64(hard);
-        process::debug_print(b" soft=").ok();
-        print_u64(soft);
-        process::debug_print(b" total=").ok();
-        print_u64(hard + soft);
-        process::debug_print(b" max_late=").ok();
-        print_u64(max_late);
-        process::debug_print(b"\n").ok();
-        process::sleep(1);
-    }
+    // 089 line-atomicity CLOSED: the report prints ONCE. The
+    // multi-syscall line is buffered in this process's per-CPU
+    // serial slot and flushed as one claim-atomic line — a kernel
+    // "Process N exited" write (the old interleave) can no longer
+    // land mid-report. (The double-print workaround this replaces
+    // existed because a single copy could be mangled.)
+    process::debug_print(b"RT_ROTATION_WORKER pin=").ok();
+    print_u64(pin);
+    process::debug_print(b" hard=").ok();
+    print_u64(hard);
+    process::debug_print(b" soft=").ok();
+    print_u64(soft);
+    process::debug_print(b" total=").ok();
+    print_u64(hard + soft);
+    process::debug_print(b" max_late=").ok();
+    print_u64(max_late);
+    process::debug_print(b"\n").ok();
     // DONE handshake (is_alive is unsound for exited children —
     // PID reuse; the d2 bug class).
     let _ = ipc::send(ProcessId::new(parent_pid), b"DONE");

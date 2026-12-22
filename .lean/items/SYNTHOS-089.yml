@@ -186,3 +186,42 @@ notes: |
     (c)"). 086's slice (c) depends_on updated to chain through
     this item. The 088 precedent: 085's deferred slice filed as
     its own item rather than reopened.
+  - 2026-12-22: HONEST GAP (4) CLOSED — the serial line-atomicity
+    gap (the longest-standing flake tax, recorded here since 089
+    and observed across 087/088: BSP round-trip lines byte-mangled
+    with "MIGRANT: alive" fragments ~1-in-5 gauntlet runs; a
+    "Process N exited" line landing mid-report in the strict RT
+    rotation gauntlet; 088 A/B: kernel lines DROPPED under
+    console traffic via write_byte without THR polling). The fix
+    (branch synthos-serial-hardening):
+    (1) LINE-ATOMIC WRITER: write_byte buffers into per-CPU,
+    per-context line slots (task slots keyed by the GS current-pid,
+    maintained at the perform_context_switch funnel — a line
+    composed across many print calls survives preemption and
+    completes when its process next runs; a separate ISR slot
+    routes timer-tick/page-fault prints, so the health monitor's
+    lines never concatenate into an interrupted task's partial).
+    A line flushes on '\n' as ONE contiguous write under a claim.
+    (2) THE CLAIM lives in the inter-image shared region (coord
+    page +0x80) so the rotation's old and patched images exclude
+    each other; the flush runs with interrupts masked and holds
+    the claim for one straight-line out-loop only (no locks, no
+    hlt, no protocol polling). DARK-CELL SAFETY (the hard
+    constraint that deferred this fix): a dark cell holds no
+    claim — the "load engaged" print RETURNS (claim released)
+    before the cli+spin dark loop begins; masking interrupts
+    during the flush means the same CPU's tick can never observe
+    or contend a held claim. Bounded wait for ALL writers
+    including ISR context: at most one other CPU's line-flush,
+    with a bounded-spin fallback to a raw write if a holder ever
+    halts mid-flush (degraded atomicity, never deadlock).
+    (3) THR POLLING: every raw byte write polls LSR bit 5
+    (bounded) — the 088 drop fix.
+    (4) GAUNTLET PROOF: the gauntlets now ASSERT the contract —
+    any line naming MIGRANT, a health transition, a probe worker
+    report, or a process exit must be one of the known complete
+    lines; an interleave seam fails the run. Interleave-tolerant
+    workarounds tightened where clearly safe (the truncated
+    "echo sen" grep, the boot-migrant fragment fallback, the
+    rt_rot_worker double-print reverted to a single report with
+    the exact-count assertion restored).
