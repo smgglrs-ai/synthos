@@ -556,8 +556,15 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     if migrated {
         // Bounded wait for the one-time "CELL 1: scheduled
         // migrated process N" evidence (tick-woken; ~3 s bound).
+        // SYNTHOS-088 recovery: the bound SCALES WITH CPU COUNT —
+        // under TCG the N vCPUs timeshare one host thread, so the
+        // BSP's 3 guest-seconds cover ~3/N seconds of cell-1 AP
+        // progress; at -smp 4 the fixed bound timed out before the
+        // evidence (observed: the evidence line landed ~15k serial
+        // lines LATER) while the machinery itself worked.
+        let bound: u64 = 300 * (crate::acpi::cpu_count() as u64).max(1);
         let mut ok = false;
-        for _ in 0..300 {
+        for _ in 0..bound {
             if migration::scheduled_evidence() {
                 ok = true;
                 break;

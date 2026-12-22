@@ -465,6 +465,23 @@ core.
   instrumentation, /tmp/opencode/cells-hang-catch.sh). The
   standing two-consecutive-green bar was met after the record
   (2× full-chain PASS including the rollback).
+- **`-smp 4` cells run (2026-12-22, first-ever two-CPUs-per-cell
+  full-chain evidence — 088a follow-up material, not a blocker
+  for the default -smp 2 bar).** All four CPUs boot; the gen-2
+  boot rotation and the gen-3 patched rotation COMPLETE with
+  PER-CPU evidence (both cell-1 CPUs report "PATCHED IMAGE
+  online"); the 088 rotation RT gate fires; the chain reaches
+  the gen-4 badboot window. Full assertion pass is blocked by
+  (a) the recorded SYNTHOS-089 serial line-interleave gap — two
+  CPUs of one cell byte-interleave their evidence lines (an
+  interleaved "load released, heartbeat resumed" line failed the
+  exact-match grep while the machinery worked), and (b) bounded
+  waits calibrated for -smp 2 (the boot-evidence wait now scales
+  with cpu_count; the gen-4 window's bounds still need -smp 4
+  calibration). The RT workers' storm jitter scales with the
+  vCPU count under TCG (late=54 at -smp 4 vs 10-14 at -smp 2) —
+  the cells gauntlet's lateness tolerance is now TCG-scaled
+  (40 at -smp 2, 160 at -smp 4).
 - **TCG non-parallelism** (carried from section 9): the in-cell
   interleavings are gauntlet-only until 071 hardware.
 - First-fit availability loss and no load balancing (carried from
