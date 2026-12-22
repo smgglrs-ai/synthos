@@ -2183,7 +2183,7 @@ pub fn timer_interrupt(_int_frame: &x86_64::structures::idt::InterruptStackFrame
         Some(guard) => guard,
         None => {
             if cpu < crate::acpi::MAX_CPUS {
-                let _ = PENDING_TICKS[cpu].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                let _ = PENDING_TICKS[cpu].try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                     Some(v.saturating_add(1))
                 });
             }

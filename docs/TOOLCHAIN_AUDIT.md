@@ -125,3 +125,83 @@ the repo pin — established in the 0.68 A/B); Verus is a pinned binary at
 `~/.local/verus` invoked through `scripts/run-verus.sh` and *does*
 interact with the repo toolchain's `rustc`/`cargo` as its host driver —
 a nightly bump can break it; that constraint is checked in slice (b).
+
+---
+
+# First refresh cycle (SYNTHOS-090, slice (b) — 2026-12-22)
+
+New pin: **`nightly-2026-12-21`** (rustc 1.103.0-nightly, 47a8f579a).
+Old pin: nightly-2026-05-31 (rustc 1.98.0-nightly) — ~7 months of churn.
+
+## Fallout (each: provenance + disposition)
+
+1. **`rustc-abi: "x86-softfloat"` rejected by the new rustc**
+   (provenance: target-spec ABI naming drift; the new nightly only
+   accepts `softfloat`). Disposition: fixed — the custom target now
+   says `"softfloat"`, matching what stock `x86_64-unknown-none` used
+   all along. Same ABI, new spelling required.
+2. **`x86_64` 0.15.2 fails: `Step` trait gained
+   `forward_overflowing`/`backward_overflowing`** (provenance: the
+   exact debt class the 0.68 Kani A/B predicted). Disposition: fixed —
+   bumped to `x86_64 = 0.16.0-rc.0`, which carries the new `Step`
+   impls. This also unblocks the Kani 0.68 re-test.
+3. **`x86_64` 0.16 API changes** (provenance: 0.15→0.16 breaking
+   changes): `OffsetPageTable::new(table, VirtAddr)` became
+   `from_phys_offset` (the two-arg `new` now takes a `PhysOffset`);
+   `unmap` now returns `(PhysFrame, PageTableFlags, MapperFlush)` —
+   a 3-tuple. Disposition: fixed — all call sites updated in
+   `catalyst/src/paging.rs` (9 mapper constructions, 7 unmap
+   destructures); `PhysOffset` was NOT used directly so the phys-window
+   mapping semantics are unchanged.
+4. **`x86_64` 0.16 made the `abi_x86_interrupt` cargo feature
+   non-default** (provenance: upstream feature-gating change).
+   Disposition: fixed — workspace dep now
+   `x86_64 = { version = "0.16.0-rc.0", features = ["abi_x86_interrupt"] }`.
+5. **`AtomicU8::fetch_update` deprecated (renamed `try_update`)** and
+   unused imports in the timer preemption path (provenance: new
+   nightly lints). Disposition: fixed — renamed the call
+   (`catalyst/src/scheduler.rs`), dropped the unused import arm
+   (`catalyst/src/interrupts.rs`).
+6. **`repr_transparent_non_zst_fields` lint removed / future-incompat
+   notices for `core` and `sha2`** (provenance: upstream lint
+   hardening; `core` is the toolchain's own source under build-std,
+   `sha2` is a transitive dep). Disposition: evidenced, not actionable
+   this cycle — warnings only, no errors; note for a future cycle to
+   watch `sha2` 0.10.
+
+## Validation ladder (all local, all green)
+
+- `cargo build --workspace` (normal + `--features gen2` +
+  `--features badboot`): green.
+- `./scripts/run-tests.sh`: 39/39 host tests pass.
+- Monomers/programs rebuilt under the new pin
+  (`./scripts/build-monomers.sh`): green.
+- `./scripts/test-catalyst-boot.sh --headless`: exit 0.
+- `./scripts/test-cells.sh --headless` twice consecutively: green
+  both passes (rotation, rollback, authority gates).
+- `./scripts/test-rt-deadlines.sh` (phase 1): 3/3 workers zero misses.
+- `./scripts/test-process-limit.sh`: boot-derived limit governs
+  (25 @ 1G → 90 @ 3G).
+- `./scripts/test-mnist.sh`: all inferences pass.
+- **Verus**: the pinned Verus binary works against the new nightly —
+  full suite, 8 files, 0 errors (10 + 39 + … verified). No constraint
+  recorded; Verus follows the pin.
+- **Kani 0.67** (its own bundled toolchain, unaffected as expected):
+  spot-check 3/3 harnesses green (`verify_allocator_alloc_bounded`,
+  `verify_conservation_after_alloc`, `verify_exit_code_uniqueness`).
+
+Re-baselined: `rust-toolchain.toml` pins `nightly-2026-12-21`;
+`scripts/test-process-limit.sh`, `scripts/.test-12g.sh`,
+`.github/workflows/verification.yml`, `README.md`, and
+`docs/content/docs/development/building.md` updated to match.
+
+## Next cycle (the cadence note)
+
+This first cycle absorbed 7 months of churn (~1 day of fallout work,
+6 items). The next bump is one month out and should be much smaller:
+flip the pin, build, run the ladder. Re-verify the two known drift
+points each time: the target-spec `rustc-abi` spelling and the
+`x86_64` Step/IDT surface. Verifier tier: re-run the Kani 0.68 A/B
+(fishtank protocol, `~/.synthos-sweep-logs/ab-run.sh`) now that the
+workspace x86_64 dep is at 0.16 — that re-test is unblocked by this
+cycle.

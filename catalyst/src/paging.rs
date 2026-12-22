@@ -104,7 +104,7 @@ pub unsafe fn init(physical_memory_offset: X86VirtAddr) {
     log_debug_val!("  Paging: PHYS_MEM_OFFSET=", hex PHYS_MEM_OFFSET);
 
     let level_4_table = active_level_4_table(physical_memory_offset);
-    let page_table = OffsetPageTable::new(level_4_table, physical_memory_offset);
+    let page_table = OffsetPageTable::from_phys_offset(level_4_table, physical_memory_offset);
     *PAGE_TABLE.lock() = Some(page_table);
 }
 
@@ -304,7 +304,7 @@ pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAd
     let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
     let pml4_virt = phys_offset + cr3;
     let _pml4: &PageTable = &*pml4_virt.as_ptr();
-    let mapper = OffsetPageTable::new(
+    let mapper = OffsetPageTable::from_phys_offset(
         &mut *pml4_virt.as_mut_ptr(),
         phys_offset,
     );
@@ -561,7 +561,7 @@ where
                     // WORKAROUND: Unmap first to avoid PageAlreadyMapped error
                     // (There seems to be a mismatch between our manual PT edits and what mapper sees)
                     match mapper.unmap(page) {
-                        Ok((_, flush)) => {
+                        Ok((_, _, flush)) => {
                             flush.flush();
                             log_debug!("  Unmapped old mapping\n\r");
                         }
@@ -607,7 +607,7 @@ where
                                         }
 
                                         // Unmap old, then remap to new frame
-                                        let (_, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                                        let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
                                         flush1.flush();
 
                                         let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
@@ -646,7 +646,7 @@ where
                             let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
 
                             // Unmap old mapping
-                            let (_, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
                             flush1.flush();
 
                             // Remap with new flags
@@ -664,7 +664,7 @@ where
                             let mut pt = PAGE_TABLE.lock();
                             let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
 
-                            let (_, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
                             flush1.flush();
 
                             let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
@@ -688,7 +688,7 @@ where
 pub unsafe fn translate_current_cr3(addr: X86VirtAddr) -> Option<X86PhysAddr> {
     let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
     let level_4_table = active_level_4_table(phys_offset);
-    let mapper = OffsetPageTable::new(level_4_table, phys_offset);
+    let mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
     mapper.translate_addr(addr)
 }
 
@@ -710,7 +710,7 @@ where
 {
     let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
     let level_4_table = active_level_4_table(phys_offset);
-    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+    let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
 
     // Security invariant: the kernel's virtual range (image + low
     // identity map) must never be silently remapped by these error
@@ -738,12 +738,12 @@ where
                     // After splitting, the old identity mapping is preserved as 4KB entries.
                     // Unmap the specific page so we can remap it to the new frame.
                     let level_4_table = active_level_4_table(phys_offset);
-                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
-                    if let Ok((_old_frame, flush)) = mapper.unmap(page) {
+                    let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
+                    if let Ok((_old_frame, _, flush)) = mapper.unmap(page) {
                         flush.flush();
                     }
                     let level_4_table = active_level_4_table(phys_offset);
-                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
                     match mapper.map_to(page, frame, flags, frame_allocator) {
                         Ok(flush) => {
                             flush.flush();
@@ -756,12 +756,12 @@ where
                     // Page already mapped (e.g., identity-mapped after huge page split).
                     // Unmap the old mapping and remap to the requested frame.
                     let level_4_table = active_level_4_table(phys_offset);
-                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
-                    if let Ok((_f, flush)) = mapper.unmap(page) {
+                    let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
+                    if let Ok((_f, _, flush)) = mapper.unmap(page) {
                         flush.flush();
                     }
                     let level_4_table = active_level_4_table(phys_offset);
-                    let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
+                    let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
                     match mapper.map_to(page, frame, flags, frame_allocator) {
                         Ok(flush) => { flush.flush(); Ok(()) }
                         Err(_) => Err(PagingError::MapFailed),
@@ -905,7 +905,7 @@ pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
     let mut page_table = PAGE_TABLE.lock();
     let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
 
-    let (_frame, flush) = mapper
+    let (_frame, _, flush) = mapper
         .unmap(page)
         .map_err(|_| PagingError::MapFailed)?;
 
@@ -1019,8 +1019,8 @@ pub unsafe fn unmap_page_with_capability(
     {
         let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
         let level_4_table = active_level_4_table(phys_offset);
-        let mut mapper = OffsetPageTable::new(level_4_table, phys_offset);
-        let (_frame, flush) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+        let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
+        let (_frame, _, flush) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
         flush.flush();
     }
 

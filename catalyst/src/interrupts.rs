@@ -983,7 +983,7 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
         && crate::scheduler::has_ready_processes()
         && !crate::per_cpu::is_preempt_disabled()
     {
-        use crate::scheduler::{ProcessContext, update_context, current, yield_current, schedule, perform_context_switch};
+        use crate::scheduler::{ProcessContext, update_context, current};
         use catalyst_verified::{SchedulerDecision, VirtAddr};
 
         let old_pid = current();
