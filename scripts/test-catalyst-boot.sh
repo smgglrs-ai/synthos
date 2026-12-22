@@ -180,6 +180,15 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         fi
     done
 
+    # SYNTHOS-086 slice (e): the STRICT quiet-disk variant
+    # (SYNTHOS_RT_ROTATION_STRICT, scripts/test-rt-rotation.sh):
+    # drop ALL example/user programs — the disk carries only the
+    # ESP boot-critical services + the patch chain (agent,
+    # migrant, rogue) + the RT rotation probe. The strict
+    # zero-miss assertion needs a quiet system: on the full cells
+    # disk the boot storm's dispatch jitter (the recorded TCG
+    # honest gap) would blur hard/soft miss attribution.
+    if [ -z "$SYNTHOS_RT_ROTATION_STRICT" ]; then
     # Test programs and examples
     # SYNTHOS-086 slice (e)-rollback: the CELLS gauntlet's disk
     # drops the spawn-storm programs (examples/stress = flood/
@@ -226,6 +235,13 @@ if [ -x "$SYNTHFS_TOOL" ]; then
             if [ "$name" == "rt_partition_test.poly" ]; then
                 continue
             fi
+            # SYNTHOS-086 slice (e): rt_rotation_probe rides ONLY
+            # the patched-rotation disks (added explicitly below,
+            # with the patch agent) — its workers exist to span the
+            # patch window and are meaningless on plain boots.
+            if [ "$name" == "rt_rotation_probe.poly" ]; then
+                continue
+            fi
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$poly" 2>/dev/null && \
                 echo "    $name" || echo "    SKIP: $name (synthfs-tool error)"
         done
@@ -268,6 +284,17 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" 2>/dev/null && \
                 echo "    rogue.poly" || echo "    SKIP: rogue.poly (synthfs-tool error)"
         fi
+        # SYNTHOS-086 slice (e): the RT ROTATION PROBE (the
+        # bounded-stall theorem's gauntlet witness). Built by
+        # scripts/test-cells.sh BEFORE this script runs (the
+        # worker .poly is embedded in the parent). Same gate as
+        # the agent: only patched-rotation disks want it — its
+        # workers exist to span the patch window.
+        if [ -f "$PROJECT_ROOT/examples/rt/rt_rotation_probe/rt_rotation_probe.poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/rt_rotation_probe.poly" \
+                "$PROJECT_ROOT/examples/rt/rt_rotation_probe/rt_rotation_probe.poly" 2>/dev/null && \
+                echo "    rt_rotation_probe.poly" || echo "    SKIP: rt_rotation_probe.poly (synthfs-tool error)"
+        fi
     fi
 
     # User programs (shell, ping, arp, ifconfig)
@@ -279,6 +306,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
         fi
     done
+    fi
+    # (end SYNTHOS_RT_ROTATION_STRICT quiet-disk gate)
 else
     echo "synthfs-tool not found, creating empty disk"
     dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null

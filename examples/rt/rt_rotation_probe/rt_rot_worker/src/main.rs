@@ -1,0 +1,180 @@
+//! RT rotation probe worker — SYNTHOS-086 slice (e).
+//!
+//! Spawned only by rt_rotation_probe via spawn_data (the .poly is
+//! embedded in the parent; the nested directory keeps it off the
+//! boot-image globs). Config over IPC:
+//!   data[0..8]  = period (ticks, LE)
+//!   data[8..16] = wcet (ticks, LE)
+//!   data[16]    = explicit pin (global CPU id)
+//!
+//! Runs periodic jobs until the parent's STOP, tracking deadline
+//! misses with the theorem's two-class accounting:
+//!
+//!   - HARD: a deadline missed while an RT guarantee was
+//!     outstanding. The bounded-stall theorem says this is
+//!     impossible — the kernel's gate demotes the workers on
+//!     exactly the CPUs that host the patch window's kernel-mode
+//!     stretches (staging / the rotation sequence) before the
+//!     stretch begins, and refuses re-admission while the window
+//!     is open. A hard miss is a REAL violation (or storm jitter
+//!     outside the margin — the gauntlet's quiet disk exists to
+//!     keep that class empty).
+//!   - SOFT: a deadline missed while DEMOTED (the gate stripped
+//!     the guarantee — the documented policy, mirroring the 088
+//!     target-cell gate). Expected for the worker sharing the
+//!     stretch-hosting CPU; the strong-form assertion (zero TOTAL
+//!     misses) applies only to the sibling worker.
+//!
+//! Demotion detection (the re-admit heuristic, the migrant
+//! pattern): the worker calls sys_rt_admit every period. Ok =>
+//! (re-)admitted (a previous demotion ended); PermissionDenied =>
+//! still admitted ("already RT"); anything else (the window's
+//! fail-closed refusal / budget) => NOT admitted. A miss is
+//! classified with the NEXT period's admit evidence: still
+//! admitted => HARD; otherwise => SOFT.
+//!
+//! HONEST GAP (recorded): a miss in the one period STRADDLING the
+//! window's open moment (missed under a guarantee just before the
+//! gate fired) is classified SOFT by this heuristic — a
+//! one-period ambiguity, conservative in the worker's favor; the
+//! strong-form assertion (zero total) closes it from above on the
+//! quiet disk.
+
+#![no_std]
+#![no_main]
+
+use libsynthos::{ipc, process, rt};
+
+/// Busy burst far below the declared WCET (the rt_worker pattern).
+const BURST_ITERATIONS: u64 = 20_000;
+
+/// Wake-latency tolerance (the rt_worker precedent: enforced EDF
+/// head budget + one tick of sleep-wake jitter).
+const MISS_TOLERANCE_TICKS: u64 = 3;
+
+/// Safety cap only — the run is STOP-bounded in practice.
+const MAX_PERIODS: u64 = 6_000;
+
+#[no_mangle]
+pub extern "C" fn _start() -> ! {
+    let msg = match ipc::receive() {
+        Ok(m) => m,
+        Err(_) => {
+            process::debug_print(b"[RT_ROT_WORKER] FAIL: no config\n").ok();
+            process::exit(1);
+        }
+    };
+    let period = le_u64(&msg.data[0..8]);
+    let wcet = le_u64(&msg.data[8..16]);
+    let pin = msg.data[16] as u64;
+
+    // Initial admission: a refusal here means the pin is invalid
+    // for this topology (e.g. pin 2 at -smp 2) — a clean skip,
+    // not a failure.
+    if rt::admit_pinned(period, wcet, pin).is_err() {
+        process::debug_print(b"RT_ROTATION_SKIP pin=").ok();
+        print_u64(pin);
+        process::debug_print(b"\n").ok();
+        process::exit(0);
+    }
+
+    let mut hard: u64 = 0;
+    let mut soft: u64 = 0;
+    let mut pending_hard = false;
+    let mut admitted = true;
+    let mut periods: u64 = 0;
+
+    loop {
+        periods += 1;
+        if periods > MAX_PERIODS {
+            break;
+        }
+
+        // (Re-)admit probe + classification of last period's
+        // pending miss (see the module header's heuristic).
+        match rt::admit_pinned(period, wcet, pin) {
+            Ok(()) => admitted = true,
+            Err(rt::RtError::PermissionDenied) => admitted = true, // already RT
+            Err(_) => admitted = false, // window open / no budget
+        }
+        if pending_hard {
+            if admitted {
+                hard += 1; // still admitted through the miss: REAL
+            } else {
+                soft += 1; // demoted at some point: guarantee gone
+            }
+            pending_hard = false;
+        }
+
+        let release = process::get_time();
+        let deadline = release + period;
+
+        busy_work(BURST_ITERATIONS);
+
+        process::sleep(period);
+        let wake = process::get_time();
+        let late = wake.saturating_sub(deadline);
+        if late > MISS_TOLERANCE_TICKS {
+            if admitted {
+                pending_hard = true; // classified next period
+            } else {
+                soft += 1;
+            }
+        }
+
+        // STOP from the parent: report and exit.
+        if let Ok(Some(_)) = ipc::try_receive() {
+            break;
+        }
+    }
+
+    process::debug_print(b"RT_ROTATION_WORKER pin=").ok();
+    print_u64(pin);
+    process::debug_print(b" hard=").ok();
+    print_u64(hard);
+    process::debug_print(b" soft=").ok();
+    print_u64(soft);
+    process::debug_print(b" total=").ok();
+    print_u64(hard + soft);
+    process::debug_print(b"\n").ok();
+    process::exit(0);
+}
+
+fn busy_work(iters: u64) {
+    let mut x: u64 = 1;
+    for _ in 0..iters {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+    }
+    core::hint::black_box(x);
+}
+
+fn le_u64(b: &[u8]) -> u64 {
+    let mut v = 0u64;
+    for i in (0..8).rev() {
+        v = (v << 8) | b[i] as u64;
+    }
+    v
+}
+
+fn print_u64(v: u64) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut n = v;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    process::debug_print(&buf[i..]).ok();
+}
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    process::debug_print(b"[RT_ROT_WORKER] PANIC!\n").ok();
+    loop {
+        core::hint::spin_loop();
+    }
+}

@@ -45,7 +45,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, services};
+use libsynthos::{ipc, process, services, ProcessId};
 
 /// The signed gen2 catalyst image (built by scripts/test-cells.sh
 /// from `cargo build --features gen2` + polymer-link --sign).
@@ -95,6 +95,52 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     }
     print(b"PATCHAGENT: patch authority acquired\n");
+
+    // SYNTHOS-086 slice (e): the RT ROTATION PROBE coordination.
+    // The probe (rt_rotation_probe example, same disk) keeps
+    // admitted RT workers on every cell-0 CPU; its workers must
+    // be ADMITTED before the bounded-stall window opens (our
+    // staging below) and their run must span the whole window —
+    // the STOP relay below lands after the rollback, so the
+    // workers' hard/soft miss reports (the theorem's gauntlet
+    // evidence) cover stage -> rotate -> rollback. An absent
+    // probe (other disks) is a clean skip.
+    let mut probe_pid: u64 = 0;
+    for _ in 0..120 {
+        match services::lookup(b"rt-rot-probe") {
+            Ok(pid) if pid > 0 => {
+                probe_pid = pid;
+                break;
+            }
+            _ => process::sleep(5),
+        }
+    }
+    if probe_pid > 0 {
+        if ipc::send(ProcessId::new(probe_pid), b"START").is_ok() {
+            // Bounded wait for READY (the probe spawns + admits
+            // its workers first — no guarantee may be granted
+            // after the window opens).
+            let mut ready = false;
+            for _ in 0..100 {
+                match ipc::try_receive() {
+                    Ok(Some(m)) if m.payload() == b"READY" => {
+                        ready = true;
+                        break;
+                    }
+                    _ => process::sleep(5),
+                }
+            }
+            if ready {
+                print(b"PATCHAGENT: RT probe READY (workers admitted on cell 0)\n");
+            } else {
+                print(b"PATCHAGENT: RT probe START sent but no READY (proceeding)\n");
+            }
+        } else {
+            print(b"PATCHAGENT: RT probe START failed (proceeding)\n");
+        }
+    } else {
+        print(b"PATCHAGENT: RT probe not present (proceeding without RT coordination)\n");
+    }
 
     // SYNTHOS-086 slice (c3): resolve the MIGRANT's pid before
     // staging. The migrant (a trivial heartbeat process) must
@@ -212,6 +258,17 @@ pub extern "C" fn _start() -> ! {
         Err(_) => {
             // Fail-closed: the old image keeps running.
             print(b"PATCHAGENT: STAGE_FAILED (image rejected - rotation skipped)\n");
+        }
+    }
+
+    // SYNTHOS-086 slice (e): signal the RT rotation probe that the
+    // patch chain is done — its workers report their hard/soft
+    // miss accounting (asserted by scripts/test-rt-rotation.sh and
+    // scripts/test-cells.sh) and exit. On every exit path of the
+    // chain, success or failure.
+    if probe_pid > 0 {
+        if ipc::send(ProcessId::new(probe_pid), b"STOP").is_ok() {
+            print(b"PATCHAGENT: RT probe STOP sent\n");
         }
     }
 
