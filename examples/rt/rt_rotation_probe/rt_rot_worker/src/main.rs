@@ -43,7 +43,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{ipc, process, rt};
+use libsynthos::{ipc, process, rt, ProcessId};
 
 /// Busy burst far below the declared WCET (the rt_worker pattern).
 const BURST_ITERATIONS: u64 = 20_000;
@@ -64,17 +64,21 @@ pub extern "C" fn _start() -> ! {
             process::exit(1);
         }
     };
+    let mut parent_pid = msg.from;
     let period = le_u64(&msg.data[0..8]);
     let wcet = le_u64(&msg.data[8..16]);
     let pin = msg.data[16] as u64;
 
     // Initial admission: a refusal here means the pin is invalid
-    // for this topology (e.g. pin 2 at -smp 2) — a clean skip,
-    // not a failure.
+    // for this topology (e.g. pin 2 at -smp 2 — offline CPU) — a
+    // clean skip, not a failure. The DONE message lets the parent
+    // count us out WITHOUT is_alive (PID REUSE makes is_alive
+    // unsound for exited children — the d2 bug class).
     if rt::admit_pinned(period, wcet, pin).is_err() {
         process::debug_print(b"RT_ROTATION_SKIP pin=").ok();
         print_u64(pin);
         process::debug_print(b"\n").ok();
+        let _ = ipc::send(ProcessId::new(parent_pid), b"DONE");
         process::exit(0);
     }
 
@@ -159,6 +163,9 @@ pub extern "C" fn _start() -> ! {
     process::debug_print(b" total=").ok();
     print_u64(hard + soft);
     process::debug_print(b"\n").ok();
+    // DONE handshake (is_alive is unsound for exited children —
+    // PID reuse; the d2 bug class).
+    let _ = ipc::send(ProcessId::new(parent_pid), b"DONE");
     process::exit(0);
 }
 

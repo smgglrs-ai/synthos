@@ -65,7 +65,8 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Bounded wait for the agent's START.
-    let start_msg = bounded_receive(START_TIMEOUT_TICKS, b"START");
+    let mut done_early = 0usize;
+    let start_msg = bounded_receive(START_TIMEOUT_TICKS, b"START", &mut done_early);
     let agent_pid = match start_msg {
         Some(m) => m.from,
         None => {
@@ -108,7 +109,7 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Bounded wait for the post-rollback STOP.
-    match bounded_receive(STOP_TIMEOUT_TICKS, b"STOP") {
+    match bounded_receive(STOP_TIMEOUT_TICKS, b"STOP", &mut done_early) {
         Some(_) => {}
         None => {
             process::debug_print(b"RT_ROT_PROBE_TIMEOUT no STOP\n").ok();
@@ -116,21 +117,24 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Relay STOP to the children; each reports and exits.
+    // Relay STOP to the children; each reports and handshakes
+    // DONE. Waiting on is_alive is UNSOUND here: the children's
+    // PIDs can be REUSED by later spawns (the d2 PID-reuse bug
+    // class; the primer keeps spawning during our wait) — the
+    // DONE count is the deterministic completion signal.
     for i in 0..n_children {
         let _ = ipc::send(children[i], b"STOP");
     }
     let start = process::get_time();
-    loop {
-        let mut all_dead = true;
-        for i in 0..n_children {
-            if process::is_alive(children[i].as_u64()) {
-                all_dead = false;
-                break;
+    let mut done_count = done_early.min(n_children);
+    while done_count < n_children {
+        match ipc::try_receive() {
+            Ok(Some(m)) => {
+                if m.payload() == b"DONE" {
+                    done_count += 1;
+                }
             }
-        }
-        if all_dead {
-            break;
+            _ => {}
         }
         if process::get_time() > start + CHILD_EXIT_TIMEOUT_TICKS {
             process::debug_print(b"RT_ROT_PROBE_TIMEOUT children\n").ok();
@@ -145,8 +149,14 @@ pub extern "C" fn _start() -> ! {
 
 /// Poll-receive until a message whose payload equals `expect`
 /// arrives, or the tick budget expires (the parent must never
-/// hang the gauntlet: every wait is bounded).
-fn bounded_receive(timeout_ticks: u64, expect: &[u8]) -> Option<libsynthos::Message> {
+/// hang the gauntlet: every wait is bounded). DONE handshakes from
+/// the (already-exited) pin-skip child are COUNTED, not dropped —
+/// they can arrive long before the STOP this wait is for.
+fn bounded_receive(
+    timeout_ticks: u64,
+    expect: &[u8],
+    done_count: &mut usize,
+) -> Option<libsynthos::Message> {
     let start = process::get_time();
     loop {
         match ipc::try_receive() {
@@ -154,7 +164,10 @@ fn bounded_receive(timeout_ticks: u64, expect: &[u8]) -> Option<libsynthos::Mess
                 if m.payload() == expect {
                     return Some(m);
                 }
-                // Not ours: drop (the probe expects no other traffic).
+                if m.payload() == b"DONE" {
+                    *done_count += 1;
+                }
+                // Anything else: drop (the probe expects no other traffic).
             }
             Ok(None) => {}
             Err(_) => {}
