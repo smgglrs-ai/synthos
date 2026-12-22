@@ -156,10 +156,24 @@ partitioned **per CPU within each cell** (SYNTHOS-088):
 The rotation interlock (SYNTHOS-086 (e) / 088 Stage 4): a cell
 rotation stalls the target cell's CPUs for a bounded window, so
 `rotation::rotate_cell` DEMOTES the target cell's admitted RT
-tasks first (the "ROTATION RT GATE" serial line) — no RT deadline
-guarantee may be outstanding across the window, and cell 0's RT
-admission is structurally unaffected (asserted by the cells
-gauntlet).
+tasks first (the "ROTATION RT GATE" serial line). The
+bounded-stall theorem (SYNTHOS-086 (e) closeout) extends the
+fold to the AUTHORITY side: the patch window (staging →
+rotate → rollback) runs in kernel mode on the caller's CPU —
+tick-visible but not dispatch-yielding (the timer ISR's preempt
+path requires user mode) — so the gate also demotes the
+caller-CPU's pinned RT tasks at staging entry
+(`open_patch_window` → `rt_release_cpu`) and again at rotation
+entry, and `sys_rt_admit` is REFUSED while the window is open
+(fail-closed). Sibling cell-0 CPUs keep their guarantees (their
+only interference is the lock-held kernel sections, B_np « one
+tick — inside the U_max 5% margin). Formal:
+`formal/tla/CellRotation.tla` (`NoGuaranteeAcrossStall`,
+`DeadlinesSurviveRotation`; negative control `StallGate = FALSE`);
+gauntlet: `scripts/test-rt-rotation.sh` (strict strong form:
+a sibling-CPU RT worker meets every deadline through the full
+patch chain) and the cells gauntlet's probe assertions. The B
+derivation is documented in `docs/LIVE_PATCHING_RESEARCH.md`.
 
 ## Gauntlet recovery notes (SYNTHOS-088, 2026-12-21)
 

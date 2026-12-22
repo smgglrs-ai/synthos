@@ -230,11 +230,17 @@ storm tolerance; strict hard = 0 on the quiet disk).
   queues, page-table ownership, capability-table transfer across
   cells. Per-cell state (085 slice (a)) removes the worst hazards,
   but the migration protocol needs its own TLA+ spec and its own
-  honest gaps recorded as they are found.
-- **Quiescence vs. EDF.** A rotation stalls a cell's tasks; the
-  bounded-stall theorem (stall ≤ B, B folded into admission control
-  like the U_max margin) must exist before rotation runs under RT
-  load. This interlocks with SYNTHOS-082 slice (d).
+  honest gaps recorded as they are found. (086 closeout: the
+  carried follow-ups are exit-path PT ownership, reattach_rollback
+  exercising, and the drain residuals — see the item notes.)
+- **Quiescence vs. EDF — CLOSED (SYNTHOS-086 slice (e) closeout).**
+  A rotation stalls a cell's tasks; the bounded-stall theorem
+  exists and is enforced before rotation runs under RT load (the
+  gate + the admission-refusal window, above). The recorded
+  residuals: the staging stretch is data-proportional (not
+  constant-bounded), the window-refusal is system-wide
+  (conservative), and an agent that stages but never rotates
+  leaves admission refused until reboot.
 - **Rollback residency cost.** Old cell kept memory-resident until
   stability — roughly doubles the rotating cell's footprint
   temporarily. Fine at microkernel-cell scale; state it explicitly.
@@ -246,10 +252,12 @@ storm tolerance; strict hard = 0 on the quiet disk).
   decides admission. It must be small, its own proofs stable, and it
   is the one component that cannot itself be rotated away — only
   versioned carefully.
-- **Frame allocator / PT pool are still shared** (recorded 085 gap).
-  Rotation of a cell whose memory grant overlaps shared pool state
-  needs that split finished first, or the rotation scope limited to
-  cells with disjoint grants.
+- **Frame allocator / PT pool are still shared (recorded 085 gap) —
+  CLOSED by SYNTHOS-089.** Cell 1's own frame grant and PT pool
+  exist since the c1 rotation ("TSS stacks from cell 1's OWN
+  grant"); the remaining shared pieces are the allocator-VIEW
+  adoption across images (adopt_rotation_grant, the (e)-rollback
+  fix) and the abandoned failed-image grant block.
 
 ## Prior art and why it is not enough
 
