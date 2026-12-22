@@ -140,17 +140,107 @@ signatures (already the binary trust model), admission gives:
   traffic sustained across each swap); rotate a kernel cell under RT
   load and assert deadline compliance (bounded-stall theorem below).
 
+## The bounded-stall theorem (slice (e) closeout)
+
+Slice (e)'s gated half — *rotation stall ≤ B, B folded into EDF
+admission like the U_max margin, before rotation runs under RT
+load* — is closed. The honest form of the theorem, derived from
+the code:
+
+**The verified code fact.** The syscall-driven rotation (and the
+staging that precedes it) runs on the caller's CPU in KERNEL
+mode. The timer ISR's preempt path requires user mode
+(`interrupts.rs: timer_interrupt_inner` — the `from_user` gate),
+so the hlt-polls that bound every wait are **tick-visible but not
+dispatch-yielding**: the hosting CPU's ticks keep firing
+(`sched.tick()` runs in full — sleep wakes, RT re-queueing into
+owner queues, budget accounting), but the CPU cannot dispatch
+user tasks for the window's duration. The naive reading — "cell
+0's RT tasks run during the wait phases" — is therefore FALSE for
+the hosting CPU. (The boot-time rotation is trivially exempt: it
+runs pre-`start_scheduler`, when no user process exists and
+`sys_rt_admit` — a syscall — cannot have admitted anything.)
+
+**The bound B (worst case, on the hosting CPU).** Every wait is a
+hard-capped hlt-poll at 100 Hz (1 tick = 10 ms), and interrupts
+stay enabled throughout (no `cli` in the sequence; syscall entry
+enables interrupts):
+
+| Phase | Cap | Worst case |
+|---|---|---|
+| Staging (window opens) | data-proportional | ~600 KB gauntlet image: ML-DSA-44 verify + section copy + PML4 build — seconds; **not constant-bounded, recorded** |
+| Quiesce-ack wait | 300 polls | ≤ 3 s |
+| Multi-AP all-CPU acks | 300 polls | ≤ 3 s |
+| State reset + channel reset + drain replay | lock-held section | µs (carry buffer = 4 × 8 messages) |
+| re-SIPI per cell-1 CPU | 10 ms + 200 µs spins + 5000 × 100 µs spin-wait | ≤ 0.52 s per CPU |
+| Health wait | 300 polls | ≤ 3 s |
+| Round-trip wait | 100 polls | ≤ 1 s |
+| Rollback (if the stability gate fails): reset + re-SIPI + health + round trip | as above | ≤ 4.5 s |
+
+Forward window ≤ ~10 s; through a failed rotation + rollback ≤
+~15 s; plus staging. Every phase is individually hard-capped —
+the sequence cannot hang, only terminate late. FINDING recorded:
+`start_one_ap`'s boot-done wait SPINS (`delay_us(100)` × ≤ 5000)
+instead of hlt — CPU-burning and lock-free, so it costs sibling
+CPUs only TCG host contention, not a lock-held stretch.
+
+**The fold.** A multi-second hole cannot be a per-tick
+utilization margin, so B folds into admission as a WINDOW, in
+three parts:
+
+1. **The gate** (`rotation.rs`): before each kernel-mode stretch
+   begins, the RT tasks pinned to the CPU executing that stretch
+   are demoted — cell 1 entirely (`rt_release_all`, the 088
+   gate), the caller's cell-0 CPU at staging entry
+   (`open_patch_window` → `rt_release_cpu`) and again at rotation
+   entry (defense in depth against caller migration in the
+   user-mode gaps between stage/migrate/rotate). Their guarantees
+   are explicitly relinquished — the documented policy, mirroring
+   the 088 target-cell choice.
+2. **The admission refusal**: `sys_rt_admit` is refused while the
+   window is open (fail-closed). A new guarantee can never be
+   granted onto a stalled CPU. Honest gap: an agent that stages
+   but never rotates leaves admission refused until reboot (the
+   same one-shot-lifetime class as the staged flag; a failed
+   stage closes its own window).
+3. **The sibling margin**: cell-0 CPUs that host no stretch are
+   structurally unaffected — their only interference is the
+   lock-held shared sections, **B_np** (the cell-0 scheduler lock
+   during the gate, the cell-protocol spinlock during the channel
+   reset/drain, shared-region atomics) — microseconds « one 10 ms
+   tick, inside the 082 U_max 5% kernel margin. The re-SIPI spins
+   and ICR waits hold no locks (verified in `smp.rs`).
+
+**The theorem.** *For every bounded kernel-mode stretch S of the
+patch operation, all RT tasks pinned to the CPU executing S were
+demoted before S began, and no new admission is accepted while
+the window is open — therefore no deadline is ever missed while a
+guarantee was outstanding.* Sibling CPUs keep their guarantees
+with B_np interference only. Formal: TLA+ `CellRotation.tla`
+(`NoGuaranteeAcrossStall` / `DeadlinesSurviveRotation`, negative
+control `StallGate = FALSE` violating both). Gauntlet:
+`scripts/test-rt-rotation.sh` (the strict quiet-disk form) and the
+cells gauntlet's probe assertions (hard misses within the recorded
+storm tolerance; strict hard = 0 on the quiet disk).
+
+
 ## Honest-gap ledger
 
 - **Kernel state migration is the research frontier.** Scheduler
   queues, page-table ownership, capability-table transfer across
   cells. Per-cell state (085 slice (a)) removes the worst hazards,
   but the migration protocol needs its own TLA+ spec and its own
-  honest gaps recorded as they are found.
-- **Quiescence vs. EDF.** A rotation stalls a cell's tasks; the
-  bounded-stall theorem (stall ≤ B, B folded into admission control
-  like the U_max margin) must exist before rotation runs under RT
-  load. This interlocks with SYNTHOS-082 slice (d).
+  honest gaps recorded as they are found. (086 closeout: the
+  carried follow-ups are exit-path PT ownership, reattach_rollback
+  exercising, and the drain residuals — see the item notes.)
+- **Quiescence vs. EDF — CLOSED (SYNTHOS-086 slice (e) closeout).**
+  A rotation stalls a cell's tasks; the bounded-stall theorem
+  exists and is enforced before rotation runs under RT load (the
+  gate + the admission-refusal window, above). The recorded
+  residuals: the staging stretch is data-proportional (not
+  constant-bounded), the window-refusal is system-wide
+  (conservative), and an agent that stages but never rotates
+  leaves admission refused until reboot.
 - **Rollback residency cost.** Old cell kept memory-resident until
   stability — roughly doubles the rotating cell's footprint
   temporarily. Fine at microkernel-cell scale; state it explicitly.
@@ -162,10 +252,12 @@ signatures (already the binary trust model), admission gives:
   decides admission. It must be small, its own proofs stable, and it
   is the one component that cannot itself be rotated away — only
   versioned carefully.
-- **Frame allocator / PT pool are still shared** (recorded 085 gap).
-  Rotation of a cell whose memory grant overlaps shared pool state
-  needs that split finished first, or the rotation scope limited to
-  cells with disjoint grants.
+- **Frame allocator / PT pool are still shared (recorded 085 gap) —
+  CLOSED by SYNTHOS-089.** Cell 1's own frame grant and PT pool
+  exist since the c1 rotation ("TSS stacks from cell 1's OWN
+  grant"); the remaining shared pieces are the allocator-VIEW
+  adoption across images (adopt_rotation_grant, the (e)-rollback
+  fix) and the abandoned failed-image grant block.
 
 ## Prior art and why it is not enough
 

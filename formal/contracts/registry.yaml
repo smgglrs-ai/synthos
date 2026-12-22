@@ -514,6 +514,40 @@ contracts:
         description: PING replies carry the serving version (gauntlet-evidenced, v2+)
 
 
+  # SYNTHOS-086 slice (e) closeout — the BOUNDED-STALL WINDOW
+  # contract: the patch operation's kernel-mode stretches
+  # (staging -> migrate -> rotate -> rollback) stall their host
+  # CPU (tick-visible but not dispatch-yielding: the timer ISR's
+  # preempt path requires user mode). The guarantee: no RT
+  # deadline is ever missed while a guarantee was outstanding —
+  # the gate demotes the host CPU's pinned tasks before each
+  # stretch begins, and sys_rt_admit is refused while the window
+  # is open (fail-closed). Sibling cell-0 CPUs keep their
+  # guarantees (B_np lock-held sections << one tick, inside the
+  # U_max 5% margin — the composition argument in
+  # CellRotation.tla's header).
+  - name: rotation-stall-bound
+    layer: scheduler
+    source: catalyst/src/rotation.rs + catalyst/src/syscall/rt_syscalls.rs
+    tla_spec: formal/tla/CellRotation.tla
+    assumes:
+      - property: per_cell_lock_serialization
+        from: ap-scheduling-audit
+        description: The gate's scheduler acquisitions (rt_release_all on the target cell, rt_release_cpu on the caller's cell) are bare leaf usages under the cell's Scheduler lock
+      - property: kernel_mode_not_preemptible
+        from: interrupts-preempt-gate
+        description: The timer ISR's preempt path requires user mode (interrupts.rs timer_interrupt_inner) — the window's hlt-waits are tick-visible but not dispatch-yielding
+    guarantees:
+      - property: no_guarantee_across_stall
+        proof: TLC CellRotation.tla (NoGuaranteeAcrossStall; negative control StallGate=FALSE violates)
+        description: While the patch window is open, no RT deadline guarantee is outstanding on any CPU that hosts a window stretch
+      - property: deadlines_survive_rotation
+        proof: TLC CellRotation.tla (DeadlinesSurviveRotation) + gauntlet (scripts/test-rt-rotation.sh: hard=0 on every cell-0 worker; the strict strong form — the non-hosting sibling meets every deadline through stage -> rotate -> rollback)
+        description: No deadline is missed while a guarantee was outstanding, through the full patch chain including the rollback
+      - property: window_bounded
+        proof: derivation (docs/LIVE_PATCHING_RESEARCH.md — every wait a hard-capped hlt-poll; staging data-proportional, recorded)
+        description: The window is a sum of hard-capped phases (~15 s worst case at -smp 2 plus staging) — the sequence cannot hang, only terminate late
+
   # Partitioned hard-RT admission (SYNTHOS-088): per-CPU EDF
   # budgets within a cell. The Verus twin
   # (verus-verified/src/rt_model.rs CellBudgets::first_fit_admit)

@@ -41,6 +41,27 @@
 (*     only while the stability gate is UNSET — once the replacement     *)
 (*     stabilized, the armed-rollback residency window is closed and     *)
 (*     the old image cannot be re-entered                                *)
+(*   - NoGuaranteeAcrossStall / DeadlinesSurviveRotation                  *)
+(*     (SYNTHOS-086 slice (e), the BOUNDED-STALL THEOREM): while the     *)
+(*     patch window (staging -> rotate -> rollback) is open, the host    *)
+(*     CPU is in a bounded kernel-mode stretch and cannot dispatch user  *)
+(*     tasks (the verified code fact: the timer ISR's preempt path       *)
+(*     requires user mode) — so no RT deadline guarantee may be          *)
+(*     outstanding there. The gate demotes the host CPU's RT tasks at    *)
+(*     window open and admission is refused while open (StallGate);      *)
+(*     under the real protocol no deadline is ever missed while a        *)
+(*     guarantee was outstanding. NEGATIVE CONTROL                      *)
+(*     (CellRotation-stall-negative.cfg, StallGate = FALSE): the stall   *)
+(*     races an outstanding guarantee — BOTH invariants violated,       *)
+(*     proving the gate load-bearing. The SIBLING-CPU half of the       *)
+(*     theorem (a cell-0 CPU not hosting any stretch keeps its          *)
+(*     guarantees; its only interference is the lock-held kernel        *)
+(*     sections B_np << one tick, inside the 082 U_max 5% margin) is a   *)
+(*     COMPOSITION ARGUMENT, not modeled here: 085's structural         *)
+(*     temporal isolation + RTScheduler.tla's per-CPU theorem + the     *)
+(*     gauntlet (scripts/test-rt-rotation.sh, hard-miss assertion).     *)
+(*     The B derivation (the window's per-phase bounds) is documented   *)
+(*     in docs/LIVE_PATCHING_RESEARCH.md.                               *)
 (*                                                                      *)
 (* HONEST GAP -> CLOSED (SYNTHOS-086 slice (c3)): messages in *)
 (* flight at the RESET boundary used to be LOST (in_flight was *)
@@ -68,15 +89,24 @@
 (*   scripts/test-cells.sh         (the rotation gauntlet)               *)
 (*                                                                      *)
 (* Author: SynthOS Research Project                                     *)
-(* Version: SYNTHOS-086 slice (e)-rollback — stability gate + Rollback  *)
+(* Version: SYNTHOS-086 slice (e) closeout — the bounded-stall          *)
+(*          theorem (rt_bsp/stalled/miss + StallGate; see the           *)
+(*          NoGuaranteeAcrossStall note above)                          *)
 (**************************************************************************)
 
 EXTENDS Naturals, Sequences, TLC
 
 CONSTANTS
     Payloads,   \* payload values for the round trip (e.g. {1})
-    AckGate     \* TRUE: BOOT requires the quiesce ack (the real protocol);
+    AckGate,    \* TRUE: BOOT requires the quiesce ack (the real protocol);
                 \* FALSE: negative control — boot races the quiesce
+    StallGate   \* SYNTHOS-086 slice (e): TRUE: the patch window
+                \* (staging -> rotate -> rollback) DEMOTES the stalled
+                \* CPU's RT tasks before the stall begins and REFUSES
+                \* new RT admission while open (the real protocol);
+                \* FALSE: negative control — the rotation proceeds
+                \* with an outstanding RT deadline guarantee on the
+                \* stalled CPU
 
 VARIABLES
     old_alive,  \* the old cell 1 incarnation is executing
@@ -89,13 +119,26 @@ VARIABLES
                 \* SYNTHOS-086 slice (c3): reset transfers them)
     epoch,      \* channel epoch number (increments per rotation)
     roundtrip,  \* the number of completed new-epoch round trips
-    stable      \* SYNTHOS-086 slice (e)-rollback: the stability gate
+    stable,     \* SYNTHOS-086 slice (e)-rollback: the stability gate
                 \* verdict for the current incarnation — TRUE once the
                 \* health gauntlet passed (the armed-rollback residency
                 \* window closed); a ROLLBACK is possible only while
                 \* this is FALSE
+    rt_bsp,     \* SYNTHOS-086 slice (e): an admitted RT task with an
+                \* OUTSTANDING job deadline exists on the CPU hosting
+                \* the patch window (the caller's cell-0 CPU — "bsp"
+                \* for the stalled-CPU role, abstracted to ONE task)
+    bsp_deadline, \* that task's current absolute deadline (ticks)
+    stalled,    \* the patch window is OPEN: the hosting CPU is in a
+                \* bounded kernel-mode stretch (staging / the rotation
+                \* sequence) and cannot dispatch user tasks — the
+                \* verified code fact (interrupts.rs: the timer ISR's
+                \* preempt path requires user mode)
+    miss,       \* a deadline was missed while a guarantee was
+                \* outstanding (monotone; must never happen)
+    now         \* tick counter (bounded by CONSTRAINT)
 
-vars == <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, stable>>
+vars == <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 TypeOK ==
     /\ old_alive \in BOOLEAN
@@ -107,6 +150,11 @@ TypeOK ==
     /\ epoch \in Nat
     /\ roundtrip \in Nat
     /\ stable \in BOOLEAN
+    /\ rt_bsp \in BOOLEAN
+    /\ bsp_deadline \in Nat
+    /\ stalled \in BOOLEAN
+    /\ miss \in BOOLEAN
+    /\ now \in Nat
 
 Init ==
     /\ old_alive = TRUE     \* cell 1 is up (first boot)
@@ -118,6 +166,11 @@ Init ==
     /\ epoch = 1
     /\ roundtrip = 0
     /\ stable = FALSE
+    /\ rt_bsp = FALSE       \* no RT task admitted yet
+    /\ bsp_deadline = 0
+    /\ stalled = FALSE      \* the patch window is closed
+    /\ miss = FALSE
+    /\ now = 0
 
 (* --------------------------------------------------------------------- *)
 (* Actions (all authority actions are guarded by construction: they are  *)
@@ -131,7 +184,7 @@ AckQuiesce ==
     /\ old_alive
     /\ acked' = TRUE
     /\ old_alive' = FALSE
-    /\ UNCHANGED <<reset_done, new_online, minted, in_flight, epoch, roundtrip, stable>>
+    /\ UNCHANGED <<reset_done, new_online, minted, in_flight, epoch, roundtrip, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* Authority: complete the state reset. Gated by the quiesce ack
    (the real protocol) — the negative control drops the gate,
@@ -149,7 +202,7 @@ ResetState ==
     /\ minted' = FALSE
     /\ in_flight' = in_flight      \* DRAIN TRANSFER (was: honest loss)
     /\ epoch' = epoch + 1
-    /\ UNCHANGED <<old_alive, acked, new_online, roundtrip, stable>>
+    /\ UNCHANGED <<old_alive, acked, new_online, roundtrip, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* Authority: re-SIPI the core; the replacement cell comes online.
    With the ack gate (the real protocol), the old cell is already
@@ -161,20 +214,20 @@ Boot ==
     /\ (AckGate => ~old_alive)   \* the gate: boot only after quiesce
     /\ new_online' = TRUE
     /\ stable' = FALSE
-    /\ UNCHANGED <<old_alive, acked, reset_done, minted, in_flight, epoch, roundtrip>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, minted, in_flight, epoch, roundtrip, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* Authority: re-mint the channels for the new epoch. *)
 MintChannels ==
     /\ reset_done
     /\ ~minted
     /\ minted' = TRUE
-    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, in_flight, epoch, roundtrip, stable>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, in_flight, epoch, roundtrip, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* A ping in the current epoch (adds to in_flight). *)
 SendPing ==
     /\ minted
     /\ in_flight' = in_flight + 1
-    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, epoch, roundtrip, stable>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, epoch, roundtrip, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* The echo returns: a completed round trip. *)
 RecvEcho ==
@@ -182,7 +235,7 @@ RecvEcho ==
     /\ in_flight > 0
     /\ in_flight' = in_flight - 1
     /\ roundtrip' = roundtrip + 1
-    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, epoch, stable>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, epoch, stable, rt_bsp, bsp_deadline, stalled, miss, now>>
 
 (* SYNTHOS-086 slice (e)-rollback: the STABILITY GATE passes —
    health ONLINE and the fresh epoch's channel proven (minted).
@@ -195,7 +248,11 @@ Stabilize ==
     /\ new_online
     /\ minted
     /\ stable' = TRUE
-    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip>>
+    /\ stalled' = FALSE    \* SYNTHOS-086 slice (e): the window closes
+                           \* when the rotation completes (the syscall
+                           \* returns; atomic with the gate for model
+                           \* size — see the rollback note below)
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, rt_bsp, bsp_deadline, miss, now>>
 
 (* SYNTHOS-086 slice (e)-rollback: the ROLLBACK. The replacement
    failed the stability gate (the gate is still open — `stable`
@@ -221,7 +278,67 @@ Rollback ==
     /\ stable' = FALSE
     /\ in_flight' = in_flight   \* the drain machinery runs again
     /\ epoch' = epoch + 1
-    /\ UNCHANGED <<old_alive, acked, roundtrip>>
+    /\ UNCHANGED <<old_alive, acked, roundtrip, rt_bsp, bsp_deadline, miss, now>>
+    /\ stalled' = stalled   \* STAYS TRUE through the rollback (the
+    \* real window spans staging -> rotate -> rollback -> the restored
+    \* image's health + round trip, closing only when the rotation
+    \* syscall RETURNS (rotate_cell's wrapper). The restored
+    \* incarnation re-runs ResetState/Boot/Stabilize, and its
+    \* Stabilize closes the window.
+
+(* --------------------------------------------------------------------- *)
+(* SYNTHOS-086 slice (e): the BOUNDED-STALL dimension. The patch        *)
+(* window's host CPU cannot dispatch user tasks (kernel-mode             *)
+(* non-preemptability — the verified code fact), so an outstanding RT    *)
+(* deadline guarantee there is violated by construction. The real        *)
+(* protocol DEMOTES the host CPU's RT tasks before the stretch and       *)
+(* REFUSES admission while the window is open (StallGate).               *)
+(* --------------------------------------------------------------------- *)
+
+(* The model period of the abstract RT task (ticks). *)
+PRT == 3
+
+(* A user process admits an RT task on the (future) window-host
+   CPU. REFUSED while the window is open — this guard IS the
+   admission fold (sys_rt_admit's patch_window_open check); the
+   NoGuaranteeAcrossStall invariant pins it. *)
+RtAdmit ==
+    /\ ~stalled
+    /\ ~rt_bsp
+    /\ rt_bsp' = TRUE
+    /\ bsp_deadline' = now + PRT
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, stable, stalled, miss, now>>
+
+(* One tick. While NOT stalled, the (admitted) task completes each
+   job by its deadline and the next job is released (the per-CPU
+   EDF theorem — RTScheduler.tla — abstracted to its conclusion).
+   While STALLED, the host CPU cannot dispatch: a deadline that
+   passes goes UNMET — the miss. This is the honest model of the
+   code's kernel-mode non-preemptability, not an idealization. *)
+Tick ==
+    /\ now' = now + 1
+    /\ IF rt_bsp
+         THEN IF stalled
+                THEN /\ bsp_deadline' = bsp_deadline
+                     /\ miss' = miss \/ bsp_deadline <= now'
+                     /\ UNCHANGED <<rt_bsp>>
+                ELSE /\ bsp_deadline' = now' + PRT
+                     /\ UNCHANGED <<miss, rt_bsp>>
+         ELSE UNCHANGED <<bsp_deadline, miss, rt_bsp>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, stable, stalled>>
+
+(* The patch window OPENS (staging). Under the real protocol the
+   gate DEMOTES the host CPU's RT tasks first (their guarantees
+   are relinquished — the documented policy, mirroring the 088
+   target-cell gate); the negative control skips the demote and
+   lets the stall race an outstanding guarantee. *)
+StallBegin ==
+    /\ ~stalled
+    /\ stalled' = TRUE
+    /\ IF StallGate
+         THEN rt_bsp' = FALSE
+         ELSE UNCHANGED <<rt_bsp>>
+    /\ UNCHANGED <<old_alive, acked, reset_done, new_online, minted, in_flight, epoch, roundtrip, stable, bsp_deadline, miss, now>>
 
 Next ==
     \/ AckQuiesce
@@ -232,6 +349,9 @@ Next ==
     \/ RecvEcho
     \/ Stabilize
     \/ Rollback
+    \/ RtAdmit
+    \/ Tick
+    \/ StallBegin
 
 (* --------------------------------------------------------------------- *)
 (* Invariants                                                            *)
@@ -271,14 +391,34 @@ EpochRoundTripPossible ==
 RollbackRequiresGate ==
     stable => new_online
 
-Inv == TypeOK /\ OneCellPerCoreSet /\ BootRequiresAck /\ AuthorityNeverTransferred /\ RollbackRequiresGate
+(* SYNTHOS-086 slice (e): THE BOUNDED-STALL THEOREM.
+   (1) NoGuaranteeAcrossStall: while the patch window is open, NO
+   deadline guarantee is outstanding on the stalled CPU (the gate
+   demoted it; admission is refused — RtAdmit's guard). This is
+   the admission fold, checked in every reachable state.
+   (2) DeadlinesSurviveRotation: no deadline is ever missed while
+   a guarantee is outstanding (miss never fires). Under the real
+   protocol this follows from (1) + the per-CPU EDF theorem
+   (RTScheduler.tla, abstracted into Tick); the negative control
+   (StallGate = FALSE) violates BOTH — the gate is load-bearing. *)
+NoGuaranteeAcrossStall ==
+    ~(stalled /\ rt_bsp)
+
+DeadlinesSurviveRotation ==
+    ~miss
+
+Inv == TypeOK /\ OneCellPerCoreSet /\ BootRequiresAck /\ AuthorityNeverTransferred /\ RollbackRequiresGate /\ NoGuaranteeAcrossStall /\ DeadlinesSurviveRotation
 
 Spec == Init /\ [][Next]_vars
 
 (* Bounded model checking constraint (standard TLC state
    constraint — prunes, does not violate). epoch <= 3 admits the
    gauntlet's full chain (boot rotation, patched rotation, the
-   rollback's fresh epoch) while keeping the state space small. *)
+   rollback's fresh epoch) while keeping the state space small.
+   now <= 40 bounds the tick dimension (the stall window's
+   bounded waits are 100-300 ticks in the deployment; the model
+   only needs enough ticks for a deadline to pass inside a
+   stall — PRT = 3 suffices). *)
 ModelBound ==
-    roundtrip <= 2 /\ in_flight <= 2 /\ epoch <= 3
+    roundtrip <= 2 /\ in_flight <= 2 /\ epoch <= 3 /\ now <= 40
  ============================================================================

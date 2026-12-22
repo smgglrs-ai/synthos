@@ -180,6 +180,15 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         fi
     done
 
+    # SYNTHOS-086 slice (e): the STRICT quiet-disk variant
+    # (SYNTHOS_RT_ROTATION_STRICT, scripts/test-rt-rotation.sh):
+    # drop ALL example/user programs — the disk carries only the
+    # ESP boot-critical services + the patch chain (agent,
+    # migrant, rogue) + the RT rotation probe. The strict
+    # zero-miss assertion needs a quiet system: on the full cells
+    # disk the boot storm's dispatch jitter (the recorded TCG
+    # honest gap) would blur hard/soft miss attribution.
+    if [ -z "$SYNTHOS_RT_ROTATION_STRICT" ]; then
     # Test programs and examples
     # SYNTHOS-086 slice (e)-rollback: the CELLS gauntlet's disk
     # drops the spawn-storm programs (examples/stress = flood/
@@ -226,10 +235,31 @@ if [ -x "$SYNTHFS_TOOL" ]; then
             if [ "$name" == "rt_partition_test.poly" ]; then
                 continue
             fi
+            # SYNTHOS-086 slice (e): rt_rotation_probe is NEVER a
+            # disk program — the patch agent EMBEDS and spawns it
+            # (the primer's disk-scan enumeration proved unreliable
+            # for late-added files: a readdir pagination quirk with
+            # doubled/skipped entries, observed in a gauntlet run
+            # and recorded in the item notes).
+            if [ "$name" == "rt_rotation_probe.poly" ]; then
+                continue
+            fi
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$poly" 2>/dev/null && \
                 echo "    $name" || echo "    SKIP: $name (synthfs-tool error)"
         done
     done
+
+    # User programs (shell, ping, arp, ifconfig)
+    for dir in "$PROJECT_ROOT"/programs/*/; do
+        name=$(basename "$dir")
+        poly="$dir/${name}.poly"
+        if [ -f "$poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly" 2>/dev/null && \
+                echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
+        fi
+    done
+    fi
+    # (end SYNTHOS_RT_ROTATION_STRICT quiet-disk gate)
 
     # SYNTHOS-086 slice (c2c): the PATCH AGENT (stages the signed
     # gen2 image + requests the patched rotation). Added as a
@@ -268,17 +298,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" 2>/dev/null && \
                 echo "    rogue.poly" || echo "    SKIP: rogue.poly (synthfs-tool error)"
         fi
+        $SYNTHFS_TOOL list "$TMPDIR/test-disk.raw" 2>/dev/null | grep -E "Catalog|patch_agent|rogue|migrant" | head -6
     fi
-
-    # User programs (shell, ping, arp, ifconfig)
-    for dir in "$PROJECT_ROOT"/programs/*/; do
-        name=$(basename "$dir")
-        poly="$dir/${name}.poly"
-        if [ -f "$poly" ]; then
-            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly" 2>/dev/null && \
-                echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
-        fi
-    done
 else
     echo "synthfs-tool not found, creating empty disk"
     dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null

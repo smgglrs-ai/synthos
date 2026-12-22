@@ -43,23 +43,61 @@
 //! acked-and-halted from its timer tick may have been INIT-reset
 //! mid-critical-section (audit §10.8 honest gap).
 //!
-//! SYNTHOS-088 Stage 4: the ADMISSION-AWARE ROTATION GATE (086
-//! slice (e)'s bounded-stall interlock). A rotation stalls the
-//! target cell's CPUs for the sequence's bounded duration B
-//! (quiesce-ack wait + state reset + re-SIPI + boot + health
-//! wait + round trip — every wait is hlt-bounded at 100 Hz, so
-//! B is a sum of bounded waits, ~seconds worst case). An
-//! admitted RT task on the target cell would MISS DEADLINES
-//! through the window. POLICY (documented judgment): the
-//! authority DEMOTES the target cell's RT tasks before the
-//! quiesce (rt_release_all — their guarantees are explicitly
-//! relinquished; refusing would force the operator to do the
-//! same by hand). With no outstanding RT guarantee on the
-//! target cell, B needs not fold into that cell's admission;
-//! cell 0's admission is structurally unaffected (085 isolation
-//! — the sequence never touches cell 0's scheduler; the cells
-//! gauntlet asserts cell-0 RT workers meet deadlines THROUGH
-//! cell-1 rotations).
+//! SYNTHOS-088 Stage 4 + SYNTHOS-086 slice (e): the
+//! ADMISSION-AWARE ROTATION GATE and the BOUNDED-STALL THEOREM.
+//! A rotation (and the staging that precedes it) stalls CPUs for
+//! a bounded window W (see the B derivation in
+//! docs/LIVE_PATCHING_RESEARCH.md; every wait is a hard-capped
+//! hlt-poll at 100 Hz). THE KEY ARCHITECTURAL FACT, verified from
+//! the code: the timer ISR's preempt path requires USER MODE
+//! (interrupts.rs timer_interrupt_inner: `from_user` gate), and
+//! the syscall-driven rotation runs in KERNEL mode — its hlt
+//! waits are tick-VISIBLE (timer_interrupt runs sched.tick()
+//! fully: sleep wakes fire, RT jobs re-queue into their owner
+//! CPU's queue, budget accounting advances) but NOT
+//! dispatch-YIELDING. The CPU hosting the rotation therefore
+//! cannot dispatch user tasks for the window's duration; the
+//! naive reading "cell 0's RT tasks run during the wait phases"
+//! is FALSE for the hosting CPU.
+//!
+//! THE THEOREM (the honest form): for every bounded kernel-mode
+//! stretch S of the patch operation, all RT tasks pinned to the
+//! CPU executing S are demoted BEFORE S begins, and no new RT
+//! admission is accepted while the window is open — so no
+//! deadline guarantee is ever outstanding on a stalled CPU
+//! ("B folded into admission"). Consequences:
+//!  - the TARGET cell (cell 1): rt_release_all at rotation entry
+//!    (the 088 gate, unchanged);
+//!  - the CALLER's cell-0 CPU: rt_release_cpu at STAGING entry
+//!    (open_patch_window — staging is a data-proportional
+//!    stretch: ML-DSA-44 verify + section copy) and again at
+//!    rotation entry (defense in depth: the caller cannot
+//!    migrate between syscalls while pinned, but a preemption
+//!    window exists in the user-mode gaps — each stretch
+//!    re-runs the gate for ITS own CPU);
+//!  - SIBLING cell-0 CPUs (at -smp 4): structurally unaffected —
+//!    their only interference is the non-preemptible shared
+//!    sections (B_np: the scheduler-lock and cell-protocol-spin-
+//!    lock stretches, microseconds « one 10 ms tick — inside the
+//!    082 U_max 5% kernel margin; the re-SIPI spins and ICR
+//!    waits hold NO locks, verified in smp.rs);
+//!  - ADMISSION FOLD: sys_rt_admit is REFUSED while the window
+//!    is open (fail-closed; the availability cost is recorded —
+//!    a crashed agent between stage and rotate leaves admission
+//!    refused until reboot, the same one-shot-lifetime class as
+//!    the staged flag itself).
+//! The boot-time rotation (kernel_main, pre-start_scheduler)
+//! cannot affect RT tasks trivially: no user process exists and
+//! sys_rt_admit is a syscall — no admission can precede the
+//! scheduler.
+//! GAUNTLET: the rt_rotation_probe example (config-over-IPC)
+//! keeps admitted RT workers on every cell-0 CPU through the
+//! full stage->rotate->rollback chain; each worker classifies
+//! its deadline misses as HARD (guarantee outstanding — must be
+//! ZERO) or SOFT (demoted by the gate — the documented policy).
+//! scripts/test-rt-rotation.sh asserts hard=0 for every worker
+//! (the theorem) plus the strong zero-total-miss form for the
+//! non-hosting worker on the quiet disk.
 //!
 //! HONEST GAPS (inherited from c1, restated):
 //!  - in-flight channel messages at the boundary are CARRIED
@@ -71,11 +109,15 @@
 //!    be in the ring when the reset runs);
 //!  - old AP stacks leak a few pages per rotation (cross-cell
 //!    free is the migration protocol's (c3) job);
-//!  - the rotation stalls the whole system for its duration when
-//!    driven from a syscall (no user process runs while the caller
-//!    blocks in the sequence) — the bounded-stall theorem (slice
-//!    (e), interlocked with 088) is the fix; the ROLLBACK half of
-//!    (e) is this slice, the RT-stall half stays gated on 088;
+//!  - CLOSED (slice (e), this change): "the rotation stalls the
+//!    whole system for its duration when driven from a syscall"
+//!    — the bounded-stall theorem now covers it: the stall is
+//!    PER-CPU and window-bounded (the gate + the admission fold
+//!    above; the boot-time c1 note about a system-wide stall was
+//!    written pre-087, when the BSP was the only scheduled CPU —
+//!    at -smp 2 the authority cell still has one CPU, so the
+//!    hosting CPU's stall is the whole cell-0 dispatch by
+//!    construction, which is exactly what the gate demotes);
 //!  - multi-rotation generation counting is hardcoded per call
 //!    site (boot-time = generation 2); the PATCHED counter below
 //!    is the (c3-predicted) follow-up for the agent-driven tier.
@@ -110,8 +152,8 @@
 //!    skip the needed re-carve; cross-image once-flag coherence
 //!    (e.g. a rollback generation counter in the shared region)
 //!    is the follow-up.
-//!  - the bounded-stall-under-RT half of slice (e) stays gated
-//!    on SYNTHOS-088 (per-cell admission) — NOT attempted here.
+//!  - the bounded-stall-under-RT half of slice (e) is CLOSED
+//!    (this change; it was gated on SYNTHOS-088, which landed).
 
 use crate::cell_protocol;
 use crate::cells;
@@ -182,6 +224,63 @@ static ROLLBACK: RollbackStash = RollbackStash {
 /// old image cannot observe.)
 pub fn rollback_armed() -> bool {
     ROLLBACK.armed.load(Ordering::Acquire)
+}
+
+// ============================================================================
+// SYNTHOS-086 slice (e): the BOUNDED-STALL WINDOW (the admission
+// fold — see the module header's theorem statement).
+// ============================================================================
+
+/// The patch-operation window: open from STAGING entry until the
+/// rotation sequence returns (stage -> migrate -> rotate ->
+/// rollback). While open, sys_rt_admit is REFUSED (fail-closed:
+/// no deadline guarantee can be granted onto a CPU whose dispatch
+/// is stalled or about to stall) and the gate has demoted the RT
+/// load pinned to every CPU that hosts a window stretch. The
+/// boot-time rotation (kernel_main, pre-scheduler) opens and
+/// closes it vacuously — no user code exists to admit.
+static PATCH_WINDOW: AtomicBool = AtomicBool::new(false);
+
+/// Is the patch window open? (sys_rt_admit consults this.)
+pub fn patch_window_open() -> bool {
+    PATCH_WINDOW.load(Ordering::Acquire)
+}
+
+/// Open the patch window at STAGING entry: demote the RT tasks
+/// pinned to the CALLER's CPU (staging is a data-proportional
+/// kernel-mode stretch — ML-DSA-44 verify + section copy — on the
+/// caller's CPU) and refuse new admissions from here until the
+/// rotation sequence closes the window. Returns the demoted count
+/// (the serial line is the gauntlet's gate-firing evidence).
+pub fn open_patch_window() -> usize {
+    let caller = crate::per_cpu::current_cpu_id() as usize;
+    // Bare caller-cell scheduler acquisition (leaf usage, no
+    // other lock held — the audit §10.4 pattern).
+    let demoted = {
+        let cell = cells::current();
+        let mut sched = cell.scheduler.lock();
+        sched.rt_release_cpu(caller)
+    };
+    PATCH_WINDOW.store(true, Ordering::Release);
+    demoted
+}
+
+/// Close the patch window (the rotation sequence's exit — success,
+/// failure, or rollback). The window's one-shot-lifetime hazard is
+/// inherited from the staged flag: an agent that stages but never
+/// rotates leaves admission refused until reboot (fail-closed,
+/// availability-only — recorded honest gap).
+fn close_patch_window() {
+    PATCH_WINDOW.store(false, Ordering::Release);
+}
+
+/// Close the patch window when STAGING ITSELF failed (the stage
+/// syscall's error path — the old image keeps running and there is
+/// no rotation to close the window). Public for the syscall
+/// handler's failure arm; keeps the one-shot-lifetime hazard at
+/// its smallest scope (a failed stage does not wedge admission).
+pub fn close_patch_window_for_failed_stage() {
+    close_patch_window();
 }
 
 /// The agent-driven PATCHED-rotation tier: generation counting
@@ -410,15 +509,33 @@ fn execute_rollback(failed_generation: u64) -> Result<(), &'static str> {
 /// entry slots are pointed at it before the re-SIPI — the
 /// replacement core boots into the NEW image. Otherwise the slots
 /// keep their boot values (same-image rotation, the c1 path).
+///
+/// SYNTHOS-086 slice (e): the wrapper owns the BOUNDED-STALL
+/// WINDOW — the syscall-driven rotation is a kernel-mode stretch
+/// on the caller's CPU, so the window (opened at staging) stays
+/// open for the sequence's duration and closes on every exit.
 pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'static str> {
+    PATCH_WINDOW.store(true, Ordering::Release);
+    let r = rotate_cell_inner(target_generation, allow_patched);
+    close_patch_window();
+    r
+}
+
+fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), &'static str> {
     let current_generation = target_generation - 1;
 
-    // SYNTHOS-088 Stage 4: ADMISSION-AWARE ROTATION GATE. Demote
-    // the target cell's admitted RT tasks FIRST (see the module
-    // header): a rotation stalls the cell's CPUs for a bounded
-    // window, and no RT task may hold a deadline guarantee
-    // across it. Bare cross-cell scheduler acquisition (leaf
-    // usage, no other lock held — audit §10.4).
+    // SYNTHOS-088 Stage 4 + SYNTHOS-086 slice (e): ADMISSION-AWARE
+    // ROTATION GATE. Demote the TARGET cell's admitted RT tasks
+    // first (the 088 policy: a rotation stalls the cell's CPUs
+    // for the bounded window, and no RT task may hold a deadline
+    // guarantee across it), then re-run the caller-CPU half for
+    // THIS stretch (defense in depth: staging demoted the
+    // staging-host's CPU, and the caller cannot migrate between
+    // syscalls while mid-stretch — but the user-mode gaps between
+    // stage/migrate/rotate admit a preemption window, so each
+    // stretch re-arms the gate for its own CPU). Bare cross-cell
+    // scheduler acquisition (leaf usage, no other lock held —
+    // audit §10.4).
     let demoted = {
         let cell = cells::for_cpu(1);
         let mut sched = cell.scheduler.lock();
@@ -430,6 +547,23 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
         log_info!(" RT task(s) on cell 1 (admission-aware rotation, SYNTHOS-088)
 \r");
     }
+    // SYNTHOS-086 slice (e): the CALLER-CPU half, always logged
+    // (the line names the stretch's host CPU — the gauntlet's
+    // strong-form check reads it; the demoted count is normally 0
+    // here because staging already demoted this CPU and the open
+    // window refuses re-admission).
+    let caller_cpu = crate::per_cpu::current_cpu_id();
+    let demoted_c0 = {
+        let cell = cells::current();
+        let mut sched = cell.scheduler.lock();
+        sched.rt_release_cpu(caller_cpu as usize)
+    };
+    log_info!("CELL 0: ROTATION RT GATE — caller cpu ");
+    kprint::print_u64(caller_cpu as u64);
+    log_info!(" (");
+    kprint::print_u64(demoted_c0 as u64);
+    log_info!(" RT task(s) demoted on cell 0, SYNTHOS-086 (e) bounded-stall)
+\r");
 
     // Consume the staged image (if any and allowed). One-shot:
     // take_staged clears the flag, so a failed rotation cannot

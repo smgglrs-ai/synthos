@@ -1002,9 +1002,32 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if !patch_authority_gate(pid, "staging") {
                 return ERR_PERMISSION_DENIED;
             }
+            // SYNTHOS-086 slice (e): OPEN THE BOUNDED-STALL WINDOW
+            // — staging is a data-proportional kernel-mode stretch
+            // (ML-DSA-44 verify + section copy) on the CALLER's
+            // CPU: demote that CPU's pinned RT load first (the
+            // gate) and refuse new RT admissions until the
+            // rotation sequence closes the window (see
+            // rotation.rs's theorem statement). The serial line
+            // is the gauntlet's gate-firing evidence.
+            let demoted_c0 = crate::rotation::open_patch_window();
+            let caller_cpu = crate::per_cpu::current_cpu_id();
+            log_info!("CELL 0: PATCH RT GATE — demoted ");
+            crate::kprint::print_u64(demoted_c0 as u64);
+            log_info!(" RT task(s) on cell 0 (cpu ");
+            crate::kprint::print_u64(caller_cpu as u64);
+            log_info!(") — bounded-stall window OPEN (SYNTHOS-086 (e))
+\r");
             match crate::loader::cell_image::stage_image(arg2, arg3) {
                 Ok(()) => 0,
-                Err(_) => ERR_INVALID_ARGUMENT,
+                Err(_) => {
+                    // Staging failed: the old image keeps running,
+                    // and the window must not stay open (admission
+                    // would be refused forever — the one-shot-lifetime
+                    // hazard closed at its smallest scope).
+                    crate::rotation::close_patch_window_for_failed_stage();
+                    ERR_INVALID_ARGUMENT
+                }
             }
         }
         // SYNTHOS-086 slice (c2c): rotate cell 1 onto the staged

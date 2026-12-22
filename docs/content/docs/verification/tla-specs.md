@@ -56,7 +56,16 @@ There are over 50 TLA+ specification files defining 115+ properties across the v
 | `ServiceRegistry.tla` | RegistrationUniqueness, LookupCorrectness | Named service registration and lookup for IPC endpoint discovery |
 | `NetControlPlane.tla` | AppliedOnlyByPolicy, AppliedPolicyWasRegistered, AppliedFromMember, FibBounded, Fib6Bounded, FibPartitioned, VrfSliceBounded, NaptBounded, VlanBounded | Router configuration authority: kernel-attested policy PID, session-gated forwarding, post-exit denial, per-VRF FIB partition, bounded IPv6/NAPT/VLAN tables |
 
+### Live Patching and Real Time
+
+| Specification | Key Properties | Description |
+|---|---|---|
+| `CellRotation.tla` | TypeOK, OneCellPerCoreSet, BootRequiresAck, RollbackRequiresGate, NoGuaranteeAcrossStall, DeadlinesSurviveRotation | Cell-rotation restart protocol: quiesce-ack gate, state reset, re-SIPI, channel drain, stability gate + rollback; the bounded-stall dimension (SYNTHOS-086 (e)): no RT deadline guarantee outstanding on the window's host CPU, no miss under an outstanding guarantee — negative controls: `AckGate = FALSE` (boot races the quiesce), `StallGate = FALSE` (the stall races an outstanding guarantee) |
+| `MonomerUpgrade.tla` | InFlightQueued, NoDanglingClients, ExactlyOnceService, SlotSoundness | Supervised monomer reincarnation: capability re-issue and exactly-once IPC across a version boundary (negative control: `Linger = FALSE`) |
+| `RTScheduler.tla` | NoHonestMiss (temporal), DemotionVacuity | Uniprocessor EDF with utilization admission and WCET-overrun demotion — the per-CPU theorem (unchanged by 088's partitioning; the composition note is in its header) |
+
 ### Boot and Initialization
+
 
 | Specification | Key Properties | Description |
 |---|---|---|

@@ -28,7 +28,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{ipc, process, rt};
+use libsynthos::{ipc, process, rt, ProcessId};
 
 /// Periods per good-citizen worker. 10 * 80 ticks = 8 s at 100 Hz —
 /// bounded so the standard boot test (60 s QEMU budget) stays safe.
@@ -71,19 +71,32 @@ pub extern "C" fn _start() -> ! {
     // SYNTHOS-088: the pin request (0xFF default for old-style
     // 17-byte configs — first-fit).
     let pin = if msg.data.len() > 17 { msg.data[17] as u64 } else { 0xFF };
+    // SYNTHOS-086 slice (e): the parent's pid (the DONE-handshake
+    // fix — is_alive is unsound for exited children: their PIDs
+    // get REUSED by later spawns (the d2 bug class; observed: the
+    // parent's bounded wait timed out on a reused live pid)).
+    let parent = ProcessId::new(msg.from);
 
     match role {
-        1 => overrunner(period, wcet, pin),
-        _ => good_citizen(period, wcet, pin),
+        1 => overrunner(period, wcet, pin, parent),
+        _ => good_citizen(period, wcet, pin, parent),
     }
 }
 
-fn good_citizen(period: u64, wcet: u64, pin: u64) -> ! {
+/// SYNTHOS-086 slice (e): the DONE handshake — the parent counts
+/// these instead of polling is_alive (PID reuse makes is_alive
+/// unsound for exited children).
+fn done(parent: ProcessId) -> ! {
+    let _ = ipc::send(parent, b"DONE");
+    process::exit(0)
+}
+
+fn good_citizen(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
     if rt::admit_pinned(period, wcet, pin).is_err() {
         process::debug_print(b"RT_WORKER_FAIL period=").ok();
         print_u64(period);
         process::debug_print(b" reason=admit_rejected\n").ok();
-        process::exit(1);
+        done(parent);
     }
 
     let mut misses: u64 = 0;
@@ -133,7 +146,7 @@ fn good_citizen(period: u64, wcet: u64, pin: u64) -> ! {
         process::debug_print(b" n_misses=0 max_late=").ok();
         print_u64(max_late);
         process::debug_print(b"\n").ok();
-        process::exit(0);
+        done(parent);
     } else {
         process::debug_print(b"RT_WORKER_FAIL period=").ok();
         print_u64(period);
@@ -142,18 +155,18 @@ fn good_citizen(period: u64, wcet: u64, pin: u64) -> ! {
         process::debug_print(b" max_late=").ok();
         print_u64(max_late);
         process::debug_print(b"\n").ok();
-        process::exit(1);
+        done(parent);
     }
 }
 
-fn overrunner(period: u64, wcet: u64, pin: u64) -> ! {
+fn overrunner(period: u64, wcet: u64, pin: u64, parent: ProcessId) -> ! {
     // Admit (small WCET), then violate it every period by spinning
     // without sleeping. The kernel's overrun demotion must kick the
     // task down to round-robin while the good citizens keep their
     // deadlines.
     if rt::admit_pinned(period, wcet, pin).is_err() {
         process::debug_print(b"RT_OVERRUNNER_FAIL admit_rejected\n").ok();
-        process::exit(1);
+        done(parent);
     }
 
     process::debug_print(b"RT_OVERRUNNER_ACTIVE\n").ok();
@@ -166,7 +179,7 @@ fn overrunner(period: u64, wcet: u64, pin: u64) -> ! {
     }
 
     process::debug_print(b"RT_OVERRUNNER_DONE\n").ok();
-    process::exit(0);
+    done(parent);
 }
 
 fn busy_work(iterations: u64) {
