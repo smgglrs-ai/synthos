@@ -69,7 +69,7 @@ const BADBOOT_POLY: &[u8] = include_bytes!("../../../../catalyst-badboot.poly");
 /// lifetime is exactly the patch chain's anyway. Build order
 /// (scripts/test-cells.sh): the probe poly is built BEFORE this
 /// crate compiles.
-const PROBE_POLY: &[u8] = include_bytes!("../../../rt_rotation_probe/rt_rotation_probe.poly");
+const PROBE_POLY: &[u8] = include_bytes!("../../../rt/rt_rotation_probe/rt_rotation_probe.poly");
 
 fn print(s: &[u8]) {
     process::debug_print(s).ok();
