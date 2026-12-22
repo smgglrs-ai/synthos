@@ -37,11 +37,11 @@ FLOOD_POLY="$PROJECT_ROOT/examples/spawn/flood_test/flood_test.poly"
 if [ $BUILD -eq 1 ]; then
     echo "Building bootloader..."
     (cd "$PROJECT_ROOT/bootloader-uefi" && \
-     PATH="$HOME/.rustup/toolchains/nightly-2026-05-31-x86_64-unknown-linux-gnu/bin:$PATH" \
+     PATH="$HOME/.rustup/toolchains/nightly-2026-12-21-x86_64-unknown-linux-gnu/bin:$PATH" \
      cargo build --release 2>&1 | grep -E "Compiling synthos-boot|Finished" || echo "  (cached)")
     echo "Building catalyst.poly..."
     (cd "$PROJECT_ROOT" && \
-     PATH="$HOME/.rustup/toolchains/nightly-2026-05-31-x86_64-unknown-linux-gnu/bin:$PATH" \
+     PATH="$HOME/.rustup/toolchains/nightly-2026-12-21-x86_64-unknown-linux-gnu/bin:$PATH" \
      cargo build --package catalyst 2>&1 | grep -E "Compiling catalyst|Finished" || echo "  (cached)")
     "$PROJECT_ROOT/tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link" \
         link "$PROJECT_ROOT/target/x86_64-synthos-catalyst/debug/catalyst" \
@@ -49,7 +49,7 @@ if [ $BUILD -eq 1 ]; then
     echo "Building flood test..."
     for PROG in flood_child flood_test; do
         (cd "$PROJECT_ROOT/examples/spawn/$PROG" && \
-         PATH="$HOME/.rustup/toolchains/nightly-2026-05-31-x86_64-unknown-linux-gnu/bin:$PATH" \
+         PATH="$HOME/.rustup/toolchains/nightly-2026-12-21-x86_64-unknown-linux-gnu/bin:$PATH" \
          cargo build --release --target ../../../x86_64-synthos-catalyst.json \
               -Z build-std=core,compiler_builtins \
               -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "error|Finished" || true)

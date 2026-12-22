@@ -19,7 +19,7 @@ repository = "https://github.com/fabiendupont/synthos"
 # Core dependencies for kernel development
 spin = "0.12"
 linked_list_allocator = "0.10"
-x86_64 = "0.15"
+x86_64 = { version = "0.16.0-rc.0", features = ["abi_x86_interrupt"] }
 uart_16550 = "0.6"
 pic8259 = "0.11"
 pc-keyboard = "0.9"

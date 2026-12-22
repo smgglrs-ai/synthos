@@ -65,7 +65,7 @@ dependencies = [
  "polymer-verify",
  "spin 0.12.0",
  "uart_16550",
- "x86_64",
+ "x86_64 0.16.0-rc.0",
 ]
 
 [[package]]
@@ -101,6 +101,12 @@ checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
 dependencies = [
  "thiserror",
 ]
+
+[[package]]
+name = "const_fn"
+version = "0.4.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "413d67b29ef1021b4d60f4aa1e925ca031751e213832b4b1d588fae623c05c60"
 
 [[package]]
 name = "cpufeatures"
@@ -381,7 +387,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d9a86c292b165f757e47e7fd66855def189b2564609bc4203727b27c33db22"
 dependencies = [
- "x86_64",
+ "x86_64 0.15.2",
 ]
 
 [[package]]
@@ -907,6 +913,18 @@ dependencies = [
  "bit_field",
  "bitflags",
  "rustversion",
+ "volatile",
+]
+
+[[package]]
+name = "x86_64"
+version = "0.16.0-rc.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "11c3c6a22235681979011629276e06d94bed726762bcc9b870f08f56a20c8e50"
+dependencies = [
+ "bit_field",
+ "bitflags",
+ "const_fn",
  "volatile",
 ]
 

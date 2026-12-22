@@ -22,7 +22,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly-2026-05-31
+          toolchain: nightly-2026-12-21
 
       - name: Install Kani
         run: |
@@ -133,7 +133,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly-2026-05-31
+          toolchain: nightly-2026-12-21
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -174,7 +174,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: nightly-2026-05-31
+          toolchain: nightly-2026-12-21
 
       - name: Install dependencies
         run: |

@@ -11,12 +11,19 @@ SynthOS builds from three separate workspaces: the kernel workspace (Catalyst an
 
 ```toml
 [toolchain]
-channel = "nightly-2026-05-31"
+channel = "nightly-2026-12-21"
 components = ["rust-src", "clippy", "rustfmt"]
 targets = ["x86_64-unknown-none"]
 ```
 
 The `rust-src` component is required because the kernel uses `build-std` to compile `core`, `alloc`, and `compiler_builtins` from source for the custom target.
+
+**Refresh policy** (adopted SYNTHOS-090, 2026-12-22): the nightly pin is
+bumped monthly or per-arc-boundary, whichever comes first. Each cycle:
+bump, full validation ladder (builds, host tests, gauntlets, Verus,
+Kani spot-check), re-baseline. Frequent small bumps keep the
+churn-fallout debt from accumulating — the rationale and the
+stable-feasibility analysis live in `docs/TOOLCHAIN_AUDIT.md`.
 
 **System packages.** The boot test script requires:
 

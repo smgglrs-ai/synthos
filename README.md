@@ -67,7 +67,7 @@ cd formal/tla && tlc -workers auto Scheduler_Interrupt_Atomicity.tla \
 
 ```bash
 # Rust nightly (pinned in rust-toolchain.toml)
-rustup toolchain install nightly-2026-05-31
+rustup toolchain install nightly-2026-12-21
 
 # QEMU + UEFI firmware
 sudo apt install qemu-system-x86 ovmf mtools dosfstools
