@@ -1179,10 +1179,23 @@ impl Scheduler {
         // route the task to a queue this instance never drains).
         let cpu = Self::cpu();
         let cell_id = crate::cells::cell_of_cpu(cpu);
+        let online = crate::acpi::cpu_count();
         let mut candidates = [usize::MAX; crate::acpi::MAX_CPUS];
         let mut n_cand = 0usize;
         if pin != crate::rt::RT_PIN_AUTO {
             let p = pin as usize;
+            // SYNTHOS-086 slice (e) BUG FOUND by the RT rotation
+            // probe: the pin's CELL check alone is unsound — the
+            // static topology map (cell_of_cpu) is smp-count
+            // independent, so at -smp 2 an explicit pin to CPU 2
+            // (cell 0 on the 2x2 map but NOT ONLINE) was ACCEPTED
+            // and the task STRANDED on a queue no CPU drains
+            // (observed: a probe worker silent forever in its
+            // sleep-wake loop). An offline CPU's queue must never
+            // receive a pinned task.
+            if p >= online {
+                return Err("Pin to a CPU that is not online");
+            }
             if p >= crate::acpi::MAX_CPUS || crate::cells::cell_of_cpu(p) != cell_id {
                 return Err("Pin outside the caller's cell");
             }
@@ -1190,11 +1203,14 @@ impl Scheduler {
             n_cand += 1;
         } else {
             // First-fit from the caller (locality), then the
-            // cell's remaining CPUs.
+            // cell's remaining CPUs. Offline CPUs are skipped
+            // (the stranding hazard above applies to first-fit
+            // too — a budget-forced fit onto an offline CPU's
+            // queue would strand the task identically).
             candidates[n_cand] = cpu;
             n_cand += 1;
             for c in 0..crate::acpi::MAX_CPUS {
-                if c != cpu && crate::cells::cell_of_cpu(c) == cell_id {
+                if c < online && c != cpu && crate::cells::cell_of_cpu(c) == cell_id {
                     candidates[n_cand] = c;
                     n_cand += 1;
                 }

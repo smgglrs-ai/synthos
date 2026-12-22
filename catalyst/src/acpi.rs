@@ -44,7 +44,19 @@ impl AcpiInfo {
 static mut ACPI_INFO: AcpiInfo = AcpiInfo::new();
 
 pub fn cpu_count() -> usize {
-    unsafe { ACPI_INFO.cpu_count }
+    // SYNTHOS-086 slice (e): host tests and Kani harnesses run
+    // with no ACPI parse — the static map's FULL topology stands
+    // in (all MAX_CPUS online), preserving the pre-(e) pin
+    // behavior under test (the cells::id() precedent).
+    #[cfg(any(kani, test))]
+    {
+        crate::acpi::MAX_CPUS
+    }
+
+    #[cfg(not(any(kani, test)))]
+    {
+        unsafe { ACPI_INFO.cpu_count }
+    }
 }
 
 pub fn get_cpu_info(index: usize) -> Option<CpuInfo> {

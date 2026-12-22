@@ -91,15 +91,37 @@ pub extern "C" fn _start() -> ! {
         }
 
         // (Re-)admit probe + classification of last period's
-        // pending miss (see the module header's heuristic).
-        match rt::admit_pinned(period, wcet, pin) {
-            Ok(()) => admitted = true,
-            Err(rt::RtError::PermissionDenied) => admitted = true, // already RT
-            Err(_) => admitted = false, // window open / no budget
-        }
+        // pending miss. The admit result is the EVIDENCE:
+        //   PermissionDenied ("already RT") => the task was
+        //     CONTINUOUSLY admitted — a pending miss was under an
+        //     outstanding guarantee: HARD.
+        //   Ok => the task was DEMOTED at some point (a fresh
+        //     admit only succeeds after a demotion) — the miss
+        //     overlapped a relinquished guarantee: SOFT.
+        //   anything else (the window's fail-closed refusal /
+        //     budget) => not admitted now: SOFT.
+        // (The Ok-as-soft rule is the run-1 fix: the first
+        //  post-window re-admit wrongly hardened the last
+        //  in-window miss — the demotion proves the guarantee
+        //  was gone. Residual one-period straddle ambiguity at
+        //  the window's OPEN boundary: recorded in the header.)
+        let continuously_admitted = match rt::admit_pinned(period, wcet, pin) {
+            Ok(()) => {
+                admitted = true;
+                false
+            }
+            Err(rt::RtError::PermissionDenied) => {
+                admitted = true; // already RT
+                true
+            }
+            Err(_) => {
+                admitted = false; // window open / no budget
+                false
+            }
+        };
         if pending_hard {
-            if admitted {
-                hard += 1; // still admitted through the miss: REAL
+            if continuously_admitted {
+                hard += 1; // guarantee outstanding through the miss
             } else {
                 soft += 1; // demoted at some point: guarantee gone
             }
