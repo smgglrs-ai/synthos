@@ -220,12 +220,16 @@ grep -q "RT_ROTATION_PROBE_FAIL" "$SERIAL" \
     && fail "the probe reported a failure"
 
 # ---- the workers' reports ----
-# Exactly two worker reports on the 2x2 topology (one per cell-0
-# CPU; a SKIP means a pin was refused — the topology is wrong).
-N_REPORTS=$(grep -c "RT_ROTATION_WORKER pin=" "$SERIAL" || true)
-if [ "$N_REPORTS" -ne 2 ]; then
+# The two cell-0 pins must both report (one worker per CPU; the
+# report is printed twice per worker — the 089 line-atomicity
+# interleave — so the COUNT is per-pin presence, not lines).
+if ! grep -q "RT_ROTATION_WORKER pin=0 " "$SERIAL"; then
     grep -E "RT_ROTATION_WORKER|RT_ROTATION_SKIP" "$SERIAL" || true
-    fail "expected exactly 2 probe worker reports on -smp 4, found $N_REPORTS"
+    fail "the pin-0 probe worker never reported (spawn/admit failure?)"
+fi
+if ! grep -q "RT_ROTATION_WORKER pin=2 " "$SERIAL"; then
+    grep -E "RT_ROTATION_WORKER|RT_ROTATION_SKIP" "$SERIAL" || true
+    fail "the pin-2 probe worker never reported (spawn/admit failure?)"
 fi
 grep -q "RT_ROTATION_SKIP" "$SERIAL" \
     && fail "a probe worker skipped its pin (wrong topology or admit failure)"
