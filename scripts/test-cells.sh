@@ -374,7 +374,8 @@ for lat in $(grep -oE "RT_WORKER_FAIL period=[0-9]+ n_misses=[0-9]+ max_late=[0-
         grep "RT_WORKER_FAIL" "$SERIAL"
         fail "a cell-0 RT worker's lateness exceeded the TCG-scaled storm tolerance (isolation or EDF broken?)"
     fi
-donegrep -q "RT_TEST_FAIL" "$SERIAL" && fail "the rt_edf_test parent reported spawn/wait failure"
+done
+grep -q "RT_TEST_FAIL" "$SERIAL" && fail "the rt_edf_test parent reported spawn/wait failure"
 # HONEST SCOPE (recorded): the strict "cell-0 RT deadlines met
 # DURING a rotation window" overlap is NOT asserted — rt_edf_test's
 # ~9s worker run completes before the patch agent's 1.2MB staging
