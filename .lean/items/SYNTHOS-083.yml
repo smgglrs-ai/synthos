@@ -244,6 +244,70 @@ notes: |
       boundary of that claim — the same shape as the base cfg's
       recorded "with small periods the overrun excess can exceed
       the 5% margin" boundary).
+  - 2026-12-23: SLICE (b) VALIDATION LADDER (all local, all in the
+    agent's foreground):
+    - BUILDS: normal kernel (test-catalyst-boot.sh via the RT
+      gauntlet's health gate, "ALL TESTS PASSED" 3x), gen2 +
+      badboot (test-cells.sh builds + runs both through the full
+      rotation/rollback chain, 2x), rt-test-topology (the hetero
+      phase's separate .poly build).
+    - HOST TESTS: run-tests.sh green (34 + 5 + 1 + 50 across the
+      crates; includes the two new boundary tests).
+    - VERUS: full run-verus.sh — 278 obligations, 0 errors
+      (71+27+11+20+83+17+10+39; rt_model 83 = 81 + the two new
+      composition fns; the first draft missed admit's
+      overflow-guard conjunct — Verus caught it). The typed_pool
+      drift warning is PRE-EXISTING (typed_pool.rs was never in
+      verus-verified).
+    - TLC: RTScheduler.cfg 151,949/79,871 states, depth 20, 0
+      violations — BYTE-IDENTICAL to the recorded 082/083-a
+      regression numbers, re-verified after the model change (the
+      AllowRelease=FALSE/SporadicGuard=TRUE pins are vacuous);
+      RTScheduler-hetero.cfg 1,165/682 GREEN;
+      RTScheduler-negative.cfg still violates as designed;
+      RTScheduler-migrate.cfg 16,780,880/4,392,900, depth 22, 0
+      violations (~12 min); RTScheduler-migrate-negative.cfg
+      violates NoHonestMiss via the cycling attack (same
+      constants as the green positive — the clamp is
+      load-bearing).
+    - RT GAUNTLET PHASE 1: GREEN 2 of 3 runs (3/3 workers zero
+      misses, overrunner demoted, max_late <= 3). ONE run failed
+      under AMBIENT HOST LOAD ~12 (n_misses=3, late=5-6 — the
+      dispatch-jitter class; the host runs other workloads
+      tonight incl. the fishtank-adjacent processes; matches the
+      083-a recorded host-instability family). Immediate reruns
+      green.
+    - HETERO PHASE 3: GREEN — RT_HETERO_MASK_FAST_OK,
+      RT_HETERO_READMIT_COOLDOWN_REFUSED (the deployed clamp,
+      live), RT_HETERO_MASK_SLOW_REJECTED (post-cooldown, the
+      pure class arithmetic), RT_HETERO_MIGRATE_READMIT_OK (the
+      equivalence witness), RT_HETERO_REJECTED_ON_SLOW, the
+      fast-pinned good citizen zero misses,
+      RT_HETERO_TEST_COMPLETE.
+    - CELLS GAUNTLET: 2x CONSECUTIVE GREEN (full rotation chain
+      incl. gen2/badboot builds, RT gates firing both stagings,
+      RT_ROTATION_PROBE_DONE, hard=1 <= the recorded boot-storm
+      tolerance of 2). REGRESSION CHECK on the hard=1: the
+      cooldown CANNOT create hard misses mechanistically (a hard
+      miss requires the worker admitted-and-missed; the cooldown
+      only extends the NOT-admitted window, and the migrant —
+      the cell-1 RT load — never releases and its detach path
+      bypasses rt_release entirely, so no cooldown is ever set
+      for it); the <=2 tolerance exists precisely because
+      boot-storm hard misses were observed pre-change (088
+      doctrine). PRISTINE-MAIN EVIDENCE (git-history proof, the
+      house rule): a fresh worktree at the branch point b70983d
+      failed the cells gauntlet 2/2 on the TIMING assertion "the
+      admission-aware rotation gate never fired (cell-1 RT load
+      missing)" — the migrant-vs-agent race under TCG, the
+      recorded intermittent family (083-a: pristine main failed
+      gauntlets on this host "earlier and just as repeatedly") —
+      while the branch passed 2/2 in the warm checkout. The
+      strict rotation gauntlet was NOT run (out of the required
+      ladder; the 083-a evidence stands: pre-existing
+      TCG-timing instability on this host for pristine main
+      too).
+    - ZOLA: docs build clean (29 pages, 0 orphan).
   - 2026-12-22: SLICE (a) DONE — implemented on branch synthos-083-a
     (cut from main @ 26c683f), commits 1dbd1d1 + the docs/ledger
     follow-up. LANDED:
