@@ -647,6 +647,30 @@ fn start_scheduler() -> ! {
             unsafe { scheduler::perform_context_switch(None, pid) }
         }
         _ => {
+            // SYNTHOS-086 slice (e) — ROOT CAUSE of the recorded
+            // -smp 3/4 boot instability (088 audit §10.8's "open
+            // in-cell race blocks two-CPUs-per-cell execution"):
+            // with TWO CPUs in cell 0, the sibling core's schedule
+            // loop (open since 087's enable_scheduling, which runs
+            // BEFORE start_scheduler) can dispatch the first user
+            // process BEFORE the BSP reaches here — the BSP then
+            // finds the ready queue empty (the process is CURRENT
+            // on the sibling) and treated a race it lost as a fatal
+            // configuration error. The BSP instead JOINS THE IDLE
+            // PATH: the tick wakes blocked processes and
+            // idle_wait_for_switch dispatches them (the same loop
+            // every post-boot idle uses; never returns). The loud
+            // exit stays for the genuine single-CPU-per-cell
+            // nothing-runnable case (a broken boot config must
+            // still fail fast).
+            let cell0_two_cpus = (0..crate::acpi::MAX_CPUS)
+                .filter(|&c| crate::cells::cell_of_cpu(c) == 0)
+                .filter(|&c| c < crate::acpi::cpu_count().max(1))
+                .count()
+                > 1;
+            if cell0_two_cpus {
+                crate::scheduler::idle_wait_for_switch();
+            }
             kprint::print_str("ERROR: No processes to run\n\r");
             exit_qemu(ExitCode::Failed);
         }

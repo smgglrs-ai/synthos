@@ -84,6 +84,7 @@ pub extern "C" fn _start() -> ! {
 
     let mut hard: u64 = 0;
     let mut soft: u64 = 0;
+    let mut max_late: u64 = 0;
     let mut pending_hard = false;
     let mut admitted = true;
     let mut periods: u64 = 0;
@@ -140,6 +141,9 @@ pub extern "C" fn _start() -> ! {
         process::sleep(period);
         let wake = process::get_time();
         let late = wake.saturating_sub(deadline);
+        if late > max_late {
+            max_late = late;
+        }
         if late > MISS_TOLERANCE_TICKS {
             if admitted {
                 pending_hard = true; // classified next period
@@ -162,6 +166,8 @@ pub extern "C" fn _start() -> ! {
     print_u64(soft);
     process::debug_print(b" total=").ok();
     print_u64(hard + soft);
+    process::debug_print(b" max_late=").ok();
+    print_u64(max_late);
     process::debug_print(b"\n").ok();
     // DONE handshake (is_alive is unsound for exited children —
     // PID reuse; the d2 bug class).

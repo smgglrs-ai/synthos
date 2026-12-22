@@ -140,7 +140,13 @@ pub extern "C" fn _start() -> ! {
             process::debug_print(b"RT_ROT_PROBE_TIMEOUT children\n").ok();
             process::exit(1);
         }
-        process::sleep(5);
+        // yield_now (NOT sleep): a sleeping parent is IDLE-eligible
+        // — with the workers exiting right after their DONE, the
+        // primer's only_idle_remain shutdown signal can end the
+        // boot INSIDE this wait's sleep gap (observed: PROBE_DONE
+        // never printed, QEMU exited, workers' reports landed).
+        // Staying runnable holds the boot open until we finish.
+        process::yield_now();
     }
 
     process::debug_print(b"RT_ROTATION_PROBE_DONE\n").ok();

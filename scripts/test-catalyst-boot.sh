@@ -249,6 +249,18 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         done
     done
 
+    # User programs (shell, ping, arp, ifconfig)
+    for dir in "$PROJECT_ROOT"/programs/*/; do
+        name=$(basename "$dir")
+        poly="$dir/${name}.poly"
+        if [ -f "$poly" ]; then
+            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly" 2>/dev/null && \
+                echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
+        fi
+    done
+    fi
+    # (end SYNTHOS_RT_ROTATION_STRICT quiet-disk gate)
+
     # SYNTHOS-086 slice (c2c): the PATCH AGENT (stages the signed
     # gen2 image + requests the patched rotation). Added as a
     # dedicated line — NOT via the live-upgrade dir glob, which
@@ -286,19 +298,8 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                 "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" 2>/dev/null && \
                 echo "    rogue.poly" || echo "    SKIP: rogue.poly (synthfs-tool error)"
         fi
+        $SYNTHFS_TOOL list "$TMPDIR/test-disk.raw" 2>/dev/null | grep -E "Catalog|patch_agent|rogue|migrant" | head -6
     fi
-
-    # User programs (shell, ping, arp, ifconfig)
-    for dir in "$PROJECT_ROOT"/programs/*/; do
-        name=$(basename "$dir")
-        poly="$dir/${name}.poly"
-        if [ -f "$poly" ]; then
-            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}.poly" "$poly" 2>/dev/null && \
-                echo "    ${name}.poly" || echo "    SKIP: ${name}.poly (synthfs-tool error)"
-        fi
-    done
-    fi
-    # (end SYNTHOS_RT_ROTATION_STRICT quiet-disk gate)
 else
     echo "synthfs-tool not found, creating empty disk"
     dd if=/dev/zero of="$TMPDIR/test-disk.raw" bs=1M count=16 2>&1 > /dev/null
