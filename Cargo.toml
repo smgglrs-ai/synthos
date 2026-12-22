@@ -19,7 +19,12 @@ repository = "https://github.com/fabiendupont/synthos"
 # Core dependencies for kernel development
 spin = "0.12"
 linked_list_allocator = "0.10"
-x86_64 = { version = "0.16.0-rc.0", features = ["abi_x86_interrupt"] }
+# step_trait: Kani 0.69 passes --cfg kani to ALL crates, so x86_64's
+# own #[cfg(kani)] proof modules compile during verification; they
+# reference the Step impls this feature gates (E0433 otherwise).
+# Inert for normal builds: the Step impls it enables are dead code
+# for the kernel (never monomorphized into the binary).
+x86_64 = { version = "0.16.0-rc.0", features = ["abi_x86_interrupt", "step_trait"] }
 uart_16550 = "0.6"
 pic8259 = "0.11"
 pc-keyboard = "0.9"
@@ -49,6 +54,14 @@ panic = "abort"
 panic = "abort"
 lto = true
 codegen-units = 1
+
+[patch.crates-io]
+# Vendored: x86_64 0.15.2 (via pic8259) with its #[cfg(kani)] proof
+# modules stripped — they do not compile under Kani 0.69 + the pinned
+# nightly. See vendor/README.md. Version-scoped: the workspace's
+# direct 0.16.0-rc.0 dependency is unaffected (patch entries only
+# override requirements the patched version satisfies).
+x86_64 = { path = "vendor/x86_64-0.15.2" }
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }

@@ -6,7 +6,15 @@
 
 set -e
 
-EXPECTED_KANI_VERSION="0.67.0"
+# Kani-0.69 enablement (2026-12-22): see scripts/run-kani.sh — prefer
+# the source-built install when present, else keep 0.67.0 compat.
+if [ -d "$HOME/kani-src-root/kani-0.69.0/bin" ]; then
+    export KANI_HOME="${KANI_HOME:-$HOME/kani-src-root}"
+    export PATH="$KANI_HOME/kani-0.69.0/bin:$PATH"
+    EXPECTED_KANI_VERSION="0.69.0"
+else
+    EXPECTED_KANI_VERSION="0.67.0"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -138,7 +146,38 @@ if [ $# -eq 0 ]; then
         echo "STOP-SWEEP present before start — refusing to run. Remove it and re-invoke." >&2
         exit 1
     fi
-    run_capped cargo kani -p catalyst
+    # Kani-0.69 sweep invocation notes (2026-12-22 enablement):
+    #
+    # 1. SERIAL: the standing shared-machine directive. This cargo
+    #    plugin's --jobs help documents "omit the flag entirely to
+    #    run sequentially (i.e. one thread)" — the 0.69 release-note
+    #    "verify harnesses in parallel by default" applies to the new
+    #    autoharness mode, not the classic cargo-kani path. We do NOT
+    #    pass -j; if a future Kani flips the default, add explicit
+    #    `--jobs 1` here (and check the sweep log's startup banner).
+    #
+    # 2. UNWIND: Kani 0.69 has NO implicit default unwind bound (0.67
+    #    defaulted to 10). Without an explicit bound, CAS-loop
+    #    harnesses (the pml4 share-count precedent) DIVERGE — the
+    #    fishtank probe unwound past 439 iterations in 46 min (kani-src
+    #    logs, 2026-12-22). --default-unwind 10 restores the
+    #    0.67-equivalent sweep profile (validated: the bounded pml4
+    #    run verified in 139 s where the unbounded run diverged).
+    #    Harnesses needing more carry their own #[kani::unwind(n)],
+    #    which overrides the default; anything that legitimately needs
+    #    >10 default unwind fails its unwinding assertion LOUDLY and
+    #    gets recorded, which is the desired behavior (the
+    #    kernel_tables.rs alloc_slice note's "8192" guidance applies
+    #    only if a harness ever exercises a >10-iteration zeroing
+    #    loop at kani time — none does today).
+    #
+    # 3. GLOBAL ASM: catalyst contains core::arch::global_asm! (the
+    #    SYNTHOS-088 finding — without the bypass, cargo-kani refuses
+    #    to build the crate). The single-harness path in run-kani.sh
+    #    already passes this; the sweep must too.
+    run_capped cargo kani -p catalyst \
+        --default-unwind "${KANI_DEFAULT_UNWIND:-10}" \
+        -Z unstable-options --ignore-global-asm
 else
     echo "Running: cargo kani -p catalyst $@"
     run_capped cargo kani -p catalyst "$@"

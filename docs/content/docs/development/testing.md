@@ -102,6 +102,13 @@ Kani exhaustively checks all inputs within specified bounds using CBMC. Uses `./
 
 Kani harnesses use `#[cfg(kani)]` sections with reduced constant bounds (e.g., `MAX_SLOTS=8` instead of 256). The harnesses coexist with Verus specs in the same source files.
 
+#### Kani version and unwind policy
+
+The current Kani is **0.69.0**, built from source against the repo-pinned nightly (`rust-toolchain.toml`) and installed under `~/kani-src-root/` (host-local; `scripts/run-kani.sh` and `scripts/run-kani-catalyst.sh` pick it up automatically and fall back to the crates.io 0.67.0 install on hosts without it). Two 0.69 behaviors matter for sweeps:
+
+- **No implicit default unwind bound.** 0.67 defaulted to 10; 0.69 defaults to unbounded, which makes CAS-loop harnesses (the `verify_pml4_share_count_protocol` precedent) diverge in symex. The scripts pin `--default-unwind 10` (overridable via `KANI_DEFAULT_UNWIND`); harnesses that must not rely on the default carry an explicit `#[kani::unwind(n)]`.
+- **`--cfg kani` is passed to every crate** in the graph, so upstream dependencies' own `#[cfg(kani)]` proof modules compile during verification. The workspace `x86_64` dependency enables that crate's `step_trait` feature, and the transitive `x86_64 0.15.2` (via `pic8259`) is vendored under `vendor/x86_64-0.15.2` with its proof module stripped — see `vendor/README.md`. Neither change affects normal (non-Kani) builds.
+
 ### How they complement each other
 
 | Aspect | Kani | Verus |
