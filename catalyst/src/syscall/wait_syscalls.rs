@@ -3,7 +3,7 @@
 //! Blocks a process until any of its declared event sources (IPC, IRQ) fires.
 //! In deterministic mode, returns the highest-priority ready event.
 
-use super::numbers::{ERR_INVALID_ARGUMENT, ERR_OUT_OF_RESOURCES};
+use super::numbers::ERR_INVALID_ARGUMENT;
 use crate::scheduler::{
     WaitEventKind, WaitEventSource, WaitEventsState, WaitEventResult, WaitMode,
     MAX_WAIT_SOURCES,
@@ -71,12 +71,12 @@ pub fn sys_wait_events(src_ptr: u64, count: u64, mode: u64, result_ptr: u64) -> 
         return 0;
     }
 
-    // Phase 2: Nothing ready — save result_ptr and block
-    wait.result_ptr = result_ptr;
-    if let Err(_) = crate::scheduler::install_wait_and_block(pid, wait) {
-        return ERR_INVALID_ARGUMENT;
-    }
-
+    // SYNTHOS-088 (multi-AP cells): install the re-entry context
+    // BEFORE the block (see sys_receive's comment) — the block
+    // inside install_wait_and_block makes this process
+    // requeueable; the sibling core can resume it before a
+    // post-block save finishes.
+    //
     // Save context for re-entry: on wakeup, syscall re-executes,
     // hits the take_fired_event check at the top, and returns.
     unsafe {
@@ -89,12 +89,19 @@ pub fn sys_wait_events(src_ptr: u64, count: u64, mode: u64, result_ptr: u64) -> 
         crate::scheduler::update_context(pid, ctx);
     }
 
-    match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next) => {
-            unsafe { crate::scheduler::perform_context_switch(None, next) }
-        }
-        _ => crate::scheduler::idle_wait_for_switch(),
+    // Phase 2: Nothing ready — save result_ptr and block
+    wait.result_ptr = result_ptr;
+    if let Err(_) = crate::scheduler::install_wait_and_block(pid, wait) {
+        return ERR_INVALID_ARGUMENT;
     }
+
+    // SYNTHOS-088: pivot STRAIGHT to the idle path — the
+    // block above already made this process requeueable, and
+    // every instruction still executed on its kernel stack is a
+    // window the sibling core can smash by resuming it. The
+    // pivot happens inside idle_wait_for_switch before any
+    // further stack use; the idle loop schedules immediately.
+    crate::scheduler::idle_wait_for_switch()
 }
 
 /// Scan all event sources for ready events (non-blocking).

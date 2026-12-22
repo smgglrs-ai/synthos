@@ -105,14 +105,14 @@ pub fn migrate_process(pid: u64) -> Result<(), &'static str> {
 /// ONCE (magic cleared) so a second boot of the same image
 /// never double-registers.
 pub fn intake() {
-    let rec = match crate::shared_region::migration_take() {
+    // SYNTHOS-088: ATOMIC consume — two APs of the same cell
+    // race their ap_init intake on a multi-AP cell; the magic's
+    // compare_exchange makes the consume single-shot (the old
+    // check-then-clear pair left a double-registration window).
+    let snapshot = match crate::shared_region::migration_take_atomic() {
         Some(r) => r,
-        None => return, // no migrant this rotation
+        None => return, // no migrant this rotation (or lost the race)
     };
-    // Copy out before consuming (the slot is shared memory; the
-    // record is small and Copy).
-    let snapshot = unsafe { core::ptr::read(rec as *const _ as *const crate::shared_region::MigrationRecord) };
-    crate::shared_region::migration_consume();
 
     if crate::scheduler::register_migrated(&snapshot).is_err() {
         log_info!("CELL 1: migration intake REFUSED (pid ");

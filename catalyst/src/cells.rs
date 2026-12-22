@@ -8,16 +8,18 @@
 //! statics, so that cells instantiate over disjoint memory with
 //! zero further restructuring.
 //!
-//! ## Static topology (slice (b))
+//! ## Static topology (SYNTHOS-088: partitioned 2x2)
 //!
-//! The CPU -> cell map is a compile-time constant: the BSP is
-//! cell 0, every AP is cell 1. This is deliberately static —
-//! dynamic cell creation is permanently out of scope for
-//! provability (see the item). Slice (b) semantics with the
-//! standard `-smp 2` boot: CPU 0 = cell 0 (all user processes,
-//! devices, capability authority), CPU 1 = cell 1 (own scheduler,
-//! own tables, own tick counter — runs nothing until slice (c)
-//! gives it work, which is exactly the partitioning demo).
+//! The CPU -> cell map is a compile-time constant: cell 0 owns
+//! CPUs {0,1}, cell 1 owns CPUs {2,3} (`-smp 4`). This is
+//! deliberately static — dynamic cell creation is permanently out
+//! of scope for provability (see the item). The pre-088 map
+//! (BSP = cell 0, every AP = cell 1) is GONE: on `-smp 2` both
+//! CPUs now land in cell 0 and cell 1 does not exist —
+//! kernel_main's cell-1 gauntlet blocks are gated on
+//! [`cell_has_cpus`], and every standard `-smp 2` boot exercises
+//! the in-cell multi-CPU scheduling world
+//! (docs/AP_SCHEDULING_AUDIT.md §10).
 //!
 //! Per-cell memory grants (slice (b)): the kernel-tables region
 //! is split per cell — see `kernel_tables`. The frame allocator
@@ -38,12 +40,60 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicU8, AtomicUsize
 /// constant change plus a region split, nothing structural.
 pub const MAX_CELLS: usize = 2;
 
-/// Static CPU -> cell topology (slice (b)): BSP = cell 0, APs =
-/// cell 1. A compile-time constant map — the provability story
-/// depends on it never changing at runtime.
+/// SYNTHOS-088: CPUs per cell in the 2x2 partitioned topology.
+/// The per-CPU EDF queues, budgets, and pins are indexed by the
+/// GLOBAL cpu id (each cell's Scheduler only ever sees its own
+/// CPUs' indices — equivalent to cell-local indexing, simpler to
+/// bound: MAX_CPUS).
+pub const CPUS_PER_CELL: usize = 2;
+
+/// Static CPU -> cell topology — SYNTHOS-088: PARTITIONED 2x2.
+/// A compile-time constant map — the provability story depends
+/// on it never changing at runtime.
+///
+/// MAPPING CHOICE (INTERLEAVED, {cell 0 = {0,2}, cell 1 = {1,3}}
+/// — a documented deviation from the item's contiguous
+/// {0,1}/{2,3}): at `-smp 4` both cells host TWO CPUs (the 088
+/// property's requirement), while at `-smp 2` the boot keeps the
+/// SYNTHOS-087-audited ONE-CPU-PER-CELL world (cell 0 = {0},
+/// cell 1 = {1}) — every standard gauntlet boots -smp 2. The
+/// contiguous map would place BOTH -smp 2 CPUs in cell 0 — the
+/// in-cell parallel world, which the 088 work's open race
+/// currently blocks (docs/AP_SCHEDULING_AUDIT.md §10.8: the
+/// stack-lifetime bug family; three instances fixed, one open).
+/// kernel_main's cell-1 gauntlet blocks are gated on cell 1
+/// having CPUs (`cell_has_cpus`).
 #[inline]
 pub const fn cell_of_cpu(cpu: usize) -> usize {
-    if cpu == 0 { 0 } else { 1 }
+    // cpu % MAX_CELLS is already < MAX_CELLS; the guard keeps
+    // the map total if MAX_CELLS is ever raised past 2.
+    let c = cpu % MAX_CELLS;
+    if c > MAX_CELLS - 1 {
+        MAX_CELLS - 1
+    } else {
+        c
+    }
+}
+
+/// SYNTHOS-088: does a (possibly not-yet-started) cell own at
+/// least one CPU of the running system? The boot-time cell
+/// gauntlet blocks (ping / stall / rotation / migration) run only
+/// when cell 1 exists — on `-smp 2` with the 2x2 map it does not.
+pub fn cell_has_cpus(cell_id: usize) -> bool {
+    if cell_id >= MAX_CELLS {
+        return false;
+    }
+    (cell_id..crate::acpi::cpu_count().max(1)).step_by(MAX_CELLS).next().is_some()
+}
+
+/// SYNTHOS-088: the CPUs of a cell present in THIS boot
+/// (interleaved map: cell c owns {c, c + MAX_CELLS} among the
+/// ACPI-discovered CPUs — at -smp 2 each cell has one CPU, at
+/// -smp 4 two).
+pub fn cell_cpus(
+    cell_id: usize,
+) -> core::iter::StepBy<core::ops::Range<usize>> {
+    (cell_id..crate::acpi::cpu_count().max(1)).step_by(MAX_CELLS)
 }
 
 /// Page-table frames in the PT pool (share-count array size).
@@ -127,6 +177,26 @@ impl Cell {
             pt_alloc_count: AtomicUsize::new(0),
             share_counts: [AU16; PT_FRAMES],
         }
+    }
+
+    /// SYNTHOS-088: force every cell mutex FREE — the rotation
+    /// reset's abandonment step (see reset_cell_for_rotation).
+    /// Only valid against a QUIESCED cell (all its CPUs acked and
+    /// halted; nothing can race the write). Must stay in sync
+    /// with the Cell field list.
+    pub fn abandon_locks(&self) {
+        self.scheduler.force_unlock();
+        self.ipc.force_unlock();
+        self.mem_cap_table.force_unlock();
+        self.io_cap_table.force_unlock();
+        self.service_registry.force_unlock();
+        self.policy_server_pid.force_unlock();
+        self.patch_authority_pid.force_unlock();
+        self.ramfs.force_unlock();
+        self.fd_table.force_unlock();
+        self.vma_table.force_unlock();
+        self.frame_allocator.force_unlock();
+        self.pt_frame_allocator.force_unlock();
     }
 }
 
@@ -282,6 +352,11 @@ pub fn device_owner(vector: u8) -> usize {
 /// default to cell 0; this is the only way a device moves. A
 /// device already owned by a different cell cannot be reassigned
 /// — ownership is immutable after transfer.
+/// No caller yet: device transfer is 085 slice (d) future work
+/// (every device is still boot-assigned to cell 0). The
+/// authority-gated transfer path is exercised by no gauntlet —
+/// kept as the API of record.
+#[allow(dead_code)]
 pub fn assign_device(vector: u8, cell_id: usize) -> Result<(), &'static str> {
     if crate::cells::id() != 0 {
         return Err("only the authority (cell 0) assigns devices");
@@ -348,8 +423,13 @@ static HEALTH: HealthState = HealthState {
 
 /// Sample every cell's heartbeat. Called from cell 0's timer tick
 /// (the authority monitors); other cells' ticks skip it.
+/// SYNTHOS-088: cell 0 now has TWO CPUs — only the BSP CORE
+/// samples (the per-CPU gate keeps the monitor's evidence counts
+/// and sampling cadence identical to the one-CPU-per-cell era;
+/// both cell-0 CPUs would otherwise double-sample and print
+/// duplicate ONLINE/STALLED lines).
 pub fn sample_health() {
-    if id() != 0 {
+    if crate::per_cpu::current_cpu_id() != 0 {
         return;
     }
     let n = HEALTH.tick_mod.fetch_add(1, Ordering::Relaxed);
@@ -357,6 +437,13 @@ pub fn sample_health() {
         return;
     }
     for c in 1..MAX_CELLS {
+        // SYNTHOS-088: a cell with no CPUs in this boot (the 2x2
+        // map at -smp 2) has no heartbeat to sample — declaring
+        // it STALLED would be a false positive on every standard
+        // boot.
+        if !cell_has_cpus(c) {
+            continue;
+        }
         // SYNTHOS-086 slice (c2a): non-authority cells publish
         // their heartbeat to the SHARED slot (the authority cannot
         // read a replacement image's statics after a rotation —
@@ -438,15 +525,36 @@ pub fn reset_cell_for_rotation(cell_id: usize) -> Result<(), &'static str> {
     }
 
     // Quiesce gate: the caller must have received the rotation
-    // ack BEFORE calling this (protocol-level evidence; the gate
-    // itself lives in the supervisor sequence).
+    // ack AND the per-CPU quiesce acks from every CPU of this
+    // cell BEFORE calling this (protocol-level evidence; the
+    // gates live in the supervisor sequence — see rotation.rs).
     CELL_TABLES_READY[cell_id].store(false, Ordering::Release);
     CELL_TABLES_INIT_DONE[cell_id].store(false, Ordering::Release);
     HEALTH.status[cell_id].store(0, Ordering::Relaxed); // NeverSeen
     HEALTH.stale_for[cell_id].store(0, Ordering::Relaxed);
     CELLS[cell_id].tick_count.store(0, Ordering::Relaxed);
     crate::kernel_tables::reset_region(cell_id);
-    crate::smp::reset_ap_started(cell_id);
+    // SYNTHOS-088: multi-AP cells — reset the boot-done flag of
+    // EVERY CPU of the cell (was AP_STARTED[cell_id], valid only
+    // when cpu 1 == cell 1).
+    for cpu in cell_cpus(cell_id) {
+        crate::smp::reset_ap_started(cpu);
+    }
+    // SYNTHOS-088: clear the shared-region coordination slots
+    // (quiesce/dark requests) so the replacement incarnation is
+    // never poised against a stale request. The per-CPU ACK
+    // slots stay (generation-stamped — the next rotation's
+    // generation differs).
+    crate::shared_region::clear_cell_coordination(cell_id);
+    // SYNTHOS-088: a quiesced core may have been INIT-reset
+    // MID-CRITICAL-SECTION (the tick-context quiesce cannot know
+    // what its interrupted context held) — its "held" mutex words
+    // are abandoned state. A same-image rotation reuses these
+    // statics; a stale word would wedge the first scheduler
+    // lock() forever. Force every cell mutex free — the same
+    // wholesale-abandonment argument as the tables reset (the
+    // quiesce-ack gate guarantees no CPU of this cell runs).
+    CELLS[cell_id].abandon_locks();
 
     // SYNTHOS-086 slice (c2a): write the rotation handoff — the
     // replacement image's early AP path installs its CELLS[cell_id]

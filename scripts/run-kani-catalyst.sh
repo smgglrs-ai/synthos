@@ -57,6 +57,10 @@ run_capped() {
     nice -n 19 setsid "$@" &
     local pgid=$!
     (
+        # STARTUP RACE (found 2026-12-22): the first kill -0 can
+        # fire before setsid(2) creates the group — the watchdog
+        # would exit without ever polling (the silent no-cap bug).
+        sleep 1
         while kill -0 "-$pgid" 2>/dev/null; do
             # Clean stop (shared-machine courtesy): touch
             # ~/STOP-SWEEP on this host and the sweep exits at
@@ -69,7 +73,9 @@ run_capped() {
                 kill -KILL -- "-$pgid" 2>/dev/null
                 break
             fi
-            local total_kb
+            # NOTE: no `local` here — the subshell is not a
+            # function scope (defensive; some bash versions
+            # error and kill the subshell).
             total_kb=$(ps -o rss= -g "$pgid" 2>/dev/null | awk '{s+=$1} END {print s+0}')
             if [ "$((total_kb * 1024))" -gt "$limit_bytes" ]; then
                 echo "Kani watchdog: process group exceeded ${KANI_MEM_LIMIT:-32G} (${total_kb} KB RSS) — killing (shared-machine policy)" >&2

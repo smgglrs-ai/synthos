@@ -248,6 +248,20 @@ impl<T> TrackedMutex<T> {
             }
         })
     }
+
+    /// SYNTHOS-088: force the lock word FREE, abandoning whatever
+    /// critical section a (now INIT-reset) CPU held. The rotation
+    /// reset's wholesale-abandonment step (cells::Cell::
+    /// abandon_locks) — NEVER a general-purpose unlock: valid only
+    /// against a quiesced cell whose CPUs can never touch the word
+    /// again. Same-image rotations reuse these statics; a stale
+    /// held word would wedge the replacement's first lock().
+    pub fn force_unlock(&self) {
+        // SAFETY: the caller guarantees no CPU can hold or be
+        // waiting on this lock (the cell is quiesced). Resetting
+        // the word to "free" cannot orphan a live guard.
+        unsafe { self.inner.force_unlock() };
+    }
 }
 
 unsafe impl<T: Send> Sync for TrackedMutex<T> {}

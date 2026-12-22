@@ -198,7 +198,16 @@ if [ -x "$SYNTHFS_TOOL" ]; then
                       examples/heap examples/services examples/drivers \
                       examples/filesystem examples/storage \
                       examples/security examples/network examples/display \
-                      examples/manifest examples/input examples/shm"
+                      examples/manifest examples/input examples/shm \
+                      examples/rt"
+    # SYNTHOS-088: examples/rt is back ON the cells disk — the
+    # within-rotation RT evidence (cell-0 RT workers meeting
+    # deadlines THROUGH the cell-1 rotations + rollback) needs RT
+    # load running while the rotations happen. The 086-era
+    # exclusion targeted the SPAWN-STORM programs (flood/churn/
+    # spawn); rt_edf_test is 4 small workers with spawn retry —
+    # the agent keeps its disk-scan priority (added above, before
+    # the examples loop).
     else
         EXAMPLE_DIRS="examples/stress examples/memory examples/capabilities \
                       examples/heap examples/services examples/drivers \
@@ -210,6 +219,13 @@ if [ -x "$SYNTHFS_TOOL" ]; then
         for poly in "$PROJECT_ROOT"/$dir/*/*.poly; do
             [ -f "$poly" ] || continue
             name=$(basename "$poly")
+            # SYNTHOS-088: rt_partition_test rides ONLY its own
+            # dedicated -smp 4 disk (test-rt-deadlines.sh phase 2) —
+            # its explicitly-pinned workers are meaningless (and
+            # noisy-failing) on every other boot's topology.
+            if [ "$name" == "rt_partition_test.poly" ]; then
+                continue
+            fi
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/${name}" "$poly" 2>/dev/null && \
                 echo "    $name" || echo "    SKIP: $name (synthfs-tool error)"
         done
@@ -305,13 +321,19 @@ else
     exit 1
 fi
 
-# Build QEMU args
+# Build QEMU args. SYNTHOS-088: the CPU count is a gauntlet
+# parameter (SYNTHOS_BOOT_SMP, default 2) — the cells
+# gauntlet boots -smp 4 for the 2x2 partitioned topology
+# (cell 0 = {0,1}, cell 1 = {2,3}); every other gauntlet
+# keeps the historical -smp 2 (both CPUs in cell 0 on the
+# 2x2 map — the in-cell parallel world).
+SMP="${SYNTHOS_BOOT_SMP:-2}"
 QEMU_ARGS=(
     -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE"
     -drive format=raw,file="$TMPDIR/esp.img"
     -serial stdio
     -m 1G
-    -smp 2
+    -smp $SMP
     -device isa-debug-exit,iobase=0xf4,iosize=0x04
     -device nvme,serial=synthos0,drive=disk0
     -drive id=disk0,file="$TMPDIR/test-disk.raw",format=raw,if=none

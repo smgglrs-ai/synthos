@@ -513,6 +513,47 @@ contracts:
         proof: gauntlet (test-live-upgrade.sh: version observed at ping 104)
         description: PING replies carry the serving version (gauntlet-evidenced, v2+)
 
+
+  # Partitioned hard-RT admission (SYNTHOS-088): per-CPU EDF
+  # budgets within a cell. The Verus twin
+  # (verus-verified/src/rt_model.rs CellBudgets::first_fit_admit)
+  # proves the guarantee direction unbounded — a first-fit admit
+  # NEVER places load that would break the chosen CPU's U_MAX
+  # bound, mutates exactly one budget, and rejects for free; the
+  # per-CPU theorem is TLA+ RTScheduler.tla (UNCHANGED by 088 —
+  # the composition note in its header); Kani pins the deployed
+  # pure decision (verify_first_fit_never_overcommits); the
+  # within-cell isolation property is gauntlet-evidenced
+  # (test-rt-deadlines.sh phase 2 + the cells gauntlet's
+  # through-rotation assertion).
+  - name: partitioned-rt-admission
+    layer: scheduler
+    source: catalyst/src/rt.rs + catalyst/src/scheduler.rs
+    tla_spec: formal/tla/RTScheduler.tla
+    assumes:
+      - property: per_cell_lock_serialization
+        from: ap-scheduling-audit
+        description: All per-CPU queue/budget mutations happen under the cell's Scheduler lock (docs/AP_SCHEDULING_AUDIT.md §10)
+      - property: no_rt_migration
+        from: scheduler-pin-invariant
+        description: schedule() pops only the calling CPU's queue; every enqueue routes by rt_cpu
+    guarantees:
+      - property: never_admits_inadmissible
+        proof: Verus CellBudgets::first_fit_admit (49 verified, 0 errors) + Kani verify_first_fit_never_overcommits
+        description: A first-fit admission keeps the CHOSEN CPU's post-admission total <= U_MAX (never admits inadmissible load on any one CPU)
+      - property: rejection_is_free
+        proof: Verus CellBudgets::first_fit_admit (field-wise no-mutation on None)
+        description: A rejected admission mutates no budget
+      - property: single_budget_mutation
+        proof: Verus CellBudgets::first_fit_admit
+        description: An accepted admission mutates exactly one per-CPU budget
+      - property: no_honest_miss_per_cpu
+        proof: TLC RTScheduler.tla (per-CPU theorem, unchanged; composition note in header)
+        description: Per CPU: every admitted, non-demoted task completes each job by its deadline
+      - property: within_cell_isolation
+        proof: gauntlet (test-rt-deadlines.sh phase 2; test-cells.sh RT-through-rotations)
+        description: A lying RT task on one CPU of a cell cannot disturb the other CPU's RT tasks (TCG-bound, gauntlet-only until 071 hardware)
+
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
 # full system satisfies the top-level properties.

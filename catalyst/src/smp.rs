@@ -46,6 +46,12 @@ const AP_STACK_PAGES: usize = 4;
 const AP_STACK_SIZE: usize = AP_STACK_PAGES * 4096;
 
 /// Start all Application Processors discovered by ACPI.
+/// SYNTHOS-088: each start is TARGETED (ICR destination field)
+/// and SERIALIZED — start_one_ap waits for the started CPU's
+/// ap_init to complete (the shared ap_online counter) before
+/// returning, so the single-use trampoline slots are never raced
+/// by two APs (the pre-088 broadcast IPIs hit every core: on
+/// -smp 4 all three APs would have raced cpu_id=1's slots).
 pub fn start_aps() {
     let cpu_count = acpi::cpu_count();
     if cpu_count <= 1 {
@@ -106,20 +112,45 @@ pub fn start_aps() {
 }
 
 /// SYNTHOS-086 slice (c1): clear an AP's started flag so a
-/// re-SIPI's wait loop observes the new boot (rotation).
+/// re-SIPI's wait loop observes the new boot (rotation). The
+/// rotation reset calls this for EVERY CPU of the rotating cell
+/// (cells::reset_cell_for_rotation — SYNTHOS-088).
 pub fn reset_ap_started(cpu_index: usize) {
     if cpu_index < MAX_CPUS {
         AP_STARTED[cpu_index].store(false, Ordering::Release);
     }
 }
 
+/// SYNTHOS-088: start (or RE-START — rotation) every AP of a
+/// cell, SERIALIZED: each start_one_ap waits for that CPU's
+/// ap_init to complete before the next start (the trampoline
+/// slots are single-use per invocation). Targeted IPIs mean cell
+/// 0's CPUs are never touched by a cell-1 rotation — the
+/// pre-088 broadcast would have reset a live cell-0 core.
+pub fn start_cell_aps(cell_id: usize, apic_virt: usize) {
+    for cpu in crate::cells::cell_cpus(cell_id) {
+        if cpu == 0 {
+            continue; // the BSP is never (re-)started here
+        }
+        let apic_id = match acpi::get_cpu_info(cpu) {
+            Some(c) => c.apic_id,
+            None => continue,
+        };
+        start_one_ap(cpu, apic_id, apic_virt);
+    }
+}
+
 /// Start (or RE-START — SYNTHOS-086 slice (c1) rotation) one AP.
-/// On the two-cell gauntlet topology (-smp 2) the
-/// broadcast-excluding-self IPIs ARE targeted at the single AP;
-/// true per-core targeting (ICR destination field) is needed only
-/// for multi-AP cells (recorded honest gap). The trampoline data
-/// slots are global singletons — safe here because the rotating
-/// cell is quiesced (cli+hlt) before the re-SIPI.
+/// SYNTHOS-088: the IPIs are TARGETED at `apic_id` (ICR
+/// destination field) — the pre-088 broadcast-excluding-self
+/// IPIs were "targeted" only while exactly one AP existed. The
+/// boot-done wait is the shared-region per-CPU `ap_online`
+/// counter: AP_STARTED is image-local (a patched rotation boots
+/// a DIFFERENT image whose array the old image cannot observe)
+/// and the heartbeat is per-CELL (with two cell-1 CPUs the
+/// second start's wait would exit early on the first CPU's
+/// beat, breaking the serialization the single-use trampoline
+/// slots require). `ap_online` is cross-image AND per-CPU.
 pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
     let stack_bottom = match allocate_ap_stack() {
         Some(addr) => addr,
@@ -137,36 +168,28 @@ pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
 
     core::sync::atomic::fence(Ordering::SeqCst);
 
-    send_init_ipi_broadcast(apic_virt);
+    // Capture the pre-SIPI boot-done counter (the wait below
+    // observes it CHANGE — monotonic across rotations, so no
+    // reset is needed).
+    let online0 = crate::shared_region::ap_online(cpu_index).load(Ordering::Acquire);
+
+    send_init_ipi(apic_virt, apic_id);
     delay_ms(10);
 
-    send_startup_ipi_broadcast(apic_virt, 0x08);
+    send_startup_ipi(apic_virt, apic_id, 0x08);
     delay_us(200);
 
-    send_startup_ipi_broadcast(apic_virt, 0x08);
+    send_startup_ipi(apic_virt, apic_id, 0x08);
 
-    // SYNTHOS-086 slice (c2c): the wait loop's boot signal is
-    // image-local (AP_STARTED) for a same-image rotation, but a
-    // PATCHED rotation boots a DIFFERENT image whose ap_init sets
-    // ITS OWN AP_STARTED array — the old image's flag never moves.
-    // The cross-image signal is the shared heartbeat slot (c2a):
-    // capture the pre-SIPI beat and treat any advance as "the
-    // replacement's timer is ticking" (a strictly STRONGER
-    // condition than AP_STARTED — the timer needs IDT + APIC +
-    // interrupts enabled). Also used (harmlessly) by first boots
-    // and same-image rotations: whichever signal fires first.
-    let beat0 = crate::shared_region::heartbeat(
-        crate::cells::cell_of_cpu(cpu_index),
-    )
-    .load(Ordering::Relaxed) as u64;
     // A patched boot re-carves everything from a fresh image —
     // give it a longer budget than the same-image re-SIPI.
     // SYNTHOS-086 slice (e)-rollback: the armed-rollback window
     // ALSO implies a fresh-image boot (the rotation just steered
-    // the trampoline onto a staged image, whose AP_STARTED this
-    // image cannot observe — the heartbeat is the only signal;
-    // the same holds for the ROLLBACK re-SIPI, which stays armed
-    // until the rollback completes).
+    // the trampoline onto a staged image whose ap_online the
+    // old image CAN observe — the counter is in the shared
+    // region — but the badboot negative control hangs at
+    // ap_init's top BEFORE the counter moves, so the wait must
+    // still time out to let the stability gate fire).
     let wait_cap: u32 = if crate::loader::cell_image::staged()
         || crate::rotation::rollback_armed()
     {
@@ -180,12 +203,9 @@ pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
         if AP_STARTED[cpu_index].load(Ordering::Acquire) {
             break;
         }
-        let beat = crate::shared_region::heartbeat(
-            crate::cells::cell_of_cpu(cpu_index),
-        )
-        .load(Ordering::Relaxed) as u64;
-        if beat != beat0 {
-            break; // replacement image's timer is ticking
+        let online = crate::shared_region::ap_online(cpu_index).load(Ordering::Acquire);
+        if online != online0 {
+            break; // this CPU's ap_init completed (cross-image)
         }
         delay_us(100);
         waited += 1;
@@ -226,23 +246,38 @@ fn allocate_ap_stack() -> Option<u64> {
 // ============================================================================
 
 const APIC_ICR_LOW: usize = 0x300;
+const APIC_ICR_HIGH: usize = 0x310;
 
-fn send_init_ipi_broadcast(apic_virt: usize) {
+/// SYNTHOS-088: send one TARGETED IPI — the destination APIC ID
+/// goes in the ICR high dword (bits 63:56), no delivery
+/// shorthand. Replaces the pre-088 all-excluding-self
+/// broadcasts, which were "targeted" only while exactly one AP
+/// existed: with several APs a broadcast hits cores it must not
+/// touch (at boot all APs would race the single trampoline
+/// slots; at rotation it would reset a live cell-0 core).
+fn send_ipi(apic_virt: usize, apic_id: u8, icr_low: u32) {
     unsafe {
-        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *mut u32;
-        core::ptr::write_volatile(icr_low_ptr, 0x000C_C500);
+        let icr_high_ptr = (apic_virt + APIC_ICR_HIGH) as *mut u32;
+        core::ptr::write_volatile(icr_high_ptr, (apic_id as u32) << 24);
         wait_icr_idle(apic_virt);
-        core::ptr::write_volatile(icr_low_ptr, 0x000C_8500);
+        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *mut u32;
+        core::ptr::write_volatile(icr_low_ptr, icr_low);
         wait_icr_idle(apic_virt);
     }
 }
 
-fn send_startup_ipi_broadcast(apic_virt: usize, vector: u8) {
-    unsafe {
-        let icr_low_ptr = (apic_virt + APIC_ICR_LOW) as *mut u32;
-        core::ptr::write_volatile(icr_low_ptr, 0x000C_0600 | (vector as u32));
-        wait_icr_idle(apic_virt);
-    }
+/// INIT assert + deassert (Intel SDM 8.4.4.1 sequence), targeted.
+fn send_init_ipi(apic_virt: usize, apic_id: u8) {
+    // level-triggered, assert, INIT, no shorthand
+    send_ipi(apic_virt, apic_id, 0x0000_4500);
+    // level-triggered, DEassert, INIT, no shorthand
+    send_ipi(apic_virt, apic_id, 0x0000_0500);
+}
+
+/// Startup IPI (vector = trampoline page), targeted.
+fn send_startup_ipi(apic_virt: usize, apic_id: u8, vector: u8) {
+    // Startup delivery, no shorthand, physical destination
+    send_ipi(apic_virt, apic_id, 0x0000_0600 | (vector as u32));
 }
 
 fn wait_icr_idle(apic_virt: usize) {
@@ -387,6 +422,13 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
         x86_64::VirtAddr::new(ap_fstack),
     );
 
+    // SYNTHOS-088: this AP's IDLE stack — the block-then-idle
+    // pivot target (scheduler::idle_wait_for_switch). Failure
+    // only disables the pivot (single-CPU-era behavior), logged.
+    if !crate::per_cpu::init_idle_stack(8) {
+        log_error!("SMP: idle stack allocation FAILED for AP\n\r");
+    }
+
     // SYNTHOS-086 slice (c2c): a rotated cell running a PATCHED
     // image has FRESH statics — the BSP that ran this image's
     // boot sequence belongs to the OLD image, so the IDT this
@@ -437,9 +479,15 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // migrated into this rotation.
     crate::migration::intake();
 
-    // Signal BSP that this AP is fully initialized
+    // Signal BSP that this AP is fully initialized.
+    // SYNTHOS-088: the SHARED per-CPU ap_online counter is the
+    // cross-image, per-CPU boot-done signal start_one_ap waits
+    // on (AP_STARTED is image-local; the heartbeat is per-CELL
+    // and cannot serialize a multi-AP start). Monotonic — the
+    // waiter observes it CHANGE, so no reset is ever needed.
     if cpu_idx < MAX_CPUS {
         AP_STARTED[cpu_idx].store(true, Ordering::Release);
+        crate::shared_region::ap_online(cpu_idx).fetch_add(1, Ordering::Release);
     }
 
     log_info!("SMP: AP ");
@@ -455,15 +503,28 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
 }
 
 /// Handle one command from this cell's CH_COMMANDS poll.
-/// DIVERGES on KIND_ROTATE (the rotation quiesce: ack + drain
-/// proof, then cli + hlt forever — the caller never returns).
+/// DIVERGES on KIND_ROTATE (the rotation quiesce: publish the
+/// request cell-wide + ack + drain proof, then cli + hlt forever
+/// — the caller never returns).
 /// SYNTHOS-086 slice (c3): extracted from ap_schedule_loop so
 /// the POST-gate scheduling loop (gen2, which enables its own
 /// gate) services the cell protocol from its idle path too —
 /// without this, a rotated cell running processes would stop
 /// answering pings and the rotation's round trip would hang.
+/// SYNTHOS-088: with TWO CPUs in a cell, exactly ONE core
+/// consumes the channel message — the request is PUBLISHED in
+/// the shared coordination region so the sibling core honors it
+/// from its own poll path and its timer tick (check_cell_
+/// coordination), acking per-CPU before it halts. The authority
+/// waits for ALL of the cell's acks before the reset.
 fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
     if m.kind == crate::cell_protocol::KIND_ROTATE {
+        // SYNTHOS-088: publish the quiesce request CELL-WIDE
+        // before acking (the sibling core may be running a
+        // process and only learns from its timer tick).
+        let gen = m.payload;
+        crate::shared_region::quiesce_gen().store(gen, core::sync::atomic::Ordering::Release);
+        ack_quiesce_self(gen);
         // SYNTHOS-086 slice (c1): the rotation quiesce. Ack
         // FIRST, then the DRAIN-PROOF follow-up (slice (c3):
         // the second-to-last and last messages this cell ever
@@ -493,17 +554,22 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
         }
     } else if m.kind == crate::cell_protocol::KIND_LOAD {
         // Temporal-isolation gauntlet: go interrupt-dark
-        // (cli spin) for the requested number of this
-        // cell's tick periods. The authority's health
-        // monitor must detect the stall, and this cell
-        // must recover cleanly afterwards.
-        // Go interrupt-dark and spin until the authority
-        // releases us. Polling the (spinlock-protected)
-        // channel works with interrupts masked — no
-        // deadlock: the BSP holds the protocol lock only
-        // briefly per send. The dark duration is therefore
-        // exactly the BSP's choice — deterministic.
+        // for the requested number of this cell's tick periods.
+        // The authority's health monitor must detect the stall,
+        // and this cell must recover cleanly afterwards.
+        // SYNTHOS-088: the dark request is PUBLISHED cell-wide
+        // (both cell-1 cores must go dark or the surviving
+        // heartbeat never lets the monitor declare the stall);
+        // the release clears the shared flag. Dark is
+        // RECOVERABLE — a core that entered the dark spin while
+        // holding a cell lock simply resumes and releases it
+        // (bounded wait, no reset, no abandonment).
         log_info!("CELL 1: load engaged (interrupts dark until release)\n\r");
+        // Monotonic token (never collides with a stale ack from
+        // an earlier dark round — the request slot resets to 0).
+        let token = crate::shared_region::dark_seq().fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
+        crate::shared_region::dark().store(token, core::sync::atomic::Ordering::Release);
+        ack_dark_self(token);
         let _ = crate::cell_protocol::send(
             crate::cell_protocol::CH_REPLIES,
             crate::cell_protocol::KIND_ECHO,
@@ -511,6 +577,11 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
         );
         x86_64::instructions::interrupts::disable();
         loop {
+            if crate::shared_region::dark().load(core::sync::atomic::Ordering::Acquire) == 0 {
+                break;
+            }
+            // Belt: consume the channel release too (the
+            // authority sends it after clearing the flag).
             if let Some(r) = crate::cell_protocol::try_receive(
                 crate::cell_protocol::CH_COMMANDS,
             ) {
@@ -521,6 +592,10 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
             core::hint::spin_loop();
         }
         x86_64::instructions::interrupts::enable();
+        // The release may have landed in the ring after the
+        // flag cleared -- consume it so it never reads as a
+        // stray later (best-effort; strays are drained anyway).
+        let _ = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS);
         log_info!("CELL 1: load released, heartbeat resumed\n\r");
     } else {
         log_info!("CELL 1: received ping (kind=");
@@ -539,6 +614,67 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
     }
 }
 
+/// SYNTHOS-088: ack this CPU's quiesce slot at `gen`.
+fn ack_quiesce_self(gen: u64) {
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+    if cpu < MAX_CPUS {
+        crate::shared_region::ack_quiesce(cpu).store(gen, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// SYNTHOS-088: ack this CPU's dark slot.
+fn ack_dark_self(token: u64) {
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+    if cpu < MAX_CPUS {
+        crate::shared_region::ack_dark(cpu).store(token, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// SYNTHOS-088: the multi-AP cell's coordination check. Called
+/// from every non-authority core's TIMER TICK (scheduler::
+/// timer_interrupt, before any lock) and from the poll paths
+/// (poll_cell_commands). Two requests:
+///  - QUIESCE (nonzero quiesce_gen != this CPU's ack): ack and
+///    halt FOREVER (the rotation's INIT will reset this core;
+///    the ack is the authority's gate). May fire while this
+///    core holds a cell lock mid-syscall — the rotation's
+///    wholesale abandonment (cells::abandon_locks) covers the
+///    stale word; recorded honest gap (audit §10.8).
+///  - DARK (nonzero dark != this CPU's ack): ack and spin with
+///    interrupts masked until the flag clears (recoverable).
+pub fn check_cell_coordination() {
+    if crate::cells::id() == 0 {
+        return; // the authority cell never quiesces/darkens
+    }
+    let cpu = crate::per_cpu::current_cpu_id() as usize;
+    if cpu >= MAX_CPUS {
+        return;
+    }
+    let gen = crate::shared_region::quiesce_gen().load(core::sync::atomic::Ordering::Acquire);
+    if gen != 0
+        && crate::shared_region::ack_quiesce(cpu).load(core::sync::atomic::Ordering::Acquire) != gen
+    {
+        crate::shared_region::ack_quiesce(cpu).store(gen, core::sync::atomic::Ordering::Release);
+        x86_64::instructions::interrupts::disable();
+        loop {
+            x86_64::instructions::hlt();
+        }
+    }
+    let dark = crate::shared_region::dark().load(core::sync::atomic::Ordering::Acquire);
+    if dark != 0
+        && crate::shared_region::ack_dark(cpu).load(core::sync::atomic::Ordering::Acquire) != dark
+    {
+        crate::shared_region::ack_dark(cpu).store(dark, core::sync::atomic::Ordering::Release);
+        x86_64::instructions::interrupts::disable();
+        while crate::shared_region::dark().load(core::sync::atomic::Ordering::Acquire) != 0 {
+            core::hint::spin_loop();
+        }
+        // IF is restored by iret (tick path) / re-enabled by the
+        // caller (poll path) — do not enable it here: from tick
+        // context the interrupted RFLAGS owns it.
+    }
+}
+
 /// Poll this cell's command channel (non-blocking). The
 /// non-authority cell's protocol duty — used by the gated loop
 /// (all builds) and the idle paths of an UNGATED cell (gen2,
@@ -548,6 +684,10 @@ pub fn poll_cell_commands() {
     if crate::cells::id() == 0 {
         return;
     }
+    // SYNTHOS-088: the coordination check must run even when the
+    // channel is empty — a quiesced/dark sibling request arrives
+    // via the shared region, not the channel.
+    check_cell_coordination();
     if let Some(m) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
         service_cell_command(m);
     }
@@ -630,13 +770,20 @@ fn ap_schedule_loop() -> ! {
 
 fn allocate_ap_kernel_stack() -> u64 {
     const KSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous_for_cell(1, KSTACK_PAGES).expect("AP kernel stack");
+    // SYNTHOS-088: THIS AP's cell's grant (was hardcoded cell 1,
+    // valid only while every AP was cell 1 — cell 0's AP would
+    // have stolen cell 1's frames on the 2x2 map).
+    let cell = crate::cells::id();
+    let base =
+        crate::memory::alloc_contiguous_for_cell(cell, KSTACK_PAGES).expect("AP kernel stack");
     base.as_usize() as u64 + (KSTACK_PAGES * 4096) as u64
 }
 
 fn allocate_ap_fault_stack() -> u64 {
     const FSTACK_PAGES: usize = 4;
-    let base = crate::memory::alloc_contiguous_for_cell(1, FSTACK_PAGES).expect("AP fault stack");
+    let cell = crate::cells::id();
+    let base =
+        crate::memory::alloc_contiguous_for_cell(cell, FSTACK_PAGES).expect("AP fault stack");
     base.as_usize() as u64 + (FSTACK_PAGES * 4096) as u64
 }
 
@@ -664,15 +811,20 @@ mod verification {
         assert_eq!(AP_STACK_SIZE % 16, 0);
     }
 
+    // SYNTHOS-088: the IPIs are TARGETED (ICR destination field
+    // in the high dword; NO delivery shorthand) — the pre-088
+    // broadcast encodings were "targeted" only while exactly one
+    // AP existed.
+
     #[kani::proof]
     fn verify_init_ipi_encoding() {
-        // INIT assert: all-excl-self + level + assert + INIT delivery
-        let icr: u32 = 0x000C_C500;
+        // INIT assert: level + assert + INIT delivery, no shorthand
+        let icr: u32 = 0x0000_4500;
         let dest_short = (icr >> 18) & 0x3;
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
-        assert_eq!(dest_short, 0x3);  // all-excluding-self
+        assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
         assert_eq!(trigger, 1);       // level-triggered
         assert_eq!(level, 1);         // assert
         assert_eq!(delivery, 0x5);    // INIT
@@ -680,12 +832,12 @@ mod verification {
 
     #[kani::proof]
     fn verify_init_deassert_encoding() {
-        let icr: u32 = 0x000C_8500;
+        let icr: u32 = 0x0000_0500;
         let dest_short = (icr >> 18) & 0x3;
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
-        assert_eq!(dest_short, 0x3);  // all-excluding-self
+        assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
         assert_eq!(trigger, 1);       // level-triggered
         assert_eq!(level, 0);         // deassert
         assert_eq!(delivery, 0x5);    // INIT
@@ -694,13 +846,23 @@ mod verification {
     #[kani::proof]
     fn verify_sipi_encoding() {
         let vector: u8 = kani::any();
-        let icr: u32 = 0x000C_0600 | (vector as u32);
+        let icr: u32 = 0x0000_0600 | (vector as u32);
         let dest_short = (icr >> 18) & 0x3;
         let delivery = (icr >> 8) & 0x7;
         let vec = icr & 0xFF;
-        assert_eq!(dest_short, 0x3);     // all-excluding-self
+        assert_eq!(dest_short, 0x0);     // no shorthand (targeted)
         assert_eq!(delivery, 0x6);       // Startup
         assert_eq!(vec, vector as u32);  // vector preserved
+    }
+
+    #[kani::proof]
+    fn verify_targeted_destination_field() {
+        // The ICR high dword carries the destination APIC ID in
+        // bits 63:56 (xAPIC): high == apic_id << 24.
+        let apic_id: u8 = kani::any();
+        let high: u32 = (apic_id as u32) << 24;
+        assert_eq!((high >> 24) as u8, apic_id);
+        assert_eq!(high & 0x00FF_FFFF, 0);
     }
 
     #[kani::proof]

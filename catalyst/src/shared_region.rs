@@ -36,6 +36,25 @@
 //!             ITS cell's scheduler). Same ABI discipline as
 //!             the handoff: magic + version checked, consumed
 //!             exactly once (magic cleared on read).
+//!   0x504000  CELL COORDINATION (one page) — SYNTHOS-088: the
+//!             multi-AP cell's shared command state. A cell with
+//!             TWO CPUs can no longer deliver a quiesce/dark
+//!             request through the single-consumer channel poll
+//!             (one core consumes the message; the other keeps
+//!             running). The receiving core publishes the request
+//!             here; every core of the cell honors it from its
+//!             poll path and its timer tick, and acks per-CPU:
+//!               +0x00 quiesce_gen — nonzero = quiesce request
+//!                       (the rotation's target generation)
+//!               +0x08 dark       — nonzero = go interrupt-dark
+//!               +0x10 ack_quiesce[MAX_CPUS] — per-CPU acked gen
+//!               +0x30 ack_dark[MAX_CPUS]    — per-CPU acked dark
+//!               +0x50 ap_online[MAX_CPUS]   — per-CPU boot-done
+//!                       counters (monotonic; the cross-image,
+//!                       per-CPU signal start_one_ap waits on —
+//!                       AP_STARTED is image-local and the
+//!                       heartbeat is per-CELL, so neither
+//!                       serializes a multi-AP start).
 //!
 //! Safety argument (why fixed low memory is unused): the main
 //! allocator's region starts at the bootloader's largest usable
@@ -61,8 +80,10 @@ pub const CHANNELS_PHYS: usize = 0x501_000;
 pub const HEARTBEAT_PHYS: usize = 0x502_000;
 /// Migration slot physical base (SYNTHOS-086 slice (c3)).
 pub const MIGRATION_PHYS: usize = 0x503_000;
+/// Cell coordination page physical base (SYNTHOS-088).
+pub const COORD_PHYS: usize = 0x504_000;
 /// Region size (one page each).
-pub const REGION_PAGES: usize = 4;
+pub const REGION_PAGES: usize = 5;
 
 /// Magic + version of the handoff block (an image ABI).
 pub const HANDOFF_MAGIC: u64 = 0x52544846_4e4f4631; // "RTHFNOF1"-ish
@@ -102,7 +123,7 @@ pub struct RotationHandoff {
 /// Zero and initialize the shared region (BSP, once, before any
 /// cell touches it — before init_default_channels).
 pub fn init() {
-    for base in [HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS, MIGRATION_PHYS] {
+    for base in [HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS, MIGRATION_PHYS, COORD_PHYS] {
         let v = crate::paging::phys_to_virt(base) as *mut u8;
         unsafe { core::ptr::write_bytes(v, 0, 4096) };
     }
@@ -313,6 +334,9 @@ pub fn migration_cancel() {
 /// the magic is cleared, so a second boot of the same image
 /// never double-registers) the migration record. None when no
 /// process was migrated into this rotation.
+/// SYNTHOS-088: superseded by [`migration_take_atomic`] (the
+/// multi-AP intake race) — kept for reference/rollback tooling.
+#[allow(dead_code)]
 pub fn migration_take() -> Option<&'static MigrationRecord> {
     let r = migration_ptr();
     if r.magic == MIGRATION_MAGIC && r.version == MIGRATION_VERSION {
@@ -338,8 +362,91 @@ pub fn migration_peek() -> Option<&'static MigrationRecord> {
 
 /// Clear the slot (called by intake after copying the record
 /// out — the slot holds no locks and must not survive the boot
-/// that consumed it).
+/// that consumed it). SYNTHOS-088: superseded by
+/// [`migration_take_atomic`] (the multi-AP intake race).
+#[allow(dead_code)]
 pub fn migration_consume() {
     core::sync::atomic::fence(Ordering::SeqCst);
     migration_ptr().magic = 0;
+}
+
+/// SYNTHOS-088: ATOMICALLY consume the migration slot — the
+/// magic's compare_exchange is the single consume point, so two
+/// APs of the same cell racing their ap_init intake can never
+/// both register the record (the old check-then-clear
+/// `migration_take` + `migration_consume` pair left a window).
+/// Returns a snapshot copy when THIS caller won the consume.
+pub fn migration_take_atomic() -> Option<MigrationRecord> {
+    let r = migration_ptr();
+    // The magic lives at offset 0 of the record; CAS it to 0 —
+    // the winner is the caller whose exchange observed a valid
+    // magic.
+    let m = unsafe { &*((&raw const r.magic) as *const AtomicU64) };
+    if m.compare_exchange(MIGRATION_MAGIC, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let snap = unsafe { core::ptr::read(r as *const _ as *const MigrationRecord) };
+        Some(snap)
+    } else {
+        None
+    }
+}
+
+// ====================================================================
+// SYNTHOS-088: CELL COORDINATION (multi-AP cells).
+// ====================================================================
+
+const ACK_BASE: usize = 0x10;
+const ACK_DARK_BASE: usize = 0x30;
+const AP_ONLINE_BASE: usize = 0x50;
+const DARK_SEQ: usize = 0x70;
+
+/// The quiesce request slot: nonzero = the rotation's target
+/// generation (the cell's CPUs halt-forever; the authority
+/// INIT-resets them after the per-CPU acks).
+pub fn quiesce_gen() -> &'static AtomicU64 {
+    coord_atomic(0)
+}
+
+/// The dark request slot: nonzero = go interrupt-dark (the
+/// temporal-isolation gauntlet; recoverable — cleared on
+/// release).
+pub fn dark() -> &'static AtomicU64 {
+    coord_atomic(8)
+}
+
+/// Per-CPU quiesce ack (the generation this CPU halted at).
+pub fn ack_quiesce(cpu: usize) -> &'static AtomicU64 {
+    coord_atomic(ACK_BASE + cpu * 8)
+}
+
+/// Per-CPU dark ack.
+pub fn ack_dark(cpu: usize) -> &'static AtomicU64 {
+    coord_atomic(ACK_DARK_BASE + cpu * 8)
+}
+
+/// Per-CPU boot-done counter (monotonic across rotations — a
+/// start_one_ap wait observes it CHANGE, so no reset is needed).
+pub fn ap_online(cpu: usize) -> &'static AtomicU64 {
+    coord_atomic(AP_ONLINE_BASE + cpu * 8)
+}
+
+/// Monotonic dark-request token source (the request slot is
+/// cleared on release, so the slot value itself would collide
+/// with stale per-CPU acks; the token never repeats).
+pub fn dark_seq() -> &'static AtomicU64 {
+    coord_atomic(DARK_SEQ)
+}
+
+fn coord_atomic(offset: usize) -> &'static AtomicU64 {
+    debug_assert!(offset + 8 <= 4096);
+    unsafe {
+        &*(crate::paging::phys_to_virt(COORD_PHYS + offset) as *const AtomicU64)
+    }
+}
+
+/// The rotation reset clears the request slots so the
+/// replacement incarnation is never poised against a stale
+/// request (the per-CPU ack slots stay — generation-stamped).
+pub fn clear_cell_coordination(_cell_id: usize) {
+    quiesce_gen().store(0, Ordering::Release);
+    dark().store(0, Ordering::Release);
 }

@@ -14,7 +14,6 @@
 //! construction — the reverse rule is the same table entry read
 //! backwards, which is how return traffic is restored.
 
-use crate::ipv4::ETH_HDR_LEN;
 use crate::ipv6::{parse, OFF_DST, OFF_SRC, IPV6_FRAME_MIN};
 
 #[cfg(not(kani))]

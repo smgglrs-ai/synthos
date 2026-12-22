@@ -79,12 +79,18 @@ static ALLOCATED: [AtomicUsize; crate::cells::MAX_CELLS] = {
 };
 
 /// Remaining bytes in the calling cell's region.
+/// Diagnostics only — no in-kernel caller since SYNTHOS-080
+/// slice (b) (region exhaustion surfaces via alloc_slice's
+/// None). Exposed for the debug-log build and future gauntlets.
+#[allow(dead_code)]
 pub fn remaining() -> usize {
     let cell = crate::cells::id();
     region_end_for(cell) - region_base_for(cell) - NEXT_OFFSET[cell].load(Ordering::Relaxed)
 }
 
 /// Bytes handed out so far (calling cell).
+/// Diagnostics only — see `remaining` above.
+#[allow(dead_code)]
 pub fn allocated() -> usize {
     ALLOCATED[crate::cells::id()].load(Ordering::Relaxed)
 }

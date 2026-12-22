@@ -43,6 +43,54 @@ static mut PER_CPU: [PerCpuData; MAX_CPUS] = {
     [INIT; MAX_CPUS]
 };
 
+/// SYNTHOS-088 (THE ROOT CAUSE FIX of the in-cell race family):
+/// set BOTH GS MSRs (IA32_GS_BASE 0xC000_0101 and
+/// IA32_KERNEL_GS_BASE 0xC000_0102) to this CPU's PER_CPU slot.
+///
+/// WHY: the kernel's IDT handlers (timer trampoline, page-fault
+/// handler, ...) contain NO swapgs — an interrupt arriving from
+/// USER mode runs with the USER's GS base active (0), so every
+/// `gs:[...]` per-CPU read (current_cpu_id, cells::id,
+/// syscall-stack top) dereferenced address 0x10-ish — which
+/// identity-maps to zeros, i.e. it silently READ CPU 0's SLOT ON
+/// EVERY CPU. Single-CPU boots were correct BY LUCK (garbage
+/// cpu id == 0 == the only CPU); the moment an AP runs a USER
+/// process (SYNTHOS-087/088), its user-mode ticks and faults
+/// alias the BSP's per-CPU state — quantum/current/RT arrays
+/// mutated cross-CPU, mixed contexts, and the whole observed
+/// corruption cascade. With both slots equal, every existing
+/// swapgs (syscall_entry, start_process, resume_to_user,
+/// sysretq) swaps equal values and GS is STABLE across all
+/// privilege transitions and interrupt entries.
+///
+/// HONEST SECURITY GAP (documented, follow-up filed): user-mode
+/// GS now aliases the kernel's per-CPU slot — a user program
+/// COULD read kernel per-CPU data via gs-relative access. No
+/// user program in this codebase uses GS (no user TLS), and
+/// programs are manifest/signed-validated; the proper fix is a
+/// conditional swapgs in every user-reachable IDT gate (the 071
+/// hardware-bring-up item owns the interrupt-entry audit).
+pub fn set_gs_bases_both_slots(base: u64) {
+    unsafe {
+        // IA32_GS_BASE = 0xC000_0101
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0101u32,
+            in("eax") (base & 0xFFFF_FFFF) as u32,
+            in("edx") (base >> 32) as u32,
+            options(nostack, preserves_flags)
+        );
+        // IA32_KERNEL_GS_BASE = 0xC000_0102
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0102u32,
+            in("eax") (base & 0xFFFF_FFFF) as u32,
+            in("edx") (base >> 32) as u32,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
 /// Initialize BSP's per-CPU data (CPU 0).
 pub fn init_bsp(apic_id: u8) {
     unsafe {
@@ -52,18 +100,10 @@ pub fn init_bsp(apic_id: u8) {
         PER_CPU[0].initialized = true;
     }
 
-    // Set GS base to point to BSP's per-CPU data
+    // Set GS base to point to BSP's per-CPU data — BOTH MSR
+    // slots (SYNTHOS-088; see set_gs_bases_both_slots).
     let gs_base = unsafe { &PER_CPU[0] as *const PerCpuData as u64 };
-    unsafe {
-        // IA32_GS_BASE MSR = 0xC000_0101
-        core::arch::asm!(
-            "wrmsr",
-            in("ecx") 0xC000_0101u32,
-            in("eax") (gs_base & 0xFFFF_FFFF) as u32,
-            in("edx") (gs_base >> 32) as u32,
-            options(nostack, preserves_flags)
-        );
-    }
+    set_gs_bases_both_slots(gs_base);
 
     log_info!("Per-CPU: BSP initialized (APIC ID ");
     crate::kprint::print_u64(apic_id as u64);
@@ -87,15 +127,8 @@ pub fn init_ap(cpu_id: u8, apic_id: u8) {
     }
 
     let gs_base = unsafe { &PER_CPU[idx] as *const PerCpuData as u64 };
-    unsafe {
-        core::arch::asm!(
-            "wrmsr",
-            in("ecx") 0xC000_0101u32,
-            in("eax") (gs_base & 0xFFFF_FFFF) as u32,
-            in("edx") (gs_base >> 32) as u32,
-            options(nostack, preserves_flags)
-        );
-    }
+    // BOTH MSR slots (SYNTHOS-088; see set_gs_bases_both_slots).
+    set_gs_bases_both_slots(gs_base);
 }
 
 /// Get the current CPU's CELL index via GS segment.
@@ -123,6 +156,90 @@ pub fn current_cpu_id() -> u8 {
         );
     }
     cpu_id as u8
+}
+
+/// SYNTHOS-088: allocate this CPU's IDLE stack (8 pages from
+/// this cell's grant) and record its top in the GS slot
+/// (`kernel_stack_top`, offset 24 — previously unused). The
+/// block-then-idle path pivots here before hlt-ing (see
+/// scheduler::idle_wait_for_switch): with TWO CPUs in one cell,
+/// idling on the BLOCKED process's per-process kernel stack lets
+/// the sibling core resume that process and re-enter its stack
+/// from the top, smashing this CPU's in-flight frames (the 2x2
+/// boot's triple-fault loop; docs/AP_SCHEDULING_AUDIT.md §10).
+/// Returns false when the allocation fails (the caller falls
+/// back to the pre-088 single-stack behavior).
+pub fn init_idle_stack(pages: usize) -> bool {
+    let base = match crate::memory::alloc_contiguous(pages) {
+        Some(b) => b,
+        None => return false,
+    };
+    let top = (base.as_usize() + pages * 4096) as u64;
+    unsafe {
+        core::arch::asm!(
+            "mov gs:[24], {val}",
+            val = in(reg) top,
+            options(nostack, preserves_flags)
+        );
+    }
+    true
+}
+
+/// SYNTHOS-088: this CPU's idle stack top (0 = not initialized;
+/// the pivot is skipped).
+pub fn idle_stack_top() -> u64 {
+    let top: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {out}, gs:[24]",
+            out = out(reg) top,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    top
+}
+
+/// SYNTHOS-088: the idle loop's IF policy flag — set when the
+/// loop is entered from the TIMER-PREEMPT path (ISR context, IF
+/// already masked): a nested timer landing mid-tail was the
+/// corruption vector (bisect: masking the tail eliminated it),
+/// but masking the BLOCK-path entry (IF on, latency-critical)
+/// cost a 100x dispatch-latency regression. The flag makes the
+/// masking preempt-path-only.
+pub fn set_idle_tail_masked(masked: bool) {
+    unsafe {
+        // BYTE store (SYNTHOS-088 recovery): the flag lives in the
+        // struct's padding at offset 42; an 8-byte store clobbered
+        // offsets 42..49 — bytes 48-49 are the NEXT PerCpuData
+        // entry's `syscall_stack_top` low bytes (harmless at
+        // -smp 1/2 where the next slot is CPU 1's, unused; REAL at
+        // -smp 4 where CPU N's flag write corrupts CPU N+1's
+        // syscall stack top). Wrong regardless of CPU count.
+        core::arch::asm!(
+            "mov byte ptr gs:[42], {v}",
+            v = in(reg_byte) masked as u8,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// SYNTHOS-088: read/clear the idle-tail masking flag.
+pub fn take_idle_tail_masked() -> bool {
+    let v: u64;
+    unsafe {
+        core::arch::asm!(
+            "movzx {out}, byte ptr gs:[42]",
+            out = out(reg) v,
+            options(nostack, preserves_flags, readonly)
+        );
+        // clear-on-read: only the FIRST loop iteration (the one
+        // entered from the preempt path) runs masked.
+        core::arch::asm!(
+            "mov byte ptr gs:[42], 0",
+            options(nostack, preserves_flags)
+        );
+    }
+    v != 0
 }
 
 /// Set the syscall stack top for the current CPU.

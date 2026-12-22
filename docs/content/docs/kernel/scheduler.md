@@ -113,9 +113,80 @@ non-authority cell only via the SYNTHOS-086 migration machinery —
 at boot the kernel autonomously migrates the ESP `migrant` program
 into cell 1 as scheduling evidence (`MIGRANT.POLY`, pid 0 =
 kernel-side load). The lock-order audit backing this is
-`docs/AP_SCHEDULING_AUDIT.md` (SYNTHOS-087): on the one-CPU-per-cell
-topology every cell-lock instance has exactly one possible holder
-CPU, and the only locks two CPUs share are leaf globals.
+`docs/AP_SCHEDULING_AUDIT.md` (SYNTHOS-087, re-run for
+SYNTHOS-088 in its section 10): the nesting graph is acyclic and
+topology-independent, so cells may host MULTIPLE CPUs — the
+static map is the partitioned 2x2 (INTERLEAVED: cell 0 owns CPUs
+{0,2}, cell 1 owns {1,3}; at `-smp 2` each cell hosts one CPU —
+the 087-audited world — and `-smp 4` gives two CPUs per cell).
+
+## Hard real time: partitioned per-CPU EDF (SYNTHOS-082/088)
+
+Admitted RT tasks run under EDF **strictly above** round-robin,
+partitioned **per CPU within each cell** (SYNTHOS-088):
+
+- `rt_queues[cpu]`, `rt_utilization_fp[cpu]`, and
+  `rt_admitted_count[cpu]` are per-CPU arrays inside the cell's
+  `Scheduler`; `schedule()` pops **only the calling CPU's** queue
+  and every enqueue routes by the task's `rt_cpu` pin — a pinned
+  RT task never migrates (migration is what breaks
+  partitioned-EDF bounds). The pre-088 single per-cell queue was
+  global-EDF-within-cell, rejected (Dhall effect) once a cell has
+  more than one scheduling CPU.
+- **Admission is first-fit** across the cell's CPUs (caller's CPU
+  first), or an **explicit pin** via `sys_rt_admit`'s third
+  argument (`rt::PIN_AUTO` = 0xFF for first-fit; a pin outside
+  the caller's cell is rejected). It never admits inadmissible
+  load on any one CPU (per-CPU U <= 0.95 in Q32.32); first-fit
+  can reject admissible sets (bin-packing availability loss —
+  the recorded honest gap). Verified unbounded by the Verus
+  `CellBudgets::first_fit_admit` model
+  (`catalyst-verified/src/rt_model.rs`), bounded-checked by Kani
+  (`verify_first_fit_never_overcommits`).
+- **Demotion on WCET overrun**: an RT task exceeding its declared
+  wcet within a period is demoted to round-robin for the rest of
+  that period — the proof's wcet assumption is an enforced
+  invariant, and a lying task can only lose its own CPU's
+  guarantee (within-cell isolation).
+- The per-CPU deadline theorem is `formal/tla/RTScheduler.tla`
+  (UNCHANGED by 088 — the composition note in its header: per-CPU
+  instances compose within a cell by partitioning, across cells
+  by 085's structural isolation).
+
+The rotation interlock (SYNTHOS-086 (e) / 088 Stage 4): a cell
+rotation stalls the target cell's CPUs for a bounded window, so
+`rotation::rotate_cell` DEMOTES the target cell's admitted RT
+tasks first (the "ROTATION RT GATE" serial line) — no RT deadline
+guarantee may be outstanding across the window, and cell 0's RT
+admission is structurally unaffected (asserted by the cells
+gauntlet).
+
+## Gauntlet recovery notes (SYNTHOS-088, 2026-12-21)
+
+The 088 red-tree recovery root-caused the phase-1 starvation to
+an interaction, not a single fix: `sys_exit`'s `PreemptGuard`
+leaked its `gs:[18]` increment on the diverging exit tail, and
+088's GS both-slots fix made the timer ISR read that REAL
+counter for the first time (pre-088 it read through the user GS
+base — aliased zeros). After the first process exit, timer
+preemption was permanently disabled: the spinning overunner
+became unpreemptable while EDF-ready workers starved ~600
+ticks. The guard is now an explicit disable/enable pair
+balanced before the tail. Related fixes in the same recovery:
+the spawn-hold invariant (`held_for_policy` true ⟺
+blocked-by-hold — auto-approve unblocks now clear the flag, and
+a held process stays blocked on early IPC delivery) and the
+`set_idle_tail_masked` byte store (an 8-byte store clobbered
+the next PerCpuData entry). With these, all gauntlets are green
+including the previously-blocked phase-2 partitioned gauntlet
+(`SYNTHOS_RT_PARTITION=1`, `-smp 4`: two 60% citizens across
+cell 0's two CPUs, 2/2 zero misses). The strict zero-miss
+assertion lives on the QUIET phase-1 disk; the cells disk
+asserts composition with a bounded boot-storm tolerance
+(kernel-mode non-preemptability — e.g. a 314-page
+`SYS_SHM_CREATE` — can delay a woken EDF task past the 5%
+kernel-work margin; see `scripts/test-rt-deadlines.sh` and
+audit §10.8).
 
 ## Formally verified properties
 

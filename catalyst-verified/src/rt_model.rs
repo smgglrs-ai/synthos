@@ -958,5 +958,127 @@ impl EdfQueueModel {
     }
 }
 
+
+// ===========================================================================
+// SYNTHOS-088: PARTITIONED PER-CPU BUDGETS (deployed: the
+// per-CPU rt_utilization_fp arrays + first-fit rt_admit)
+// ===========================================================================
+
+/// CPUs per cell in the model (deployed cells::CPUS_PER_CELL = 2).
+pub const CPUS_PER_CELL: usize = 2;
+
+/// The cell's per-CPU admission budgets — one UtilBudget per
+/// CPU. Mirrors the deployed Scheduler's rt_utilization_fp[]
+/// array: each budget is independently bounded by U_MAX, which
+/// is what makes partitioned EDF composable across a cell's
+/// CPUs (and across cells via 085's structural isolation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellBudgets {
+    pub budgets: [UtilBudget; CPUS_PER_CELL],
+}
+
+/// Every per-CPU budget invariant holds.
+pub open spec fn budgets_inv(c: &CellBudgets) -> bool {
+    forall|i: int| 0 <= i < CPUS_PER_CELL as int ==> budget_inv(&c.budgets[i])
+}
+
+impl CellBudgets {
+    pub fn new() -> (r: Self)
+        ensures budgets_inv(&r)
+    {
+        CellBudgets { budgets: [UtilBudget::new(), UtilBudget::new()] }
+    }
+
+    /// FIRST-FIT admission across the cell's CPUs (the deployed
+    /// rt_admit's pure core): try each CPU's budget in order;
+    /// the first with headroom wins. Guarantees:
+    ///  - NEVER admits inadmissible load: on Some(i), budget i's
+    ///    post-admission total is exactly pre + share <= U_MAX
+    ///    and no other budget mutated;
+    ///  - on None, NOTHING mutated (a rejection is free);
+    ///  - every budget invariant holds before and after.
+    /// Honest gap (088): first-fit can return None for a set a
+    /// better packing would admit (bin-packing availability
+    /// loss) — the guarantee direction is safe.
+    pub fn first_fit_admit(&mut self, slot: usize, wcet: u64, period: u64) -> (r: Option<usize>)
+        requires
+            budgets_inv(&*old(self)),
+            slot < MAX_RT_TASKS,
+        ensures
+            budgets_inv(&*final(self)),
+            // Nothing mutated on rejection (field-wise: a
+            // rejection is free).
+            r.is_none() ==> forall|j: int| 0 <= j < CPUS_PER_CELL as int ==>
+                {&&& final(self).budgets[j].u_total == old(self).budgets[j].u_total
+                 &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                     final(self).budgets[j].slots[k] == old(self).budgets[j].slots[k]},
+            r.is_some() ==> {
+                let i = r.unwrap();
+                &&& 0 <= i < CPUS_PER_CELL as int
+                &&& wcet > 0 && period > 0
+                    && wcet as int <= u64::MAX as int / UTIL_SCALE as int
+                    && task_util_spec(wcet as int, period as int) <= U_MAX as int
+                &&& final(self).budgets[i as int].u_total as int
+                    == old(self).budgets[i as int].u_total as int
+                        + task_util_spec(wcet as int, period as int)
+                &&& final(self).budgets[i as int].u_total <= U_MAX
+                // Exactly ONE budget mutated; every other CPU's
+                // budget is untouched (field-wise).
+                &&& forall|j: int| 0 <= j < CPUS_PER_CELL as int && j != i ==>
+                    {&&& final(self).budgets[j].u_total == old(self).budgets[j].u_total
+                     &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                         final(self).budgets[j].slots[k] == old(self).budgets[j].slots[k]}
+            },
+    {
+        let mut i: usize = 0;
+        while i < CPUS_PER_CELL
+            invariant
+                budgets_inv(self),
+                i <= CPUS_PER_CELL,
+                slot < MAX_RT_TASKS,
+                forall|j: int| 0 <= j < CPUS_PER_CELL as int ==>
+                    {&&& self.budgets[j].u_total == old(self).budgets[j].u_total
+                     &&& forall|k: int| 0 <= k < MAX_RT_TASKS as int ==>
+                         self.budgets[j].slots[k] == old(self).budgets[j].slots[k]},
+            decreases CPUS_PER_CELL - i,
+        {
+            // Value-snapshot call (the 086 service_registry
+            // proof-engineering pattern: Copy the budget out,
+            // admit on the copy, write back — no &mut-self
+            // reference juggling inside the loop).
+            assert(budget_inv(&self.budgets[i as int]));
+            let mut b = self.budgets[i];
+            assert(budget_inv(&b));
+            // Used only in the (spec-erased in plain cargo
+            // builds) asserts below.
+            #[allow(unused_variables)]
+            let pre_total = b.u_total;
+            let ok = b.admit(slot, wcet, period);
+            self.budgets[i] = b;
+            if ok {
+                // The invariant held at iteration entry for every
+                // j; admit mutated ONLY index i (its postcondition
+                // touches only slot of THIS budget).
+                assert(self.budgets[i as int].u_total as int
+                    == pre_total as int + task_util_spec(wcet as int, period as int));
+                assert(pre_total == old(self).budgets[i as int].u_total);
+                assert(self.budgets[i as int].u_total <= U_MAX);
+                assert(budgets_inv(self));
+                return Some(i);
+            }
+            // admit's !ok postcondition: byte-identical budget.
+            assert(self.budgets[i as int].u_total == old(self).budgets[i as int].u_total);
+            assert forall|k: int| 0 <= k < MAX_RT_TASKS as int implies
+                self.budgets[i as int].slots[k] == old(self).budgets[i as int].slots[k]
+            by {
+                assert(b.slots[k] == self.budgets[i as int].slots[k]);
+            };
+            assert(budgets_inv(self));
+            i += 1;
+        }
+        None
+    }
+}
+
 } // verus!
 

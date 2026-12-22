@@ -349,6 +349,14 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         x86_64::VirtAddr::new(fault_stack_top as u64),
     );
 
+    // SYNTHOS-088: the BSP's IDLE stack — the block-then-idle
+    // pivot target (scheduler::idle_wait_for_switch; every CPU
+    // of a cell needs one now that a sibling core can resume a
+    // process this CPU blocked).
+    if !per_cpu::init_idle_stack(8) {
+        log_error!("Per-CPU: idle stack allocation FAILED (idle pivot disabled)\n\r");
+    }
+
     // IDT must be loaded AFTER GDT (syscall::init creates the GDT).
     // IDT entries capture the current CS selector, which must match the GDT.
     interrupts::init();
@@ -381,7 +389,13 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // BSP mints the two channels, pings cell 1 over the verified
     // transport, and waits (tick-woken) for the echo.
     cell_protocol::init_default_channels();
-    if cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, 0xC0DE_Ce11).is_ok() {
+    // SYNTHOS-088: the 2x2 topology places both CPUs of a -smp 2
+    // boot in cell 0 — cell 1 exists only at -smp 4. The whole
+    // cell-1 gauntlet block (ping / dark-cell stall / boot-time
+    // rotation) is gated on cell 1 owning at least one CPU.
+    if cells::cell_has_cpus(1)
+        && cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, 0xC0DE_Ce11).is_ok()
+    {
         log_info!("CELL 0: ping sent over cell protocol\n\r");
         let mut echoed = false;
         for _ in 0..100 {
@@ -428,7 +442,12 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         if stalled {
             log_info!("DETECTED — cell 0 unaffected (boot continues)\n\r");
             // Release the dark cell now that the stall has been
-            // observed (deterministic dark duration).
+            // observed (deterministic dark duration). SYNTHOS-088:
+            // clear the SHARED dark flag first — a multi-AP cell
+            // has cores spinning on the flag in their tick
+            // handler (the channel release only reaches the
+            // polling core).
+            shared_region::dark().store(0, core::sync::atomic::Ordering::Release);
             let _ = cell_protocol::send(
                 cell_protocol::CH_COMMANDS,
                 cell_protocol::KIND_RELEASE,
@@ -438,6 +457,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
             log_info!("NOT DETECTED (monitor too slow?)\n\r");
             // Belt and braces: release regardless — never leave a
             // cell dark on a monitor miss.
+            shared_region::dark().store(0, core::sync::atomic::Ordering::Release);
             let _ = cell_protocol::send(
                 cell_protocol::CH_COMMANDS,
                 cell_protocol::KIND_RELEASE,
@@ -523,7 +543,10 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // ungated loop deliberately does not — mid-run migration
     // records belong to a replacement image's ap_init intake).
     // =================================================================
-    let migrated = if acpi::cpu_count() >= 2 {
+    // SYNTHOS-088: the migrant lands on CELL 1 — gate on cell 1
+    // existing (at -smp 2 on the 2x2 map there is no cell 1 and
+    // no consumer would ever intake the record).
+    let migrated = if cells::cell_has_cpus(1) {
         boot_migrate_migrant(boot_info)
     } else {
         false
@@ -533,8 +556,15 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     if migrated {
         // Bounded wait for the one-time "CELL 1: scheduled
         // migrated process N" evidence (tick-woken; ~3 s bound).
+        // SYNTHOS-088 recovery: the bound SCALES WITH CPU COUNT —
+        // under TCG the N vCPUs timeshare one host thread, so the
+        // BSP's 3 guest-seconds cover ~3/N seconds of cell-1 AP
+        // progress; at -smp 4 the fixed bound timed out before the
+        // evidence (observed: the evidence line landed ~15k serial
+        // lines LATER) while the machinery itself worked.
+        let bound: u64 = 300 * (crate::acpi::cpu_count() as u64).max(1);
         let mut ok = false;
-        for _ in 0..300 {
+        for _ in 0..bound {
             if migration::scheduled_evidence() {
                 ok = true;
                 break;
@@ -674,6 +704,15 @@ fn load_user_programs(boot_info: &'static boot::BootInfo) {
         // allocated) — unblock it to make it Runnable here.
         match load_program_into(pid, program_data) {
             Ok(()) => {
+                // SYNTHOS-088 RECOVERY: clear the hold flag on the
+                // boot-time auto-approve unblock — held_for_policy
+                // must mean BLOCKED-BY-HOLD (the kernel's
+                // unblock_for_event held guard and the PolicyServer
+                // resume both key off it; a process left
+                // held=true while RUNNING made later IPC deliveries
+                // to it skip the unblock and deadlock the service
+                // graph).
+                scheduler::set_held_for_policy(pid, false);
                 let _ = scheduler::unblock(pid);
                 log_info!("  Loaded PID ");
                 kprint::print_u64(program_info.pid);

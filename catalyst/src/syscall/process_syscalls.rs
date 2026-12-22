@@ -9,11 +9,7 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
         None => return ERR_OUT_OF_RESOURCES,
     };
 
-    // SYNTHOS-080 slice (n): reclaim the previous occupant of this PID
-    // slot BEFORE cloning. register_process_held reclaims too, but that
-    // is too late: with a full PT pool, clone_page_tables_for_process
-    // draws its 5 frames BEFORE registration and would fail the spawn
-    // even though recycling the dead occupant returns ~8 frames.
+    // BISECT-10: reservation reverted; original reclaim+clone.
     crate::scheduler::reclaim_dead_slot(new_pid);
 
     let process_cr3 = match unsafe { crate::paging::clone_page_tables_for_process() } {
@@ -72,9 +68,18 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
                             );
                             let _ = crate::ipc::send(msg, &cap);
                         } else {
+                            // SYNTHOS-088 RECOVERY: the policy server
+                            // itself is auto-approved here — CLEAR the
+                            // hold flag (held=true on a RUNNING process
+                            // breaks the held invariant; see main.rs's
+                            // boot-load unblock).
+                            crate::scheduler::set_held_for_policy(new_pid, false);
                             let _ = crate::scheduler::unblock(new_pid);
                         }
                     } else {
+                        // SYNTHOS-088 RECOVERY: same auto-approve
+                        // flag-clear (no PolicyServer yet).
+                        crate::scheduler::set_held_for_policy(new_pid, false);
                         let _ = crate::scheduler::unblock(new_pid);
                     }
                     new_pid.as_u64()
