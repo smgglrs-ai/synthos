@@ -1,0 +1,122 @@
+id: "SYNTHOS-090"
+title: "Toolchain refresh: stable-feasibility audit + first nightly bump cycle (hygiene policy)"
+status: done
+priority: medium
+effort: L
+component: toolchain + workspace
+scope:
+  - 'rust-toolchain.toml'
+  - 'x86_64-synthos-catalyst.json'
+  - 'Cargo.toml'        # workspace + dep bumps (x86_64 first)
+  - 'Cargo.lock'
+  - 'scripts/'          # any pinned-version references
+  - 'docs/content/docs/development/'  # toolchain docs
+depends_on: []
+description: |
+  Adopted per operator directive (2026-12-22): frozen toolchains
+  plus frozen dependencies accumulate incompatibility debt (the
+  x86_64 Step-trait failure in the Kani 0.68 A/B was exactly
+  that debt coming due). Policy: small, frequent, deliberately
+  validated bumps — the Linux min-supported-version model, not
+  the frozen-pin model.
+
+  ## Slice (a) — STABLE-FEASIBILITY AUDIT (read-only investigation)
+
+  Can the kernel/user-space build move to Rust STABLE, leaving
+  nightly only for the verifier tier (Kani/Verus bring their own
+  toolchains regardless)?
+
+  1. Diff x86_64-synthos-catalyst.json against stock
+     x86_64-unknown-none (tier 2, ships prebuilt core+alloc):
+     enumerate every setting that differs and classify each as
+     (i) has a stable -C equivalent, (ii) spec-only (no stable
+     override), or (iii) irrelevant given the kernel's actual
+     structure. The known spec-only item: disable-redzone —
+     answer the REDZONE QUESTION: does the kernel's interrupt
+     path (TSS IST stacks, fault stacks) make kernel-mode redzone
+     use safe? This is a soundness argument to prove from the
+     code (interrupts.rs IDT setup + tss.rs), not assume.
+  2. Enumerate every feature gate the workspace declares
+     (#![feature(...)] across all crates) and check each against
+     CURRENT stable Rust: stabilized? still unstable? removed?
+     Known: abi_x86_interrupt (the hard one — the IDT handlers'
+     calling convention; stable alternative is naked-asm entry
+     stubs, a rewrite of the most delicate gauntlet-verified
+     path), custom_test_frameworks (minor).
+  3. Check naked_asm! / #[unsafe(naked)] status on current
+     stable.
+  4. Verdict + decision document: what a stable migration costs,
+     what it buys (the nightly pin becomes verifier-tier only;
+     the hygiene policy simplifies to "track verifier releases +
+     current stable"), and whether to schedule it.
+
+  ## Slice (b) — FIRST REFRESH CYCLE (the bump)
+
+  Bump rust-toolchain.toml from nightly-2026-05-31 to the newest
+  nightly that builds the workspace (expect fallout: 7 months of
+  nightly churn — this first cycle is the cliff; subsequent
+  cycles are small). Then:
+  - cargo update + targeted x86_64 bump (the Step-trait class —
+    unblocks the Kani 0.68 re-test).
+  - Full validation ladder: workspace build (kernel + gen2 +
+    badboot features), host tests, gauntlets (cells 2x, RT
+    phase 1, process-limit, MNIST, standard boot), Verus suite
+    (the pinned Verus binary — verify it still works against the
+    bumped toolchain or record its constraint), Kani spot-checks
+    (Kani uses its OWN bundled toolchain — should be unaffected;
+    verify).
+  - Re-baseline: record the new toolchain in the ledger; update
+    any script references; the evidence tier moves with it.
+  - DO NOT disturb the fishtank first-fit grind (still running
+    as of filing).
+
+  ## Standing policy (recorded for future cycles)
+
+  - Cadence: refresh the pin monthly or per-arc-boundary,
+    whichever first.
+  - Each cycle: bump -> full validation ladder -> re-baseline.
+  - The verifier tier tracks ITS releases (Kani bump = the A/B
+    protocol from ~/.synthos-sweep-logs/ab-run.sh; Verus bump =
+    its release notes vs the pin).
+notes: |
+  - 2026-12-22: DONE — both slices landed (merge 8a13e89 on
+    main). SLICE (a) VERDICT: do NOT schedule a stable migration
+    — STRUCTURALLY blocked (-Z build-std has no stable surface;
+    abi_x86_interrupt unstable), not effort-blocked. The custom
+    target is near-identical to stock x86_64-unknown-none (the
+    one divergence that matters — static relocation — has a
+    stable -C equivalent). THE REDZONE PROOF (the audit's
+    finding): only page fault (interrupts.rs:308) and double
+    fault (:312) switch to the TSS IST fault stack; the timer
+    trampoline (:924-939) and the device handlers push on the
+    INTERRUPTED stack — a redzone-enabled kernel target is
+    UNSOUND. INVARIANT RECORDED: any future kernel target must
+    keep the redzone disabled (stock unknown-none already does —
+    a future stock migration is redzone-neutral). Feature gates:
+    exactly two workspace-wide (abi_x86_interrupt,
+    custom_test_frameworks); naked_asm! stable since 1.82.
+  - 2026-12-22: SLICE (b) — FIRST REFRESH CYCLE green: pin
+    nightly-2026-05-31 -> nightly-2026-12-21 (rustc
+    1.103.0-nightly). SIX fallout items fixed/evidenced:
+    rustc-abi spelling drift (x86-softfloat -> softfloat); x86_64
+    0.15.2 -> 0.16.0-rc.0 (the Step-trait debt class the 0.68
+    A/B exposed — UNBLOCKS the Kani 0.68 re-test); the 0.16 API
+    surface (OffsetPageTable::from_phys_offset, unmap 3-tuple);
+    abi_x86_interrupt feature made explicit; new lints
+    (try_update, unused imports); future-incompat notices
+    (toolchain core, sha2 0.10) evidenced for next-cycle watch.
+    FULL LADDER GREEN ON THE NEW PIN: builds
+    (normal/gen2/badboot), host tests 39/39, monomer rebuild,
+    boot test, cells 2x consecutive, RT phase 1 (3/3 zero
+    misses), process-limit, MNIST, VERUS FULL SUITE green
+    against the new nightly (no verifier-tier constraint), Kani
+    0.67 spot-checks 3/3 (own toolchain). Re-baselined:
+    rust-toolchain.toml, scripts, CI workflow, README, docs.
+    NEXT CYCLE: one month out, much smaller; re-check the two
+    drift points (target-spec ABI spelling, x86_64 Step/IDT
+    surface); re-run the fishtank Kani 0.68 A/B now that the
+    workspace x86_64 is 0.16.
+  - 2026-12-22: Filed per operator directive ("update the version
+    frequently as good hygiene. Linux is not built on 1993
+    GCC"). The 0.68 A/B finding (x86_64 Step-trait debt) is the
+    motivating evidence.

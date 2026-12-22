@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 81 completed items
+# 82 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -532,4 +532,10 @@ Known limitations:
     priority: low
     effort: XL
     depends_on: ['SYNTHOS-087']
+
+  - id: "SYNTHOS-090"
+    title: "Toolchain refresh: stable-feasibility audit + first nightly bump cycle (hygiene policy)"
+    status: done
+    priority: medium
+    effort: L
 
