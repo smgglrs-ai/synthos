@@ -1,6 +1,6 @@
 id: "SYNTHOS-086"
 title: "Live patching: verified component replacement for monomers and kernel cells"
-status: in_progress
+status: done
 priority: medium
 effort: XL
 component: catalyst kernel + monomers + formal specs
@@ -110,6 +110,123 @@ description: |
     re-init protocols; 085 slice (d) ownership model is the start,
     not the finish.
 notes: |
+  - 2026-12-22: ITEM CLOSED — the BOUNDED-STALL THEOREM (slice
+    (e)'s gated half, the last open piece). The full arc: (a)
+    monomer upgrade ABI + 3000-ping gauntlet, (b) verified
+    capability re-issue (TLA+ 2,957 states + Verus 17 twin +
+    Kani 5), (c1) same-image rotation, (c2a) shared region,
+    (c2b/c2c) PATCHED-IMAGE rotation, (c3) migration + drain,
+    (d) contract-delta admission (+ the two loader security
+    fixes), (d2) authority gating, (e)-rollback residency +
+    stability gate + the badboot negative control, and now
+    (e)-bounded-stall. Bugs found across the arc: fail-open
+    ML-DSA verification, the signed/unsigned size heuristic,
+    polymer-link rodata corruption, allocator-view divergence,
+    spawn-failure leak, the FS VMA/DMA collision (the c3 flake's
+    root cause), sys_sleep's Idle-branch context save, the
+    callee-saved zeroing, PID-reuse authority-gate leak, the
+    offline-pin stranding and the start_scheduler race (below).
+    THE THEOREM (honest form, verified from the code): the
+    syscall-driven rotation (and its staging) runs in KERNEL
+    mode — the timer ISR's preempt path requires user mode, so
+    the hlt-waits are tick-visible but NOT dispatch-yielding;
+    the naive "cell 0's RT tasks run during the wait phases" is
+    FALSE for the host CPU. The fold is therefore a WINDOW:
+    (1) the gate demotes the RT tasks pinned to each stretch's
+    host CPU before the stretch begins (rt_release_all on cell
+    1 — the 088 gate; rt_release_cpu on the caller's cell-0 CPU
+    at staging AND rotation entry); (2) sys_rt_admit is REFUSED
+    while the window is open (fail-closed); (3) sibling cell-0
+    CPUs keep their guarantees — their only interference is the
+    lock-held shared sections, B_np << one 10 ms tick, inside
+    the 082 U_max 5% margin (the re-SIPI spins hold no locks,
+    verified). B derived per phase (docs/LIVE_PATCHING_RESEARCH.
+    md): quiesce-ack <=3 s, multi-AP acks <=3 s, health <=3 s,
+    round trip <=1 s, re-SIPI <=0.52 s/CPU (SPIN not hlt —
+    recorded style finding), rollback +<=4.5 s; staging is
+    data-proportional (NOT constant-bounded — recorded). Boot-
+    time rotation trivially cannot affect RT tasks (pre-
+    scheduler; admission is a syscall). FORMAL: CellRotation.tla
+    gained rt_bsp/bsp_deadline/stalled/miss + StallGate;
+    NoGuaranteeAcrossStall (the admission fold, checked in
+    every state) + DeadlinesSurviveRotation; sibling half is
+    the documented composition argument (085 isolation +
+    RTScheduler per-CPU + B_np << tick). TLC: positive 294,832
+    states generated / 78,597 distinct / 0 errors; the AckGate
+    negative control still violates; the NEW StallGate=FALSE
+    control violates at stalled /\ rt_bsp (both new invariants)
+    — the gate load-bearing. State space grew 175 -> 78,597
+    (the tick dimension), stated honestly. GAUNTLETS: the
+    rt_rotation_probe (config-over-IPC, agent-spawned) keeps
+    admitted RT workers pinned to EVERY cell-0 CPU through the
+    full stage -> migrate -> rotate -> rollback chain, with
+    HARD (guarantee outstanding — must be zero) vs SOFT
+    (gate-demoted) miss accounting via the re-admit evidence
+    heuristic (one-period straddle ambiguity at window-open
+    recorded). CELLS (-smp 2) 2x consecutive GREEN: the gate
+    fires at both stagings (demoted 2 = migrant + the pin-0
+    worker at gen-2, 1 at badboot), hard misses within the
+    recorded boot-storm tolerance (088 doctrine), reports
+    postdate ROLLBACK COMPLETE. STRICT (test-rt-rotation.sh,
+    dedicated QUIET disk, -smp 3: cell 0 = {0,2} for the
+    sibling, cell 1 single-CPU — the stable rotation path):
+    2x GREEN, BOTH runs the STRICT strong form — pin=2 (the
+    non-hosting sibling) hard=0 soft=0 total=0 (run 2:
+    max_late=0): an RT task on a cell-0 CPU that hosts no
+    stretch met EVERY deadline through the whole chain.
+    TCG-tolerant bounds in the script (misses <= 8, max_late <=
+    160, the 088 phase-2/LAT_BOUND doctrine); strict-zero is
+    the 071-hardware claim. Phase-1 RT gauntlet green; host
+    tests green; zola docs build clean. REGISTRY: the
+    rotation-stall-bound contract (no_guarantee_across_stall,
+    deadlines_survive_rotation, window_bounded). THIS SLICE'S
+    BUGS (the gauntlet doing its job): (1) OFFLINE-PIN
+    STRANDING — sys_rt_admit accepted explicit pins to
+    NOT-ONLINE CPUs (cell_of_cpu is smp-count independent), the
+    task stranded on a queue no CPU drains (the probe's pin-2
+    worker, silent forever); fixed with acpi::cpu_count()
+    validation for pins AND first-fit candidates. (2) THE
+    START_SCHEDULER RACE — the root cause of the recorded "-smp
+    4 boot blocker" (088 audit §10.8): with two CPUs in cell 0,
+    the sibling's schedule loop (open since enable_scheduling)
+    dispatches the first process BEFORE start_scheduler; the
+    BSP treated the lost race as fatal ("No processes to run");
+    fixed — the BSP joins idle_wait_for_switch (two consecutive
+    -smp 3 boots green after; the 088a candidate list shrinks).
+    (3) is_alive PID-REUSE unsoundness for exited children (the
+    d2 class) — hit by BOTH the probe and rt_edf_test parents
+    once mid-boot spawns raised the reuse rate; all three RT
+    gauntlet parents now use the DONE handshake. (4) the probe
+    parent's idle-park (sys_yield -> idle_wait_for_switch never
+    returns to it) vs idle-eligible sleep (the shutdown signal
+    ends the boot mid-wait) — fixed with a user-mode spin
+    between try_receive polls. (5) my own strict-disk gate fi
+    swallowed the agent block (the "readdir truncation" theory
+    was wrong — the disk genuinely had 13 entries; the storage
+    server's listing is host-verified correct). HONEST GAPS
+    (carried): staging is data-proportional; the admission
+    refusal is system-wide (conservative availability); an
+    agent that stages but never rotates leaves admission
+    refused until reboot (the staged-flag lifetime class); the
+    worker's one-period straddle ambiguity; TCG non-parallelism
+    (strict zero-total is the 071 claim); the strict variant
+    runs -smp 3 (cell-1's multi-AP rotation is exercised by the
+    088 record, not re-proven here); the primer's disk-scan
+    DOUBLED arp/infer entries once on the full cells disk
+    (pre-existing, load-dependent, unexplained — the FS-side
+    listing host-verified correct; suspected guest-side IPC
+    interaction; follow-up); start_one_ap's boot-done wait
+    SPINS rather than hlt (CPU-burning, lock-free — style).
+    REMAINING FOLLOW-UPS (unchanged from the arc): exit-path PT
+    ownership (the migrant's tables in cell 0's pool),
+    reattach_rollback implemented but unexercised (needs a
+    migrant across the BAD rotation), drain residuals
+    (not-yet-enqueued senders), the 088a candidates
+    (intermittent gen-4 stall, -smp 4 assertion blockers, the
+    residual block-to-pivot window), the kernel-image
+    contract-registry closure check, cross-image once-flag
+    coherence (rollback generation counter), and the failed
+    image's abandoned grant block.
   - 2026-12-21: SLICE (e)-rollback DONE — ROLLBACK RESIDENCY +
     the HEALTH-GAUNTLET STABILITY GATE (the bounded-stall-under-
     RT half remains gated on 088, not attempted). MECHANISM: the

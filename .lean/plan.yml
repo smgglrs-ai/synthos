@@ -20,7 +20,7 @@ items:
 
   - id: "SYNTHOS-086"
     title: "Live patching: verified component replacement for monomers and kernel cells"
-    status: in_progress
+    status: done
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-085']
