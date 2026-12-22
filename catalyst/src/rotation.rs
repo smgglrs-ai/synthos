@@ -498,7 +498,18 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
     // State reset (authority): flags, health, heartbeat,
     // tables bump region, AP-started. The memory grant and
     // PT pool are INHERITED by the replacement cell (089).
-    cells::reset_cell_for_rotation(1).map_err(|e| e)?;
+    // SYNTHOS-088 recovery: these two `?` returns were the ONLY
+    // silent failure exits in the rotation sequence — an
+    // intermittent gen-4-window stall ("rollback never engaged",
+    // the BSP alive and ticking with no marker lines) could not
+    // be distinguished from a hang until they logged (see audit
+    // §10.8's residual-gap record).
+    if let Err(e) = cells::reset_cell_for_rotation(1) {
+        log_info!("CELL 0: ROTATION FAILED — state reset (");
+        kprint::print_str(e);
+        log_info!(")\n\r");
+        return Err(e);
+    }
 
     // Channel teardown + re-mint: a fresh channel epoch — with
     // the DRAIN PROTOCOL (SYNTHOS-086 slice (c3)): reset_channels
@@ -508,7 +519,12 @@ pub fn rotate_cell(target_generation: u64, allow_patched: bool) -> Result<(), &'
     // tolerate per-epoch seq restart; CellProtocol.tla's
     // NoLossNoReorder is per-epoch — this extends DELIVERY across
     // the boundary within the new epoch).
-    cell_protocol::reset_channels().map_err(|e| e)?;
+    if let Err(e) = cell_protocol::reset_channels() {
+        log_info!("CELL 0: ROTATION FAILED — channel reset (");
+        kprint::print_str(e);
+        log_info!(")\n\r");
+        return Err(e);
+    }
     cell_protocol::init_default_channels();
     let carried = cell_protocol::replay_carried();
     if carried > 0 {

@@ -449,6 +449,22 @@ core.
   quiesced core is lost — for the rollback-resume bonus evidence
   this is a real flake surface (the gauntlet's migrant is blocked
   ~99% of its life; two consecutive green runs are the bar).
+- **Intermittent gen-4-window stall (recorded 2026-12-22, unreproduced
+  in 10 subsequent runs — 088a candidate).** Twice, back-to-back
+  under quiet-machine conditions, the badboot negative control's
+  window ended with the BSP alive and ticking (health lines
+  printing) but NO ap-wait timeout, NO "re-SIPI complete
+  (generation 4)", and NO rollback — the gauntlet reported
+  "rollback never engaged" and timed out. Every loop in the
+  window is bounded and prints on exit, so the leading theory
+  is a SILENT early-`?` failure in `rotate_cell` (state-reset /
+  channel-reset — both now LOG their failures) or a
+  TCG-scheduling artifact. Evidence preserved in
+  /tmp/opencode/cells-run-{a,b}.log (script-output serial tails);
+  not reproducible under load (0/10 with QEMU monitor
+  instrumentation, /tmp/opencode/cells-hang-catch.sh). The
+  standing two-consecutive-green bar was met after the record
+  (2× full-chain PASS including the rollback).
 - **TCG non-parallelism** (carried from section 9): the in-cell
   interleavings are gauntlet-only until 071 hardware.
 - First-fit availability loss and no load balancing (carried from
