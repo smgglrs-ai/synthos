@@ -632,6 +632,52 @@ contracts:
         proof: TLC RTScheduler-hetero.cfg (1,165 states, 0 violations; order-independent rejection witness non-vacuous — violated at 1/1 speed)
         description: Per class: every admitted, non-demoted task completes each job by its deadline under the class-normalized wcet
 
+  # SYNTHOS-083 slice (b): the RT MIGRATION POLICY decision
+  # (pin-to-class, confirmed) and the RELEASE-AND-READMIT BOUNDARY
+  # it leaves as the deployed user-space sequence sys_rt_release +
+  # sys_rt_admit(new_mask). Two halves:
+  #   (1) The SPORADIC COOLDOWN (scheduler.rs rt_sporadic_until):
+  #       re-admission is clamped to the released job's deadline —
+  #       without it the syscall pair hands a cycling task fresh
+  #       budgets + deadlines faster than its period (the 082
+  #       sleep(0)-escape family via the syscall path; the wake
+  #       path was clamped in aaf0cbb). Verus proves the budget
+  #       composition across the boundary (UtilBudget::
+  #       release_and_readmit / migrate_across: the stored share
+  #       returns exactly, the new share charges only on fit, no
+  #       share survives the transition); TLA+ RTScheduler-migrate
+  #       .cfg proves the deadline theorem survives release/readmit
+  #       cycles with the cooldown armed, and the migrate-negative
+  #       control shows the unclamped cycling attack violating
+  #       NoHonestMiss with the SAME constants (the clamp is
+  #       load-bearing).
+  #   (2) The pin-to-class theorem itself needs NO new global
+  #       proof: no deadline promised by an admission can span a
+  #       release (after one, the task is not admitted anywhere),
+  #       and the per-class deadline property is slice (a)'s
+  #       existing theorem (the 088 composition note, class-scoped).
+  - name: rt-release-readmit-boundary
+    layer: scheduler
+    source: catalyst/src/scheduler.rs (rt_release / rt_admit) + catalyst/src/syscall/rt_syscalls.rs
+    tla_spec: formal/tla/RTScheduler.tla (Release action + the Admit rel guard)
+    assumes:
+      - property: no_rt_class_migration
+        from: scheduler-pin-invariant
+        description: Pin-to-class stands (the slice-(b) decision) — "migration" is a new admission with a constrained mask, never a live queue move
+      - property: sporadic_release_discipline
+        from: rt-sporadic-cooldown
+        description: A released task's re-admission waits until the released job's deadline (rt_sporadic_until = last release + period; the aaf0cbb wake-clamp extended to the syscall pair)
+    guarantees:
+      - property: budget_composes_across_boundary
+        proof: Verus UtilBudget::release_and_readmit + migrate_across (unbounded; 83 obligations in rt_model.rs, 0 errors)
+        description: The share charged at admit is exactly the share returned at release; the new admission charges only its own (class-normalized) share; a failed re-admission still returns the budget — no phantom reservation
+      - property: no_deadline_spans_release
+        proof: TLC RTScheduler-migrate.cfg (16,780,880 states, 0 violations; negative control violates with the same constants — the cooldown is load-bearing)
+        description: No deadline promised by the OLD admission is violated BY the release+readmit itself — the in-flight guarantee is forfeit at the release (explicit, bounded), and the fresh admission starts a fresh sporadic release
+      - property: readmit_liar_bounded
+        proof: TLC migrate-negative.cfg + the 082 demotion cost model
+        description: With the cooldown armed, a release+readmit-cycling task is bounded to its declared (wcet+1)/period per period (without the clamp it reaches ~100% of EDF-priority CPU at a 20% share — the negative control's attack)
+
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
 # full system satisfies the top-level properties.

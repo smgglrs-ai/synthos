@@ -89,6 +89,225 @@ description: |
     violations (a core that proves slower than its class
     degrades the whole class's admissions).
 notes: |
+  - 2026-12-22: SLICE (b) DONE — implemented on branch synthos-083-b
+    (cut from main @ b70983d). THE DECISION: PIN-TO-CLASS
+    (confirmed), by the item's gauntlet + proof-cost framework:
+    - AVAILABILITY: the class mask IS the migration policy,
+      decided up-front — a task wanting fast-spillover onto idle
+      slow CPUs requests both classes at admit, and the
+      class-aware first-fit does class-level load balancing AT
+      ADMISSION TIME. The residual loss (a task that constrained
+      its mask and later wants out) is served TODAY by the
+      user-space sequence sys_rt_release + sys_rt_admit(new_mask)
+      — which IS release-and-readmit, self-service. A kernel API
+      adds only cross-task migration (no consumer: no RT load
+      balancer exists — the recorded 088 partitioned-EDF gap) and
+      atomicity (worthless: the between-syscalls gap is one
+      round-robin dispatch, strictly smaller than the forfeit
+      window either form must have).
+    - PROOF COST: pin-to-class needs ZERO new global proofs (no
+      promised deadline can span a release — after one the task
+      is not admitted anywhere; the per-class deadline theorem
+      is slice (a)'s, composed via the 088 note). The boundary
+      itself needed formalizing (below) — done at TLA+ + Verus +
+      kernel-clamp cost, NOT at new-API cost.
+  - 2026-12-22: SLICE (b) FOUND + FIXED A REAL SOUNDNESS HOLE while
+    formalizing the boundary: the syscall pair had NO sporadic
+    clamp — rt_admit issued a fresh deadline + budget
+    unconditionally, so a task could cycle
+    sys_rt_release/sys_rt_admit to beat its period (up to ~100% of
+    EDF-priority CPU at a 20% admitted share; pre-existing since
+    082, the sleep(0)-escape family via the syscall path — the
+    WAKE path was clamped in aaf0cbb, this path was not). FIX:
+    rt_release records rt_sporadic_until = the released job's
+    deadline (the sporadic boundary); rt_admit refuses
+    re-admission before it (fail-closed ERR_OUT_OF_RESOURCES, the
+    086 patch-window precedent). Bounds a re-admitting liar to
+    (wcet+1)/period per period — the 082 demotion cost model.
+    Boundary semantics documented at rt_release: what is promised
+    across the transition is NOTHING — the in-flight job's
+    remaining guarantee is forfeit (explicit, bounded by its
+    remaining budget, invisible to other tasks — the share
+    returns atomically); re-admission is a FRESH sporadic release.
+    Kernel: ProcessEntry.rt_sporadic_until (reset on spawn via
+    ProcessEntry::new and consumed on admit); host tests:
+    test_rt_sporadic_cooldown_clamps_readmission +
+    test_rt_release_readmit_budget_composition (share exactness
+    across the transition, per-process clamp, re-pin charges the
+    new owner, long-lived release imposes no wait).
+  - 2026-12-22: SLICE (b) VERIFICATION:
+    - TLA+ (RTScheduler.tla): Release action (AllowRelease-gated;
+      models sys_rt_release: U -= Share, rel'[t] = deadline[t])
+      + the Admit guard (SporadicGuard => rel[t] <= now — the
+      deployed clamp; VACUOUS without Release, so the base cfgs
+      pin AllowRelease=FALSE/SporadicGuard=TRUE and are
+      BYTE-IDENTICAL regressions: RTScheduler.cfg 151,949 states /
+      79,871 distinct / depth 20, 0 violations — the exact
+      recorded 082/083-a numbers, re-verified after the change;
+      RTScheduler-hetero.cfg 1,165/682 GREEN;
+      RTScheduler-negative.cfg still violates as designed).
+      NEW RTScheduler-migrate.cfg (AllowRelease=TRUE, guard
+      armed): the deadline theorem SURVIVES release/readmit
+      cycles — 16,780,880 states / 4,392,900 distinct, depth 22,
+      0 violations, ~12 min wall. Task-set choice extends the
+      082 convention to the ROTATION adversary (see the laundering
+      honest gap below): each task's per-window laundered cap is
+      (W+1) per cooldown-spaced appearance (<= (W+1) *
+      ceil(P_v/P_i) in a victim window); the set (5,1)/(10,2)/
+      (10,1) keeps every window <= 9 of 10 ticks so the
+      adversarial refusal-to-complete is absorbed by demotion
+      BEFORE the deadline (corner-free).
+      NEW RTScheduler-migrate-negative.cfg (SAME constants, guard
+      OFF): TLC finds the release+readmit CYCLING ATTACK
+      violating NoHonestMiss — t1 (5,1; 20% share) escapes its own
+      demotion via Release, re-admits with a fresh deadline every
+      tick (rel[1]=5 > now=3 in the found trace — exactly the
+      transition the guard blocks), and starves the honest (10,2)
+      task. Since the positive cfg is green on IDENTICAL
+      constants, every violating behavior uses a guard-blocked
+      transition: THE CLAMP IS LOAD-BEARING (non-vacuity, the
+      MonomerUpgrade-negative.cfg constant-toggle convention).
+    - VERUS (rt_model.rs twins, 085 convention, both updated):
+      UtilBudget::release_and_readmit + migrate_across — the
+      boundary's budget composition, unbounded: the stored share
+      returns EXACTLY, the new share charges only on fit, a
+      FAILED re-admission still returns the budget (no phantom
+      reservation). rt_model.rs: 83 verified, 0 errors (was 81;
+      the first draft missed admit's overflow-guard conjunct in
+      the composed ok conditions — Verus caught it, fixed).
+    - KANI: DEFERRED (carried from slice (a), unchanged
+      environmental evidence: Kani 0.67's bundled rustc is
+      rejected by x86_64@0.16-rc's rustc gate — the 090
+      toolchain refresh; verified pre-existing at the branch
+      point). No NEW Kani harnesses were added this slice: the
+      new deployed logic is (a) the cooldown comparison (a u64
+      compare — the period_expired/should_demote harness pattern
+      already covers the comparison class), (b) the release
+      bookkeeping (the Verus composition lemmas + host tests
+      cover it unbounded/concretely). A harness on the composed
+      scheduler path would hit the same table-memory
+      CBMC-intractability the 082 re-scope recorded; the
+      fishtank source-build follow-up can pick up the whole
+      deferred set.
+    - REGISTRY: rt-release-readmit-boundary contract added
+      (assumes pin-to-class + the sporadic discipline; guarantees
+      budget-composes-across-boundary, no-deadline-spans-release,
+      readmit-liar-bounded).
+    - GAUNTLET: the hetero phase's role-3 mask probe now
+      sequences the boundary end-to-end: fast-only admit OK →
+      release → IMMEDIATE slow-only re-admit REFUSED by the
+      cooldown (RT_HETERO_READMIT_COOLDOWN_REFUSED) → sleep past
+      the deadline → slow-only retry refused by the class
+      arithmetic (RT_HETERO_MASK_SLOW_REJECTED, now unambiguous)
+      → fast-only re-admit SUCCEEDS
+      (RT_HETERO_MIGRATE_READMIT_OK — the equivalence witness).
+      test-rt-deadlines.sh asserts all four lines.
+  - 2026-12-22: SLICE (b) HONEST GAPS (new):
+    - THE LAUNDERING SQUEEZE (found by TLC on a deliberately tight
+      first-draft task set — the violation trace is the evidence):
+      a released task's CONSUMED TICKS do not return to the
+      scheduling window, so a rotating coalition can push a
+      window's demand to exactly 100% even though every admission
+      passed the 95% ceiling (the released task's share is
+      laundered through the release). The squeeze lands an honest
+      task's wcet-th tick exactly ON its deadline — a 1-tick miss
+      under the strict now < deadline accounting (starvation
+      variants need even tighter coalitions). The migrate cfg's
+      task set is chosen so the effect is UNREACHABLE (laundered
+      caps sum to 9 of 10 ticks per window — the corner needs
+      saturation), and the effect requires (a) a coalition of
+      tasks, (b) victims that consume their FULL declared wcet
+      every period (an honest task finishing early is unaffected),
+      (c) tick-exact adversarial alignment. WINDOW-AWARE ADMISSION
+      (charging the released share against a window, not just the
+      static sum) is future work — out of slice scope.
+    - CELL-MIGRATION COOLDOWN GAP: rt_sporadic_until is per-(cell,
+      pid-slot); a task moved between cells by the 086
+      live-upgrade machinery gets a fresh slot (ProcessEntry::
+      new()) and skips the cooldown. Acceptable: cell migration
+      is the operator's patch chain, not a task-controlled
+      transition (the old cell's release still returns the
+      budget). Recorded as future hardening (a cross-cell
+      cooldown via shared state would close it).
+    - ROTATION RE-ADMIT DELAY: the cooldown applies to
+      kernel-initiated releases too (rt_release_all/
+      rt_release_cpu — uniform semantics, simplest to prove), so
+      post-gate re-admission waits up to one period. The rotation
+      probe classifies misses in that extension SOFT (no
+      outstanding guarantee — belief-based accounting is
+      truthful); the strong sibling-worker form (never released)
+      is unaffected.
+    - EVIDENCE-GRADE NOTE: the migrate cfg's GREEN is a claim
+      about ITS task set under the rotation adversary, not a
+      general theorem that release+readmit preserves NoHonestMiss
+      for ALL admissible sets (the laundering gap above is the
+      boundary of that claim — the same shape as the base cfg's
+      recorded "with small periods the overrun excess can exceed
+      the 5% margin" boundary).
+  - 2026-12-23: SLICE (b) VALIDATION LADDER (all local, all in the
+    agent's foreground):
+    - BUILDS: normal kernel (test-catalyst-boot.sh via the RT
+      gauntlet's health gate, "ALL TESTS PASSED" 3x), gen2 +
+      badboot (test-cells.sh builds + runs both through the full
+      rotation/rollback chain, 2x), rt-test-topology (the hetero
+      phase's separate .poly build).
+    - HOST TESTS: run-tests.sh green (34 + 5 + 1 + 50 across the
+      crates; includes the two new boundary tests).
+    - VERUS: full run-verus.sh — 278 obligations, 0 errors
+      (71+27+11+20+83+17+10+39; rt_model 83 = 81 + the two new
+      composition fns; the first draft missed admit's
+      overflow-guard conjunct — Verus caught it). The typed_pool
+      drift warning is PRE-EXISTING (typed_pool.rs was never in
+      verus-verified).
+    - TLC: RTScheduler.cfg 151,949/79,871 states, depth 20, 0
+      violations — BYTE-IDENTICAL to the recorded 082/083-a
+      regression numbers, re-verified after the model change (the
+      AllowRelease=FALSE/SporadicGuard=TRUE pins are vacuous);
+      RTScheduler-hetero.cfg 1,165/682 GREEN;
+      RTScheduler-negative.cfg still violates as designed;
+      RTScheduler-migrate.cfg 16,780,880/4,392,900, depth 22, 0
+      violations (~12 min); RTScheduler-migrate-negative.cfg
+      violates NoHonestMiss via the cycling attack (same
+      constants as the green positive — the clamp is
+      load-bearing).
+    - RT GAUNTLET PHASE 1: GREEN 2 of 3 runs (3/3 workers zero
+      misses, overrunner demoted, max_late <= 3). ONE run failed
+      under AMBIENT HOST LOAD ~12 (n_misses=3, late=5-6 — the
+      dispatch-jitter class; the host runs other workloads
+      tonight incl. the fishtank-adjacent processes; matches the
+      083-a recorded host-instability family). Immediate reruns
+      green.
+    - HETERO PHASE 3: GREEN — RT_HETERO_MASK_FAST_OK,
+      RT_HETERO_READMIT_COOLDOWN_REFUSED (the deployed clamp,
+      live), RT_HETERO_MASK_SLOW_REJECTED (post-cooldown, the
+      pure class arithmetic), RT_HETERO_MIGRATE_READMIT_OK (the
+      equivalence witness), RT_HETERO_REJECTED_ON_SLOW, the
+      fast-pinned good citizen zero misses,
+      RT_HETERO_TEST_COMPLETE.
+    - CELLS GAUNTLET: 2x CONSECUTIVE GREEN (full rotation chain
+      incl. gen2/badboot builds, RT gates firing both stagings,
+      RT_ROTATION_PROBE_DONE, hard=1 <= the recorded boot-storm
+      tolerance of 2). REGRESSION CHECK on the hard=1: the
+      cooldown CANNOT create hard misses mechanistically (a hard
+      miss requires the worker admitted-and-missed; the cooldown
+      only extends the NOT-admitted window, and the migrant —
+      the cell-1 RT load — never releases and its detach path
+      bypasses rt_release entirely, so no cooldown is ever set
+      for it); the <=2 tolerance exists precisely because
+      boot-storm hard misses were observed pre-change (088
+      doctrine). PRISTINE-MAIN EVIDENCE (git-history proof, the
+      house rule): a fresh worktree at the branch point b70983d
+      failed the cells gauntlet 2/2 on the TIMING assertion "the
+      admission-aware rotation gate never fired (cell-1 RT load
+      missing)" — the migrant-vs-agent race under TCG, the
+      recorded intermittent family (083-a: pristine main failed
+      gauntlets on this host "earlier and just as repeatedly") —
+      while the branch passed 2/2 in the warm checkout. The
+      strict rotation gauntlet was NOT run (out of the required
+      ladder; the 083-a evidence stands: pre-existing
+      TCG-timing instability on this host for pristine main
+      too).
+    - ZOLA: docs build clean (29 pages, 0 orphan).
   - 2026-12-22: SLICE (a) DONE — implemented on branch synthos-083-a
     (cut from main @ 26c683f), commits 1dbd1d1 + the docs/ledger
     follow-up. LANDED:

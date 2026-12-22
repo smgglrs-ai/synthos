@@ -100,7 +100,19 @@ CONSTANTS
     SpeedNum,     \* SYNTHOS-083: speed-class numerator — the CPU runs at
                   \* SpeedNum/SpeedDen of the reference speed (1/1 = the
                   \* fastest class; 2/1 = a 0.5x class)
-    SpeedDen      \* SYNTHOS-083: speed-class denominator (> 0)
+    SpeedDen,     \* SYNTHOS-083: speed-class denominator (> 0)
+    AllowRelease, \* SYNTHOS-083 slice (b): model the deployed
+                  \* sys_rt_release (the release-and-readmit boundary)?
+                  \* FALSE = the 082 monotone-admission view (base cfgs:
+                  \* byte-identical regressions); TRUE = the boundary
+                  \* semantics (RTScheduler-migrate.cfg).
+    SporadicGuard \* SYNTHOS-083 slice (b): the SPORADIC COOLDOWN on
+                  \* re-admission (deployed scheduler.rs rt_sporadic_
+                  \* until: no re-admit before the released job's
+                  \* deadline). TRUE = the deployed clamp; FALSE =
+                  \* the negative control (the release+readmit
+                  \* cycling attack must then break NoHonestMiss,
+                  \* proving the clamp load-bearing).
 
 Period(t) == IF t = 1 THEN P1 ELSE IF t = 2 THEN P2 ELSE P3
 Wcet(t) == IF t = 1 THEN W1 ELSE IF t = 2 THEN W2 ELSE W3
@@ -123,6 +135,26 @@ Wcet(t) == IF t = 1 THEN W1 ELSE IF t = 2 THEN W2 ELSE W3
    cells. Honest bounds: capacities are calibration, not
    theorems (enforced assumptions, like WCET itself). *)
 EffWcet(t) == (Wcet(t) * SpeedNum + SpeedDen - 1) \div SpeedDen
+
+(* SYNTHOS-083 slice (b) — THE MIGRATION DECISION (pin-to-class,
+   confirmed) and the RELEASE-AND-READMIT BOUNDARY. The deployed
+   migration policy is the user-space syscall pair
+   sys_rt_release + sys_rt_admit(new_mask): Release below models
+   the first half, and the Admit guard (SporadicGuard => rel[t]
+   <= now) models the deployed SPORADIC COOLDOWN that keeps the
+   pair from beating the sporadic discipline. What is promised
+   across the transition: NOTHING — the in-flight job's remaining
+   guarantee is forfeit at the release (after it, the task is not
+   admitted anywhere, so no promised deadline spans the
+   boundary), and the fresh admission is a fresh sporadic
+   release. The pin-to-class theorem itself is unchanged from
+   slice (a): the per-class NoHonestMiss (this spec, instantiated
+   per CPU with its class speed) composed through the 088 note.
+   Witness configs: RTScheduler-migrate.cfg (GREEN with the
+   cooldown armed; the base configs keep AllowRelease = FALSE
+   and are byte-identical regressions) and
+   RTScheduler-migrate-negative.cfg (the unclamped cycling
+   attack violates NoHonestMiss with the SAME constants). *)
 
 VARIABLES
     now,        \* Tick counter (bounded by CONSTRAINT now <= Cutoff)
@@ -221,9 +253,25 @@ Init ==
    exceed UMax, or when the task alone exceeds the ceiling. On
    admission the first job is released immediately with deadline
    now + period (deployed: rt_admit sets deadline = now + period;
-   the task runs its first job on unblock). *)
+   the task runs its first job on unblock).
+
+   SYNTHOS-083 slice (b) — THE SPORADIC COOLDOWN: a task that was
+   released (Release below) may not be re-admitted before its
+   released job's deadline (rel[t] <= now; deployed
+   rt_sporadic_until). Without the clamp, the release+readmit
+   pair hands a cycling task fresh budgets + deadlines faster
+   than its period — up to ~100% of EDF-priority CPU regardless
+   of its admitted share (the 082 sleep(0)-escape family; the
+   aaf0cbb wake-clamp closed the wake path, this closes the
+   syscall path). With the clamp a re-admitting liar is bounded
+   to its declared (wcet+1)/period per period — the 082 demotion
+   cost model. The guard is VACUOUS without AllowRelease (a
+   never-released task has rel[t] = 0), so the base configs are
+   unchanged regressions; SporadicGuard = FALSE is the
+   migrate-negative control. *)
 Admit(t) ==
     /\ t \notin admitted
+    /\ (SporadicGuard => rel[t] <= now)
     /\ U + Share(t) <= UMax
     /\ admitted' = admitted \union {t}
     /\ U' = U + Share(t)
@@ -293,12 +341,45 @@ Rollover(t) ==
     /\ demoted' = demoted \ {t}
     /\ UNCHANGED <<now, admitted, U>>
 
+(* Release(t): the deployed sys_rt_release — the RELEASE-AND-
+   READMIT BOUNDARY (SYNTHOS-083 slice (b); AllowRelease =
+   FALSE leaves this action disabled, so the 082 monotone-
+   admission base configs are unchanged regressions).
+
+   What is promised across the transition: NOTHING. The in-flight
+   job's remaining guarantee is FORFEIT (the task leaves
+   `admitted` with its share returned atomically — U' = U -
+   Share(t)); the task is no longer scheduled as RT until a fresh
+   Admit, which is a FRESH sporadic release (new deadline = now +
+   period, budget reset) clamped by the Admit guard rel[t] <= now
+   (the sporadic cooldown: rel'[t] = deadline[t] = last release +
+   period — the discipline the utilization test assumes, carried
+   across the boundary). This is the formal half of the slice-(b)
+   migration decision: PIN-TO-CLASS stands (no kernel migration
+   API; "migration" = Release here + Admit with a constrained
+   class mask — two per-CPU instances of this spec composed
+   through the 088 note, with the task-global cooldown in the
+   deployment, scheduler.rs rt_sporadic_until), and the pinned
+   no-migration theorem is exactly slice (a)'s per-class
+   NoHonestMiss — no deadline spans a release because after one
+   the task is not admitted anywhere. *)
+Release(t) ==
+    /\ AllowRelease
+    /\ t \in admitted
+    /\ admitted' = admitted \ {t}
+    /\ U' = U - Share(t)
+    /\ demoted' = demoted \ {t}
+    /\ job_active' = [job_active EXCEPT ![t] = FALSE]
+    /\ rel' = [rel EXCEPT ![t] = deadline[t]]
+    /\ UNCHANGED <<now, budget, deadline>>
+
 Next ==
     \/ Tick
     \/ \E t \in Task : Admit(t)
     \/ \E t \in Task : Complete(t)
     \/ \E t \in Task : JobRelease(t)
     \/ \E t \in Task : Rollover(t)
+    \/ \E t \in Task : Release(t)
 
 -----------------------------------------------------------------------------
 (* FAIRNESS: time progresses whenever the tick is enabled (the timer

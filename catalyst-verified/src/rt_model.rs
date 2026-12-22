@@ -763,6 +763,146 @@ impl UtilBudget {
             }
         }
     }
+
+    /// SYNTHOS-083 slice (b): the RELEASE-AND-READMIT BOUNDARY
+    /// composition — the user-space "migration" sequence's budget
+    /// bookkeeping, proven as one step. release(slot) returns
+    /// EXACTLY the share stored at the old admit; the subsequent
+    /// admit(slot, wcet, period) charges the NEW share. What is
+    /// promised across the transition: NOTHING — no share survives
+    /// the boundary, and the budget invariant holds throughout
+    /// (each half already ensures it; this pins the composition).
+    /// A FAILED re-admission still applies the release (the budget
+    /// is returned honestly even when the new share does not fit —
+    /// the failed migration leaves the task non-RT, never keeps a
+    /// phantom reservation).
+    pub fn release_and_readmit(&mut self, slot: usize, wcet: u64, period: u64) -> (ok: bool)
+        requires
+            budget_inv(&*old(self)),
+            slot < MAX_RT_TASKS,
+        ensures
+            budget_inv(&*final(self)),
+            ok == ({
+                let share2 = task_util_spec(wcet as int, period as int);
+                &&& old(self).slots[slot as int].is_some()
+                &&& wcet > 0 && period > 0
+                &&& wcet as int <= u64::MAX as int / UTIL_SCALE as int
+                &&& share2 <= U_MAX as int
+                &&& old(self).u_total as int - old(self).slots[slot as int].unwrap() as int
+                    + share2 <= U_MAX as int
+            }),
+            ok ==> {
+                let v = old(self).slots[slot as int].unwrap();
+                let share2 = task_util_spec(wcet as int, period as int);
+                &&& final(self).u_total as int
+                    == old(self).u_total as int - v as int + share2
+                &&& final(self).slots[slot as int] == Option::Some(share2 as u64)
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                    final(self).slots[j] == old(self).slots[j]
+            },
+            !ok ==> {
+                if old(self).slots[slot as int].is_none() {
+                    &&& final(self).u_total == old(self).u_total
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                        final(self).slots[j] == old(self).slots[j]
+                } else {
+                    let v = old(self).slots[slot as int].unwrap();
+                    &&& final(self).u_total as int == old(self).u_total as int - v as int
+                    &&& final(self).slots[slot as int] == Option::None
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                        final(self).slots[j] == old(self).slots[j]
+                }
+            },
+    {
+        let released = self.release(slot);
+        if released.is_none() {
+            return false;
+        }
+        self.admit(slot, wcet, period)
+    }
+
+    /// SYNTHOS-083 slice (b): CROSS-CLASS release-and-readmit — the
+    /// user-space migration between speed classes: release the
+    /// slot's share from the OLD CPU-class budget (src) and admit
+    /// the new share to the NEW class's budget (dst). The old
+    /// class's normalized share (charged to src at the old admit)
+    /// is returned EXACTLY; the new share (deployed rt_admit
+    /// computes it as wcet_effective against the target class's
+    /// capacity) is charged to dst only if it fits. The two budgets
+    /// are the per-CPU instances of the 088 composition note; the
+    /// sporadic cooldown (deployed rt_sporadic_until) is per-task
+    /// state outside this model — carried across the boundary, not
+    /// re-proven here.
+    pub fn migrate_across(
+        src: &mut UtilBudget,
+        dst: &mut UtilBudget,
+        slot: usize,
+        wcet: u64,
+        period: u64,
+    ) -> (ok: bool)
+        requires
+            budget_inv(&*old(src)),
+            budget_inv(&*old(dst)),
+            slot < MAX_RT_TASKS,
+        ensures
+            budget_inv(&*final(src)),
+            budget_inv(&*final(dst)),
+            ok == ({
+                let share2 = task_util_spec(wcet as int, period as int);
+                &&& old(src).slots[slot as int].is_some()
+                &&& old(dst).slots[slot as int].is_none()
+                &&& wcet > 0 && period > 0
+                &&& wcet as int <= u64::MAX as int / UTIL_SCALE as int
+                &&& share2 <= U_MAX as int
+                &&& old(dst).u_total as int + share2 <= U_MAX as int
+            }),
+            ok ==> {
+                let v = old(src).slots[slot as int].unwrap();
+                let share2 = task_util_spec(wcet as int, period as int);
+                &&& final(src).u_total as int == old(src).u_total as int - v as int
+                &&& final(src).slots[slot as int] == Option::None
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                    final(src).slots[j] == old(src).slots[j]
+                &&& final(dst).u_total as int == old(dst).u_total as int + share2
+                &&& final(dst).slots[slot as int] == Option::Some(share2 as u64)
+                &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                    final(dst).slots[j] == old(dst).slots[j]
+            },
+            !ok ==> {
+                if old(src).slots[slot as int].is_none() {
+                    &&& final(src).u_total == old(src).u_total
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                        final(src).slots[j] == old(src).slots[j]
+                    &&& final(dst).u_total == old(dst).u_total
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                        final(dst).slots[j] == old(dst).slots[j]
+                } else {
+                    let v = old(src).slots[slot as int].unwrap();
+                    &&& final(src).u_total as int == old(src).u_total as int - v as int
+                    &&& final(src).slots[slot as int] == Option::None
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int && j != slot as int ==>
+                        final(src).slots[j] == old(src).slots[j]
+                    &&& final(dst).u_total == old(dst).u_total
+                    &&& forall|j: int| 0 <= j < MAX_RT_TASKS as int ==>
+                        final(dst).slots[j] == old(dst).slots[j]
+                }
+            },
+    {
+        let released = src.release(slot);
+        if released.is_none() {
+            return false;
+        }
+        let admitted = dst.admit(slot, wcet, period);
+        assert(admitted == (
+            old(dst).slots[slot as int].is_none()
+            && wcet > 0 && period > 0
+            && wcet as int <= u64::MAX as int / UTIL_SCALE as int
+            && task_util_spec(wcet as int, period as int) <= U_MAX as int
+            && old(dst).u_total as int + task_util_spec(wcet as int, period as int)
+                <= U_MAX as int
+        ));
+        admitted
+    }
 }
 
 // ===========================================================================

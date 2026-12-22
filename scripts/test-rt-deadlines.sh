@@ -500,11 +500,19 @@ grep -q "Topology: TEST override installed" "$SERIAL3" \
 grep -q "RT_HETERO_TEST_COMPLETE" "$SERIAL3" || fail3 "hetero gauntlet never completed"
 grep -q "RT_HETERO_FAIL" "$SERIAL3" && fail3 "hetero gauntlet reported failure"
 
-# (a) The mask probe: fast-only admit OK, slow-only refused.
+# (a) The mask probe: fast-only admit OK, the immediate slow-only
+#     re-admit refused by the SPORADIC COOLDOWN (slice (b)'s
+#     boundary clamp), the post-cooldown slow-only retry refused
+#     by the class arithmetic, and the post-cooldown fast-only
+#     re-admit succeeding (the release-and-readmit equivalence).
 grep -q "RT_HETERO_MASK_FAST_OK" "$SERIAL3" \
     || fail3 "fast-only masked admit failed (should land on the fast class)"
+grep -q "RT_HETERO_READMIT_COOLDOWN_REFUSED" "$SERIAL3" \
+    || fail3 "the immediate post-release re-admit was not refused (sporadic cooldown broken?)"
 grep -q "RT_HETERO_MASK_SLOW_REJECTED" "$SERIAL3" \
     || fail3 "slow-only masked admit was not refused (normalization broken?)"
+grep -q "RT_HETERO_MIGRATE_READMIT_OK" "$SERIAL3" \
+    || fail3 "the post-cooldown fast-only re-admit failed (release-and-readmit equivalence broken?)"
 # (b) The same wcet refused on the slow class.
 grep -q "RT_HETERO_REJECTED_ON_SLOW" "$SERIAL3" \
     || fail3 "the slow-class pin was not refused (admission arithmetic broken?)"
@@ -519,6 +527,9 @@ grep -E "RT_HETERO|RT_WORKER_OK|RT_WORKER_FAIL" "$SERIAL3"
 echo ""
 echo "✓ RT PHASE 3 PASSED: class-aware admission on the synthetic asymmetric"
 echo "✓   topology — fast-only mask admits and meets deadlines, slow-only mask and"
-echo "✓   the slow-class pin are refused by the class-normalized arithmetic"
+echo "✓   the slow-class pin are refused by the class-normalized arithmetic, and"
+echo "✓   the release-and-readmit boundary holds: the immediate re-admit is refused"
+echo "✓   by the sporadic cooldown, the post-cooldown slow-only retry by the class"
+echo "✓   arithmetic, and the post-cooldown fast-only re-admit succeeds"
 rm -rf "$TMPDIR3"
 exit 0

@@ -34,10 +34,16 @@
 //!   refuses a task whose wcet fits only the fast class when it is
 //!   pinned to a slow-class CPU. Prints RT_HETERO_REJECTED_ON_SLOW
 //!   (or RT_HETERO_FAIL_SLOW_ADMITTED on violation).
-//!   role 3 (class-mask probe): admit with mask=fast-only (must
-//!   succeed — it can only land on the fast class), release, then
-//!   admit with mask=slow-only (must be refused). Prints
-//!   RT_HETERO_MASK_FAST_OK / RT_HETERO_MASK_SLOW_REJECTED.
+//!   role 3 (class-mask probe, slice-(b) extended): admit with
+//!   mask=fast-only (must succeed — it can only land on the fast
+//!   class), release, then an immediate slow-only re-admit
+//!   (refused by the SPORADIC COOLDOWN — slice (b)'s boundary
+//!   clamp), a post-cooldown slow-only retry (refused by the
+//!   class arithmetic), and a post-cooldown fast-only re-admit
+//!   (must succeed — the release-and-readmit equivalence).
+//!   Prints RT_HETERO_MASK_FAST_OK / RT_HETERO_READMIT_COOLDOWN_
+//!   REFUSED / RT_HETERO_MASK_SLOW_REJECTED /
+//!   RT_HETERO_MIGRATE_READMIT_OK.
 
 #![no_std]
 #![no_main]
@@ -227,13 +233,31 @@ fn expect_reject(period: u64, wcet: u64, pin: u64, mask: u64, parent: ProcessId)
     done(parent);
 }
 
-/// SYNTHOS-083 role 3: the capability-style class mask. First
-/// admit with mask = FAST ONLY (bit 0) and pin AUTO — the admit
-/// can only land on the fast class (the mask structurally
-/// excludes the slow CPU from the candidate set). Then release
-/// and retry with mask = SLOW ONLY (bit 1) — the class-normalized
-/// share does not fit the slow class, so the request must be
-/// refused: a constrained request never lands on the slow class.
+/// SYNTHOS-083 role 3: the capability-style class mask, extended in
+/// slice (b) to witness the RELEASE-AND-READMIT BOUNDARY (the
+/// deployed migration policy). Sequence:
+///   1. admit with mask = FAST ONLY (bit 0), pin AUTO — can only
+///      land on the fast class (the mask structurally excludes the
+///      slow CPU from the candidate set). RT_HETERO_MASK_FAST_OK.
+///   2. release (the boundary: the in-flight guarantee is forfeit;
+///      the budget returns; the sporadic cooldown starts).
+///   3. immediate re-admit with mask = SLOW ONLY — REFUSED by the
+///      SPORADIC COOLDOWN (re-admission before the released job's
+///      deadline would beat the sporadic discipline; the 082
+///      sleep(0)-escape family via the syscall pair — closed in
+///      slice (b)). RT_HETERO_READMIT_COOLDOWN_REFUSED.
+///   4. sleep past the released job's deadline (the cooldown
+///      boundary), then retry with mask = SLOW ONLY — still
+///      REFUSED, now purely by the class arithmetic: the
+///      class-normalized share (2*wcet at the 0.5x class) breaks
+///      the U_MAX ceiling where the reference-speed arithmetic
+///      admits. RT_HETERO_MASK_SLOW_REJECTED (the slice-(a)
+///      arithmetic witness, now unambiguous).
+///   5. re-admit with mask = FAST ONLY (same parameters) — MUST
+///      SUCCEED: the release-and-readmit equivalence (the
+///      user-space "migration" to the same class after a legal
+///      sporadic wait is a fresh, full admission).
+///      RT_HETERO_MIGRATE_READMIT_OK. Then release and report.
 fn mask_probe(period: u64, wcet: u64, parent: ProcessId) -> ! {
     let mask_fast = rt::class_mask_only(0);
     let mask_slow = rt::class_mask_only(1);
@@ -255,6 +279,26 @@ fn mask_probe(period: u64, wcet: u64, parent: ProcessId) -> ! {
         done(parent);
     }
 
+    // SLICE (b): the immediate re-admission is refused by the
+    // sporadic cooldown (the release just happened; the released
+    // job's deadline is now + period).
+    match rt::admit_pinned_masked(period, wcet, rt::PIN_AUTO, mask_slow) {
+        Err(rt::RtError::OutOfResources) => {
+            process::debug_print(b"RT_HETERO_READMIT_COOLDOWN_REFUSED\n").ok();
+        }
+        Err(_) => {
+            process::debug_print(b"RT_HETERO_FAIL_COOLDOWN wrong_error\n").ok();
+        }
+        Ok(()) => {
+            process::debug_print(b"RT_HETERO_FAIL_COOLDOWN_ADMITTED\n").ok();
+            let _ = rt::release();
+        }
+    }
+
+    // Sleep past the released job's deadline (the cooldown
+    // boundary), then retry: the refusal can now ONLY be the
+    // class-normalized admission arithmetic.
+    process::sleep(period + 5);
     match rt::admit_pinned_masked(period, wcet, rt::PIN_AUTO, mask_slow) {
         Err(rt::RtError::OutOfResources) => {
             process::debug_print(b"RT_HETERO_MASK_SLOW_REJECTED\n").ok();
@@ -265,6 +309,18 @@ fn mask_probe(period: u64, wcet: u64, parent: ProcessId) -> ! {
         Ok(()) => {
             process::debug_print(b"RT_HETERO_FAIL_MASK_SLOW_ADMITTED\n").ok();
             let _ = rt::release();
+        }
+    }
+
+    // The equivalence witness: re-admission to the fast class
+    // after the legal sporadic wait is a fresh, full admission.
+    match rt::admit_pinned_masked(period, wcet, rt::PIN_AUTO, mask_fast) {
+        Ok(()) => {
+            process::debug_print(b"RT_HETERO_MIGRATE_READMIT_OK\n").ok();
+            let _ = rt::release();
+        }
+        Err(_) => {
+            process::debug_print(b"RT_HETERO_FAIL_MIGRATE_READMIT\n").ok();
         }
     }
     done(parent);
