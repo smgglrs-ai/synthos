@@ -220,19 +220,47 @@ grep -q "RT_ROTATION_PROBE_FAIL" "$SERIAL" \
     && fail "the probe reported a failure"
 
 # ---- the workers' reports ----
-# The two cell-0 pins must both report (one worker per CPU; the
-# report is printed twice per worker — the 089 line-atomicity
-# interleave — so the COUNT is per-pin presence, not lines).
-if ! grep -q "RT_ROTATION_WORKER pin=0 " "$SERIAL"; then
+# 089 line-atomicity CLOSED: each worker prints its report ONCE (the
+# double-print workaround is reverted — the multi-syscall report line
+# is buffered in the worker's pid-keyed serial slot and flushed as one
+# claim-atomic line, so a kernel write can no longer land mid-report).
+# The count is therefore EXACT again — and it is the stress proof: a
+# mangled/split report would show up as a count mismatch.
+N_REPORTS=$(grep -c "RT_ROTATION_WORKER pin=" "$SERIAL" || true)
+if [ "$N_REPORTS" -ne 2 ]; then
     grep -E "RT_ROTATION_WORKER|RT_ROTATION_SKIP" "$SERIAL" || true
+    fail "expected exactly 2 intact probe worker reports on -smp 4, found $N_REPORTS (interleave/split?)"
+fi
+if ! grep -q "RT_ROTATION_WORKER pin=0 " "$SERIAL"; then
     fail "the pin-0 probe worker never reported (spawn/admit failure?)"
 fi
 if ! grep -q "RT_ROTATION_WORKER pin=2 " "$SERIAL"; then
-    grep -E "RT_ROTATION_WORKER|RT_ROTATION_SKIP" "$SERIAL" || true
     fail "the pin-2 probe worker never reported (spawn/admit failure?)"
 fi
 grep -q "RT_ROTATION_SKIP" "$SERIAL" \
     && fail "a probe worker skipped its pin (wrong topology or admit failure)"
+
+# 089 line-atomicity CLOSED — the PROOF assertion: the probe's
+# multi-syscall worker reports (the heaviest kernel/user serial
+# collision in this gauntlet — a "Process N exited" line landed
+# mid-report once under the old writer) must all be COMPLETE lines,
+# and every exit line must be complete. A byte-interleave seam
+# leaves a fragment that matches neither and fails the gauntlet.
+BAD_WORKER=$(grep -n "RT_ROTATION_WORKER" "$SERIAL" \
+    | grep -vE "RT_ROTATION_WORKER pin=[0-9]+ hard=[0-9]+ soft=[0-9]+ total=[0-9]+ max_late=[0-9]+" \
+    || true)
+if [ -n "$BAD_WORKER" ]; then
+    echo "$BAD_WORKER"
+    fail "byte-interleaved worker report (line-atomicity violated)"
+fi
+BAD_EXIT=$(grep -n "exited (" "$SERIAL" \
+    | grep -vE "Process [0-9]+ exited \([0-9]+\)" \
+    || true)
+if [ -n "$BAD_EXIT" ]; then
+    echo "$BAD_EXIT"
+    fail "byte-interleaved process-exit line (line-atomicity violated)"
+fi
+echo "✓ line-atomicity proof: no interleaved worker/exit lines"
 
 # THE THEOREM: zero HARD misses (a deadline missed while an RT
 # guarantee was outstanding) on every worker.

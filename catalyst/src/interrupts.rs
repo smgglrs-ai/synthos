@@ -578,6 +578,12 @@ extern "x86-interrupt" fn page_fault_handler(
     stack_frame: InterruptStackFrame,
     _error_code: x86_64::structures::idt::PageFaultErrorCode,
 ) {
+    // 089 line-atomicity: ISR context (this handler can interrupt a task
+    // mid-line; its diagnostics and kill lines flush as whole claim-atomic
+    // ISR lines). isr_exit runs on every path: the demand-page success
+    // return, and before the diverging kill tail.
+    crate::per_cpu::isr_enter();
+
     #[cfg(feature = "debug-log")]
     {
         let cur = crate::scheduler::try_current().map(|p| p.as_u64()).unwrap_or(0);
@@ -610,6 +616,7 @@ extern "x86-interrupt" fn page_fault_handler(
                 match vma.vma_type {
                     crate::vma::VmaType::Stack | crate::vma::VmaType::Anonymous => {
                         if demand_page(pid, fault_addr, &vma) {
+                            crate::per_cpu::isr_exit();
                             return;
                         }
                         log_info!("Demand-paging failed (VMA full? mapped=");
@@ -662,6 +669,7 @@ extern "x86-interrupt" fn page_fault_handler(
                 unsafe {
                     let idle_top = crate::per_cpu::idle_stack_top();
                     if idle_top != 0 {
+                        crate::per_cpu::isr_exit();
                         core::arch::asm!(
                             "mov rsp, {r}",
                             "mov rdi, {p}",
@@ -676,11 +684,13 @@ extern "x86-interrupt" fn page_fault_handler(
                     }
                 }
             }
+            crate::per_cpu::isr_exit();
             crate::syscall::handler::sys_exit_tail(pid.as_u64(), 1)
         }
     }
 
     // Kernel page fault — unrecoverable
+    crate::per_cpu::isr_exit();
     crate::kprint::print_str("\n\rKERNEL PAGE FAULT: addr=");
     crate::kprint::print_hex(Cr2::read_raw());
     crate::kprint::print_str(" rip=");
@@ -782,6 +792,11 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: u64,
 ) {
+    // 089 line-atomicity: ISR context — this handler prints and then
+    // halts forever; its lines must not concatenate into an interrupted
+    // task's buffered partial. No isr_exit: the handler never returns.
+    crate::per_cpu::isr_enter();
+
     // "\n\r!!! GENERAL PROTECTION FAULT !!!\n\r"
     crate::serial::write_byte(b'\n');
     crate::serial::write_byte(b'\r');
@@ -822,6 +837,10 @@ extern "x86-interrupt" fn general_protection_fault_handler(
     print_hex(stack_frame.instruction_pointer.as_u64());
     crate::serial::write_byte(b'\n');
     crate::serial::write_byte(b'\r');
+
+    // 089 line-atomicity: drain every pending partial on this CPU — the
+    // handler halts forever and buffered evidence must reach the wire.
+    crate::serial::flush();
 
     loop {
         x86_64::instructions::hlt();
@@ -969,6 +988,13 @@ unsafe extern "C" fn timer_interrupt_trampoline() {
 
 /// Rust body of the timer ISR — called with all GPRs saved on the stack.
 extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStackFrame) {
+    // 089 line-atomicity: ISR context — every print this tick makes
+    // (the health monitor's ONLINE/STALLED lines, cell-protocol
+    // coordination) flushes as whole claim-atomic ISR lines instead of
+    // concatenating into an interrupted task's buffered partial line.
+    // isr_exit below runs on EVERY path: normal return, and before each
+    // diverging preempt path (those frames never run their epilogue).
+    crate::per_cpu::isr_enter();
     crate::scheduler::timer_interrupt(int_frame);
 
     notify_irq_forward(InterruptIndex::Timer.as_u8());
@@ -1031,6 +1057,13 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
         // requeued process; single-CPU boots have none, and the
         // pivot route's extra dispatch pass cost the -smp 1 RT
         // gauntlet a large dispatch-latency regression).
+        //
+        // 089 line-atomicity: leave ISR context BEFORE the
+        // diverging switch paths (this frame never returns); the
+        // diverged-to code (preempt_to_idle internals, the idle
+        // loop, the next process) runs in task context and its
+        // prints take the normal pid-keyed buffered path.
+        crate::per_cpu::isr_exit();
         if crate::acpi::cpu_count() > 1 {
             crate::scheduler::preempt_to_idle();
         } else {
@@ -1043,7 +1076,14 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
                 _ => {} // fall through to the trampoline's IRET
             }
         }
+        // isr_exit already ran above the preempt block; the diverging
+        // paths never reach here, and the fall-through returns to the
+        // trampoline's IRET from THIS return (exactly one exit — a
+        // second isr_exit here would underflow the depth counter).
+        return;
     }
+
+    crate::per_cpu::isr_exit();
 }
 
 /// Keyboard interrupt handler

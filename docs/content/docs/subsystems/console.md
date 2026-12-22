@@ -88,6 +88,37 @@ The `SET_CONSOLE` command allows a process to change its console assignment
 after spawn. Console servers themselves always have `console_pid = 0` to
 prevent self-routing loops.
 
+## Line-Atomic Serial (the 089 gap fix)
+
+The kernel's serial writer (`catalyst/src/serial.rs`) buffers bytes into
+per-CPU, per-context **line slots** and flushes each complete line to COM1 as
+one contiguous write under a single **claim** word. Concurrent writers — cells,
+the BSP, user heartbeats, the health monitor inside the timer ISR — interleave
+at **line granularity only, never byte-mid-line**.
+
+* **Task context** slots are keyed by the CPU's current pid (GS-maintained at
+  `perform_context_switch`): a line composed across many print calls survives
+  preemption and completes when its process next runs.
+* **ISR context** (timer tick, page fault) uses a separate per-CPU slot, so a
+  monitor line never concatenates into an interrupted task's buffered partial.
+* The **claim** lives in the inter-image shared region (coordination page,
+  offset `0x80`), so the rotation's old and new kernel images exclude each
+  other too.
+* The flush runs with interrupts masked and holds the claim for one
+  straight-line out-loop only — no locks, no `hlt`, no protocol polling. A
+  cell that goes interrupt-dark holds no claim (its "load engaged" print
+  returns before the dark loop begins), so no writer — including the health
+  monitor's ISR prints — can block unboundedly: every wait is bounded by one
+  line-flush, with a bounded-spin fallback to a raw write if a holder ever
+  halts mid-flush (degraded atomicity, never deadlock).
+* Every raw byte write polls the 16550 LSR THR-empty bit with a bounded loop,
+  so a busy UART under console traffic **delays** kernel lines instead of
+  dropping them (the 088 A/B fix).
+
+The gauntlets assert the contract directly: any line naming `MIGRANT`, a
+health transition, a probe worker report, or a process exit must be one of the
+known complete lines — an interleave seam fails the run.
+
 ### Routing Properties
 
 The TLA+ `ConsoleRouting` specification verifies:

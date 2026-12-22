@@ -20,6 +20,9 @@ pub struct PerCpuData {
     pub current_pid: u64,        // offset 32
     pub initialized: bool,       // offset 40
     pub cell_id: u8,             // offset 41 (SYNTHOS-085: cell of this CPU)
+    pub isr_depth: u8,           // offset 42 (089 line-atomicity: ISR-nesting
+                                 // depth — routes ISR-context serial prints
+                                 // to the per-CPU ISR line slot)
 }
 
 impl PerCpuData {
@@ -34,6 +37,7 @@ impl PerCpuData {
             current_pid: 0,
             initialized: false,
             cell_id: 0,
+            isr_depth: 0,
         }
     }
 }
@@ -105,6 +109,11 @@ pub fn init_bsp(apic_id: u8) {
     let gs_base = unsafe { &PER_CPU[0] as *const PerCpuData as u64 };
     set_gs_bases_both_slots(gs_base);
 
+    // 089 line-atomicity: per-CPU/GS state is up — serial prints are
+    // line-buffered from here on. (Early-boot prints above ran raw —
+    // the single-threaded phase, no interleaving possible.)
+    crate::serial::enable_line_atomic();
+
     log_info!("Per-CPU: BSP initialized (APIC ID ");
     crate::kprint::print_u64(apic_id as u64);
     log_info!(", GS base ");
@@ -129,6 +138,11 @@ pub fn init_ap(cpu_id: u8, apic_id: u8) {
     let gs_base = unsafe { &PER_CPU[idx] as *const PerCpuData as u64 };
     // BOTH MSR slots (SYNTHOS-088; see set_gs_bases_both_slots).
     set_gs_bases_both_slots(gs_base);
+
+    // 089 line-atomicity: this AP's GS is live — its prints are buffered
+    // from here on. The pre-init_ap gen2/badboot markers went through the
+    // explicit GS-free write_str_atomic_for path.
+    crate::serial::enable_line_atomic();
 }
 
 /// Get the current CPU's CELL index via GS segment.
@@ -156,6 +170,74 @@ pub fn current_cpu_id() -> u8 {
         );
     }
     cpu_id as u8
+}
+
+/// 089 line-atomicity: the pid whose context this CPU is executing in
+/// (GS:[32], maintained at perform_context_switch). Keys the per-CPU
+/// serial line slots so a preempted mid-line process resumes its own
+/// fragments instead of concatenating with its preemptor's output.
+pub fn current_pid() -> u64 {
+    let pid: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {out}, gs:[32]",
+            out = out(reg) pid,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    pid
+}
+
+/// 089 line-atomicity: set this CPU's current-pid slot (the single
+/// maintenance point is perform_context_switch — the one funnel every
+/// switch-in goes through).
+pub fn set_current_pid(pid: u64) {
+    unsafe {
+        core::arch::asm!(
+            "mov gs:[32], {val}",
+            val = in(reg) pid,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// 089 line-atomicity: enter ISR context for serial purposes — prints
+/// made while the depth is >0 go to the per-CPU ISR line slot and flush
+/// as whole claim-atomic lines, never concatenating into an interrupted
+/// task's buffered partial. The depth is per-CPU (GS) and only ever
+/// touched by the running CPU's own interrupt handlers.
+pub fn isr_enter() {
+    unsafe {
+        core::arch::asm!(
+            "inc byte ptr gs:[42]",
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// 089 line-atomicity: leave ISR context. MUST run before any diverging
+/// path out of an ISR (preempt_to_idle / perform_context_switch /
+/// sys_exit_tail) — a diverged frame never runs its epilogue.
+pub fn isr_exit() {
+    unsafe {
+        core::arch::asm!(
+            "dec byte ptr gs:[42]",
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// 089 line-atomicity: is this CPU inside a (serial-relevant) ISR?
+pub fn in_isr() -> bool {
+    let d: u64;
+    unsafe {
+        core::arch::asm!(
+            "movzx {out}, byte ptr gs:[42]",
+            out = out(reg) d,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    d > 0
 }
 
 /// SYNTHOS-088: allocate this CPU's IDLE stack (8 pages from

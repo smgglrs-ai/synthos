@@ -498,6 +498,12 @@ fn sys_exit(code: u32) -> ! {
 pub fn sys_exit_tail(pid_raw: u64, code: u64) -> ! {
     let p = catalyst_verified::ProcessId::new(pid_raw);
 
+    // 089 line-atomicity: flush and release this pid's serial line
+    // slots on this CPU (the exit funnel runs on the dying process's
+    // CPU). A killed-mid-line partial reaches the wire here instead of
+    // being concatenated into a future pid-reuse owner's line.
+    crate::serial::on_process_exit(pid_raw);
+
     let _ = crate::scheduler::block(p);
     crate::scheduler::mark_dead(p);
 

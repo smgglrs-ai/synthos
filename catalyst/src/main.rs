@@ -100,7 +100,10 @@ mod verification;
 
 #[cfg(feature = "coverage")]
 mod coverage {
-    use crate::serial::write_byte as serial_write_byte;
+    // 089 line-atomicity: raw byte path — binary coverage payloads must
+    // not be line-buffered (their embedded \n bytes would fragment the
+    // stream into claim-protected line writes).
+    use crate::serial::write_byte_raw as serial_write_byte;
     use minicov::{CoverageWriter, CoverageWriteError};
 
     /// Maximum coverage buffer size (128 KB)
@@ -895,6 +898,10 @@ fn panic(_info: &PanicInfo) -> ! {
         kprint::print_str(msg);
         kprint::print_str("\n\r");
     }
+
+    // 089 line-atomicity: drain every pending partial on this CPU —
+    // buffered evidence must reach the wire before the QEMU exit.
+    serial::flush();
 
     // Exit with failure code
     exit_qemu(ExitCode::Failed);

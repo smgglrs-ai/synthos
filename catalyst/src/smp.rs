@@ -330,9 +330,16 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // image's ap_entry/ap_init through the staged CR3 (the
     // trampoline is pre-CR3 and cannot print; this is the first
     // instruction after it).
+    // 089 line-atomicity: GS is not up yet in this image, so the
+    // buffered path cannot run — flush the whole line explicitly
+    // under the SHARED claim (the old image's BSP is still printing
+    // rotation progress; this word is the only cross-image exclusion).
     #[cfg(feature = "gen2")]
     {
-        crate::serial_println!("GEN2: ap_entry reached (patched image boot)");
+        crate::serial::write_str_atomic_for(
+            cpu_idx,
+            "GEN2: ap_entry reached (patched image boot)\n\r",
+        );
     }
 
     // SYNTHOS-086 slice (e)-rollback: the NEGATIVE-CONTROL image
@@ -349,7 +356,10 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // transition instead.
     #[cfg(feature = "badboot")]
     {
-        crate::serial_println!("GEN3-BAD: deliberate boot hang (rollback gauntlet)");
+        crate::serial::write_str_atomic_for(
+            cpu_idx,
+            "GEN3-BAD: deliberate boot hang (rollback gauntlet)\n\r",
+        );
         x86_64::instructions::interrupts::disable();
         loop {
             x86_64::instructions::hlt();

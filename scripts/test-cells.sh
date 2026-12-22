@@ -195,6 +195,35 @@ fail() {
     exit 1
 }
 
+# =====================================================================
+# 089 line-atomicity CLOSED — the PROOF assertion. The line-atomic
+# serial writer guarantees every line flushes as one claim-atomic
+# unit, so NO line can carry a mid-line interleave seam. The two
+# heaviest concurrent writers in this gauntlet are the migrant's
+# heartbeat (cell 1's CPU, ~1550 MIGRANT lines per run) and the
+# BSP's rotation/health traffic — the exact collision that produced
+# the recorded "post-rollback MIGround trip (payload=RANT: alive"
+# mangle. Every line naming MIGRANT must be one of the known
+# COMPLETE migrant lines; every health line must be a complete
+# monitor line. A byte-interleave leaves a fragment on a line that
+# matches neither — and fails the gauntlet.
+# =====================================================================
+BAD_MIGRANT=$(grep -n "MIGRANT" "$SERIAL" \
+    | grep -vE "MIGRANT: alive|PATCHAGENT: MIGRANT_NOT_FOUND|MIGRANT: service registration|MIGRANT: PANIC" \
+    || true)
+if [ -n "$BAD_MIGRANT" ]; then
+    echo "$BAD_MIGRANT"
+    fail "byte-interleaved MIGRANT line (line-atomicity violated)"
+fi
+BAD_HEALTH=$(grep -n "health: " "$SERIAL" \
+    | grep -vE "CELL [0-9]+ health: (ONLINE \(heartbeat [0-9]+\)|STALLED \(no heartbeat for [0-9]+ samples)" \
+    || true)
+if [ -n "$BAD_HEALTH" ]; then
+    echo "$BAD_HEALTH"
+    fail "byte-interleaved health-monitor line (line-atomicity violated)"
+fi
+echo "✓ line-atomicity proof: no interleaved MIGRANT/health lines"
+
 # SYNTHOS-087 (089's line-atomic-serial gap): BSP-side round-trip
 # evidence lines are printed while cell 1 runs a 10 Hz heartbeat
 # process, and the two cells' serial writes can byte-interleave
@@ -267,7 +296,9 @@ grep -q "round trip (payload=0x00000000feedc0de)" "$SERIAL" \
     || fail "post-recovery round trip not proven (payload mismatch)"
 grep -q "channel intact" "$SERIAL" \
     || fail "post-recovery channel-intact confirmation missing"
-grep -q "CELL 1: echo sen" "$SERIAL" \
+# 089 line-atomicity CLOSED: the full echo line is guaranteed intact
+# (the truncated "echo sen" grep tolerated mid-line interleaving).
+grep -q "CELL 1: echo sent over cell protocol" "$SERIAL" \
     || fail "cell 1 post-recovery echo missing"
 # SYNTHOS-086 slice (c1): CELL ROTATION — the restart primitive.
 grep -q "CELL 0: rotation begin (generation 1 -> 2)" "$SERIAL" \
@@ -301,18 +332,11 @@ grep -q "SharedRegion: handoff=" "$SERIAL" \
 # =====================================================================
 grep -q "SMP: AP scheduling enabled (SYNTHOS-087)" "$SERIAL" \
     || fail "AP scheduling was never enabled in the normal image"
-# SYNTHOS-089 interleave fallback (observed under the (e) probe's
-# shifted boot timing): the BSP's intake line can byte-interleave
-# with cell 1's own migration print MID-LINE. Primary: the intact
-# BSP line; fallback: the surviving "boot migrant intak" fragment
-# (the prefix is BSP-side and short) plus cell 1's "migrated in"
-# registration — the pair proves the intake from both sides.
-if ! grep -q "CELL 0: boot migrant intaken by cell 1 (pid " "$SERIAL"; then
-    grep -q "boot migrant intak" "$SERIAL" \
-        || fail "the boot-time migration was never intaken by cell 1"
-    grep -q "migrated in (cr3=0x" "$SERIAL" \
-        || fail "cell 1 never registered the boot migrant (intake broken?)"
-fi
+# 089 line-atomicity CLOSED: the BSP's intake line can no longer
+# byte-interleave with cell 1's migration print — the intact line is
+# asserted directly (the old fragment-fallback pair is retired).
+grep -q "CELL 0: boot migrant intaken by cell 1 (pid " "$SERIAL" \
+    || fail "the boot-time migration was never intaken by cell 1"
 grep -q "CELL 1: scheduled migrated process " "$SERIAL" \
     || fail "the normal image's AP never SCHEDULED a user process"
 grep -q "CELL 0: AP scheduling evidence confirmed" "$SERIAL" \

@@ -55,6 +55,10 @@
 //!                       AP_STARTED is image-local and the
 //!                       heartbeat is per-CELL, so neither
 //!                       serializes a multi-AP start).
+//!               +0x80 serial claim — 089 line-atomicity: the
+//!                       whole-line UART flush exclusion word
+//!                       (see serial.rs; shared so the rotation's
+//!                       old and new images exclude each other).
 //!
 //! Safety argument (why fixed low memory is unused): the main
 //! allocator's region starts at the bootloader's largest usable
@@ -434,6 +438,21 @@ pub fn ap_online(cpu: usize) -> &'static AtomicU64 {
 /// with stale per-CPU acks; the token never repeats).
 pub fn dark_seq() -> &'static AtomicU64 {
     coord_atomic(DARK_SEQ)
+}
+
+/// 089 line-atomicity: the SERIAL LINE CLAIM — the single word that
+/// serializes whole-line UART flushes across ALL writers: every CPU of
+/// every cell, of BOTH kernel images (a rotated cell's patched image
+/// shares this word with the old image's authority — image statics
+/// cannot exclude across images; this word does). 0 = free, otherwise
+/// the holder's token (cpu_id + 1). Waiters spin BOUNDED (serial.rs
+/// CLAIM_SPIN_BOUND) and fall through to a raw write — a holder halted
+/// mid-flush degrades atomicity, never system liveness. Leaf discipline:
+/// held only for one straight-line out-loop, no locks, no hlt.
+const SERIAL_CLAIM: usize = 0x80;
+
+pub fn serial_claim() -> &'static AtomicU64 {
+    coord_atomic(SERIAL_CLAIM)
 }
 
 fn coord_atomic(offset: usize) -> &'static AtomicU64 {
