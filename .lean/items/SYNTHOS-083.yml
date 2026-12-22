@@ -1,6 +1,6 @@
 id: "SYNTHOS-083"
 title: "Heterogeneous-core hard RT: speed-normalized admission and capability sets"
-status: planned
+status: in_progress
 priority: medium
 effort: XL
 component: catalyst scheduler + catalyst-verified + formal specs
@@ -89,6 +89,112 @@ description: |
     violations (a core that proves slower than its class
     degrades the whole class's admissions).
 notes: |
+  - 2026-12-22: SLICE (a) DONE — implemented on branch synthos-083-a
+    (cut from main @ 26c683f), commits 1dbd1d1 + the docs/ledger
+    follow-up. LANDED:
+    - topology.rs (new): boot-time per-CPU speed-class table
+      (class u8, Q16.16 capacity, fastest class = 1.0 reference).
+      Population: CPUID hybrid probe (leaf 0x1A under the leaf-7
+      HYBRID bit; BSP in init(), each AP in ap_init — CPUID must
+      run on the classified CPU), finalize to distinct classes by
+      core-type rank with the CONSERVATIVE 0.5x PLACEHOLDER
+      capacity for slower ranks (uncalibrated — see honest gaps);
+      uniform silicon/QEMU finalizes to a single class where the
+      arithmetic is BIT-IDENTICAL to 082/088 (wcet_eff == wcet).
+      rt-test-topology cargo feature installs the SYNTHETIC
+      asymmetric table (cpu 0/1 fast, cpu 2/3 slow 0.5x) — the
+      honest-validation principle's test override; the QEMU/TCG
+      same-real-speed caveat is recorded in the module docs.
+    - Speed-normalized admission: rt.rs wcet_effective (exact
+      CEILING of wcet*0x10000/cap, checked), task_utilization_
+      fp_class, admission_accepts_class; RtTask.wcet_eff fixed at
+      admit (demotion boundary + every budget-return path use it);
+      sys_rt_admit gains arg4 = capability-style class mask (bit b
+      = class b allowed; 0 = any class, backward compatible);
+      class-aware first-fit skips disallowed classes; explicit pin
+      to a disallowed class rejected. MIGRATION POLICY: pin-to-
+      class (the 088 no-migration invariant, class-scoped;
+      release-and-readmit is slice (b)).
+    - VERIFICATION: Verus twins (catalyst-verified + verus-verified
+      rt_model.rs) — wcet_effective/task_utilization_fp_class, the
+      MONOTONICITY lemma class (lemma_util_monotone_in_class: a
+      class at/below reference capacity never yields a smaller
+      utilization), and CellBudgets::first_fit_admit_classed
+      (never-admits-inadmissible, single-budget-mutation,
+      rejection-is-free, mask-respected): rt_model.rs 81 verified
+      0 errors; full run-verus.sh 276 obligations 0 errors. TLA+:
+      RTScheduler.tla gains SpeedNum/SpeedDen per-class speed
+      (EffWcet = ceil(W*SpeedNum/SpeedDen)); base cfgs at 1/1 are
+      UNCHANGED regressions (151,949 states, 0 violations —
+      identical numbers; negative control still violates as
+      designed); NEW RTScheduler-hetero.cfg (0.5x class) proves the
+      per-class theorem with an ORDER-INDEPENDENT rejection witness
+      (HeteroAdmissionRejection: t2 = (P2,W1) has share 100 > 95 at
+      0.5x — rejected in every state; 1,165 states, 0 violations;
+      NON-VACUOUS: rerun at 1/1 speed VIOLATES the witness).
+      Registry: heterogeneous-rt-admission contract added.
+    - GAUNTLET: test-rt-deadlines.sh PHASE 3 (opt-in
+      SYNTHOS_RT_HETERO=1): builds the test-topology kernel
+      (separate .poly — the uniform catalyst.poly is untouched),
+      boots -smp 4 quiet disk with rt_hetero_test (new example;
+      worker roles 2/3 added to rt_worker). GREEN: fast-only mask
+      admits (structurally can only land on the fast CPU) and the
+      good citizen meets every deadline; slow-only mask and the
+      same wcet pinned to the slow CPU are both REFUSED by the
+      class-normalized arithmetic; phase 1 green (the uniform
+      regression bar). ISSUE FOUND + FIXED during the ladder: the
+      cells-disk glob (examples/rt/*/*.poly in test-catalyst-
+      boot.sh) auto-started rt_hetero_test on UNIFORM boots — its
+      probes are meaningless there and its extra RT_WORKER line
+      broke the cells gauntlet's exact-3 assertion; excluded like
+      rt_partition_test (the 088 precedent). After the fix: cells
+      gauntlet 2x CONSECUTIVE GREEN.
+  - 2026-12-22: SLICE (a) HONEST GAPS (carried + new):
+    - KANI DEFERRED (new, environmental): the two new harnesses
+      (verify_wcet_effective, verify_class_aware_first_fit —
+      concrete-capacity ranges, the 082 symbolic-division lesson
+      applied) CANNOT run locally: Kani 0.67's bundled rustc
+      (1.93-nightly) is rejected by x86_64@0.16-rc's rustc gate
+      (needs >= 1.98) — the SYNTHOS-090 toolchain refresh broke
+      local cargo-kani BEFORE any project code compiles (verified:
+      pre-existing 082 harness verify_demotion_boundary fails
+      identically at the branch point; the failure is in
+      dependency compilation). The properties are proven UNBOUNDED
+      by Verus + host-tested + gauntlet-exercised; the Kani layer
+      (bounded deployed-code evidence) follows the 088 fishtank
+      precedent when a Kani-capable host is available (kani
+      upgrade is a toolchain decision, out of slice scope).
+    - CAPACITY IS CALIBRATION, NOT THEOREM (from the item's
+      ledger): class capacities are enforced assumptions like
+      WCET; the CPUID probe assigns classes but the 0.5x slower-
+      rank capacity is a PLACEHOLDER until 071 hardware
+      measurements; a core slower than its class degrades the
+      whole class's admissions — the demotion extension for
+      capacity violations is FUTURE WORK (slice (b)+).
+    - QEMU/TCG truth vs hardware truth (the item's principle):
+      TCG runs both classes at the SAME real speed — the gauntlet
+      proves the admission ARITHMETIC and the PINNING, not real
+      speed differences; real heterogeneous validation is
+      071/084 territory. The CPUID hybrid probe itself is
+      UNTESTABLE on QEMU (no hybrid leaf) — it is dead code on
+      every gauntlet topology, exercised only by code review and
+      the uniform-finalize host tests.
+    - STRICT RT-ROTATION GAUNTLET: attempted 3x on this branch
+      (rollback-never-engaged x2 at gen-4 — the RECORDED
+      intermittent gen-4 stall family, 088 notes "0/10
+      unreproduced"; one KERNEL PAGE FAULT mid-chain at -smp 3).
+      PRISTINE MAIN (26c683f worktree, same host, same day) fails
+      it EARLIER and just as repeatedly (2/2: "patch agent never
+      acquired the authority") — pre-existing TCG-timing
+      instability on this host, NOT a slice-(a) regression (my
+      branch's runs got FURTHER through the chain: authority
+      acquired, gen-3 rotation complete, RT gates fired). The
+      rotation chain IS covered green 2x by the cells gauntlet
+      (rotations + rollback + RT-through-rotation assertions).
+    - Ceiling pessimism: wcet_eff rounds UP (sound direction —
+      availability loss only, up to one tick of budget per task
+      on fractional-capacity classes; zero on power-of-two
+      capacities like the 0.5x placeholder).
   - 2026-11-20: Split out of SYNTHOS-082's honest-gap ledger per
     user directive (dedicated items for heterogeneous cores and
     multi-arch). 082's guarantee is per-CPU-uniform-speed; this

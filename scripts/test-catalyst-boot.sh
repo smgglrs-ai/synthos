@@ -235,6 +235,16 @@ if [ -x "$SYNTHFS_TOOL" ]; then
             if [ "$name" == "rt_partition_test.poly" ]; then
                 continue
             fi
+            # SYNTHOS-083: rt_hetero_test rides ONLY its own
+            # dedicated -smp 4 test-topology disk
+            # (test-rt-deadlines.sh phase 3) — its class-mask and
+            # slow-class-pin probes are meaningless (and
+            # noisy-failing) on every other boot's UNIFORM
+            # topology, and its extra RT_WORKER lines break the
+            # cells gauntlet's exact-3 assertion.
+            if [ "$name" == "rt_hetero_test.poly" ]; then
+                continue
+            fi
             # SYNTHOS-086 slice (e): rt_rotation_probe is NEVER a
             # disk program — the patch agent EMBEDS and spawns it
             # (the primer's disk-scan enumeration proved unreliable
