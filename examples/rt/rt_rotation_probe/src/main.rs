@@ -117,11 +117,17 @@ pub extern "C" fn _start() -> ! {
         }
     }
 
-    // Relay STOP to the children; each reports and handshakes
-    // DONE. Waiting on is_alive is UNSOUND here: the children's
-    // PIDs can be REUSED by later spawns (the d2 PID-reuse bug
-    // class; the primer keeps spawning during our wait) — the
-    // DONE count is the deterministic completion signal.
+    // Relay STOP to the children; each then reports its hard/soft
+    // miss accounting (the gauntlet's assertion targets — the
+    // WORKER report lines) and exits, bounded by its period.
+    // The parent waits for their DONEs while staying RUNNABLE:
+    // sleeping makes it idle-eligible (the primer's shutdown
+    // signal ends the boot inside the sleep gap), and sys_yield
+    // parks it in the kernel idle path when nothing else is
+    // runnable. A USER-MODE spin between try_receive polls keeps
+    // it current/runnable (the timer preemption requeues it, the
+    // RR quantum shares the CPU) — the boot cannot end before the
+    // children's evidence lands.
     for i in 0..n_children {
         let _ = ipc::send(children[i], b"STOP");
     }
@@ -140,13 +146,10 @@ pub extern "C" fn _start() -> ! {
             process::debug_print(b"RT_ROT_PROBE_TIMEOUT children\n").ok();
             process::exit(1);
         }
-        // yield_now (NOT sleep): a sleeping parent is IDLE-eligible
-        // — with the workers exiting right after their DONE, the
-        // primer's only_idle_remain shutdown signal can end the
-        // boot INSIDE this wait's sleep gap (observed: PROBE_DONE
-        // never printed, QEMU exited, workers' reports landed).
-        // Staying runnable holds the boot open until we finish.
-        process::yield_now();
+        // User-mode spin (NO yield/sleep syscall — see above).
+        for _ in 0..20_000 {
+            core::hint::spin_loop();
+        }
     }
 
     process::debug_print(b"RT_ROTATION_PROBE_DONE\n").ok();
