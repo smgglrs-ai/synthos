@@ -75,17 +75,19 @@ pub extern "C" fn _start() -> ! {
         process::exit(0);
     }
 
+    // Wait for all children to report DONE (the SYNTHOS-086 slice
+    // (e) handshake — is_alive is unsound for exited children:
+    // PID reuse, the d2 bug class; see rt_edf_test).
     let start = process::get_time();
-    loop {
-        let mut all_dead = true;
-        for i in 0..n_children {
-            if process::is_alive(children[i].0.as_u64()) {
-                all_dead = false;
-                break;
+    let mut done_count = 0usize;
+    while done_count < n_children {
+        match ipc::try_receive() {
+            Ok(Some(m)) => {
+                if m.payload() == b"DONE" {
+                    done_count += 1;
+                }
             }
-        }
-        if all_dead {
-            break;
+            _ => {}
         }
         if process::get_time() > start + WAIT_TIMEOUT_TICKS {
             process::debug_print(b"RT_PARTITION_FAIL wait_timeout\n").ok();

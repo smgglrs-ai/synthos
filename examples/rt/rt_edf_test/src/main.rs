@@ -65,18 +65,21 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     }
 
-    // Wait for all children to exit (poll; the workers are bounded).
+    // Wait for all children to report DONE (the SYNTHOS-086 slice
+    // (e) handshake — is_alive is unsound for exited children:
+    // PIDs get REUSED by later spawns, the d2 bug class; observed
+    // as a spurious wait_timeout on the cells disk once the probe
+    // added mid-boot spawns).
     let start = process::get_time();
-    loop {
-        let mut all_dead = true;
-        for i in 0..n_children {
-            if process::is_alive(children[i].0.as_u64()) {
-                all_dead = false;
-                break;
+    let mut done_count = 0usize;
+    while done_count < n_children {
+        match ipc::try_receive() {
+            Ok(Some(m)) => {
+                if m.payload() == b"DONE" {
+                    done_count += 1;
+                }
             }
-        }
-        if all_dead {
-            break;
+            _ => {}
         }
         if process::get_time() > start + WAIT_TIMEOUT_TICKS {
             process::debug_print(b"RT_TEST_FAIL wait_timeout\n").ok();
