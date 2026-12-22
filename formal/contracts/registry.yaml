@@ -588,6 +588,52 @@ contracts:
         proof: gauntlet (test-rt-deadlines.sh phase 2; test-cells.sh RT-through-rotations)
         description: A lying RT task on one CPU of a cell cannot disturb the other CPU's RT tasks (TCG-bound, gauntlet-only until 071 hardware)
 
+  # SYNTHOS-083 slice (a): heterogeneous-core hard RT — speed-
+  # normalized admission over static per-CPU speed classes. The
+  # Verus twin (verus-verified/src/rt_model.rs wcet_effective /
+  # task_utilization_fp_class / CellBudgets::first_fit_admit_
+  # classed) proves the class-normalized arithmetic and the
+  # class-aware first-fit unbounded (identity on the reference
+  # class, ceiling soundness, never-admits-inadmissible, the
+  # mask-respected property); the monotonicity lemma class (a
+  # slower class's utilization >= the fastest class's) is proven
+  # as lemma_util_monotone_in_class; TLA+ RTScheduler.tla gains
+  # per-class speed (EffWcet; the base 1/1 configs are unchanged
+  # regressions, the hetero cfg proves the per-class theorem
+  # with an order-independent rejection witness); Kani pins the
+  # deployed pure decisions (verify_wcet_effective,
+  # verify_class_aware_first_fit); the gauntlet exercises the
+  # synthetic asymmetric topology end-to-end.
+  - name: heterogeneous-rt-admission
+    layer: scheduler
+    source: catalyst/src/topology.rs + catalyst/src/rt.rs + catalyst/src/scheduler.rs
+    tla_spec: formal/tla/RTScheduler.tla
+    assumes:
+      - property: boot_constant_topology
+        from: topology-init-order
+        description: The speed-class table is finalized before the first rt_admit (topology::init at kernel_main + AP probes in ap_init; every rt_admit reads it under the cell's Scheduler lock)
+      - property: no_rt_class_migration
+        from: scheduler-pin-invariant
+        description: Pin-to-class — an RT task never migrates between speed classes (rt_cpu fixed at admit; the table is boot-constant so wcet_eff is stable)
+      - property: capacity_is_calibration
+        from: synthos-083-honest-gap
+        description: Class capacities are enforced assumptions like WCET itself (CPUID core types assign classes; the slower ranks' 0.5x placeholder is uncalibrated until 071 hardware measurement — a core slower than its class degrades the class's admissions; demotion-on-capacity-violation is future work)
+    guarantees:
+      - property: wcet_effective_is_ceiling
+        proof: Verus wcet_effective (exact ceiling characterization; identity at cap == CAP_SCALE — the uniform-hardware regression)
+        description: The effective per-period budget on a class is ceil(wcet * CAP_SCALE / capacity), never under-estimating demand
+      - property: normalization_monotone
+        proof: Verus lemma_util_monotone_in_class (unbounded)
+        description: For a class at or below the reference capacity, the task's normalized utilization is >= the fastest class's
+      - property: class_aware_first_fit_never_admits_inadmissible
+        proof: Verus CellBudgets::first_fit_admit_classed + Kani verify_class_aware_first_fit
+        description: A class-aware first-fit admission keeps the CHOSEN CPU's post-admission total <= U_MAX under the class-normalized share, mutates exactly one budget, rejects for free, and never lands on a class excluded by the caller's mask
+      - property: no_honest_miss_per_class
+        proof: TLC RTScheduler-hetero.cfg (1,165 states, 0 violations; order-independent rejection witness non-vacuous — violated at 1/1 speed)
+        description: Per class: every admitted, non-demoted task completes each job by its deadline under the class-normalized wcet
+
 # By induction: if each layer satisfies its contract assuming the layer
 # below satisfies its contract, and layer 0 is proven outright, then the
 # full system satisfies the top-level properties.
+
+

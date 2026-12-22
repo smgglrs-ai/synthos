@@ -79,8 +79,17 @@ pub const fn first_fit_admit(u_fps: &[u64], wcet: u64, period: u64) -> Option<us
 pub struct RtTask {
     /// Period in ticks (also the relative deadline: implicit deadlines).
     pub period: u64,
-    /// Declared worst-case execution time in ticks per period.
+    /// Declared worst-case execution time in ticks per period,
+    /// at the FASTEST class's reference speed (SYNTHOS-083).
     pub wcet: u64,
+    /// SYNTHOS-083: the effective WCET on the OWNING CPU's speed
+    /// class — `wcet_effective(wcet, capacity_of(rt_cpu))`, fixed
+    /// at admit time (the table is boot-constant and the task
+    /// never migrates classes, so it is stable for the task's
+    /// lifetime). The demotion boundary and the budget-return
+    /// paths use THIS value, which equals `wcet` on uniform
+    /// hardware (cap == CAP_SCALE).
+    pub wcet_eff: u64,
     /// Absolute deadline of the current job (tick units).
     pub deadline: u64,
     /// Execution consumed in the current period (ticks).
@@ -91,7 +100,88 @@ pub struct RtTask {
 
 impl RtTask {
     pub const fn new(period: u64, wcet: u64, deadline: u64) -> Self {
-        RtTask { period, wcet, deadline, budget_used: 0, overruns: 0 }
+        RtTask { period, wcet, wcet_eff: wcet, deadline, budget_used: 0, overruns: 0 }
+    }
+
+    /// SYNTHOS-083: construct with the class-normalized effective
+    /// wcet (the deployed rt_admit path; `wcet_eff` is the
+    /// capacity-scaled value used by demotion and budget return).
+    pub const fn new_with_effective(period: u64, wcet: u64, wcet_eff: u64, deadline: u64) -> Self {
+        RtTask { period, wcet, wcet_eff, deadline, budget_used: 0, overruns: 0 }
+    }
+}
+
+// ============================================================================
+// SYNTHOS-083 slice (a): SPEED-NORMALIZED ADMISSION (static asymmetry)
+// ============================================================================
+//
+// WCET SEMANTICS: a task's declared wcet is execution time at the
+// FASTEST class's reference speed (topology::CAP_SCALE). On a CPU
+// of capacity `cap` (Q16.16, <= CAP_SCALE), the same work takes
+// `wcet_effective = ceil(wcet * CAP_SCALE / cap)` ticks of THAT
+// CPU's time. The utilization of task t on cpu c is therefore
+//
+//     U(t, c) = wcet_effective(t, cap_of(c)) * UTIL_SCALE / period
+//
+// which reduces EXACTLY to the 082 uniform formula when
+// cap == CAP_SCALE (ceil of an exact quotient). The ceiling is
+// the SOUND rounding direction: it can only overestimate the
+// demand of a partially-scaled tick, never under-admit it.
+//
+// MIGRATION POLICY (this slice): pin-to-class — an RT task NEVER
+// migrates between speed classes (see topology.rs's module doc);
+// the class of rt_cpu is fixed at admit time and the table is
+// boot-constant, so the stored wcet_eff is stable for the task's
+// lifetime. Release-and-readmit across classes is slice (b).
+
+/// Ceiling of `wcet * CAP_SCALE / cap`: the effective per-period
+/// budget of a task whose reference-speed WCET is `wcet`, running
+/// on a CPU of Q16.16 capacity `cap`. None on cap == 0 or product
+/// overflow. For `cap == CAP_SCALE` this is EXACTLY `wcet` (the
+// uniform-hardware regression bar); for `cap <= CAP_SCALE` it is
+/// `>= wcet` (the monotonicity lemma — a slower class's
+/// utilization is never below the fastest class's).
+#[inline]
+pub const fn wcet_effective(wcet: u64, cap: u64) -> Option<u64> {
+    if cap == 0 || wcet == 0 {
+        return None;
+    }
+    match wcet.checked_mul(crate::topology::CAP_SCALE) {
+        Some(prod) => {
+            let q = prod / cap;
+            let r = prod % cap;
+            if r > 0 {
+                q.checked_add(1)
+            } else {
+                Some(q)
+            }
+        }
+        None => None,
+    }
+}
+
+/// Speed-normalized utilization of one task on a CPU of capacity
+/// `cap` (Q16.32? no: Q32.32 as always): the 082 arithmetic over
+/// the EFFECTIVE wcet. Checked (None on overflow / invalid).
+#[inline]
+pub const fn task_utilization_fp_class(wcet: u64, period: u64, cap: u64) -> Option<u64> {
+    match wcet_effective(wcet, cap) {
+        Some(eff) => task_utilization_fp(eff, period),
+        None => None,
+    }
+}
+
+/// Class-aware admission decision: would admitting (wcet, period)
+/// on a CPU of capacity `cap`, on top of that CPU's existing
+/// utilization `u_fp`, keep U <= U_MAX?
+#[inline]
+pub const fn admission_accepts_class(u_fp: u64, wcet: u64, period: u64, cap: u64) -> bool {
+    match task_utilization_fp_class(wcet, period, cap) {
+        Some(task_fp) => match u_fp.checked_add(task_fp) {
+            Some(total) => total <= U_MAX_DEFAULT,
+            None => false,
+        },
+        None => false,
     }
 }
 
@@ -353,6 +443,71 @@ mod tests {
         assert!(!admission_accepts(u64::MAX - 1, 1, 1_000_000));
     }
 
+    // ---- SYNTHOS-083: speed-normalized admission ----
+
+    #[test]
+    fn test_wcet_effective_identity_on_reference_class() {
+        // cap == CAP_SCALE: EXACTLY wcet — the uniform-hardware
+        // regression bar (identical arithmetic to 082/088).
+        for w in [1u64, 2, 3, 30, 100, 1000] {
+            assert_eq!(wcet_effective(w, crate::topology::CAP_SCALE), Some(w));
+        }
+    }
+
+    #[test]
+    fn test_wcet_effective_half_speed_doubles() {
+        assert_eq!(wcet_effective(30, crate::topology::CAP_SCALE / 2), Some(60));
+        assert_eq!(wcet_effective(1, crate::topology::CAP_SCALE / 2), Some(2));
+    }
+
+    #[test]
+    fn test_wcet_effective_ceiling_rounds_up() {
+        // 1 reference tick at 0.75x capacity: 1 * 65536 / 49152 =
+        // 4/3 -> ceil 2 (the SOUND direction — never under-admit).
+        let cap34 = (crate::topology::CAP_SCALE * 3) / 4;
+        assert_eq!(wcet_effective(1, cap34), Some(2));
+        // 3 ticks: 3*4/3 = 4 exactly.
+        assert_eq!(wcet_effective(3, cap34), Some(4));
+    }
+
+    #[test]
+    fn test_wcet_effective_invalid() {
+        assert_eq!(wcet_effective(0, crate::topology::CAP_SCALE), None);
+        assert_eq!(wcet_effective(1, 0), None);
+        // wcet * 2^16 overflows u64 for wcet >= 2^48.
+        assert_eq!(wcet_effective(1u64 << 48, crate::topology::CAP_SCALE), None);
+    }
+
+    #[test]
+    fn test_normalization_monotone_slower_is_larger() {
+        // The key new lemma class: for cap <= CAP_SCALE, the slow
+        // class's utilization is >= the fastest class's.
+        let (wcet, period) = (3u64, 50u64);
+        let u_fast = task_utilization_fp_class(wcet, period, crate::topology::CAP_SCALE).unwrap();
+        for cap in [crate::topology::CAP_SCALE / 2, (crate::topology::CAP_SCALE * 3) / 4] {
+            let u_slow = task_utilization_fp_class(wcet, period, cap).unwrap();
+            assert!(u_slow >= u_fast);
+        }
+        // And exactly equal on the reference class.
+        assert_eq!(u_fast, task_utilization_fp(wcet, period).unwrap());
+    }
+
+    #[test]
+    fn test_class_aware_admission_boundary() {
+        // The gauntlet's arithmetic core: a 60% task (30/50)
+        // ADMITS on an empty FAST budget but is REFUSED on the
+        // slow class (effective 60/50 = 120% > U_MAX).
+        let cap_fast = crate::topology::CAP_SCALE;
+        let cap_slow = crate::topology::CAP_SCALE / 2;
+        assert!(admission_accepts_class(0, 30, 50, cap_fast));
+        assert!(!admission_accepts_class(0, 30, 50, cap_slow));
+        // 50% on fast is 100% on slow: also refused.
+        assert!(admission_accepts_class(0, 25, 50, cap_fast));
+        assert!(!admission_accepts_class(0, 25, 50, cap_slow));
+        // ...but a small task admits on BOTH classes.
+        assert!(admission_accepts_class(0, 10, 50, cap_slow));
+    }
+
     // ---- Demotion boundary ----
 
     #[test]
@@ -514,6 +669,126 @@ mod verification {
         let now: u64 = kani::any();
         let deadline: u64 = kani::any();
         assert!(period_expired(now, deadline) == (now >= deadline));
+    }
+
+    /// SYNTHOS-083: wcet_effective is the EXACT ceiling of
+    /// wcet*CAP_SCALE/cap, None-justified on cap==0 / wcet==0 /
+    /// product overflow; the reference class (cap == CAP_SCALE)
+    /// is the IDENTITY (uniform-hardware regression); and for
+    /// cap <= CAP_SCALE the result is >= wcet (the normalization
+    /// monotonicity deployed code relies on). Ranges: wcet
+    /// 1..=1000, cap CONCRETE {CAP_SCALE/2, 3*CAP_SCALE/4,
+    /// CAP_SCALE} — concrete caps keep CBMC's division cheap
+    /// (the symbolic-u64-division lesson from the 082 harnesses);
+    /// the symbolic-cap general property is the Verus twin
+    /// (catalyst-verified/rt_model.rs, unbounded).
+    #[kani::proof]
+    fn verify_wcet_effective() {
+        let wcet: u64 = kani::any();
+        kani::assume(wcet >= 1 && wcet <= 1000);
+        let caps = [
+            crate::topology::CAP_SCALE,
+            crate::topology::CAP_SCALE / 2,
+            (crate::topology::CAP_SCALE * 3) / 4,
+        ];
+        for &cap in &caps {
+            let r = wcet_effective(wcet, cap);
+            // In this range the product never overflows.
+            let prod = wcet * crate::topology::CAP_SCALE;
+            let exact_ceil = prod / cap + if prod % cap > 0 { 1 } else { 0 };
+            assert!(r == Some(exact_ceil));
+            // Monotonicity: a class at or below the reference
+            // capacity never UNDERESTIMATES the reference wcet.
+            assert!(exact_ceil >= wcet);
+            // Identity on the reference class.
+            if cap == crate::topology::CAP_SCALE {
+                assert!(r == Some(wcet));
+            }
+        }
+        // The invalid inputs reject.
+        assert!(wcet_effective(0, crate::topology::CAP_SCALE).is_none());
+        assert!(wcet_effective(wcet, 0).is_none());
+    }
+
+    /// SYNTHOS-083: class-aware first-fit never overcommits and
+    /// never lands on a DISALLOWED class. Two budgets model the
+    /// cell's CPUs with the SYNTHETIC test topology's capacities
+    /// (fast CAP_SCALE, slow CAP_SCALE/2) and the deployed
+    /// class-mask (already resolved per candidate CPU).
+    /// Concrete capacities (the symbolic-division lesson); the
+    /// symbolic-cap general property is the Verus twin.
+    #[kani::proof]
+    fn verify_class_aware_first_fit() {
+        use crate::topology::{class_allowed, CAP_SCALE};
+
+        let wcet: u64 = kani::any();
+        let period: u64 = kani::any();
+        kani::assume(wcet >= 1 && wcet <= 1000);
+        kani::assume(period >= 1 && period <= 1000);
+        let u0: u64 = kani::any();
+        let u1: u64 = kani::any();
+        kani::assume(u0 <= U_MAX_DEFAULT);
+        kani::assume(u1 <= U_MAX_DEFAULT);
+        let mask: u64 = kani::any();
+        // Mask bits the deployed world can produce: any / fast
+        // only (bit 0) / slow only (bit 1).
+        kani::assume(mask == 0 || mask == 1 || mask == 2);
+
+        // Cell 0 on the synthetic test topology: CPU 0 fast,
+        // CPU 1 slow (cell-local indices; deployed CPU 2 maps to
+        // index 1 here — the capacities are what matter).
+        let caps = [CAP_SCALE, CAP_SCALE / 2];
+        let classes = [0u8, 1u8];
+        let fps = [u0, u1];
+
+        // The deployed candidate loop, mirrored: try each allowed
+        // candidate in order, admit to the first that fits.
+        let mut chosen: Option<usize> = None;
+        for i in 0..2 {
+            if !class_allowed(mask, classes[i]) {
+                continue;
+            }
+            if admission_accepts_class(fps[i], wcet, period, caps[i]) {
+                chosen = Some(i);
+                break;
+            }
+        }
+
+        // Each CPU's effective share (exact, no overflow in range).
+        let share0 = wcet * UTIL_SCALE / period; // fast: identity
+        let eff1 = {
+            let prod = wcet * crate::topology::CAP_SCALE;
+            prod / caps[1] + if prod % caps[1] > 0 { 1 } else { 0 }
+        };
+        let share1 = eff1 * UTIL_SCALE / period;
+
+        match chosen {
+            Some(i) => {
+                // The guarantee direction: the CHOSEN CPU's budget
+                // stays within the ceiling (with its class's
+                // normalized share).
+                let (fp, share) = if i == 0 { (fps[0], share0) } else { (fps[1], share1) };
+                assert!(fp + share <= U_MAX_DEFAULT);
+                // The class mask was respected.
+                assert!(class_allowed(mask, classes[i]));
+                // First-fit ORDER: any EARLIER allowed candidate
+                // must have rejected.
+                if i == 1 {
+                    assert!(class_allowed(mask, classes[0]));
+                    assert!(fps[0] + share0 > U_MAX_DEFAULT);
+                }
+            }
+            None => {
+                // Rejection justified: NO allowed candidate had
+                // headroom for its class's normalized share.
+                if class_allowed(mask, classes[0]) {
+                    assert!(u0 + share0 > U_MAX_DEFAULT);
+                }
+                if class_allowed(mask, classes[1]) {
+                    assert!(u1 + share1 > U_MAX_DEFAULT);
+                }
+            }
+        }
     }
 
     /// SYNTHOS-088: PARTITIONED first-fit never overcommits — the

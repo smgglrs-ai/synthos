@@ -59,6 +59,7 @@ mod ipc;
 // mod capabilities;
 mod scheduler;
 mod rt;  // SYNTHOS-082: hard real-time EDF core
+mod topology;  // SYNTHOS-083: CPU speed-class table (heterogeneous RT)
 mod context;  // Process context switching
 mod loader;
 mod manifest;
@@ -300,6 +301,10 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         log_info!("Security audit log enabled\n\r");
     }
     acpi::init(boot_info.acpi_rsdp_addr);
+    // SYNTHOS-083 slice (a): the CPU speed-class table. BSP probe
+    // here; APs probe their own entries in ap_init. Must precede
+    // the first user program (the first rt_admit).
+    topology::init();
     pci::init();
 
     // Bring-up diagnostics (SYNTHOS-071): one-glance hardware summary

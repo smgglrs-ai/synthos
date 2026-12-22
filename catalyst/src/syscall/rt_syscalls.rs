@@ -32,15 +32,23 @@ pub fn rt_params_valid(period: u64, wcet: u64) -> bool {
 ///
 /// Arguments:
 /// - arg1: period in ticks (also the relative deadline)
-/// - arg2: declared worst-case execution time in ticks per period
+/// - arg2: declared worst-case execution time in ticks per
+///   period, at the FASTEST class's reference speed
+///   (SYNTHOS-083: the kernel normalizes it per the assigned
+///   CPU's speed class; overruns are enforced against the
+///   normalized value)
 /// - arg3: SYNTHOS-088 pin request — rt::RT_PIN_AUTO (0xFF) for
 ///   first-fit across the caller's cell (caller's CPU first), or
 ///   an explicit global CPU id that must belong to the caller's
 ///   cell (rejected otherwise — a cross-cell pin would route the
-///   task to a queue this cell's scheduler never drains).
+///   task to a queue this cell's scheduler never drains)
+/// - arg4: SYNTHOS-083 capability-style class mask — bit b set
+///   means speed class b is allowed; 0 (the default for old
+///   callers) means ANY class. An explicit pin to a disallowed
+///   class is rejected; first-fit skips disallowed classes.
 ///
 /// Returns: 0 on success, error code otherwise.
-pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64) -> u64 {
+pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64, class_mask: u64) -> u64 {
     let pid = match scheduler::current() {
         Some(pid) => pid,
         None => return ERR_INVALID_ARGUMENT,
@@ -72,13 +80,14 @@ pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64) -> u64 {
         return ERR_OUT_OF_RESOURCES;
     }
 
-    match scheduler::rt_admit(pid, period, wcet, pin as u8) {
+    match scheduler::rt_admit(pid, period, wcet, pin as u8, class_mask) {
         Ok(()) => {
             crate::audit::rt_admitted(pid.as_u64(), period, wcet);
             0
         }
         Err("Process not found") => ERR_INVALID_ARGUMENT,
         Err("Utilization budget exhausted") => ERR_OUT_OF_RESOURCES,
+        Err("Pin to a disallowed speed class") => ERR_INVALID_ARGUMENT,
         Err(_) => ERR_PERMISSION_DENIED,
     }
 }
