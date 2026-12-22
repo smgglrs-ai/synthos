@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 8 active items
+# 7 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -45,13 +45,6 @@ items:
     priority: low
     effort: XL
     depends_on: ['SYNTHOS-059']
-
-  - id: "SYNTHOS-088"
-    title: "Multi-CPU hard RT: partitioned per-CPU EDF within cells (SYNTHOS-082 slice d)"
-    status: planned
-    priority: low
-    effort: XL
-    depends_on: ['SYNTHOS-087']
 
   - id: "SYNTHOS-026"
     title: "POSIX compatibility layer"

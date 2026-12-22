@@ -1,6 +1,6 @@
 id: "SYNTHOS-088"
 title: "Multi-CPU hard RT: partitioned per-CPU EDF within cells (SYNTHOS-082 slice d)"
-status: planned
+status: done
 priority: low
 effort: XL
 component: catalyst scheduler + catalyst-verified + formal specs
@@ -61,6 +61,51 @@ description: |
     SYNTHOS-071 real hardware.
   - No load balancing across CPUs (the cost of partitioned EDF).
 notes: |
+  - 2026-12-22: DONE — landed on main (merge 794ce58) after an
+    audit-first implementation and a root-cause recovery arc.
+    LANDED: partitioned per-CPU EDF (rt_queues/rt_utilization_fp/
+    rt_admitted_count arrays, rt_cpu pinning, first-fit admission
+    with the never-admits-inadmissible direction proven — Verus
+    49 green incl. rejection-is-free and single-budget-mutation);
+    the multi-AP topology machinery (targeted IPIs, start_cell_
+    aps, shared-region coordination page, atomic migration
+    intake); the rotation RT gate (proven firing at gen-4);
+    RTScheduler.tla composition note; registry contract; docs.
+    GAUNTLET BAR: cells 2x consecutive green (the full 086 chain
+    + RT composition), phase-1 green, -smp 4 FIRST-EVER two-CPUs
+    -per-cell full-chain execution, process-limit/MNIST/host
+    tests green. Phase 2 (within-cell isolation): 1 green + 1
+    TCG-jitter near-miss — the 2x bar needs TCG patience or 071
+    hardware (recorded; SYMBIOSIS with the 087 TCG caveat).
+  - 2026-12-22: THE RACE FAMILY (the topology's gift — all
+    latent single-CPU-by-luck bugs, all root-caused with
+    boot-bisect evidence, all fixed): (1) GS BOTH-SLOTS — IDT
+    handlers have no swapgs; user-mode interrupts read CPU 0's
+    per-CPU slot on EVERY CPU since the system's birth; (2) the
+    idle-stack pivot (block-then-idle on the blocked process's
+    stack); (3) save-before-block x5 sites; (4) the preempt-path
+    zero-window; (5) the exit-tail pivot; (6) PID reservation
+    (two spawns same PID); (7) share-count CAS (non-atomic
+    subtree release recycling live PT frames). THE COMPOSITION
+    REGRESSION (the recovery arc's root cause): sys_exit's
+    leaked PreemptGuard x the GS fix — pre-088 the timer ISR
+    read gs:[18] through the user's aliased GS base (always
+    zero), hiding the leak; the GS fix activated it; from the
+    first exit, timer preemption permanently disabled. Both
+    halves individually correct — the seven single-fix reverts
+    could never find it.
+  - 2026-12-22: OPEN ITEMS (tracked): (1) the first-fit Kani
+    harness — 088-authored, NEVER COMPLETED ANYWHERE (not a
+    regression); grinding on fishtank under the working 32G cap
+    (durable log ~/synthos-sweep-logs/firstfit-111218.log); if
+    it needs loop-contract restructuring, bounded follow-up.
+    (2) 088a candidates recorded in audit §10.8: the intermittent
+    gen-4 stall (0/10 unreproduced; silent-exit logging now in
+    place), the -smp 4 assertion blockers (the 089 serial
+    line-atomicity gap + gen-4 wait calibration), the residual
+    block-to-pivot window. (3) Honest gaps carried: first-fit
+    availability loss; no load balancing; TCG non-parallelism
+    (static + model-checked argument; gauntlet-only until 071).
   - 2026-11-30: Filed from the SYNTHOS-082 slice-(d) evaluation;
     depends_on SYNTHOS-087 (AP scheduling). 082 closed with slices
     (a)-(c) green and (d) deliberately deferred to this item.

@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 80 completed items
+# 81 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -525,4 +525,11 @@ Known limitations:
     status: done
     priority: medium
     effort: XL
+
+  - id: "SYNTHOS-088"
+    title: "Multi-CPU hard RT: partitioned per-CPU EDF within cells (SYNTHOS-082 slice d)"
+    status: done
+    priority: low
+    effort: XL
+    depends_on: ['SYNTHOS-087']
 
