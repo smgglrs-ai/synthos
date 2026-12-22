@@ -235,10 +235,12 @@ if [ -x "$SYNTHFS_TOOL" ]; then
             if [ "$name" == "rt_partition_test.poly" ]; then
                 continue
             fi
-            # SYNTHOS-086 slice (e): rt_rotation_probe rides ONLY
-            # the patched-rotation disks (added explicitly below,
-            # with the patch agent) — its workers exist to span the
-            # patch window and are meaningless on plain boots.
+            # SYNTHOS-086 slice (e): rt_rotation_probe is NEVER a
+            # disk program — the patch agent EMBEDS and spawns it
+            # (the primer's disk-scan enumeration proved unreliable
+            # for late-added files: a readdir pagination quirk with
+            # doubled/skipped entries, observed in a gauntlet run
+            # and recorded in the item notes).
             if [ "$name" == "rt_rotation_probe.poly" ]; then
                 continue
             fi
@@ -283,17 +285,6 @@ if [ -x "$SYNTHFS_TOOL" ]; then
             $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/rogue.poly" \
                 "$PROJECT_ROOT/examples/live-upgrade/rogue/rogue.poly" 2>/dev/null && \
                 echo "    rogue.poly" || echo "    SKIP: rogue.poly (synthfs-tool error)"
-        fi
-        # SYNTHOS-086 slice (e): the RT ROTATION PROBE (the
-        # bounded-stall theorem's gauntlet witness). Built by
-        # scripts/test-cells.sh BEFORE this script runs (the
-        # worker .poly is embedded in the parent). Same gate as
-        # the agent: only patched-rotation disks want it — its
-        # workers exist to span the patch window.
-        if [ -f "$PROJECT_ROOT/examples/rt/rt_rotation_probe/rt_rotation_probe.poly" ]; then
-            $SYNTHFS_TOOL add "$TMPDIR/test-disk.raw" "programs/rt_rotation_probe.poly" \
-                "$PROJECT_ROOT/examples/rt/rt_rotation_probe/rt_rotation_probe.poly" 2>/dev/null && \
-                echo "    rt_rotation_probe.poly" || echo "    SKIP: rt_rotation_probe.poly (synthfs-tool error)"
         fi
     fi
 

@@ -81,6 +81,38 @@ if [ $NO_BUILD -eq 0 ]; then
     fi
     echo "✓ catalyst-badboot.poly created and signed ($(ls -lh catalyst-badboot.poly | awk '{print $5}'))"
 
+    # SYNTHOS-086 slice (e): the RT ROTATION PROBE (the
+    # bounded-stall theorem's gauntlet witness) — built FIRST
+    # (the parent .poly is EMBEDDED in the patch agent below).
+    # Worker first (its .poly is embedded in the parent) — the
+    # test-rt-deadlines.sh build pattern (explicit RUSTFLAGS for
+    # the nested crate).
+    echo "=== Building rt_rotation_probe ==="
+    (cd examples/rt/rt_rotation_probe/rt_rot_worker && \
+     RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--script=../../../user.ld' \
+     cargo build --release --target ../../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/rt/rt_rotation_probe/rt_rot_worker/target/x86_64-synthos-catalyst/release/rt_rot_worker \
+        -o examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly ]; then
+        echo "✗ CELL TEST FAILED: rt_rot_worker.poly was not produced"
+        exit 1
+    fi
+    (cd examples/rt/rt_rotation_probe && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/rt/rt_rotation_probe/target/x86_64-synthos-catalyst/release/rt_rotation_probe \
+        -o examples/rt/rt_rotation_probe/rt_rotation_probe.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/rt/rt_rotation_probe/rt_rotation_probe.poly ]; then
+        echo "✗ CELL TEST FAILED: rt_rotation_probe.poly was not produced"
+        exit 1
+    fi
+    echo "✓ rt_rotation_probe.poly created"
+
     echo "=== Building patch agent ==="
     (cd examples/live-upgrade/patch_agent && \
      cargo build --release --target ../../../x86_64-synthos-catalyst.json \
@@ -128,37 +160,6 @@ if [ $NO_BUILD -eq 0 ]; then
         exit 1
     fi
     echo "✓ rogue.poly created"
-
-    # SYNTHOS-086 slice (e): the RT ROTATION PROBE (the
-    # bounded-stall theorem's gauntlet witness). Worker FIRST
-    # (its .poly is embedded in the parent) — the
-    # test-rt-deadlines.sh build pattern (explicit RUSTFLAGS for
-    # the nested crate).
-    echo "=== Building rt_rotation_probe ==="
-    (cd examples/rt/rt_rotation_probe/rt_rot_worker && \
-     RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--script=../../../user.ld' \
-     cargo build --release --target ../../../../x86_64-synthos-catalyst.json \
-          -Z build-std=core,compiler_builtins \
-          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
-    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-        link examples/rt/rt_rotation_probe/rt_rot_worker/target/x86_64-synthos-catalyst/release/rt_rot_worker \
-        -o examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly 2>&1 | grep -E "Successfully" || true
-    if [ ! -s examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly ]; then
-        echo "✗ CELL TEST FAILED: rt_rot_worker.poly was not produced"
-        exit 1
-    fi
-    (cd examples/rt/rt_rotation_probe && \
-     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
-          -Z build-std=core,compiler_builtins \
-          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
-    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-        link examples/rt/rt_rotation_probe/target/x86_64-synthos-catalyst/release/rt_rotation_probe \
-        -o examples/rt/rt_rotation_probe/rt_rotation_probe.poly 2>&1 | grep -E "Successfully" || true
-    if [ ! -s examples/rt/rt_rotation_probe/rt_rotation_probe.poly ]; then
-        echo "✗ CELL TEST FAILED: rt_rotation_probe.poly was not produced"
-        exit 1
-    fi
-    echo "✓ rt_rotation_probe.poly created"
     echo ""
 fi
 
@@ -300,8 +301,18 @@ grep -q "SharedRegion: handoff=" "$SERIAL" \
 # =====================================================================
 grep -q "SMP: AP scheduling enabled (SYNTHOS-087)" "$SERIAL" \
     || fail "AP scheduling was never enabled in the normal image"
-grep -q "CELL 0: boot migrant intaken by cell 1 (pid " "$SERIAL" \
-    || fail "the boot-time migration was never intaken by cell 1"
+# SYNTHOS-089 interleave fallback (observed under the (e) probe's
+# shifted boot timing): the BSP's intake line can byte-interleave
+# with cell 1's own migration print MID-LINE. Primary: the intact
+# BSP line; fallback: the surviving "boot migrant intak" fragment
+# (the prefix is BSP-side and short) plus cell 1's "migrated in"
+# registration — the pair proves the intake from both sides.
+if ! grep -q "CELL 0: boot migrant intaken by cell 1 (pid " "$SERIAL"; then
+    grep -q "boot migrant intak" "$SERIAL" \
+        || fail "the boot-time migration was never intaken by cell 1"
+    grep -q "migrated in (cr3=0x" "$SERIAL" \
+        || fail "cell 1 never registered the boot migrant (intake broken?)"
+fi
 grep -q "CELL 1: scheduled migrated process " "$SERIAL" \
     || fail "the normal image's AP never SCHEDULED a user process"
 grep -q "CELL 0: AP scheduling evidence confirmed" "$SERIAL" \

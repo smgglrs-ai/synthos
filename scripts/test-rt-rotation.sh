@@ -79,6 +79,36 @@ if [ $NO_BUILD -eq 0 ]; then
     fi
     echo "✓ catalyst-badboot.poly created and signed"
 
+    echo "=== Building rt_rotation_probe ==="
+    # SYNTHOS-086 slice (e): built FIRST (the parent .poly is
+    # EMBEDDED in the patch agent). Worker first — the
+    # test-rt-deadlines.sh build pattern (explicit RUSTFLAGS for
+    # the nested crate).
+    (cd examples/rt/rt_rotation_probe/rt_rot_worker && \
+     RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--script=../../../user.ld' \
+     cargo build --release --target ../../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/rt/rt_rotation_probe/rt_rot_worker/target/x86_64-synthos-catalyst/release/rt_rot_worker \
+        -o examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly ]; then
+        echo "✗ STRICT RT GAUNTLET FAILED: rt_rot_worker.poly was not produced"
+        exit 1
+    fi
+    (cd examples/rt/rt_rotation_probe && \
+     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
+          -Z build-std=core,compiler_builtins \
+          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
+    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
+        link examples/rt/rt_rotation_probe/target/x86_64-synthos-catalyst/release/rt_rotation_probe \
+        -o examples/rt/rt_rotation_probe/rt_rotation_probe.poly 2>&1 | grep -E "Successfully" || true
+    if [ ! -s examples/rt/rt_rotation_probe/rt_rotation_probe.poly ]; then
+        echo "✗ STRICT RT GAUNTLET FAILED: rt_rotation_probe.poly was not produced"
+        exit 1
+    fi
+    echo "✓ rt_rotation_probe.poly created"
+
     echo "=== Building patch agent ==="
     (cd examples/live-upgrade/patch_agent && \
      cargo build --release --target ../../../x86_64-synthos-catalyst.json \
@@ -109,24 +139,6 @@ if [ $NO_BUILD -eq 0 ]; then
         link examples/live-upgrade/rogue/target/x86_64-synthos-catalyst/release/rogue \
         -o examples/live-upgrade/rogue/rogue.poly 2>&1 | grep -E "Successfully" || true
     echo "✓ migrant.poly + rogue.poly created"
-
-    echo "=== Building rt_rotation_probe ==="
-    (cd examples/rt/rt_rotation_probe/rt_rot_worker && \
-     RUSTFLAGS='--cfg getrandom_backend="custom" -C link-arg=--script=../../../user.ld' \
-     cargo build --release --target ../../../../x86_64-synthos-catalyst.json \
-          -Z build-std=core,compiler_builtins \
-          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
-    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-        link examples/rt/rt_rotation_probe/rt_rot_worker/target/x86_64-synthos-catalyst/release/rt_rot_worker \
-        -o examples/rt/rt_rotation_probe/rt_rot_worker/rt_rot_worker.poly 2>&1 | grep -E "Successfully" || true
-    (cd examples/rt/rt_rotation_probe && \
-     cargo build --release --target ../../../x86_64-synthos-catalyst.json \
-          -Z build-std=core,compiler_builtins \
-          -Z build-std-features=compiler-builtins-mem 2>&1 | grep -E "^error" -A4 && exit 1 || true)
-    ./tools/polymer-link/target/x86_64-unknown-linux-gnu/release/polymer-link \
-        link examples/rt/rt_rotation_probe/target/x86_64-synthos-catalyst/release/rt_rotation_probe \
-        -o examples/rt/rt_rotation_probe/rt_rotation_probe.poly 2>&1 | grep -E "Successfully" || true
-    echo "✓ rt_rotation_probe.poly created"
     echo ""
 fi
 
