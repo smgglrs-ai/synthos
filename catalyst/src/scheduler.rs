@@ -1259,6 +1259,41 @@ impl Scheduler {
         n
     }
 
+    /// SYNTHOS-086 slice (e) (bounded-stall fold): release only
+    /// the admitted RT tasks PINNED to `cpu` — the per-CPU half of
+    /// the rotation gate. A rotation (or the staging that precedes
+    /// it) stalls only the CALLER's cell-0 CPU for the window's
+    /// duration (kernel-mode non-preemptability: the timer ISR's
+    /// preempt path requires user mode, so the stalled CPU cannot
+    /// dispatch user tasks even though its ticks keep firing);
+    /// tasks pinned to a SIBLING cell-0 CPU keep their guarantees
+    /// (their only interference is the non-preemptible shared
+    /// sections, B_np « one tick — inside the 5% U_max margin).
+    /// Mirrors rt_release_all's per-entry discipline; returns how
+    /// many tasks were demoted.
+    pub fn rt_release_cpu(&mut self, cpu: usize) -> usize {
+        let owner = cpu % crate::acpi::MAX_CPUS;
+        if self.rt_admitted_count.iter().all(|&c| c == 0) {
+            return 0; // fast path (concrete guard, CBMC-friendly)
+        }
+        if self.rt_admitted_count[owner] == 0 {
+            return 0; // nothing pinned here
+        }
+        let mut n = 0usize;
+        for i in 0..self.processes.len() {
+            if self.processes[i].active
+                && self.processes[i].rt.is_some()
+                && (self.processes[i].rt_cpu as usize % crate::acpi::MAX_CPUS) == owner
+            {
+                let pid = self.processes[i].pid;
+                if self.rt_release(pid).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     /// SYNTHOS-082: release a process's RT status (voluntary or on
     /// exit). Returns the utilization to the budget and moves the
     /// task back to round-robin.
@@ -2959,6 +2994,42 @@ mod tests {
         assert_eq!(sched.rt_release_all(), 2); // p2 + p3 (p1 released above)
         assert_eq!(sched.rt_utilization(), 0);
         assert!(sched.rt_admitted_count.iter().all(|&c| c == 0));
+    }
+
+    /// SYNTHOS-086 slice (e) (bounded-stall fold): rt_release_cpu
+    /// demotes ONLY the tasks pinned to the named CPU — the
+    /// sibling CPU's guarantees survive the rotation window (the
+    /// per-CPU half of the gate; see rotation.rs).
+    #[test]
+    fn test_rt_release_cpu_is_per_cpu() {
+        let mut sched = Scheduler::with_capacity(8);
+        let a = ProcessId::new(1);
+        let b = ProcessId::new(2);
+        let c = ProcessId::new(3);
+
+        sched.register_process(a, 0).unwrap();
+        sched.register_process(b, 0).unwrap();
+        sched.register_process(c, 0).unwrap();
+
+        // a and c on CPU 0 (the stalled caller), b on sibling CPU 2.
+        assert!(sched.rt_admit(a, 100, 50, 0).is_ok());
+        assert!(sched.rt_admit(b, 100, 50, 2).is_ok());
+        assert!(sched.rt_admit(c, 100, 20, 0).is_ok());
+
+        // The gate demotes ONLY the stalled CPU's tasks.
+        assert_eq!(sched.rt_release_cpu(0), 2); // a + c
+        assert!(sched.processes[1].rt.is_none());
+        assert!(sched.processes[3].rt.is_none());
+        // b (sibling CPU) KEEPS its admission and its budget.
+        assert!(sched.processes[2].rt.is_some());
+        assert_eq!(sched.rt_utilization_fp[0], 0);
+        assert_eq!(sched.rt_utilization_fp[2], crate::rt::UTIL_SCALE / 2);
+        assert_eq!(sched.rt_admitted_count[2], 1);
+
+        // Idempotent + empty-CPU fast paths.
+        assert_eq!(sched.rt_release_cpu(0), 0);
+        assert_eq!(sched.rt_release_cpu(2), 1); // now release b too
+        assert_eq!(sched.rt_utilization(), 0);
     }
 
     /// SYNTHOS-088: the within-cell partitioning property (the

@@ -56,6 +56,22 @@ pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
+    // SYNTHOS-086 slice (e): THE ADMISSION FOLD. While the patch
+    // window is open (staging -> rotate -> rollback), the CPU
+    // hosting the stretch cannot dispatch user tasks (kernel-mode
+    // non-preemptability) and the target cell is mid-rotation —
+    // granting a NEW deadline guarantee onto any of those CPUs
+    // would violate the bounded-stall theorem. Refuse fail-closed
+    // (ERR_OUT_OF_RESOURCES: "no budget available NOW" — the
+    // window is seconds-bounded; the caller retries). Conservative
+    // scope: ALL admission is refused for the window's duration,
+    // including sibling CPUs that are structurally unaffected —
+    // the availability cost is recorded (never admits
+    // inadmissible; costs only availability).
+    if crate::rotation::patch_window_open() {
+        return ERR_OUT_OF_RESOURCES;
+    }
+
     match scheduler::rt_admit(pid, period, wcet, pin as u8) {
         Ok(()) => {
             crate::audit::rt_admitted(pid.as_u64(), period, wcet);
