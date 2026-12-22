@@ -41,8 +41,19 @@ run_capped() {
     nice -n 19 setsid "$@" &
     local pgid=$!
     (
+        # STARTUP RACE (found 2026-12-22, the hard way): the first
+        # kill -0 "-$pgid" can fire BEFORE setsid(2) has created
+        # the process group — the child still lives in bash's
+        # group — so the while-condition reads as "group gone" and
+        # the watchdog exits WITHOUT EVER POLLING. This is why the
+        # cap silently never fired (the 10.1GB cbmc against an 8G
+        # cap). One second is ~1000x the window; if the command
+        # died before setsid, the loop then exits correctly.
+        sleep 1
         while kill -0 "-$pgid" 2>/dev/null; do
-            local total_kb
+            # NOTE: no `local` here — the subshell is not a
+            # function scope (defensive; some bash versions
+            # error and kill the subshell).
             total_kb=$(ps -o rss= -g "$pgid" 2>/dev/null | awk '{s+=$1} END {print s+0}')
             if [ "$((total_kb * 1024))" -gt "$limit_bytes" ]; then
                 echo "Kani watchdog: process group exceeded ${KANI_MEM_LIMIT:-4G} (${total_kb} KB RSS) — killing" >&2
