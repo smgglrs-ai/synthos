@@ -224,8 +224,15 @@ else
         pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
             mv "$pkg_config" "$pkg_backup"
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+            # EXIT-SAFE (2026-12-22 finding): a failing run (e.g. a
+            # mistyped --harness filter) used to `exit 1` past the
+            # restore, leaving the package config moved aside. Always
+            # restore; propagate the real rc.
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}"
+            local rc
+            rc=$?
             mv "$pkg_backup" "$pkg_config"
+            exit "$rc"
         else
             run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
         fi
