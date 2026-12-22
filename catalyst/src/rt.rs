@@ -793,40 +793,76 @@ mod verification {
 
     /// SYNTHOS-088: PARTITIONED first-fit never overcommits — the
     /// chosen budget's post-admission total stays <= U_MAX (the
-    /// guarantee direction of partitioned admission), and a
-    /// rejection is always justified (no budget had headroom).
-    /// Two budgets model the cell's CPUs (CPUS_PER_CELL = 2);
-    /// ranges as in the 082 harnesses (no overflow in range).
+    /// guarantee direction of partitioned admission), first-fit
+    /// ORDER holds (an earlier budget only loses by rejecting),
+    /// and a rejection is always justified (no budget had
+    /// headroom). Two budgets model the cell's CPUs
+    /// (CPUS_PER_CELL = 2).
+    ///
+    /// RE-SCOPE (082 playbook, 2026-12-22): this harness NEVER
+    /// completed anywhere — the fishtank 0.67 grind died under
+    /// the 32G watchdog cap after 8h35m IN SYMEX (never reached
+    /// the solver) at 17,778 unwind iterations of its own
+    /// `for j in 0..i` loop. Root cause: `i` is the SYMBOLIC
+    /// index returned by first_fit_admit, and the guard
+    /// `assert!(i < 2)` does NOT prune symex paths (asserts only
+    /// fail at the solver; only assume prunes), so the unwinder
+    /// chased i toward usize::MAX — the same unwinder-runaway
+    /// class as the 082 grant harness and EdfQueue::insert
+    /// precedents. TWO fixes, both per the 080/082 playbook:
+    ///
+    /// 1. LOOP-FREE first-fit-order restatement: with 2 budgets,
+    ///    `i == 1` is the ONLY case with a strictly-earlier
+    ///    candidate, so the order property is spelled out as an
+    ///    `if` — no loop, no symbolic bound to unwind. (The
+    ///    general-n-candidates property is the Verus twin,
+    ///    unbounded.)
+    /// 2. CONCRETE periods {3, 100}: symbolic-u64 division is
+    ///    CBMC's bit-blasting blowup — the 082 sweep's
+    ///    verify_admission_accepts ground ~7h on exactly this
+    ///    cost, while a concrete-period probe verified in
+    ///    seconds. A constant divisor keeps the divisions inside
+    ///    first_fit_admit AND the harness's exact-share check
+    ///    cheap. Period 3 exercises the non-exact floor
+    ///    semantics; period 100 puts the admission ceiling at
+    ///    wcet 95/96 — the exact U_MAX boundary. The
+    ///    symbolic-period general property is the Verus twin
+    ///    (catalyst-verified/rt_model.rs, unbounded). wcet and
+    ///    BOTH budgets stay fully symbolic, so the headroom-
+    ///    exactly-the-share boundary is still covered.
     #[kani::proof]
     fn verify_first_fit_never_overcommits() {
-        let wcet: u64 = kani::any();
-        let period: u64 = kani::any();
-        kani::assume(wcet >= 1 && wcet <= 1000);
-        kani::assume(period >= 1 && period <= 1000);
-        let u0: u64 = kani::any();
-        let u1: u64 = kani::any();
-        kani::assume(u0 <= U_MAX_DEFAULT);
-        kani::assume(u1 <= U_MAX_DEFAULT);
-        let fps = [u0, u1];
+        for period in [3u64, 100u64] {
+            let wcet: u64 = kani::any();
+            kani::assume(wcet >= 1 && wcet <= 1000);
+            let u0: u64 = kani::any();
+            let u1: u64 = kani::any();
+            kani::assume(u0 <= U_MAX_DEFAULT);
+            kani::assume(u1 <= U_MAX_DEFAULT);
+            let fps = [u0, u1];
 
-        let r = first_fit_admit(&fps, wcet, period);
-        let share = wcet * UTIL_SCALE / period; // exact, no overflow in range
-        match r {
-            Some(i) => {
-                assert!(i < 2);
-                // The guarantee direction: the CHOSEN CPU's budget
-                // (with the share added) stays within the ceiling.
-                assert!(fps[i] + share <= U_MAX_DEFAULT);
-                // First-fit ORDER: any EARLIER budget must have
-                // rejected (else a smaller index would have won).
-                for j in 0..i {
-                    assert!(fps[j] + share > U_MAX_DEFAULT);
+            let r = first_fit_admit(&fps, wcet, period);
+            let share = wcet * UTIL_SCALE / period; // exact, no overflow in range
+            match r {
+                Some(i) => {
+                    assert!(i < 2);
+                    // The guarantee direction: the CHOSEN CPU's
+                    // budget (with the share added) stays within
+                    // the ceiling.
+                    assert!(fps[i] + share <= U_MAX_DEFAULT);
+                    // First-fit ORDER, loop-free (see re-scope
+                    // note): the ONLY strictly-earlier case is
+                    // i == 1, and budget 0 must then have
+                    // rejected (else index 0 would have won).
+                    if i == 1 {
+                        assert!(fps[0] + share > U_MAX_DEFAULT);
+                    }
                 }
-            }
-            None => {
-                // Rejection justified: NO budget had headroom.
-                assert!(u0 + share > U_MAX_DEFAULT);
-                assert!(u1 + share > U_MAX_DEFAULT);
+                None => {
+                    // Rejection justified: NO budget had headroom.
+                    assert!(u0 + share > U_MAX_DEFAULT);
+                    assert!(u1 + share > U_MAX_DEFAULT);
+                }
             }
         }
     }

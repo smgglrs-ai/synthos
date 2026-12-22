@@ -94,11 +94,43 @@ notes: |
     first exit, timer preemption permanently disabled. Both
     halves individually correct — the seven single-fix reverts
     could never find it.
+  - 2026-12-22: OPEN ITEM (1) DISPOSED — the first-fit Kani
+    harness RE-SCOPED and COMPLETED for the first time in its
+    history (branch synthos-firstfit-rescope, cut from main @
+    d5a3bf0). Root cause of the never-completing grind (fishtank
+    0.67, 8h35m in SYMEX, 32G watchdog kill at 17,778 unwind
+    iterations, durable log firstfit-111218.log): the harness's
+    OWN `for j in 0..i` loop iterated the SYMBOLIC index returned
+    by first_fit_admit — `assert!(i < 2)` does NOT prune symex
+    paths (asserts fail at the solver; only assume prunes), so
+    the unwinder chased i toward usize::MAX. Same unwinder-
+    runaway class as the 082 grant harness and EdfQueue::insert.
+    Fix per the 082 playbook: (a) loop-free first-fit-order
+    restatement (with 2 budgets, i == 1 is the only
+    strictly-earlier case — spelled out as an if); (b) CONCRETE
+    periods {3, 100} — symbolic-u64 division is CBMC's
+    bit-blasting blowup (the ~7h verify_admission_accepts
+    precedent); period 3 exercises floor semantics, period 100
+    puts the ceiling at wcet 95/96 (the exact U_MAX boundary);
+    the symbolic-period general property stays with the Verus
+    twin (catalyst-verified/rt_model.rs, unbounded). wcet and
+    both budgets remain fully symbolic. AUDIT of the rest of the
+    088 Kani set: no other symbolic-bound loops in the rt
+    verification mod (all concrete: 0..2, &caps, 0..4);
+    rejection-is-free is a Verus proof, not Kani. VALIDATION:
+    cherry-picked onto the 088-era tree @ 37ea2c2 (x86_64 0.15.2,
+    Kani 0.67) in a disposable fishtank worktree — SUCCESSFUL:
+    0 of 118 checks failed, verification time 0.52s, 17.3s wall
+    (vs 8h35m before), peak RSS 1.7G under the 6G cap; durable
+    log ~/synthos-sweep-logs/firstfit-rescope-122218.log. Note:
+    the source-build Kani 0.69.0 could NOT validate the main-tree
+    harness directly — it needs the in-flight 090 step_trait fix
+    (x86_64 0.16.0-rc.0 fails E0433 on Step under the Kani host
+    build; synthos-ab2 has the feature patch); once 090 lands,
+    the harness re-verifies on main unchanged.
   - 2026-12-22: OPEN ITEMS (tracked): (1) the first-fit Kani
-    harness — 088-authored, NEVER COMPLETED ANYWHERE (not a
-    regression); grinding on fishtank under the working 32G cap
-    (durable log ~/synthos-sweep-logs/firstfit-111218.log); if
-    it needs loop-contract restructuring, bounded follow-up.
+    harness — DISPOSED, see the note above (re-scoped + first
+    completion; branch synthos-firstfit-rescope).
     (2) 088a candidates recorded in audit §10.8: the intermittent
     gen-4 stall (0/10 unreproduced; silent-exit logging now in
     place), the -smp 4 assertion blockers (the 089 serial
