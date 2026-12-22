@@ -23,7 +23,7 @@
 //! tries the allowed classes' CPUs and admits to the first budget
 //! that fits.
 //!
-//! ## MIGRATION POLICY (this slice): pin-to-class
+//! ## MIGRATION POLICY (SYNTHOS-083 slice (b) — DECIDED: pin-to-class)
 //!
 //! An RT task NEVER migrates between speed classes — the 088
 //! no-migration invariant, now class-scoped. The task is pinned to
@@ -31,8 +31,40 @@
 //! owner's queue; a class migration would invalidate the admission
 //! arithmetic (a task admitted against a fast core's budget and
 //! demoted/migrated to a slow one can miss deadlines the kernel
-//! promised). Release-and-readmit across classes is slice (b)'s
-//! decision, deliberately NOT implemented here.
+//! promised).
+//!
+//! SLICE (b) CLOSED THE DECISION (pin-to-class vs kernel-level
+//! release-and-readmit), by the item's gauntlet + proof-cost
+//! framework:
+//!
+//! - The class mask IS the migration policy, decided up-front: a
+//!   task that wants fast-class spillover onto idle slow CPUs
+//!   requests BOTH classes at admit (mask 0 or multi-bit) — the
+//!   class-aware first-fit then does class-level load balancing
+//!   AT ADMISSION TIME. The residual availability loss (a task
+//!   that constrained its mask and later wants out) is served by
+//!   the USER-SPACE release-and-readmit sequence
+//!   `sys_rt_release(); sys_rt_admit(..., new_mask)` — which is
+//!   exactly the release-and-readmit semantics, self-service: the
+//!   release returns the old class's normalized share, the
+//!   re-admission runs the full class-aware test against the new
+//!   mask and issues a FRESH sporadic release. A kernel migration
+//!   API would add only cross-task migration (no consumer: there
+//!   is no RT load balancer — the recorded 088 partitioned-EDF
+//!   honest gap) and atomicity (which gains nothing: the
+//!   between-syscalls gap is one round-robin dispatch, strictly
+//!   smaller than the forfeit window either form must have).
+//! - The boundary semantics (what is promised across a
+//!   release-and-readmit: NOTHING — the in-flight job's remaining
+//!   guarantee is forfeit at the release; the re-admission is a
+//!   fresh sporadic release, clamped by the SPORADIC COOLDOWN to
+//!   the released job's deadline — the aaf0cbb wake-clamp
+//!   extended to the syscall pair, closing the release+readmit
+//!   cycling escape) are formalized in scheduler.rs (rt_release /
+//!   rt_admit), RTScheduler.tla (the Release action + the Admit
+//!   `rel` guard; see formal/tla/RTScheduler-migrate.cfg), and the
+//!   Verus budget-composition lemmas (catalyst-verified +
+//!   verus-verified rt_model.rs).
 //!
 //! ## HONEST-VALIDATION PRINCIPLE (from the item's ledger)
 //!

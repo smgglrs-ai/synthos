@@ -128,11 +128,14 @@ impl RtTask {
 // the SOUND rounding direction: it can only overestimate the
 // demand of a partially-scaled tick, never under-admit it.
 //
-// MIGRATION POLICY (this slice): pin-to-class — an RT task NEVER
-// migrates between speed classes (see topology.rs's module doc);
-// the class of rt_cpu is fixed at admit time and the table is
-// boot-constant, so the stored wcet_eff is stable for the task's
-// lifetime. Release-and-readmit across classes is slice (b).
+// MIGRATION POLICY (SYNTHOS-083 slice (b) — DECIDED: pin-to-class):
+// an RT task NEVER migrates between speed classes (see topology.rs's
+// module doc for the full decision record); the class of rt_cpu is
+// fixed at admit time and the table is boot-constant, so the stored
+// wcet_eff is stable for the task's lifetime. "Migration" is the
+// user-space sequence sys_rt_release + sys_rt_admit(new_mask) — a
+// fresh admission with a constrained mask, clamped by the sporadic
+// cooldown (scheduler.rs); no kernel migration API exists.
 
 /// Ceiling of `wcet * CAP_SCALE / cap`: the effective per-period
 /// budget of a task whose reference-speed WCET is `wcet`, running

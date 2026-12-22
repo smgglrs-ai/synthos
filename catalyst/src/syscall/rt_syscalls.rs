@@ -87,6 +87,11 @@ pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64, class_mask: u64) -> u64 {
         }
         Err("Process not found") => ERR_INVALID_ARGUMENT,
         Err("Utilization budget exhausted") => ERR_OUT_OF_RESOURCES,
+        // SYNTHOS-083 slice (b): the sporadic cooldown — "no
+        // admission available NOW" (the 086 patch-window fail-closed
+        // precedent); the caller retries after the released job's
+        // deadline boundary.
+        Err("RT sporadic cooldown") => ERR_OUT_OF_RESOURCES,
         Err("Pin to a disallowed speed class") => ERR_INVALID_ARGUMENT,
         Err(_) => ERR_PERMISSION_DENIED,
     }
@@ -94,6 +99,20 @@ pub fn sys_rt_admit(period: u64, wcet: u64, pin: u64, class_mask: u64) -> u64 {
 
 /// Release the calling process's RT status (return its utilization
 /// to the budget, return to round-robin).
+///
+/// SYNTHOS-083 slice (b) — THE MIGRATION BOUNDARY. What the kernel
+/// promises across a release(-and-readmit) transition: NOTHING.
+/// The in-flight job's remaining guarantee is FORFEIT at the
+/// release (an explicit, bounded forfeit — the window is the task's
+/// own remaining budget, and other tasks' guarantees are untouched:
+/// the share returns to the owning CPU's budget atomically under
+/// the scheduler lock). Re-admission is a FRESH sporadic release —
+/// full class-aware admission test, deadline = now + period, budget
+/// reset — never a continuation, and never before the released
+/// job's deadline (the sporadic cooldown; a cycling task cannot
+/// use this pair to beat its period). Paired with sys_rt_admit's
+/// class mask, this syscall IS the deployed release-and-readmit
+/// migration policy (pin-to-class otherwise — see topology.rs).
 pub fn sys_rt_release() -> u64 {
     let pid = match scheduler::current() {
         Some(pid) => pid,

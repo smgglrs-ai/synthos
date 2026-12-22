@@ -238,6 +238,18 @@ struct ProcessEntry {
     /// round-robin (WCET overrun) until its current deadline rolls
     /// over, at which point it is re-released into the EDF queue.
     demoted_until_deadline: Option<u64>,
+    /// SYNTHOS-083 slice (b): SPORADIC COOLDOWN — the earliest tick
+    /// at which this process may be (re-)admitted as RT. Set by
+    /// rt_release to the RELEASED JOB'S DEADLINE (== last release +
+    /// period — the sporadic-release boundary, the aaf0cbb wake-path
+    /// clamp extended to the release-and-readmit path): a fresh
+    /// sys_rt_admit before that tick would hand the task a fresh
+    /// budget + deadline FASTER THAN ITS PERIOD, letting a cycling
+    /// task consume up to ~100% of EDF-priority CPU regardless of
+    /// its admitted share (the 082 sleep(0)-escape family, via the
+    /// syscall pair). 0 = no constraint (fresh processes; the
+    /// tick counter starts at 0).
+    rt_sporadic_until: u64,
 }
 
 impl ProcessEntry {
@@ -265,6 +277,7 @@ impl ProcessEntry {
             rt: None,
             rt_cpu: 0,
             demoted_until_deadline: None,
+            rt_sporadic_until: 0,
         }
     }
 }
@@ -1167,12 +1180,26 @@ impl Scheduler {
     /// module doc) — the stored `wcet_eff` is fixed at admit
     /// time against the owning CPU's boot-constant capacity.
     ///
+    /// SYNTHOS-083 slice (b) — THE MIGRATION DECISION (pin-to-class,
+    /// confirmed): "migration" between speed classes is EQUIVALENT
+    /// to release + a new admission with a constrained mask — the
+    /// class-aware first-fit over the new mask IS the class-level
+    /// load balancer, run at admission time. The user-space
+    /// sequence `sys_rt_release(); sys_rt_admit(..., new_mask)` is
+    /// therefore the deployed release-and-readmit policy,
+    /// self-service (see rt_release's boundary note); no kernel
+    /// migration API is added (the mask IS the migration policy,
+    /// decided up-front — a task wanting spillover requests both
+    /// classes at admit).
+    ///
     /// Honest gap (088): first-fit can REJECT an admissible set
     /// (bin packing); it never admits inadmissible load on any
-    /// one CPU. Rejections: unknown process, already RT, invalid
-    /// parameters (period/wcet zero, wcet > period), pin outside
-    /// the caller's cell, pin to a disallowed class, or no
-    /// allowed budget in the cell fits.
+    /// one CPU. Rejections: unknown process, already RT, the
+    /// sporadic cooldown (slice (b) — re-admission before the
+    /// released job's deadline), invalid parameters (period/wcet
+    /// zero, wcet > period), pin outside the caller's cell, pin
+    /// to a disallowed class, or no allowed budget in the cell
+    /// fits.
     pub fn rt_admit(
         &mut self,
         pid: ProcessId,
@@ -1187,6 +1214,23 @@ impl Scheduler {
         }
         if self.processes[idx].rt.is_some() {
             return Err("Process is already RT");
+        }
+        // SYNTHOS-083 slice (b): the SPORADIC COOLDOWN — a task that
+        // released its RT status may not be re-admitted before the
+        // released job's deadline (last release + period). Without
+        // this clamp the sys_rt_release/sys_rt_admit pair would hand
+        // a cycling task fresh budgets + deadlines faster than its
+        // period, breaking the sporadic discipline the utilization
+        // test assumes (the 082 sleep(0)-escape family — the wake
+        // path was clamped in aaf0cbb, this closes the syscall
+        // path). Refusal is availability-only (fail-closed,
+        // ERR_OUT_OF_RESOURCES at the syscall layer — "no admission
+        // NOW, retry after the boundary", the 086 patch-window
+        // precedent) and bounds a re-admitting liar to its declared
+        // (wcet+1)/period per period — the 082 demotion cost model.
+        let now = cell().tick_count.load(Ordering::Relaxed);
+        if now < self.processes[idx].rt_sporadic_until {
+            return Err("RT sporadic cooldown");
         }
         if period == 0 || wcet == 0 {
             return Err("Invalid RT parameters");
@@ -1270,11 +1314,16 @@ impl Scheduler {
         self.rt_utilization_fp[target] += task_fp;
         self.rt_admitted_count[target] += 1;
 
-        let now = cell().tick_count.load(Ordering::Relaxed);
+        // `now` was read at admission entry (under the scheduler
+        // lock, so it is stable through this call — the tick ISR
+        // takes the same lock).
         let task = crate::rt::RtTask::new_with_effective(period, wcet, wcet_eff, now + period);
         self.processes[idx].rt = Some(task);
         self.processes[idx].rt_cpu = target as u8;
         self.processes[idx].demoted_until_deadline = None;
+        // The admission consumed the cooldown (a fresh sporadic
+        // release begins; the next one is set at release time).
+        self.processes[idx].rt_sporadic_until = 0;
 
         // If runnable and sitting in the round-robin queue, move it
         // to the OWNER's EDF queue (fresh job release).
@@ -1360,6 +1409,20 @@ impl Scheduler {
             Some(t) => t,
             None => return Err("Process is not RT"),
         };
+        // SYNTHOS-083 slice (b): the RELEASE-AND-READMIT BOUNDARY.
+        // What the kernel promises across this transition: NOTHING —
+        // the in-flight job's remaining guarantee is FORFEIT here
+        // (explicitly, not at a job boundary: the forfeit window is
+        // the task's own choice, bounded by its remaining budget,
+        // and never touches other tasks' guarantees — the share is
+        // returned atomically below). The task competes round-robin
+        // until re-admission, which (a) re-runs the full class-aware
+        // admission test against the new mask/pin, and (b) is
+        // clamped by the SPORADIC COOLDOWN to the released job's
+        // deadline — re-admission is a FRESH sporadic release
+        // (deadline = now + period, budget reset; the 082
+        // discipline), never a continuation.
+        self.processes[idx].rt_sporadic_until = task.deadline;
         // SYNTHOS-088: return the share to the OWNING CPU's budget.
         let owner = self.processes[idx].rt_cpu as usize % crate::acpi::MAX_CPUS;
         self.processes[idx].demoted_until_deadline = None;
@@ -2961,6 +3024,117 @@ mod tests {
         assert!(sched.rt_queues[0].contains(rt));
     }
 
+    // ---- SYNTHOS-083 slice (b): the release-and-readmit boundary ----
+
+    #[test]
+    fn test_rt_sporadic_cooldown_clamps_readmission() {
+        // THE BOUNDARY CLAMP (the aaf0cbb wake-clamp, extended to
+        // the syscall pair): a task that releases mid-job forfeits
+        // the in-flight guarantee and may not be re-admitted before
+        // the released job's deadline — without the clamp, the
+        // sys_rt_release/sys_rt_admit pair hands a cycling task
+        // fresh budgets + deadlines faster than its period (the
+        // 082 sleep(0)-escape family).
+        let mut sched = Scheduler::with_capacity(8);
+        let rt = ProcessId::new(1);
+        sched.register_process(rt, 0).unwrap();
+
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        let idx = rt.as_u64() as usize;
+        let deadline = sched.processes[idx].rt.as_ref().unwrap().deadline;
+
+        // Release mid-job: the guarantee is forfeit (EDF queue
+        // cleaned, task back to round-robin), the cooldown is the
+        // released job's deadline (the sporadic boundary).
+        assert!(sched.rt_release(rt).is_ok());
+        assert_eq!(sched.processes[idx].rt_sporadic_until, deadline);
+        assert!(!sched.rt_queues[0].contains(rt));
+        assert!(sched.processes[idx].rt.is_none());
+
+        // Immediate re-admission is REFUSED.
+        assert_eq!(
+            sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0),
+            Err("RT sporadic cooldown")
+        );
+
+        // The budget was returned in full (no leak across the
+        // transition — a 90% task fits on the emptied CPU).
+        assert_eq!(sched.rt_utilization_fp[0], 0);
+        assert_eq!(sched.rt_admitted_count[0], 0);
+
+        // After the boundary, re-admission succeeds and issues a
+        // FRESH sporadic release (deadline >= old deadline + period).
+        for _ in 0..105 {
+            sched.tick();
+        }
+        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        let fresh = sched.processes[idx].rt.as_ref().unwrap().deadline;
+        assert!(fresh >= deadline + 100);
+        assert_eq!(sched.processes[idx].rt_sporadic_until, 0);
+    }
+
+    #[test]
+    fn test_rt_release_readmit_budget_composition() {
+        // THE EQUIVALENCE (slice (b)'s decision record): "migration"
+        // is release + a new admission with a constrained mask/pin.
+        // The share charged at admit is exactly the share returned
+        // at release (wcet_eff fixed at admit), and the re-admission
+        // charges the NEW owner's budget — here a re-pin from CPU 0
+        // to CPU 2 (on the synthetic topology that is a CLASS
+        // change; on the uniform host table the same composition
+        // runs with identical arithmetic).
+        let mut sched = Scheduler::with_capacity(8);
+        let a = ProcessId::new(1);
+        let b = ProcessId::new(2);
+        sched.register_process(a, 0).unwrap();
+        sched.register_process(b, 0).unwrap();
+
+        // a: 20% pinned to CPU 0.
+        assert!(sched.rt_admit(a, 100, 20, 0, 0).is_ok());
+        let share_a = crate::rt::task_utilization_fp(20, 100).unwrap();
+        assert_eq!(sched.rt_utilization_fp[0], share_a);
+
+        // b: 90% pinned to CPU 0 — must REFUSE (20% + 90% > 95%).
+        assert_eq!(
+            sched.rt_admit(b, 100, 90, 0, 0),
+            Err("Utilization budget exhausted")
+        );
+
+        // a releases: the cooldown lands at a's deadline; the
+        // budget on CPU 0 is empty again.
+        assert!(sched.rt_release(a).is_ok());
+        assert_eq!(sched.rt_utilization_fp[0], 0);
+
+        // b can now take the freed budget on CPU 0 (the release
+        // really returned the share) — while a is still in its
+        // cooldown (the clamp is per-process).
+        assert!(sched.rt_admit(b, 100, 90, 0, 0).is_ok());
+        assert_eq!(
+            sched.rt_admit(a, 100, 20, 0, 0),
+            Err("RT sporadic cooldown")
+        );
+
+        // Past a's boundary: a re-admits pinned to CPU 2 — the
+        // "migration" — charging CPU 2's budget, leaving CPU 0's
+        // untouched (b's guarantee is not perturbed by a's move).
+        for _ in 0..105 {
+            sched.tick();
+        }
+        assert!(sched.rt_admit(a, 100, 20, 2, 0).is_ok());
+        assert_eq!(sched.processes[1].rt_cpu, 2);
+        assert_eq!(sched.rt_utilization_fp[0], crate::rt::task_utilization_fp(90, 100).unwrap());
+        assert_eq!(sched.rt_utilization_fp[2], share_a);
+
+        // Releasing b (long-lived, past its deadline) does NOT
+        // impose a wait: the cooldown is the in-flight job's
+        // deadline, which has already passed.
+        for _ in 0..200 {
+            sched.tick();
+        }
+        assert!(sched.rt_release(b).is_ok());
+        assert!(sched.rt_admit(b, 100, 90, 0, 0).is_ok());
+    }
+
     // ---- SYNTHOS-082 slice (a): EDF + admission + demotion ----
 
     // Composed scenarios for the re-scoped Kani harnesses (080
@@ -3723,6 +3897,7 @@ mod verification {
             rt: None,
             rt_cpu: 0,
             demoted_until_deadline: None,
+            rt_sporadic_until: 0,
         };
 
         let copied = entry;
@@ -3774,6 +3949,7 @@ mod verification {
             rt: None,
             rt_cpu: 0,
             demoted_until_deadline: None,
+            rt_sporadic_until: 0,
         };
 
         let cloned = entry.clone();
