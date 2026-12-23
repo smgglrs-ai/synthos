@@ -194,6 +194,16 @@ SWEEP_LOG_COPY="$HOME/synthos-sweep-logs/$(basename "${0%.sh}")-$(date +%Y%m%d-%
 # stdout retroactively, so copy whatever log file we can find, and
 # always copy the Kani-side artifacts marker at exit.
 sweep_exit_copy() {
+    # Restore the workspace config FIRST. THE TRAP-CHAINING BUG
+    # (found 2026-12-23, the sweep-070/070p orphaned backups): bash
+    # keeps a SINGLE EXIT trap — this trap REPLACED the restore
+    # trap set right after the mv, so every sweep exit since the
+    # durable-log protocol landed left .cargo/config.toml moved
+    # aside. Both traps' work now lives here.
+    if [ -f "$BACKUP_FILE" ] && [ ! -f "$CONFIG_FILE" ]; then
+        mv "$BACKUP_FILE" "$CONFIG_FILE"
+        echo "Kani sweep: restored .cargo/config.toml (was moved aside for the run)" >&2
+    fi
     # If the caller redirected output to a file in /tmp, salvage it.
     for cand in /tmp/opencode/kani-sweep*.log; do
         [ -f "$cand" ] && cp "$cand" "$SWEEP_LOG_COPY" 2>/dev/null
