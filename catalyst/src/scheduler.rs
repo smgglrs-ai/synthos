@@ -4291,28 +4291,26 @@ mod verification {
 
     /// Property: Multiple processes can be registered
     #[kani::proof]
-    // SYNTHOS-082 (retained): capacity 16, not 8 — the original
-    // harness registered PIDs 1..=8 into an 8-slot table, and PID 8
-    // is out of range by construction (fixed per the 080
-    // verify_file_capacity_bounded precedent).
+    // SYNTHOS-082 (retained): the original harness registered PIDs
+    // 1..=8 into an 8-slot table, and PID 8 is out of range by
+    // construction (fixed per the 080 verify_file_capacity_bounded
+    // precedent) — the registered PIDs must fit the table.
     //
-    // sweep-070 finding (Kani 0.69 first full-crate sweep, 2026-12-23): this run FAILED in
-    // 31s at kernel_tables::alloc_slice::<ProcessEntry>'s
-    // element-wise zeroing — with_capacity(16) = 16 entries, above
-    // the sweep's --default-unwind 10. (The historical 61GB-class
-    // blowup did NOT recur: the unwinding assertion aborts long
-    // before symex explodes.) Under 0.67 the loop silently
-    // truncated at 10, so the process table was only 10/16
-    // concretely zeroed — the December-3 green ran on partially
-    // symbolic entries. 32 covers the 16-entry zeroing + the
-    // 8-iteration registration loop + the O(n) EDF-queue inserts
-    // (n <= 8) with headroom.
-    // POST-SWEEP: re-run solo under the 8G cap to size the real
-    // cost — with FULL table zeroing the solver load may exceed the
-    // 0.67-era 10-16GB; do NOT re-run while sweep-070 lives.
-    #[kani::unwind(32)]
+    // RUNAWAY-AUDIT RE-SCOPE (2026-12-23): capacity 16, NOT 8, was
+    // the 082-era fix — but a 16-slot table of ~6KB ProcessEntry
+    // zeroings is the historical 61GB-class model. sweep-070 failed
+    // it at the unwinding assertion (31s); the FIRST fully-sound
+    // re-run (audit validation, fishtank 0.69, 16G cap) OOM'd CBMC
+    // at 63s — the annotation #[kani::unwind(32)] made the model
+    // BIGGER, not smaller. Capacity 9 is the MINIMAL table in
+    // which PIDs 1..=8 are all in range (pid N lands at index N;
+    // index 8 needs len 9), preserving the 082 property with 9/16
+    // of the zeroing model — the same class as the sibling
+    // with_capacity(8) scheduler harnesses, which complete.
+    // Zeroing: 9 iterations; registration loop: 8; queue ops O(8).
+    #[kani::unwind(12)]
     fn verify_multiple_process_registration() {
-        let mut sched = Scheduler::with_capacity(16);
+        let mut sched = Scheduler::with_capacity(9);
 
         for i in 0..8 {
             let pid = ProcessId::new(i + 1);
