@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
-"""Verdict-paired reconciliation: serial sweep log vs parallel export-json.
+"""Verdict-paired reconciliation: serial sweep log vs parallel sweep log/export-json.
 
 The soundness argument for parallel mode (docs/VERIFICATION_TIERS.md):
 each harness's CBMC run is independent and deterministic, so a parallel
 sweep MUST reproduce the serial per-harness verdicts exactly. Any flip
 is a critical finding, not scheduler noise.
 
-Usage: reconcile-sweeps.py <serial-sweep.log> <parallel-results.json>
+Usage: reconcile-sweeps.py <serial-sweep.log> <parallel-sweep.log | parallel-results.json>
 
-The serial log is parsed for `Checking harness <name>` /
-`VERIFICATION:- SUCCESSFUL|FAILED` pairs; the parallel JSON is the
---export-json artifact (Kani #4472) enabled by default in parallel
-sweep mode. Exit 0 iff the verdict sets are identical.
+The serial log pairs `Checking harness <name>` / `VERIFICATION:- V`
+contiguously. The parallel terse log INTERLEAVES threads
+(`Thread N: Checking harness X` ... `Thread M: VERIFICATION:- V`),
+so pairing must be per-thread — a naive next-line pairing silently
+shuffles verdicts across harnesses (found the hard way on the
+sweep-070p attempt-1 log: 8 phantom "flips" that were parser bugs).
+The parallel --export-json artifact (Kani #4472), when complete, is
+preferred over log parsing.
 
 Protocol note (the December lessons): reconciliation is pairwise —
 a set-level "same totals" is NOT sufficient; every harness must
@@ -23,20 +27,26 @@ import json
 import re
 import sys
 
+CHECK_RE = re.compile(r"^(?:Thread (\d+): )?Checking harness (.*)\.\.\.$")
+VERDICT_RE = re.compile(r"^(?:Thread (\d+): )?VERIFICATION:- (SUCCESSFUL|FAILED)$")
 
-def parse_serial(path):
+
+def parse_log(path):
+    """Parse either format. Per-thread state when Thread prefixes exist."""
     verdicts = {}
-    current = None
-    with open(path, errors="replace") as f:
-        for line in f:
-            m = re.match(r"^Checking harness (.*)\.\.\.$", line.strip())
-            if m:
-                current = m.group(1)
-                continue
-            m = re.match(r"^VERIFICATION:- (SUCCESSFUL|FAILED)$", line.strip())
-            if m and current:
-                verdicts[current] = m.group(1)
-                current = None
+    pending = {}  # thread -> harness (or None-key for unprefixed serial)
+    for line in open(path, errors="replace"):
+        line = line.strip()
+        m = CHECK_RE.match(line)
+        if m:
+            pending[m.group(1) or ""] = m.group(2)
+            continue
+        m = VERDICT_RE.match(line)
+        if m:
+            key = m.group(1) or ""
+            if key in pending:
+                verdicts[pending[key]] = m.group(2)
+                del pending[key]
     return verdicts
 
 
@@ -53,8 +63,11 @@ def main():
     if len(sys.argv) != 3:
         print(__doc__)
         return 2
-    serial = parse_serial(sys.argv[1])
-    par = parse_parallel_json(sys.argv[2])
+    serial = parse_log(sys.argv[1])
+    if sys.argv[2].endswith(".json"):
+        par = parse_parallel_json(sys.argv[2])
+    else:
+        par = parse_log(sys.argv[2])
     print(f"serial harnesses:   {len(serial)}")
     print(f"parallel harnesses: {len(par)}")
     rc = 0
@@ -77,8 +90,8 @@ def main():
     if rc == 0:
         s_pass = sum(1 for v in serial.values() if v == "SUCCESSFUL")
         p_pass = sum(1 for v in par.values() if v == "SUCCESSFUL")
-        print(f"verdict-pairing: {len(serial)} harnesses, {s_pass} serial passes / "
-              f"{p_pass} parallel passes — IDENTICAL")
+        print(f"verdict-pairing: {len(set(serial) & set(par))} common harnesses, "
+              f"{s_pass} serial passes / {p_pass} parallel passes — IDENTICAL")
         print("RECONCILIATION: PASS — parallel verdicts are the serial verdicts.")
     return rc
 
