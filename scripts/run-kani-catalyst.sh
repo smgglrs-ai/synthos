@@ -254,7 +254,12 @@ if [ $# -eq 0 ]; then
     #    historical sweep logs).
     KANI_ARGS=(-p catalyst --default-unwind "${KANI_DEFAULT_UNWIND:-10}" -Z unstable-options --ignore-global-asm)
     if [ "${KANI_JOBS:-1}" -gt 1 ]; then
-        KANI_ARGS+=(--jobs "${KANI_JOBS}")
+        # --jobs requires --output-format=terse (Kani 0.69 rejects
+        # the combination otherwise): per-thread interleaved output,
+        # but the per-harness VERIFICATION blocks and the final
+        # "Manual Harness Summary" (the reconciliation surface) keep
+        # the same shape as the serial logs.
+        KANI_ARGS+=(--jobs "${KANI_JOBS}" --output-format terse)
         if [ "${KANI_EXPORT_JSON:-1}" != "0" ]; then
             EXPORT_PATH="${KANI_EXPORT_JSON:-$HOME/synthos-sweep-logs/$(basename "${0%.sh}")-results-$(date +%Y%m%d-%H%M%S).json}"
             mkdir -p "$(dirname "$EXPORT_PATH")"
