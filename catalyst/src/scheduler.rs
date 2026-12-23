@@ -4291,13 +4291,27 @@ mod verification {
 
     /// Property: Multiple processes can be registered
     #[kani::proof]
+    // SYNTHOS-082 (retained): capacity 16, not 8 — the original
+    // harness registered PIDs 1..=8 into an 8-slot table, and PID 8
+    // is out of range by construction (fixed per the 080
+    // verify_file_capacity_bounded precedent).
+    //
+    // sweep-070 finding (Kani 0.69 first full-crate sweep, 2026-12-23): this run FAILED in
+    // 31s at kernel_tables::alloc_slice::<ProcessEntry>'s
+    // element-wise zeroing — with_capacity(16) = 16 entries, above
+    // the sweep's --default-unwind 10. (The historical 61GB-class
+    // blowup did NOT recur: the unwinding assertion aborts long
+    // before symex explodes.) Under 0.67 the loop silently
+    // truncated at 10, so the process table was only 10/16
+    // concretely zeroed — the December-3 green ran on partially
+    // symbolic entries. 32 covers the 16-entry zeroing + the
+    // 8-iteration registration loop + the O(n) EDF-queue inserts
+    // (n <= 8) with headroom.
+    // POST-SWEEP: re-run solo under the 8G cap to size the real
+    // cost — with FULL table zeroing the solver load may exceed the
+    // 0.67-era 10-16GB; do NOT re-run while sweep-070 lives.
+    #[kani::unwind(32)]
     fn verify_multiple_process_registration() {
-        // SYNTHOS-082: capacity 16, not 8 — the original harness
-        // registered PIDs 1..=8 into an 8-slot table, and PID 8 is
-        // out of range by construction (idx 8 >= len 8; the bounds
-        // check is unchanged since the 432/432 baseline, so the old
-        // "pass" could not have exercised this path). Harness bug,
-        // fixed per the 080 verify_file_capacity_bounded precedent.
         let mut sched = Scheduler::with_capacity(16);
 
         for i in 0..8 {

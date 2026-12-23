@@ -1467,6 +1467,14 @@ mod kani_verification {
 
     /// Verify: Hex printing doesn't cause out-of-bounds access
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 first full-crate sweep, 2026-12-23): the nibble loop is
+    // 16 iterations — above Kani's --default-unwind 10. Kani 0.67
+    // never surfaced this (it emitted no unwinding assertions, so
+    // the loop SILENTLY TRUNCATED at 10 and only 10 of 16 nibbles
+    // were ever checked — a vacuous partial pass); 0.69 fails the
+    // unwinding assertion LOUDLY. Pin the bound explicitly: 16
+    // iterations + 1 for the assertion itself.
+    #[kani::unwind(17)]
     fn verify_print_hex_safety() {
         let value: u64 = kani::any();
 
@@ -1799,6 +1807,10 @@ mod kani_verification {
 
     /// Property: print_hex handles zero correctly
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): 16-iteration nibble loop, above
+    // the sweep's --default-unwind 10 (0.67 silently truncated;
+    // see verify_print_hex_safety's note). 16 + 1 for the bound.
+    #[kani::unwind(17)]
     fn verify_print_hex_zero() {
         let value = 0u64;
 
@@ -1821,6 +1833,10 @@ mod kani_verification {
 
     /// Property: print_hex handles max u64 correctly
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): 16-iteration nibble loop, above
+    // the sweep's --default-unwind 10 (0.67 silently truncated;
+    // see verify_print_hex_safety's note). 16 + 1 for the bound.
+    #[kani::unwind(17)]
     fn verify_print_hex_max() {
         let value = u64::MAX;
 

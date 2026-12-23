@@ -1190,6 +1190,14 @@ mod main_harnesses {
     /// Property: print_str iterates all bytes
     /// OPTIMIZATION: Use u8 for symbolic len to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): the symbolic len is assumed
+    // <= 100, so the loop can run up to 100 iterations — far above
+    // the sweep's --default-unwind 10. Under 0.67 the loop silently
+    // truncated at 10, so the count == len / i == len assertions
+    // were only ever decided for strings of <= 10 bytes (vacuous
+    // for the interesting long-string cases). 100 + 1 for the
+    // bound + 1 for the safety break's count > 100 check.
+    #[kani::unwind(102)]
     fn verify_print_str_iteration() {
         // Simulating the while loop in print_str
         let len_u8: u8 = kani::any();
