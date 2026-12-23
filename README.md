@@ -1,9 +1,9 @@
 # SynthOS
 
-[![Verification](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/fabiendupont/synthos/actions/workflows/verification.yml)
-[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-951-blue)](./catalyst-verified/)
-[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-39-green)](./formal/tla/)
-[![Verus Proofs](https://img.shields.io/badge/Verus_Proofs-194-purple)](./catalyst-verified/)
+[![Verification](https://github.com/smgglrs-ai/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/smgglrs-ai/synthos/actions/workflows/verification.yml)
+[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-1,275-blue)](./docs/content/docs/verification/kani-proofs.md)
+[![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-53-green)](./formal/tla/)
+[![Verus Proofs](https://img.shields.io/badge/Verus_Proofs-278-purple)](./verus-verified/)
 
 A formally verified microkernel operating system built from first principles, combining capability-based security with three-layer compositional verification (Verus, Kani, TLA+).
 
@@ -32,9 +32,9 @@ Three complementary verification methods with a compositional contract registry:
 
 | Method | Tool | Coverage | What it proves |
 |--------|------|----------|----------------|
-| **Deductive** | [Verus](https://verus-lang.github.io/verus/) | 194 spec/proof functions, 8 assumes | Properties hold for ALL inputs (unbounded) |
-| **Bounded** | [Kani](https://model-checking.github.io/kani/) | 951 proof harnesses | Corner cases up to bounded input sizes |
-| **Protocol** | [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | 39 specs, 44 configs | Concurrent protocols, state machines |
+| **Deductive** | [Verus](https://verus-lang.github.io/verus/) | 278 obligations at the last run-verus: 219 inline spec/proof functions in `catalyst-verified` + 60 proof functions in `verus-verified` | Properties hold for ALL inputs (unbounded) |
+| **Bounded** | [Kani](https://model-checking.github.io/kani/) | 1,275 proof harnesses (the swept set; basis in [kani-proofs.md](./docs/content/docs/verification/kani-proofs.md)) | Corner cases up to bounded input sizes |
+| **Protocol** | [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | 53 specs, 65 configs | Concurrent protocols, state machines |
 
 **Verified subsystems:** page frame allocator, typed pool allocator (thermodynamics-inspired), IPC, scheduler, paging, capabilities, sessions, IFC labels, compositor blend, CTP protocol, service graph, shared memory, interrupt forwarding, MSI-X, TLB shootdown, virtio-GPU, display protocol, preemption, sleep/wake.
 
@@ -57,8 +57,8 @@ cd bootloader-uefi && cargo build --release && cd ..
 ./scripts/run-tests.sh                        # Unit tests
 
 # Verify
-./scripts/run-kani.sh                         # Kani (951 harnesses)
-./scripts/run-verus.sh                        # Verus (194 specs)
+./scripts/run-kani.sh                         # Kani (1,275 harnesses)
+./scripts/run-verus.sh                        # Verus (278 obligations)
 cd formal/tla && tlc -workers auto Scheduler_Interrupt_Atomicity.tla \
   -config Scheduler_Interrupt_Atomicity.cfg   # TLA+ (one spec)
 ```
