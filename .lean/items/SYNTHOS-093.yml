@@ -1,0 +1,45 @@
+id: "SYNTHOS-093"
+title: "verify_multiple_process_registration: cfg(kani)-slim ProcessEntry structural re-scope"
+status: planned
+priority: medium
+effort: S
+component: catalyst Kani harnesses (scheduler registration property)
+scope:
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/kernel_tables.rs'
+description: |
+  The excluded giant from the 2026-12-23 runaway audit (commit
+  2c70bcb recorded the verdict but tracked no work item — this is
+  that item).
+
+  verify_multiple_process_registration (the SYNTHOS-082
+  multi-registration property, re-scoped to capacity 9 with
+  #[kani::unwind(12)]) CANNOT COMPLETE under any per-harness sweep
+  cap: 32G budget -> watchdog kill at 72m36s / 38GB; 48G -> kill at
+  69m36s / 53GB (fishtank, Kani 0.69 source build, solo, capped;
+  logs audit-mpr-rescope-* / audit-mpr-r3-*). The bounds are sound
+  (symex 63s, unwinding assertion passes at unwind 12, 5113 VCCs
+  generated, 360 after simplification) — the wall is SAT-phase
+  memory on the ~6KB ProcessEntry x 9 model. A STRUCTURAL giant,
+  not a bounds problem.
+
+  ## The re-scope
+
+  cfg(kani)-slim ProcessEntry: drop the non-essential ~6KB of
+  fields from the Kani model via a cfg-gated slim variant — the
+  established bounded-instance pattern (the sibling
+  with_capacity(8) scheduler harnesses complete in-sweep). Until
+  then the 082 registration property stays partially covered
+  in-sweep by that sibling cluster; the re-scope restores full
+  in-sweep coverage of the capacity-9 property.
+
+  Acceptance: the harness completes inside the standard sweep
+  budget (measured on fishtank, capped), the same property
+  asserted, and it rejoins the default sweep set.
+
+  GitHub issue: smgglrs-ai/synthos#2.
+notes: |
+  - 2026-12-23: Filed during the tidy pass on main 64cc25e so the
+    2c70bcb "queued for" promise is an actual tracked item.
+    Priority medium: coverage is partially held by the sibling
+    cluster; this is debt burn-down, not an open hole.

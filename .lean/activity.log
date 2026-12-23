@@ -1,3 +1,21 @@
+- timestamp: "2026-12-23T21:07:00Z"
+  actor: claude
+  action: created
+  item: "SYNTHOS-092"
+  summary: "Red-team gap filed as a tracked item: the context switch saves NO floating-point/SIMD state (ProcessContext = rip/rsp/rflags + integer GPRs only; no xsave/fxsave area, no CR0.TS discipline anywhere in catalyst/src — the only CR0 writes are boot paging in ap_trampoline.rs). Interleaved FP-using processes silently corrupt each other's xmm/ymm values; QEMU masks it (guest FPU state lives in the vCPU's emulated register file and survives guest-process switches), real hardware will not. Gates SYNTHOS-071's real-HW validation and any FP-heavy (tempura-class) integration. Fix shape: per-process xsave area sized from CPUID 0xD, eager save/restore in switch_context, initialized for new processes, plus a two-FP-process preemption gauntlet as the regression gate. Priority high. Migrated to GitHub per the owner directive: smgglrs-ai/synthos#1."
+
+- timestamp: "2026-12-23T21:06:00Z"
+  actor: claude
+  action: created
+  item: "SYNTHOS-093"
+  summary: "The runaway-audit giant tracked as a work item so the 2c70bcb 'queued for cfg(kani)-slim ProcessEntry structural re-scope' promise is real: verify_multiple_process_registration (capacity 9, #[kani::unwind(12)]) cannot complete under any per-harness sweep cap (32G -> kill at 72m36s/38GB, 48G -> kill at 69m36s/53GB; bounds sound, the wall is SAT-phase memory on the ~6KB ProcessEntry x 9 model). Re-scope = cfg(kani)-slim ProcessEntry per the established bounded-instance pattern; the 082 property is partially held in-sweep by the sibling with_capacity(8) cluster meanwhile. Priority medium, effort S. Migrated to GitHub: smgglrs-ai/synthos#2."
+
+- timestamp: "2026-12-23T21:00:00Z"
+  actor: claude
+  action: session
+  item: "tidy-pass"
+  summary: "Tidy pass on main 64cc25e (branch tidy-pass, no builds per mandate). (1) README badge/body refresh to the audited git-state counts: Kani 951 -> 1,275 (swept set, matching docs kani-proofs.md; badges now link the doc pages), Verus 194 -> 278 obligations (219 catalyst-verified + 60 verus-verified, stated per-crate in the table), TLA+ 39/44 -> 53 specs/65 configs (git ls-files verified). (2) TODO.md deleted — a 2025-09-20 fossil touched by exactly one commit ever (96eae2f, the initial import), superseded by .lean. (3) 092/093 filed (see their entries) + plan.yml regenerated (8 active items). (4) verification.yml: tier cadence still unwired — documented in a comment pointing at smgglrs-ai/synthos#3 (the tier wrappers need Kani 0.69 flags the CI 0.67 pin doesn't carry; wiring is a version decision + validation run, deliberately not a docs-pass edit). Ten merged topic branches pruned local+remote after the merge."
+
 - timestamp: "2026-11-16T19:00:00Z"
   actor: claude
   action: completed

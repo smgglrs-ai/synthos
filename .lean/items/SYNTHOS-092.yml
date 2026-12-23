@@ -1,0 +1,56 @@
+id: "SYNTHOS-092"
+title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
+status: planned
+priority: high
+effort: M
+component: catalyst kernel (context switch + scheduler)
+scope:
+  - 'catalyst/src/context.rs'
+  - 'catalyst/src/scheduler.rs'
+  - 'catalyst/src/interrupts.rs'
+  - 'catalyst/src/process_pools.rs'
+description: |
+  Red-team finding (2026-12-23): the context switch does not save or
+  restore ANY floating-point/SIMD state. ProcessContext carries
+  rip/rsp/rflags + the integer GPRs + user_mode; switch_context and
+  resume_to_user save and restore exactly that. There is NO xsave/
+  fxsave area and NO CR0.TS (task-switched) discipline anywhere in
+  catalyst/src — the only CR0 writes are boot-time paging setup in
+  ap_trampoline.rs. Every process shares one live FPU/SSE register
+  file.
+
+  ## Consequences
+
+  - Silent numeric corruption between interleaved FP-using
+    processes: a preempted process resumes with another process's
+    xmm/ymm values. Nothing traps, because nothing sets CR0.TS.
+  - QEMU MASKS THE BUG: guest FPU state lives in the vCPU thread's
+    emulated register file and survives guest-process switches
+    regardless — the corruption never materializes under TCG. It
+    WILL materialize on real hardware.
+  - Disqualifying for SYNTHOS-071 (real-HW bring-up) validation of
+    any FP-using workload, and for the prospective tempura
+    integration (SIMD kernels, fp8/f16 KV math are FP-heavy by
+    construction).
+
+  ## Fix shape
+
+  1. Per-process xsave area sized from CPUID leaf 0xD; EAGER
+     save/restore in switch_context as the correct baseline (lazy
+     CR0.TS + #NM handling is the later optimization, not the
+     starting point).
+  2. Initialize the xsave area for NEW processes instead of
+     inheriting the kernel's live state.
+  3. Gauntlet gate: two FP-using processes interleaved under timer
+     preemption, each asserting its private values survive — fails
+     on real hardware today, and is the regression gate for the
+     fix. (Kani/Verus do not reach the asm; the gauntlet is the
+     safety net here — say so rather than claiming proof.)
+
+  GitHub issue: smgglrs-ai/synthos#1.
+notes: |
+  - 2026-12-23: Filed from the red-team finding during the tidy
+    pass on main 64cc25e. Priority high: nothing currently demands
+    it (QEMU hides it), but it gates SYNTHOS-071's real-HW story
+    and any FP-heavy integration; better tracked than discovered
+    again on hardware.
