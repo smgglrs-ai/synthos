@@ -257,6 +257,14 @@ mod verification {
 
     /// Property: print_u64 digit buffer is large enough
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): the digit-count loop runs exactly
+    // 20 iterations for u64::MAX — above the sweep's
+    // --default-unwind 10. Under 0.67 the loop silently truncated
+    // at 10 (no unwinding assertions), which would have left
+    // digit_count == 10 — the old "pass" could only have been
+    // vacuous. 20 + 1 for the bound (matches the sibling
+    // #[kani::unwind(21)] on verify_print_u64_powers_of_ten).
+    #[kani::unwind(21)]
     fn verify_print_u64_buffer_size() {
         const BUFFER_SIZE: usize = 20;
 
@@ -357,6 +365,14 @@ mod verification {
 
     /// Property: PagingError variants are exhaustive
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): print_paging_error reaches
+    // serial::print_str, whose byte loop runs the string's length
+    // (longest variant "InsufficientPermissions" = 23) — above the
+    // sweep's --default-unwind 10. Under 0.67 the loop silently
+    // truncated, so only the first 10 bytes of each error string
+    // were ever exercised. 32 covers the longest string + headroom
+    // (the ipc.rs capability-table precedent's convention).
+    #[kani::unwind(32)]
     fn verify_paging_error_exhaustive() {
         use crate::paging::PagingError;
 
@@ -380,6 +396,11 @@ mod verification {
 
     /// Property: IpcError variants are exhaustive
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): print_ipc_error reaches
+    // serial::print_str's byte loop (longest variant
+    // "CapabilityTableFull" = 19) — above --default-unwind 10;
+    // 0.67 silently truncated (see verify_paging_error_exhaustive).
+    #[kani::unwind(32)]
     fn verify_ipc_error_exhaustive() {
         use crate::ipc::IpcError;
 
@@ -403,6 +424,11 @@ mod verification {
 
     /// Property: LoadError variants are exhaustive
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): print_load_error reaches
+    // serial::print_str's byte loop (longest variant
+    // "MissingRequiredSection" = 22) — above --default-unwind 10;
+    // 0.67 silently truncated (see verify_paging_error_exhaustive).
+    #[kani::unwind(32)]
     fn verify_load_error_exhaustive() {
         use crate::loader::polymer::LoadError;
 

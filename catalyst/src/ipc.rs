@@ -1214,6 +1214,18 @@ mod verification {
     /// In this implementation, we verify that capabilities stored in the table
     /// have valid IDs.
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): MemCapTable::with_capacity(4)
+    // allocates 4 * MAX_CAPABILITIES_PER_PROCESS = 16 entries under
+    // Kani, and kernel_tables::alloc_slice zeroes them ELEMENT-WISE
+    // — a 16-iteration loop above the sweep's --default-unwind 10.
+    // Under 0.67 the loop silently truncated (no unwinding
+    // assertions), so the table was only HALF concretely zeroed and
+    // this grant/get roundtrip ran on partially symbolic memory —
+    // the old green was unsound. Same fix as the 082 precedent on
+    // verify_capability_table_capacity (ipc.rs): 32 covers the
+    // 16-entry zeroing plus the internal scan loops (limit 4 ×
+    // MAX_CAPABILITIES_PER_PROCESS 4 = 16) with headroom.
+    #[kani::unwind(32)]
     fn verify_shared_memory_requires_capability() {
         // RE-SCOPED (slice-(i) precedent): the property is purely a
         // MemCapTable grant/get roundtrip — the original harness also
@@ -1293,6 +1305,16 @@ mod verification {
     /// Property: Revoked capabilities are removed from all process tables.
     /// TLA+ spec (line 278-279): "Receiver MUST check IsValidCap() before using"
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): same alloc_slice element-wise
+    // zeroing bound as verify_shared_memory_requires_capability
+    // (16 table entries > --default-unwind 10; 0.67 silently
+    // truncated — revocation ran on a half-zeroed table). This is
+    // the harness that PASSED unbounded in the enablement
+    // validation (run-kani.sh's --harness path passed no
+    // --default-unwind) and FAILED in the sweep (run-kani-catalyst
+    // pins 10) — the pass/fail anomaly was a FLAG difference, not
+    // nondeterminism. 32 per the 082 precedent.
+    #[kani::unwind(32)]
     fn verify_revoked_capability_validation() {
         let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);
@@ -1325,6 +1347,11 @@ mod verification {
     ///
     /// This verifies that revoke_capability() enforces ownership checks.
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): same alloc_slice element-wise
+    // zeroing bound as verify_shared_memory_requires_capability
+    // (16 table entries > --default-unwind 10; 0.67 silently
+    // truncated). 32 per the 082 precedent.
+    #[kani::unwind(32)]
     fn verify_revocation_requires_ownership() {
         let mut cap_table = MemCapTable::with_capacity(4);
         let owner = ProcessId::new(1);

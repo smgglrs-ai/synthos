@@ -220,10 +220,21 @@ else
         done
         if [ "$wants_catalyst" == "1" ]; then
             echo "Running: cargo kani $* $CATALYST_KANI_EXTRA"
-            run_capped cargo kani "$@" $CATALYST_KANI_EXTRA || exit 1
+            # --default-unwind (sweep-070 finding (Kani 0.69 sweep, 2026-12-23),
+            # 2026-12-23): the single-harness path used to omit the
+            # bound while the sweep pinned 10 — the SAME harness then
+            # passed unbounded here and failed its unwinding assertion
+            # in the sweep (the verify_shared_memory_requires_capability
+            # pass/fail "anomaly" was exactly this flag gap, not
+            # nondeterminism). Pin the same default so single-harness
+            # invocations match sweep semantics; harness annotations
+            # still override.
+            run_capped cargo kani "$@" $CATALYST_KANI_EXTRA \
+                --default-unwind "${KANI_DEFAULT_UNWIND:-10}" || exit 1
         else
             echo "Running: cargo kani $*"
-            run_capped cargo kani "$@" || exit 1
+            run_capped cargo kani "$@" \
+                --default-unwind "${KANI_DEFAULT_UNWIND:-10}" || exit 1
         fi
     fi
 fi

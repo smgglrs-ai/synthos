@@ -902,6 +902,12 @@ mod verification {
     ///
     /// Verifies that all error types can be distinguished.
     #[kani::proof]
+    // sweep-070 finding (Kani 0.69 sweep, 2026-12-23): the errors array holds 12
+    // variants and the loop below iterates all of them — above the
+    // sweep's --default-unwind 10. Under 0.67 the loop silently
+    // truncated, so the last 2 variants were never self-compared
+    // (vacuous). 12 + 1 for the bound.
+    #[kani::unwind(13)]
     fn verify_load_error_uniqueness() {
         // Each error should have a unique discriminant
         let errors = [

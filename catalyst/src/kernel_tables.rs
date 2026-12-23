@@ -103,12 +103,20 @@ pub fn allocated() -> usize {
 ///
 /// Kani note: the element-wise zeroing loop below is bounded by the
 /// concrete `count` of each instantiation (all call sites pass
-/// concrete limits), but it exceeds Kani's ~10 default unwind on any
-/// larger table — sweeps must run with `--default-unwind` above the
-/// largest table size (8192 is far above every kani-time count;
-/// counts beyond it would fail their unwinding assertions loudly,
-/// which is the desired behavior). kani::unwind cannot express this:
-/// it requires #[kani::proof] functions.
+/// concrete limits), but it exceeds the sweep's --default-unwind 10
+/// on any larger table. POLICY (sweep-070 finding, Kani 0.69 first full-crate sweep,
+/// 2026-12-23): the earlier guidance here — raise the sweep's
+/// --default-unwind above the largest table (8192) — is WRONG: a
+/// global bound that high lets CAS-loop harnesses (the
+/// verify_pml4_share_count_protocol precedent) unwind thousands of
+/// iterations and diverge. The sweep default stays 10, and every
+/// harness that instantiates alloc_slice with count > 10 carries its
+/// own #[kani::unwind(n)] sized above its table count (precedents:
+/// verify_capability_table_capacity, the ipc.rs revocation trio,
+/// verify_multiple_process_registration). A harness that forgets the
+/// annotation fails its unwinding assertion LOUDLY under Kani 0.69 —
+/// the desired behavior (under 0.67 the loop silently truncated and
+/// the table stayed partially symbolic: an unsound vacuous pass).
 pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
     if count == 0 {
         return Some(&mut []);
