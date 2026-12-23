@@ -1056,7 +1056,18 @@ mod verification {
     /// are uninterpreted under Kani, so the protocol is verified at
     /// its pure decision core; the non-pool no-op is verified through
     /// the real functions.)
+    ///
+    /// UNWIND PIN (Kani 0.69, 2026-12-22 finding): 0.69 removed the
+    /// implicit default unwind bound, so the CAS loop in
+    /// release_pml4_entry_ref unwinds without limit — the fishtank
+    /// probe diverged past 439 symex iterations in 46 min (kani-src
+    /// logs). Under an explicit bound of 10 the harness verifies in
+    /// 139 s / 219 checks (unwinding assertion SUCCESS: the loop
+    /// provably terminates within the bound). The pin restores the
+    /// Kani-0.67-equivalent behavior for single-harness runs; the
+    /// sweep also passes --default-unwind 10 (run-kani-catalyst.sh).
     #[kani::proof]
+    #[kani::unwind(10)]
     fn verify_pml4_share_count_protocol() {
         let phys: u64 = kani::any();
 

@@ -718,16 +718,22 @@ mod verification {
     /// cell's CPUs with the SYNTHETIC test topology's capacities
     /// (fast CAP_SCALE, slow CAP_SCALE/2) and the deployed
     /// class-mask (already resolved per candidate CPU).
-    /// Concrete capacities (the symbolic-division lesson); the
-    /// symbolic-cap general property is the Verus twin.
+    /// Concrete capacities AND periods (the symbolic-division
+    /// lesson, 082/088 playbook — the first-ever run of this
+    /// harness ground 4.1 h in CBMC bit-blasting the symbolic
+    /// period divisions; enable-070-20261222 fishtank log); the
+    /// symbolic-period general property is the Verus twin.
     #[kani::proof]
     fn verify_class_aware_first_fit() {
         use crate::topology::{class_allowed, CAP_SCALE};
 
-        let wcet: u64 = kani::any();
-        let period: u64 = kani::any();
-        kani::assume(wcet >= 1 && wcet <= 1000);
-        kani::assume(period >= 1 && period <= 1000);
+        // Concrete periods (082/088 playbook): period 3 exercises
+        // the non-exact floor semantics; period 100 puts the fast
+        // admission ceiling at wcet 95/96 — the exact U_MAX
+        // boundary.
+        for period in [3u64, 100u64] {
+            let wcet: u64 = kani::any();
+            kani::assume(wcet >= 1 && wcet <= 1000);
         let u0: u64 = kani::any();
         let u1: u64 = kani::any();
         kani::assume(u0 <= U_MAX_DEFAULT);
@@ -774,10 +780,16 @@ mod verification {
                 assert!(fp + share <= U_MAX_DEFAULT);
                 // The class mask was respected.
                 assert!(class_allowed(mask, classes[i]));
-                // First-fit ORDER: any EARLIER allowed candidate
-                // must have rejected.
-                if i == 1 {
-                    assert!(class_allowed(mask, classes[0]));
+                // First-fit ORDER (082/088 playbook, loop-free):
+                // the ONLY strictly-earlier case is i == 1, and an
+                // earlier candidate that was ALLOWED must then
+                // have rejected. A mask that disallows class 0
+                // SKIPS candidate 0 — it did not lose by rejection
+                // (first-ever-run finding, 2026-12-23: the
+                // unconditional form failed on mask == 2; the
+                // deployed code is correct, the harness claim was
+                // not — the edf_queue_order precedent).
+                if i == 1 && class_allowed(mask, classes[0]) {
                     assert!(fps[0] + share0 > U_MAX_DEFAULT);
                 }
             }
@@ -791,6 +803,7 @@ mod verification {
                     assert!(u1 + share1 > U_MAX_DEFAULT);
                 }
             }
+        }
         }
     }
 

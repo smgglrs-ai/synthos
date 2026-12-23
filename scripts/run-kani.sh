@@ -11,7 +11,22 @@
 
 set -e
 
-EXPECTED_KANI_VERSION="0.67.0"
+# Kani-0.69 enablement (2026-12-22): prefer the SOURCE-BUILT install
+# (~/kani-src-root, built against the repo-pinned nightly
+# nightly-2026-12-21; see ~/synthos-sweep-logs/kani-src-build*.log on
+# fishtank) when present, else fall back to the crates.io 0.67.0
+# install so hosts without the source build keep working. The
+# source-built tree is required for the 0.69 sweeps (parallel-by-
+# default behavior, corrected atomic model, no implicit default
+# unwind bound — the pml4 CAS-loop divergence).
+if [ -d "$HOME/kani-src-root/kani-0.69.0/bin" ]; then
+    export KANI_HOME="${KANI_HOME:-$HOME/kani-src-root}"
+    export PATH="$KANI_HOME/kani-0.69.0/bin:$PATH"
+    EXPECTED_KANI_VERSION="0.69.0"
+else
+    EXPECTED_KANI_VERSION="0.67.0"
+fi
+
 MEM_LIMIT="${KANI_MEM_LIMIT:-4G}"
 
 # Wrap a command in a memory-limited, niced scope.
@@ -143,20 +158,25 @@ run_kani_pkg() {
         local pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
             mv "$pkg_config" "$pkg_backup"
-            run_capped bash -c "cd '$pkg' && cargo kani $*" \
+            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" \
                 || echo "Warning: $pkg verification failed"
             mv "$pkg_backup" "$pkg_config"
         else
-            run_capped bash -c "cd '$pkg' && cargo kani $*" \
+            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" \
                 || echo "Warning: $pkg verification failed"
         fi
     else
         echo "=== Verifying package: $pkg ==="
         if [ "$pkg" == "catalyst" ]; then
             run_capped cargo kani -p "$pkg" "$@" $CATALYST_KANI_EXTRA \
+                --default-unwind "${KANI_DEFAULT_UNWIND:-10}" \
                 || echo "Warning: $pkg verification failed"
         else
+            # --default-unwind 10: Kani 0.67's implicit default; 0.69
+            # removed it (see run-kani-catalyst.sh note) — pinning it
+            # keeps CAS-loop harnesses bounded on both versions.
             run_capped cargo kani -p "$pkg" "$@" \
+                --default-unwind "${KANI_DEFAULT_UNWIND:-10}" \
                 || echo "Warning: $pkg verification failed"
         fi
     fi
@@ -204,8 +224,15 @@ else
         pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
             mv "$pkg_config" "$pkg_backup"
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+            # EXIT-SAFE (2026-12-22 finding): a failing run (e.g. a
+            # mistyped --harness filter) used to `exit 1` past the
+            # restore, leaving the package config moved aside. Always
+            # restore; propagate the real rc.
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}"
+            local rc
+            rc=$?
             mv "$pkg_backup" "$pkg_config"
+            exit "$rc"
         else
             run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
         fi
