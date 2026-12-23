@@ -1,0 +1,85 @@
+id: "SYNTHOS-091"
+title: "Verification-time reduction: parallel sweeps, the codegen cache, tiered gating"
+status: in_progress
+priority: high
+effort: M
+component: tooling + workspace (scripts/, docs/, .lean cadence notes)
+scope:
+  - 'scripts/run-kani-catalyst.sh'
+  - 'scripts/run-kani.sh'
+  - 'scripts/kani-tier0.sh'
+  - 'scripts/kani-tier1.sh'
+  - 'scripts/kani-tier2.sh'
+  - 'docs/VERIFICATION_TIERS.md'
+  - 'docs/content/docs/development/building.md'
+  - 'docs/content/docs/development/testing.md'
+depends_on: ['SYNTHOS-090']
+description: |
+  The operator diagnosis (2026-12-23): the feature-to-test-time
+  ratio is bad; the tooling (the source-built Kani 0.69) already
+  ships the fixes — parallel harness verification (#4705-class,
+  -j N on the classic path), the unified codegen cache (#4313),
+  harness-codegen ordering (#4257), parallel model linking
+  (#4762) — and we have been running 0.69 like 0.67 (serial,
+  event-scale full sweeps).
+
+  Three levers:
+
+  1. PARALLEL SWEEP MODE — KANI_JOBS=N on run-kani-catalyst.sh
+     (default 1 = the standing serial directive, preserved unless
+     overridden; parallel mode operator-sanctioned). The watchdog
+     becomes an AGGREGATE budget across N concurrent cbmc
+     processes (they share the setsid group; the same ps -g RSS
+     poll is already the sum). Default budget min(64G,
+     MemAvailable/2); breach kills the WHOLE run (a partial kill
+     poisons the verdict-paired reconciliation; whole-run is
+     checkpoint-restartable). STOP-SWEEP, pre-flight, durable
+     logs unchanged. --export-json (#4472) is the
+     reconciliation-grade per-harness verdict artifact.
+  2. THE CODEGEN CACHE — evaluate 0.69's unified cache: on by
+     default (in-memory Ty/Span codegen cache, no flag, not a
+     cross-run disk cache); measure warm-vs-trivial-change
+     incremental re-sweep behavior; document the economics.
+  3. TIERED GATING — docs/VERIFICATION_TIERS.md + wrappers:
+     TIER 0 per-commit (build + host tests + touched-file
+     harnesses, minutes), TIER 1 per-merge (parallel touched-
+     crates batch + cells 1x, ~1h), TIER 2 per-arc (full parallel
+     sweep + cells 2x, overnight). The 2x bar moves to arc
+     boundaries.
+
+  A/B VALIDATION: parallel -j8 sweep on the SAME tree as the
+  serial sweep-070 (4d1099d, fishtank) — wall time, per-harness
+  verdict identity (ANY flip = critical finding), memory profile.
+  Target: 5h39m serial -> ~1-1.5h.
+notes: |
+  - 2026-12-23: SERIAL BASELINE captured: sweep-070
+    (~/synthos-sweep-logs/sweep-070-20261223-042523.log) =
+    04:25:23 -> 10:04:36 = 5h39m13s wall, 487 harnesses, 471
+    pass / 16 fail (all 16 the unwind-bound artifact class; the
+    13 annotations landed post-sweep in 8c17f64, all 13 re-ran
+    green in sweep-analysis-validation-20261223-090016.log).
+    Solver-bound: sum of per-harness Verification Time = 5.62h
+    ~ the wall (build phase is warm-cache noise, ~1m). Heavy
+    tail: top-10 harnesses 2574s/1446s/1259s/1096s/1085s/1060s/
+    1030s/1023s/863s/820s; median 0.019s. Parallel floor = the
+    longest single harness (~43m) if scheduling is good.
+  - 2026-12-23: FLAG ARCHAEOLOGY (Kani 0.69 help + smoke test on
+    fishtank): the classic cargo-kani path is SERIAL BY DEFAULT
+    ("omit the flag entirely to run sequentially"); --jobs N
+    requires --output-format=terse (hard error otherwise);
+    --export-json requires -Z export-json and coexists with -Z
+    unstable-options; the "parallel by default" release note
+    (#4705) is autoharness-mode only. Smoke test (-j2, one
+    known-pass + one known-fail) reproduced serial verdicts
+    exactly and kept the Manual Harness Summary shape.
+  - 2026-12-23: CACHE FINDING: the unified codegen cache (#4313)
+    is IN-MEMORY and ALWAYS-ON (no flag; Ty->Type and Span->
+    Location codegen, ~98% hit rate, ~20% compile speedup per
+    upstream measurement; CACHE_STATS=1 prints stats on debug
+    builds). NOT a cross-run disk cache — cross-run incremental
+    behavior comes from cargo's target/kani fingerprints. The
+    sweep was warm-build: attempt 1 (03:40) paid the compile;
+    attempt 2 (04:25, the 5h39m baseline) and the parallel A/B
+    both started warm. Lever-2 economics = the warm re-sweep
+    build phase (~1m) + the in-cache codegen speedup, NOT a
+    re-sweep-skipping artifact cache.
