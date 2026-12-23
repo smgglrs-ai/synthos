@@ -102,6 +102,10 @@ Kani exhaustively checks all inputs within specified bounds using CBMC. Uses `./
 
 Kani harnesses use `#[cfg(kani)]` sections with reduced constant bounds (e.g., `MAX_SLOTS=8` instead of 256). The harnesses coexist with Verus specs in the same source files.
 
+#### Verification tiers (when to run what)
+
+Verification depth is matched to the decision being made via three tiers — per-commit spot checks (`scripts/kani-tier0.sh`, minutes), per-merge targeted batches plus one cells gauntlet (`scripts/kani-tier1.sh`, minutes to a few hours depending on the crates touched), and the per-arc full parallel sweep plus the 2x cells bar (`scripts/kani-tier2.sh`, ~4 h — it fits a working day). Full-crate sweeps run in parallel mode (`KANI_JOBS`, operator-sanctioned; default 3 jobs at the 64G aggregate budget — the measured-safe pair for fishtank's harness population) under an aggregate memory watchdog. See [`docs/VERIFICATION_TIERS.md`](https://github.com/fabiendupont/synthos/blob/main/docs/VERIFICATION_TIERS.md) for the policy, the soundness argument for parallel verdicts, and the measured economics.
+
 #### Kani version and unwind policy
 
 The current Kani is **0.69.0**, built from source against the repo-pinned nightly (`rust-toolchain.toml`) and installed under `~/kani-src-root/` (host-local; `scripts/run-kani.sh` and `scripts/run-kani-catalyst.sh` pick it up automatically and fall back to the crates.io 0.67.0 install on hosts without it). Two 0.69 behaviors matter for sweeps:

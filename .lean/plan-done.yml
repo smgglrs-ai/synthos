@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 83 completed items
+# 84 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -545,4 +545,11 @@ Known limitations:
     status: done
     priority: medium
     effort: L
+
+  - id: "SYNTHOS-091"
+    title: "Verification-time reduction: parallel sweeps, the codegen cache, tiered gating"
+    status: done
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-090']
 

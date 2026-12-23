@@ -24,6 +24,10 @@ bump, full validation ladder (builds, host tests, gauntlets, Verus,
 Kani spot-check), re-baseline. Frequent small bumps keep the
 churn-fallout debt from accumulating — the rationale and the
 stable-feasibility analysis live in `docs/TOOLCHAIN_AUDIT.md`.
+The Kani line item of the ladder runs at Tier 2 (the full parallel
+sweep of the verification-tier policy — `docs/VERIFICATION_TIERS.md`,
+`scripts/kani-tier2.sh`); at parallel wall it no longer dominates
+the cycle's cost.
 
 **System packages.** The boot test script requires:
 
