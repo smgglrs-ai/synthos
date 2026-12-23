@@ -46,7 +46,7 @@ This is the payoff of soundness: the vacuous baseline never checked these.
 | 10 | `kprint::verify_print_u64_buffer_size` | unwinding assertion (20-digit loop) | `#[kani::unwind(21)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
 | 11 | `loader::polymer::verify_load_error_uniqueness` | unwinding assertion (11-variant loop) | `#[kani::unwind(13)]` (2adf786) | **SUCCESSFUL** 2 s (audit run) |
 | 12 | `main_harnesses::verify_print_str_iteration` | unwinding assertion (symbolic-100 byte loop) | `#[kani::unwind(102)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
-| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) → **re-scoped on this branch** (see below) | **see the re-scope note — the annotated form OOMs; capacity-9 re-scope verdict below** |
+| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) → **re-scoped on this branch** (capacity 9, `unwind(12)`) | **excluded from sweeps — the re-scope OOMs at 32 G and 48 G** (structural giant; see below) |
 | 14 | `syscall::ipc_syscalls::verify_call_reply_data_packing` | unwinding assertion (56-byte zero-check loop) | **NEW**: `#[kani::unwind(57)]` (this branch) | **SUCCESSFUL** 3 s (audit run) |
 | 15 | `smp::verify_init_ipi_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: harness claim was wrong — the canonical INIT *assert* 0x4500 is EDGE-triggered; claim corrected to `trigger == 0` | **SUCCESSFUL** 1 s (audit run) |
 | 16 | `smp::verify_init_deassert_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: **kernel bug** — INIT *deassert* was sent edge-triggered (0x0500); SDM 8.4.4.1 requires LEVEL (0x8500) or the target APIC can miss the deassert. `send_init_ipi` fixed; harness constant updated | **SUCCESSFUL** 2 s (audit run) |
@@ -66,6 +66,29 @@ in which the SYNTHOS-082 property (PIDs 1..=8 all registered, none
 out-of-range-by-construction) holds — pid N lands at index N, so index 8 needs len 9.
 That puts the harness in the same model class as the sibling `with_capacity(8)`
 scheduler cluster, which completes. `#[kani::unwind(12)]` (9-trip zeroing + margin).
+
+**The re-scope verdict — the giant survives it (evidence, fishtank 0.69, solo,
+niced, `KANI_MEM_LIMIT` caps, durable logs `~/synthos-sweep-logs/audit-mpr-*`):**
+
+| Attempt | Model | Cap | Outcome |
+|---|---|---|---|
+| 2adf786 annotation | capacity 16, `unwind(32)` | 16 G | CBMC OOM at 63 s — the annotation enlarged the model |
+| Re-scope (this branch) | capacity 9, `unwind(12)` | 32 G | watchdog kill at 72 m 36 s, 38 GB |
+| Re-scope (this branch) | capacity 9, `unwind(12)` | 48 G | watchdog kill at 69 m 36 s, 53 GB |
+
+The bounds themselves are SOUND: symex completes in 63 s, the unwinding assertion
+passes at `unwind(12)`, and 5,113 VCCs (360 after simplification) are generated
+every time. The wall is SAT-phase memory: the ~6 KB `ProcessEntry` payload × 9 slots
+drives cadical's clause database past 53 GB even at minimal capacity. This is a
+*structural* giant — neither annotation nor capacity re-scoping tames it.
+
+**Disposition**: `verify_multiple_process_registration` is excluded from default
+sweep budgets (it would die under any per-harness sweep cap) and queued for a
+*structural* re-scope — cfg(kani)-shrinking the `ProcessEntry` payload the same way
+the `MAX_*` consts are shrunk (bounded-instance trade, the established house
+pattern). Until then it needs a dedicated ≥64 G solo run. The 082 registration
+property is partially covered in-sweep by the sibling `with_capacity(8)` scheduler
+cluster, which completes soundly.
 
 The INIT-IPI finding (#16) is the first functional kernel bug a Kani sweep has caught
 in this project: benign under QEMU (which ignores trigger mode for INIT), potentially
@@ -141,19 +164,19 @@ which covered only catalyst):
 |---|---|---|---|---|
 | catalyst-verified | `interrupts::verify_print_hex_safety` | 16-nibble loop — the exact twin of the catalyst failure class, in the second crate | `#[kani::unwind(17)]` | **SUCCESSFUL** 14 s |
 | catalyst-verified | `input_routing::event_queue_bounded` | `while i < MAX_QUEUED` = 32 trips (cfg(kani) const is NOT shrunk here) | `#[kani::unwind(33)]` | **SUCCESSFUL** 2 s |
-| catalyst-verified | `activations::verify_exp_monotone_grid` | `-10i32..10` = 20 trips; `exp_f32` itself is loop-free | `#[kani::unwind(21)]` (resumption re-audit — see note) |
-| catalyst-verified | `activations::verify_exp_reciprocal` | `-6i32..6` = 12 trips | `#[kani::unwind(13)]` (resumption re-audit) |
-| catalyst-verified | `cell_protocol::verify_ring_fifo_no_loss_no_reorder` | `0..(RING_SLOTS * 2)` = 16 trips (RING_SLOTS = 8 in BOTH cfgs; enqueue/dequeue loop-free) | `#[kani::unwind(17)]` (resumption re-audit) |
+| catalyst-verified | `activations::verify_exp_monotone_grid` | `-10i32..10` = 20 trips; `exp_f32` itself is loop-free | `#[kani::unwind(21)]` (resumption re-audit) | **SUCCESSFUL** 1 s |
+| catalyst-verified | `activations::verify_exp_reciprocal` | `-6i32..6` = 12 trips | `#[kani::unwind(13)]` (resumption re-audit) | **SUCCESSFUL** 2 s |
+| catalyst-verified | `cell_protocol::verify_ring_fifo_no_loss_no_reorder` | `0..(RING_SLOTS * 2)` = 16 trips (RING_SLOTS = 8 in BOTH cfgs; enqueue/dequeue loop-free) | `#[kani::unwind(17)]` (resumption re-audit) | **SUCCESSFUL** 43 s |
 | libdatapath | `nat::verify_nat_only_ip_and_checksum_changed` | Ethernet-header loop, 14 trips | `#[kani::unwind(15)]` | **SUCCESSFUL** 6 s |
 | libdatapath | `ipv4::verify_forward_decrements_ttl_and_fixes_checksum` | 14..34 compare loop, 20 trips | `#[kani::unwind(21)]` | **SUCCESSFUL** 7 s |
-| libdatapath | `ipv6::verify_forward_decrements_hop_limit_only` | `while i < IPV6_FRAME_MIN` = 54 trips (14 + 40; plus two 16-trip `read_addr` loops via `parse`) | `#[kani::unwind(55)]` (resumption re-audit) |
+| libdatapath | `ipv6::verify_forward_decrements_hop_limit_only` | `while i < IPV6_FRAME_MIN` = 54 trips (14 + 40; plus two 16-trip `read_addr` loops via `parse`) | `#[kani::unwind(55)]` (resumption re-audit) | **SUCCESSFUL** 3 s |
 | libdatapath | `config::verify_decode_route6_roundtrip` | /128 address copy loops, 16 trips | `#[kani::unwind(17)]` | **SUCCESSFUL** 5 s |
 
-The last four rows' predecessors were missed by the first static pass and caught by a
-mechanical re-scan during session resumption (every `#[kani::proof]` body with a
+The four "(resumption re-audit)" rows were missed by the first static pass and caught
+by a mechanical re-scan during session resumption (every `#[kani::proof]` body with a
 `for`/`while` and no `#[kani::unwind]` between the `proof` attribute and the `fn`
-line, then trip-count review of each survivor) — the four above were the only
->10-trip survivors. Every remaining unannotated looped harness is bounded ≤ 10 trips,
+line, then trip-count review of each survivor) — they were the only >10-trip
+survivors. Every remaining unannotated looped harness is bounded ≤ 10 trips,
 either empirically (the catalyst ones all passed sweep-070 under `--default-unwind 10`)
 or by inspection (cfg(kani)-shrunk consts: `MAX_POOLS` 2, `MAX_DAMAGE_RECTS` 4,
 `MAX_RULES` 2; small concrete ranges: 2×3 matmul grids, 8-trip error arrays,
@@ -200,24 +223,29 @@ bounds (`verify_print_u64_powers_of_ten`'s `exponent`, `rewrite.rs`'s
 
 ## Forecast
 
-With the division family re-scoped (−2,531 s VT), all 16 sweep failures completing
-soundly, and the MPR re-scope shrinking its model, the next full catalyst sweep
-should run **~5 h wall, all 487 verdicts, no marathon risk** — versus 5 h 39 m for
-sweep-070 with 16 failures. The heavy tail is now purely SSA/model-size, bounded by
-construction (concrete sequences over cfg(kani)-shrunk tables). A materially faster
-sweep would require re-scoping the `Scheduler`-model harnesses (smaller
-`with_capacity`, or Kani's `--restrict-vct`) — a coverage trade, not a soundness
-fix, and out of scope here.
+With the division family re-scoped (−2,531 s VT), 15 of the 16 sweep failures
+completing soundly, and MPR excluded from the default budget (it cannot complete
+under any per-harness sweep cap — see the re-scope case), the next full catalyst
+sweep should run **~5 h wall, 486 of 487 verdicts in-budget, no marathon risk** —
+versus 5 h 39 m for sweep-070 with 16 failures. The heavy tail is now purely
+SSA/model-size, bounded by construction (concrete sequences over cfg(kani)-shrunk
+tables). A materially faster sweep would require re-scoping the `Scheduler`-model
+harnesses (smaller `with_capacity`, or Kani's `--restrict-vct`) — a coverage trade,
+not a soundness fix, and out of scope here. MPR's structural re-scope
+(cfg(kani)-slim `ProcessEntry`) is the one open follow-up from this audit.
 
 ## Validation evidence
 
 Fishtank, Kani 0.69.0 (source-built at `~/kani-src-root/kani-0.69.0`), serial,
-niced, 16G per-harness cap, `--default-unwind 10` pinned by `run-kani.sh` on every
+niced, capped per harness, `--default-unwind 10` pinned by `run-kani.sh` on every
 path (the standalone-path pin is itself an audit fix). Durable logs:
-`~/synthos-sweep-logs/audit-runaway-20261223-115017.log` (23-harness driver) and
-`~/synthos-sweep-logs/audit-mpr-rescope-*.log` (the MPR re-scope re-run).
+`~/synthos-sweep-logs/audit-runaway-20261223-115017.log` (23-harness driver),
+`~/synthos-sweep-logs/audit-resume-*.log` (the 4 resumption re-audit harnesses),
+and `~/synthos-sweep-logs/audit-mpr-*.log` (the MPR annotation attempt, capacity-9
+re-scope at 32 G, and the 48 G solo run).
 
-23 of 24 runs green; the single red (annotated MPR, CBMC OOM at 63 s) drove the
-capacity-9 re-scope above. Every harness that completed verified SUCCESSFUL — the
-only failure of the sound era so far was the real kernel bug (#16), which is the
-system working.
+27 validation runs total; 26 green, 1 excluded (the structural giant). Every
+harness that completed verified SUCCESSFUL — the only *check* failure of the sound
+era is the real kernel bug (#16), which is the system working. The one harness that
+cannot complete (MPR) is bounded correctly and dies only on solver memory, with the
+three-tier OOM evidence and the follow-up recorded above.
