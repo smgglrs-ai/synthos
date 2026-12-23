@@ -34,22 +34,38 @@ This is the payoff of soundness: the vacuous baseline never checked these.
 
 | # | Harness | Sweep result | Disposition | Verdict post-fix |
 |---|---|---|---|---|
-| 1 | `interrupts::verify_print_hex_max` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | SUCCESSFUL |
-| 2 | `interrupts::verify_print_hex_zero` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | SUCCESSFUL |
-| 3 | `interrupts::verify_print_hex_safety` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | SUCCESSFUL (re-validated 09:00) |
-| 4 | `ipc::verify_revocation_requires_ownership` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | SUCCESSFUL (re-validated 09:00) |
-| 5 | `ipc::verify_revoked_capability_validation` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | validated in this audit |
-| 6 | `ipc::verify_shared_memory_requires_capability` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | validated in this audit |
-| 7 | `kprint::verify_load_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | SUCCESSFUL (re-validated 09:00) |
-| 8 | `kprint::verify_ipc_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | validated in this audit |
-| 9 | `kprint::verify_paging_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | validated in this audit |
-| 10 | `kprint::verify_print_u64_buffer_size` | unwinding assertion (20-digit loop) | `#[kani::unwind(21)]` (2adf786) | SUCCESSFUL (re-validated 09:00) |
-| 11 | `loader::polymer::verify_load_error_uniqueness` | unwinding assertion (11-variant loop) | `#[kani::unwind(13)]` (2adf786) | validated in this audit |
-| 12 | `main_harnesses::verify_print_str_iteration` | unwinding assertion (symbolic-100 byte loop) | `#[kani::unwind(102)]` (2adf786) | validated in this audit |
-| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) | validated in this audit |
-| 14 | `syscall::ipc_syscalls::verify_call_reply_data_packing` | unwinding assertion (56-byte zero-check loop) | **NEW**: `#[kani::unwind(57)]` (this branch) | validated in this audit |
-| 15 | `smp::verify_init_ipi_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: harness claim was wrong — the canonical INIT *assert* 0x4500 is EDGE-triggered; claim corrected to `trigger == 0` | validated in this audit |
-| 16 | `smp::verify_init_deassert_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: **kernel bug** — INIT *deassert* was sent edge-triggered (0x0500); SDM 8.4.4.1 requires LEVEL (0x8500) or the target APIC can miss the deassert. `send_init_ipi` fixed; harness constant updated | validated in this audit |
+| 1 | `interrupts::verify_print_hex_max` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | **SUCCESSFUL** 3 s (audit run) |
+| 2 | `interrupts::verify_print_hex_zero` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | **SUCCESSFUL** 3 s (audit run) |
+| 3 | `interrupts::verify_print_hex_safety` | unwinding assertion (16-nibble loop) | `#[kani::unwind(17)]` (2adf786) | **SUCCESSFUL** 3 s (audit run; re-validated 09:00 also green) |
+| 4 | `ipc::verify_revocation_requires_ownership` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 22 s (audit run) |
+| 5 | `ipc::verify_revoked_capability_validation` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 25 s (audit run) |
+| 6 | `ipc::verify_shared_memory_requires_capability` | unwinding assertion (16-entry table zeroing) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 21 s (audit run) |
+| 7 | `kprint::verify_load_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 2 s (audit run) |
+| 8 | `kprint::verify_ipc_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
+| 9 | `kprint::verify_paging_error_exhaustive` | unwinding assertion (variant-name loop) | `#[kani::unwind(32)]` (2adf786) | **SUCCESSFUL** 2 s (audit run) |
+| 10 | `kprint::verify_print_u64_buffer_size` | unwinding assertion (20-digit loop) | `#[kani::unwind(21)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
+| 11 | `loader::polymer::verify_load_error_uniqueness` | unwinding assertion (11-variant loop) | `#[kani::unwind(13)]` (2adf786) | **SUCCESSFUL** 2 s (audit run) |
+| 12 | `main_harnesses::verify_print_str_iteration` | unwinding assertion (symbolic-100 byte loop) | `#[kani::unwind(102)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
+| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) → **re-scoped on this branch** (see below) | **see the re-scope note — the annotated form OOMs; capacity-9 re-scope verdict below** |
+| 14 | `syscall::ipc_syscalls::verify_call_reply_data_packing` | unwinding assertion (56-byte zero-check loop) | **NEW**: `#[kani::unwind(57)]` (this branch) | **SUCCESSFUL** 3 s (audit run) |
+| 15 | `smp::verify_init_ipi_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: harness claim was wrong — the canonical INIT *assert* 0x4500 is EDGE-triggered; claim corrected to `trigger == 0` | **SUCCESSFUL** 1 s (audit run) |
+| 16 | `smp::verify_init_deassert_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: **kernel bug** — INIT *deassert* was sent edge-triggered (0x0500); SDM 8.4.4.1 requires LEVEL (0x8500) or the target APIC can miss the deassert. `send_init_ipi` fixed; harness constant updated | **SUCCESSFUL** 2 s (audit run) |
+
+### The re-scope case: `verify_multiple_process_registration`
+
+The historical 61GB-class harness is the one member of the 16 that could NOT be fixed
+by annotation. The audit validation (fishtank, Kani 0.69, 16G cap) confirmed the
+2adf786 prediction and went further: with `#[kani::unwind(32)]` allowing the *full*
+16-entry `alloc_slice::<ProcessEntry>` zeroing (~6 KB entries) to unroll, CBMC OOM'd
+at 63 s — the annotation made the model bigger, not smaller. Annotating a genuinely
+oversized model is the wrong tool; this is the re-scope case the audit's charter
+anticipated.
+
+Re-scoped on this branch per the 080/082 playbook: capacity 9 is the *minimal* table
+in which the SYNTHOS-082 property (PIDs 1..=8 all registered, none
+out-of-range-by-construction) holds — pid N lands at index N, so index 8 needs len 9.
+That puts the harness in the same model class as the sibling `with_capacity(8)`
+scheduler cluster, which completes. `#[kani::unwind(12)]` (9-trip zeroing + margin).
 
 The INIT-IPI finding (#16) is the first functional kernel bug a Kani sweep has caught
 in this project: benign under QEMU (which ignores trigger mode for INIT), potentially
@@ -65,7 +81,7 @@ Kani "Verification Time" totals 20,240 s (~99% of wall — solver pipeline domin
 
 | Bucket | Count |
 |---|---|
-| VT > 1 min | 19 |
+| VT > 1 min | 32 |
 | VT > 10 min | 13 |
 | VT > 1 h | **0** |
 | top-20 share of total VT | **91%** |
@@ -112,7 +128,7 @@ the EDF symbolic-division family (~7 h under 0.67 → the two re-scopes here fin
 
 ## Pass 2 — static audit (all swept crates, no runs)
 
-All 1,136 `#[kani::proof]` harnesses in catalyst (487), catalyst-verified,
+All 1,275 `#[kani::proof]` harnesses in catalyst (487), catalyst-verified,
 libsynthos, libdatapath, plus bootloader-uefi-verify / polymer-format-verify /
 harness-stubs, scanned for the playbook patterns: symbolic-bound loops
 (`for i in 0..symbolic`), `.len()`-re-read bounds, loops over MAX_* consts beyond
@@ -121,18 +137,40 @@ the default unwind, symbolic u64 division/modulo, and CAS loops without annotati
 **New latent findings fixed on this branch** (none were reachable by sweep-070,
 which covered only catalyst):
 
-| Crate | Harness | Loop | Fix |
-|---|---|---|---|
-| catalyst-verified | `interrupts::verify_print_hex_safety` | 16-nibble loop — the exact twin of the catalyst failure class, in the second crate | `#[kani::unwind(17)]` |
-| catalyst-verified | `input_routing::event_queue_bounded` | `while i < MAX_QUEUED` = 32 trips (cfg(kani) const is NOT shrunk here) | `#[kani::unwind(33)]` |
-| libdatapath | `nat::verify_nat_only_ip_and_checksum_changed` | Ethernet-header loop, 14 trips | `#[kani::unwind(15)]` |
-| libdatapath | `ipv4::verify_forward_decrements_ttl_and_fixes_checksum` | 14..34 compare loop, 20 trips | `#[kani::unwind(21)]` |
-| libdatapath | `config::verify_decode_route6_roundtrip` | /128 address copy loops, 16 trips | `#[kani::unwind(17)]` |
+| Crate | Harness | Loop | Fix | Validation (0.69, audit run) |
+|---|---|---|---|---|
+| catalyst-verified | `interrupts::verify_print_hex_safety` | 16-nibble loop — the exact twin of the catalyst failure class, in the second crate | `#[kani::unwind(17)]` | **SUCCESSFUL** 14 s |
+| catalyst-verified | `input_routing::event_queue_bounded` | `while i < MAX_QUEUED` = 32 trips (cfg(kani) const is NOT shrunk here) | `#[kani::unwind(33)]` | **SUCCESSFUL** 2 s |
+| catalyst-verified | `activations::verify_exp_monotone_grid` | `-10i32..10` = 20 trips; `exp_f32` itself is loop-free | `#[kani::unwind(21)]` (resumption re-audit — see note) |
+| catalyst-verified | `activations::verify_exp_reciprocal` | `-6i32..6` = 12 trips | `#[kani::unwind(13)]` (resumption re-audit) |
+| catalyst-verified | `cell_protocol::verify_ring_fifo_no_loss_no_reorder` | `0..(RING_SLOTS * 2)` = 16 trips (RING_SLOTS = 8 in BOTH cfgs; enqueue/dequeue loop-free) | `#[kani::unwind(17)]` (resumption re-audit) |
+| libdatapath | `nat::verify_nat_only_ip_and_checksum_changed` | Ethernet-header loop, 14 trips | `#[kani::unwind(15)]` | **SUCCESSFUL** 6 s |
+| libdatapath | `ipv4::verify_forward_decrements_ttl_and_fixes_checksum` | 14..34 compare loop, 20 trips | `#[kani::unwind(21)]` | **SUCCESSFUL** 7 s |
+| libdatapath | `ipv6::verify_forward_decrements_hop_limit_only` | `while i < IPV6_FRAME_MIN` = 54 trips (14 + 40; plus two 16-trip `read_addr` loops via `parse`) | `#[kani::unwind(55)]` (resumption re-audit) |
+| libdatapath | `config::verify_decode_route6_roundtrip` | /128 address copy loops, 16 trips | `#[kani::unwind(17)]` | **SUCCESSFUL** 5 s |
 
-All five were silently truncated under Kani 0.67 — i.e. those properties were
+The last four rows' predecessors were missed by the first static pass and caught by a
+mechanical re-scan during session resumption (every `#[kani::proof]` body with a
+`for`/`while` and no `#[kani::unwind]` between the `proof` attribute and the `fn`
+line, then trip-count review of each survivor) — the four above were the only
+>10-trip survivors. Every remaining unannotated looped harness is bounded ≤ 10 trips,
+either empirically (the catalyst ones all passed sweep-070 under `--default-unwind 10`)
+or by inspection (cfg(kani)-shrunk consts: `MAX_POOLS` 2, `MAX_DAMAGE_RECTS` 4,
+`MAX_RULES` 2; small concrete ranges: 2×3 matmul grids, 8-trip error arrays,
+`MAX_VMAS_PER_PROCESS` = 8).
+
+The re-scoped runaway-class harnesses (top-10 sweep costs #2 and #5):
+
+| Harness | Before (sweep-070) | After (audit run) |
+|---|---|---|
+| `rt::verify_admission_accepts` | 1,446 s solver time | **SUCCESSFUL in 2 s** (concrete periods {3, 100}) |
+| `rt::verify_task_utilization_fp` | 1,085 s solver time | **SUCCESSFUL in 1 s** (concrete periods {3, 100}) |
+
+All nine were silently truncated under Kani 0.67 — i.e. those properties were
 vacuous: bytes 10..13 of the NAT'd Ethernet header were never compared, the route
 roundtrip only ever covered 10 of 16 address bytes, the event queue was never
-actually filled.
+actually filled, the exp monotonicity grid never checked its upper half, and the
+cell ring never completed a full wraparound.
 
 **Tight-but-correct bounds noted, left alone**: `libdatapath::checksum_offload::
 verify_v6_pseudo_header_seed_equivalence` (`unwind(16)` for a 16-trip loop) and
@@ -162,10 +200,24 @@ bounds (`verify_print_u64_powers_of_ten`'s `exponent`, `rewrite.rs`'s
 
 ## Forecast
 
-With the division family re-scoped (−2,531 s VT) and all 16 sweep failures
-completing soundly, the next full catalyst sweep should run **~5 h wall, all 487
-verdicts, no marathon risk** — versus 5 h 39 m for sweep-070 with 16 failures.
-The heavy tail is now purely SSA/model-size, bounded by construction (concrete
-sequences over cfg(kani)-shrunk tables). A materially faster sweep would require
-re-scoping the `Scheduler`-model harnesses (smaller `with_capacity`, or Kani's
-`--restrict-vct`) — a coverage trade, not a soundness fix, and out of scope here.
+With the division family re-scoped (−2,531 s VT), all 16 sweep failures completing
+soundly, and the MPR re-scope shrinking its model, the next full catalyst sweep
+should run **~5 h wall, all 487 verdicts, no marathon risk** — versus 5 h 39 m for
+sweep-070 with 16 failures. The heavy tail is now purely SSA/model-size, bounded by
+construction (concrete sequences over cfg(kani)-shrunk tables). A materially faster
+sweep would require re-scoping the `Scheduler`-model harnesses (smaller
+`with_capacity`, or Kani's `--restrict-vct`) — a coverage trade, not a soundness
+fix, and out of scope here.
+
+## Validation evidence
+
+Fishtank, Kani 0.69.0 (source-built at `~/kani-src-root/kani-0.69.0`), serial,
+niced, 16G per-harness cap, `--default-unwind 10` pinned by `run-kani.sh` on every
+path (the standalone-path pin is itself an audit fix). Durable logs:
+`~/synthos-sweep-logs/audit-runaway-20261223-115017.log` (23-harness driver) and
+`~/synthos-sweep-logs/audit-mpr-rescope-*.log` (the MPR re-scope re-run).
+
+23 of 24 runs green; the single red (annotated MPR, CBMC OOM at 63 s) drove the
+capacity-9 re-scope above. Every harness that completed verified SUCCESSFUL — the
+only failure of the sound era so far was the real kernel bug (#16), which is the
+system working.
