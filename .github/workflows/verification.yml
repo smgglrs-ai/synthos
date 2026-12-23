@@ -9,6 +9,15 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# NOTE (2026-12-23): the tier cadence (docs/VERIFICATION_TIERS.md,
+# scripts/kani-tier0.sh / kani-tier1.sh / kani-tier2.sh) is NOT wired
+# here yet. The tier wrappers require the Kani 0.69 feature set
+# (--harness-timeout, --jobs) validated against the source build the
+# sweeps use, while the kani-verification job below pins
+# kani-verifier@0.67.0. Deciding the CI Kani version (0.67-compatible
+# tier-0 mode vs the SYNTHOS-090 refresh to 0.69) is tracked in
+# smgglrs-ai/synthos#3 — do not add a tier-0 job without resolving it.
+
 jobs:
   kani-verification:
     name: Kani Model Checking
