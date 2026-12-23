@@ -24,7 +24,10 @@
 #   ./scripts/kani-tier0.sh file1.rs file2.rs    # explicit file list
 #
 # Environment: TIER0_TIMEOUT (per-harness, default 10m),
-# KANI_DEFAULT_UNWIND (default 10, same pin as the sweeps).
+# TIER0_MEM_LIMIT (per-run serial watchdog, default 16G — sized so
+# the TIMEOUT, not run-kani.sh's 4G default cap, is the binding
+# deferral mechanism), KANI_DEFAULT_UNWIND (default 10, same pin
+# as the sweeps).
 
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,6 +125,15 @@ for pkg in "${!PKG_HAS_FILES[@]}"; do
     fi
     n=$(echo "$harnesses" | wc -w)
     echo "=== Tier 0: $pkg — $n touched harness(es) ==="
+    # TIER0_MEM_LIMIT (default 16G): run-kani.sh's own watchdog defaults
+    # to 4G (the historical single-harness cap) — a touched-file batch
+    # can legitimately include a multi-GB giant, and a watchdog kill is
+    # a WHOLE-RUN kill that also takes out every harness queued behind
+    # it (found live in the 2026-12-23 sanity run: verify_end_to_end_
+    # syscall_ipc_workflow hit 4.24G during SSA conversion and the 4G
+    # kill pre-empted the graceful 10m --harness-timeout deferral).
+    # 16G keeps the TIMEOUT the binding deferral mechanism; raise it
+    # only with a reason.
     args=(-p "$pkg" -Z unstable-options --harness-timeout "$TIER0_TIMEOUT")
     for h in $harnesses; do
         args+=(--harness "$h")
@@ -130,14 +142,31 @@ for pkg in "${!PKG_HAS_FILES[@]}"; do
     # markers out of the run (heavy harnesses defer to Tier 1 —
     # visible, not silent, and never counted as pass or fail here).
     out=$(mktemp /tmp/opencode/kani-tier0-XXXXXX.log)
-    "$SCRIPT_DIR/run-kani.sh" "${args[@]}" 2>&1 | tee "$out"
+    KANI_MEM_LIMIT="${TIER0_MEM_LIMIT:-16G}" \
+        "$SCRIPT_DIR/run-kani.sh" "${args[@]}" 2>&1 | tee "$out"
     prc=${PIPESTATUS[0]}
-    if [ $prc -ne 0 ]; then
-        echo "kani-tier0: $pkg verification FAILED (or errored) — see above" >&2
+    # DEFERRED != FAILED: a harness that times out is Tier 1's work,
+    # not a Tier 0 failure. Kani's timeout victims print the SAME
+    # failure lines as real failures ("VERIFICATION:- FAILED" +
+    # "Verification failed for - <name>") plus one distinguishing
+    # "CBMC timed out." marker each (verified live 2026-12-23: 49
+    # touched harnesses, 48 pass, the giant times out at 3m and is
+    # the only "failure"). Only real failures — or an errored/kill'd
+    # run that never finished the batch — fail the gate.
+    nfailed=$(grep -c "^Verification failed for" "$out" || true)
+    ntimedout=$(grep -c "CBMC timed out" "$out" || true)
+    real_failed=$(( nfailed > ntimedout ? nfailed - ntimedout : 0 ))
+    if [ "$real_failed" -gt 0 ]; then
+        echo "kani-tier0: $pkg verification FAILED ($real_failed harness(es)) — see above" >&2
+        rc=1
+    elif [ $prc -ne 0 ] && [ "$ntimedout" -eq 0 ]; then
+        # Nonzero rc with no timeouts and no failures: the run itself
+        # errored or was watchdog-killed before finishing the batch.
+        echo "kani-tier0: $pkg run errored/killed (rc=$prc) before completing the batch — see above" >&2
         rc=1
     fi
-    if grep -qiE "timed? ?out|timeout" "$out"; then
-        echo "kani-tier0: NOTE — harness timeout(s) hit in $pkg; those harnesses are DEFERRED to Tier 1" >&2
+    if [ "$ntimedout" -gt 0 ]; then
+        echo "kani-tier0: NOTE — $ntimedout harness(es) in $pkg exceeded the ${TIER0_TIMEOUT} timeout (see 'CBMC timed out' above); DEFERRED to Tier 1" >&2
     fi
     rm -f "$out"
 done

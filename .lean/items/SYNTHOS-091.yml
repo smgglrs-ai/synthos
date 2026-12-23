@@ -1,6 +1,6 @@
 id: "SYNTHOS-091"
 title: "Verification-time reduction: parallel sweeps, the codegen cache, tiered gating"
-status: in_progress
+status: done
 priority: high
 effort: M
 component: tooling + workspace (scripts/, docs/, .lean cadence notes)
@@ -83,3 +83,74 @@ notes: |
     both started warm. Lever-2 economics = the warm re-sweep
     build phase (~1m) + the in-cache codegen speedup, NOT a
     re-sweep-skipping artifact cache.
+  - 2026-12-23: A/B COMPLETE — THE KILL LADDER (all -j runs same tree
+    4d1099d, Kani 0.69.0 source build, unwind 10, aggregate watchdog,
+    nice 19): attempt1 -j8/budget 50.5G (default min(64G,MemAvail/2))
+    killed @53.3G after 22min/414 verdicts; attempt2 -j8/64G killed
+    @67.9G after 58min/450; p3 -j8/80G (remaining-37 subset) killed
+    @86.3G after 15.5min/+22; p4 -j4/64G killed @67.6G after
+    54min/364; **p5 -j3/64G COMPLETE: 487 harnesses, 471 pass / 16
+    fail, wall 14:07:17->18:08:43 = 4h01m26s, peak RSS 58.3G (inside
+    the 64G cap)**. THE MEMORY FINDING: heavy-tail giants cost ~17G
+    RSS each (67.6G/4 slots at p4's kill; 86.3G/8 at p3's) and Kani
+    #4257 cheap-first ordering packs them ALL concurrent at the end
+    -> aggregate peak ~ jobs x 17G -> **-j8 ~= 136G is PHYSICALLY
+    IMPOSSIBLE on the 125G box at any budget; -j4 needs 68G (over
+    the sanctioned 64G); -j3/64G is the measured-safe config.** The
+    operator's 64G cap needed NO deviation for the completing run —
+    the deviation story is that -j8 (the sanctioned parallel mode)
+    has no safe budget on this box.
+  - 2026-12-23: THE VERDICT GATE PASSES: scripts/reconcile-sweeps.py
+    pairs every parallel verdict against the serial baseline — p5's
+    COMPLETE export-json (run_state COMPLETE, 487 harnesses) AND its
+    terse log both reconcile 487/487 IDENTICAL, 471=471 passes, ZERO
+    flips; across the whole series (414+450+22+364+487 = 1,737
+    parallel verdict observations over five runs) not one flip.
+    Parallel verdicts ARE the serial verdicts — measured. Artifacts:
+    sweep-070p5-20261223-140717-results.json (1.25MB, the first
+    COMPLETE RFC-0015 export in the project) + log; reconcile tool
+    hardened for INCOMPLETE markers and TIMEOUT/OOM outcomes
+    (UNDETERMINED pseudo-verdict -> surfaces as CRITICAL FLIP).
+  - 2026-12-23: THE WALL FINDING (honest numbers for the operator):
+    serial 5h39m13s ran UNCONTENDED (wall ~= summed verification
+    20,240s, 1.00x); every parallel run ran under heavy ambient load
+    (the runaway-audit + dashi co-tenants; box load avg 39-42 on 32
+    cores) with per-harness inflation ~2.08x at -j3 (summed 42,089s)
+    and ~2.11x at -j8 — the inflation is the BOX, not the config
+    (p5 kept its 3 slots ~97% occupied: 42,089s / 3 / 14,451s).
+    **Measured contended -j3/64G: 4h01m = 1.40x speedup. Quiet-box
+    projection: ~2-2.5h = ~2.5x.** -j8 with a tail-sufficient budget
+    on a bigger host projects under an hour for the light 92%
+    (58min at -j8/64G contended, 414-450 verdicts).
+  - 2026-12-23: CACHE PROBE (cache-probe4, 6 light harnesses, all
+    rc=0): warm no-change ~3s (fingerprints skip ALL codegen);
+    one-file comment change ~3-4s (catalyst-only re-codegen, <1s
+    incremental); TRUE COLD (rm -rf target/kani, 633M) ~26s (second
+    independent cold sample 25s). Harness-model construction scales
+    with the harnesses INVOKED, not crate count — a Tier-0 spot
+    check after any change pays seconds of compile; the solver time
+    of the chosen harnesses is the entire cost. PITFALL RECORDED:
+    --output-format old reports assertion-reachability checks as raw
+    FAILURES (reachability_check.N: FAILURE = vacuous-pass marker)
+    while default/terse post-process them into "(N unreachable)" —
+    probe v2/v3 "failed" every run in seconds because of this, not
+    any verification regression. Use default/terse output.
+  - 2026-12-23: TIER-0 WRAPPER PROVEN END-TO-END (3-iteration sanity
+    on fishtank, catalyst/src/verification.rs trivial comment change,
+    TIER0_TIMEOUT=3m): 49 touched harnesses extracted + run, 48
+    verified, the 820s-class giant (verify_end_to_end_syscall_ipc_
+    workflow) DEFERRED with a loud note, gate rc=0, wall 229s —
+    minutes-scale per-commit feedback is real. TWO LIVE BUGS FOUND
+    AND FIXED IN THE WRAPPER: (1) run-kani.sh's 4G default watchdog
+    killed the whole batch mid-run (the giant hit 4.24G during SSA
+    conversion) before the graceful --harness-timeout could defer
+    it -> TIER0_MEM_LIMIT=16G makes the TIMEOUT the binding deferral
+    mechanism; (2) Kani's timeout victims print the SAME failure
+    lines as real failures ("VERIFICATION:- FAILED" + "Verification
+    failed for - <name>") plus one "CBMC timed out." marker each —
+    the gate now counts real failures = failed-lines minus
+    timeout-markers. Tier wrappers default 3 jobs / 64G (the
+    measured-safe pair); reconcile-sweeps.py hardened for INCOMPLETE
+    markers and TIMEOUT/OOM outcomes. Item DONE: all three levers
+    delivered and measured; the December cadence is affordable
+    (Tier 2 = 4h01m contended / ~2-2.5h quiet vs 5h39m serial).

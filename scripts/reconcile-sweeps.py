@@ -53,10 +53,28 @@ def parse_log(path):
 def parse_parallel_json(path):
     with open(path) as f:
         data = json.load(f)
-    return {
-        h["name"]: ("SUCCESSFUL" if h["outcome"]["verdict"] == "SUCCESS" else "FAILED")
-        for h in data["harnesses"]
-    }
+    state = data.get("run_state", "MISSING")
+    if "harnesses" not in data:
+        # The INCOMPLETE marker (a killed/failed run leaves it in place —
+        # RFC 0015): no per-harness evidence here; the run LOG is the
+        # only reconciliation artifact for that run.
+        raise SystemExit(
+            f"export-json run_state={state} carries no harnesses[] — "
+            "the run did not finish; reconcile against its log instead"
+        )
+    verdicts = {}
+    for h in data["harnesses"]:
+        # RFC 0015: outcome.verdict exists ONLY on outcome.kind == COMPLETED.
+        # TIMEOUT/OUT_OF_MEMORY/CRASHED harnesses carry no verdict — map
+        # them to a pseudo-verdict so they surface as CRITICAL FLIPs
+        # against the serial baseline instead of crashing the parser.
+        verdict = h.get("outcome", {}).get("verdict")
+        if verdict is None:
+            kind = h.get("outcome", {}).get("kind", "UNKNOWN")
+            verdicts[h["name"]] = f"UNDETERMINED({kind})"
+        else:
+            verdicts[h["name"]] = "SUCCESSFUL" if verdict == "SUCCESS" else "FAILED"
+    return verdicts
 
 
 def main():

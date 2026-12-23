@@ -9,6 +9,15 @@
 # other Kani packages are small enough that their serial
 # run-kani.sh invocations stay negligible.
 #
+# JOBS DEFAULT = 3, MEASURED (sweep-070p A/B series, 2026-12-23):
+# the heavy-tail giants cost ~17G RSS each, so the aggregate peak is
+# roughly jobs x 17G — the A/B kill ladder: -j8 died at 53.3G (50.5G
+# budget), 67.9G (64G) and 86.3G (80G) — ~136G theoretical, beyond
+# the 125G box; -j4 died at 67.6G against the 64G cap; -j3 COMPLETED
+# all 487 harnesses at a 58.3G observed peak inside the sanctioned
+# 64G. -j8 remains available (TIER1_JOBS=8) only on hosts where
+# jobs x ~20G fits both the budget and physical RAM.
+#
 # Usage:
 #   ./scripts/kani-tier1.sh                # touched crates vs merge-base with main
 #   ./scripts/kani-tier1.sh --base <ref>   # diff vs <ref>
@@ -22,7 +31,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-TIER1_JOBS="${TIER1_JOBS:-8}"
+TIER1_JOBS="${TIER1_JOBS:-3}"
 BASE=""
 CRATES=()
 while [ $# -gt 0 ]; do
@@ -62,10 +71,10 @@ rc=0
 for crate in "${CRATES[@]}"; do
     echo "=== Tier 1: verifying crate $crate (parallel, -j $TIER1_JOBS) ==="
     if [ "$crate" == "catalyst" ]; then
-        # Full-crate -j8 needs the serial-equivalent memory ceiling (the
-        # sweep-070p finding: the default min(64G, MemAvailable/2) budget
-        # is too tight when the heavy tail runs 8-wide). See
-        # docs/VERIFICATION_TIERS.md.
+        # Full-crate parallel needs the measured-safe jobs/budget pair
+        # (sweep-070p: -j3 at 64G completed 487/487 at a 58.3G peak;
+        # -j4 and -j8 both breached 64G — see the header note and
+        # docs/VERIFICATION_TIERS.md).
         KANI_MEM_LIMIT="${KANI_MEM_LIMIT:-64G}" KANI_JOBS="$TIER1_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
     else
         "$SCRIPT_DIR/run-kani.sh" -p "$crate" || rc=1

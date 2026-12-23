@@ -17,17 +17,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-TIER2_JOBS="${TIER2_JOBS:-8}"
+TIER2_JOBS="${TIER2_JOBS:-3}"
 
 rc=0
 
 echo "=== Tier 2: full parallel catalyst sweep (-j $TIER2_JOBS) ==="
-# Full-sweep memory note (sweep-070p attempt 1, 2026-12-23): -j8 runs
-# the heavy tail (12 harnesses >= 800s, the 10-16G class) CONCURRENTLY
-# and summed 53.3G — the script's shared-box default budget
-# min(64G, MemAvailable/2) was 50.5G and the watchdog killed the run
-# 22 min in. The serial sweep's own cap was 64G; a full -j8 sweep
-# needs at least that. Default 64G here unless the caller set one.
+# Full-sweep memory note (the sweep-070p A/B series, 2026-12-23 — the
+# complete kill ladder): the heavy tail's giants cost ~17G RSS each
+# and Kani's cheap-first ordering runs them ALL CONCURRENTLY at the
+# end, so the aggregate peak is ~jobs x 17G. Measured: -j8 killed at
+# 53.3G (50.5G budget), 67.9G (64G), 86.3G (80G) — ~136G theoretical,
+# beyond the 125G box, so -j8 can NEVER complete a full sweep here;
+# -j4 killed at 67.6G against the 64G cap; **-j3 completed all 487
+# harnesses at a 58.3G peak, 4h01m wall (contended box; ~2-2.5h
+# quiet-box projection), verdict-identical to the 5h39m serial
+# baseline (487/487, zero flips).** Budget stays 64G (in-policy);
+# TIER2_JOBS=8 only on hosts where 8 x ~20G fits RAM.
 KANI_MEM_LIMIT="${KANI_MEM_LIMIT:-64G}" KANI_JOBS="$TIER2_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
 
 echo "=== Tier 2: remaining Kani packages (serial per package) ==="

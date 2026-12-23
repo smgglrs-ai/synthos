@@ -35,8 +35,8 @@ boundary pays for the full sweep.
 | | **Tier 0** | **Tier 1** | **Tier 2** |
 |---|---|---|---|
 | Cadence | per commit | per merge | per arc / refresh cycle |
-| Budget | minutes | ~1 h | overnight |
-| Kani | touched-file harnesses | touched crates, parallel | full sweep, parallel |
+| Budget | minutes | minutes–4 h (crate-dependent) | ~4 h (fits a working day) |
+| Kani | touched-file harnesses | touched crates, parallel -j3 | full sweep, parallel -j3 |
 | Gauntlet | — | cells 1x | cells 2x consecutive |
 | Script | `scripts/kani-tier0.sh` | `scripts/kani-tier1.sh` | `scripts/kani-tier2.sh` |
 
@@ -68,25 +68,31 @@ Honest gaps, by design:
 - **Substring filters** — a bare harness name colliding across
   modules runs both harnesses: more work, never less coverage.
 
-### Tier 1 — per merge (~1 h)
+### Tier 1 — per merge (minutes–4 h, crate-dependent)
 
 ```bash
 ./scripts/kani-tier1.sh                # touched crates vs merge-base
 ```
 
-The parallel targeted batch on the touched crates (`KANI_JOBS=8`
-default, override `TIER1_JOBS`) plus **one** cells gauntlet run.
-The 2x-consecutive bar moved to Tier 2 / arc boundaries — a merge
-is not the place to pay for TCG-jitter patience.
+The parallel targeted batch on the touched crates (`TIER1_JOBS`
+default **3**, the measured-safe jobs/budget pair — see *Parallel
+Mode* below) plus **one** cells gauntlet run. The small Kani
+crates finish in minutes; a catalyst touch pays the full-crate
+sweep (the Tier-2 cost), which is the honest price of "the touched
+crate's whole harness population". The 2x-consecutive bar moved to
+Tier 2 / arc boundaries — a merge is not the place to pay for
+TCG-jitter patience.
 
-### Tier 2 — per arc / per refresh cycle (overnight)
+### Tier 2 — per arc / per refresh cycle (~4 h, fits a working day)
 
 ```bash
 ./scripts/kani-tier2.sh
 ```
 
-The full parallel catalyst sweep (all harnesses, `-j 8`) + the
-remaining Kani packages + the cells gauntlet **2x consecutive**.
+The full parallel catalyst sweep (all harnesses, `-j 3` at the 64G
+budget — the measured-safe config; **measured 4 h 01 m on a
+contended box, ~2-2.5 h projected quiet**, vs 5 h 39 m serial) +
+the remaining Kani packages + the cells gauntlet **2x consecutive**.
 This is the sweep-070 class of run, at parallel-wall instead of
 serial-wall, plus the toolchain-refresh ladder's Kani line item —
 which is what makes the monthly cadence policy realistic.
@@ -129,9 +135,66 @@ watchdog kills the **whole run**, not the largest offender:
 The accepted cost: one pathological harness wastes the run's wall
 time. At parallel-wall runtimes that is an acceptable trade.
 
+**The jobs/budget pair is a measurement, not a dial** (the
+sweep-070p A/B series): the heavy-tail giants cost ~17G RSS each
+and cheap-first ordering runs them all concurrently at the end, so
+the aggregate peak is ~jobs × 17G. On the 125G fishtank: **-j8 is
+physically impossible** (~136G tail peak — it died at 53.3G, 67.9G
+and 86.3G against 50.5G/64G/80G budgets), **-j4 breaches the
+sanctioned 64G** (measured kill at 67.6G), and **-j3/64G completes**
+(58.3G observed peak). The tier wrappers therefore default to
+3 jobs / 64G; raising `TIER*_JOBS` requires a host where
+jobs × ~20G fits both the budget and physical RAM.
+
 The serial-mode defaults are unchanged: 32G cap, plain-text log
 (bit-identical to the historical sweep logs), STOP-SWEEP clean-stop
  honored, pre-flight warning, durable logs in `~/synthos-sweep-logs/`.
+
+## The A/B Evidence (sweep-070 serial vs the sweep-070p series)
+
+All runs on fishtank, same tree (4d1099d), same Kani 0.69.0 source
+build, same `--default-unwind 10`, same watchdog discipline. Logs in
+`~/synthos-sweep-logs/` (`sweep-070-20261223-042523.log` serial;
+`sweep-070p2/-p3/-p4/-p5-*` parallel).
+
+| Run | Config | Wall | Verdicts | Peak RSS | Outcome |
+|---|---|---|---|---|---|
+| sweep-070 (serial) | -j1, 32G cap | **5 h 39 m** | 487 (471 pass / 16 fail) | < 32G | **COMPLETE** — the baseline |
+| attempt 1 | -j8, 50.5G default budget | 22 m | 414 | 53.3G | watchdog kill |
+| attempt 2 | -j8, 64G | 58 m | 450 | 67.9G | watchdog kill |
+| p3 (tail subset) | -j8, 80G | 15.5 m | +22 | 86.3G | watchdog kill |
+| p4 | -j4, 64G | 54 m | 364 | 67.6G | watchdog kill |
+| **p5** | **-j3, 64G** | **4 h 01 m** | **487 (471 / 16)** | **58.3G** | **COMPLETE** |
+
+**The verdict gate: 487/487 verdict-paired, ZERO flips.** The p5
+export-json (`run_state: COMPLETE`) and its text log both reconcile
+identically against the serial log via `scripts/reconcile-sweeps.py`;
+across the whole series (1,737 parallel verdict observations over five
+runs) not one harness flipped. Parallel verdicts ARE the serial
+verdicts — measured, not argued.
+
+**The memory finding (the operator's -j8 assumption was wrong):** the
+heavy-tail giants cost **~17G RSS each** (p4: 4 slots summed 67.6G;
+p3: 8 slots 86.3G), and Kani's cheap-first codegen ordering runs them
+all concurrently at the END of the sweep. So the aggregate peak is
+~jobs × 17G:
+
+- **-j8 ≈ 136G theoretical — physically impossible on the 125G box**
+  at any budget (not a policy question; a RAM question).
+- **-j4 needs 68G — over the sanctioned 64G cap** (measured kill).
+- **-j3 peaks at 58.3G — inside the cap: the measured-safe config.**
+
+**The wall-time finding:** p5's 4 h 01 m was measured under heavy
+ambient load (the -j8 runs showed the same ~2.1x per-harness
+inflation; the serial baseline ran uncontended at 1.0x, and p5 kept
+its 3 slots ~97% occupied). Honest numbers: **contended box 1.40x
+(4 h 01 m), quiet-box projection ~2-2.5x (~2-2.5 h)** for -j3/64G.
+A -j8 sweep with a tail-sufficient budget on a bigger host projects
+to well under an hour for the light 92% (58 min on the loaded box).
+
+Every watchdog kill was whole-run, durable-logged, and
+verdict-preserving — the all-or-nothing semantics did their job five
+times without losing a single piece of evidence.
 
 ## The Codegen Cache
 
@@ -141,26 +204,36 @@ Kani 0.69 ships the unified codegen cache (#4313): an in-memory,
 faster compiles at <1 % memory overhead. No flag exists or is
 needed; it is not a cross-run disk cache. The cross-run incremental
 behavior comes from cargo's `target/kani` fingerprints (unchanged
-deps are not re-codegen'd), which is why warm re-sweeps reach the
-solver phase in ~1 m where cold builds pay the full compile.
+deps are not re-codegen'd).
 
-## The A/B Evidence (sweep-070 serial vs sweep-070p parallel)
+Measured on the sweep worktree (cache-probe4, 6 light harnesses,
+all rc=0; `~/synthos-sweep-logs/cache-probe4-*.log`):
 
-Measured on fishtank, same tree (4d1099d), same Kani 0.69.0 source
-build, same `--default-unwind 10`. See
-`~/synthos-sweep-logs/sweep-070-20261223-042523.log` (serial) and
-`~/synthos-sweep-logs/sweep-070p-20261223-112922.log` (parallel).
+- **Warm no-change: ~3 s** — fingerprints skip ALL codegen; the
+  harness models load and CBMC runs immediately.
+- **One-file comment change: ~3-4 s** — cargo re-codegens only the
+  catalyst crate and rebuilds the invoked models; the incremental
+  cost of a trivial change is **under a second** of compile.
+- **True cold (`rm -rf target/kani`, 633M): ~26 s** — full
+  workspace codegen plus the 6 harness models (a second, independent
+  cold sample measured 25 s).
 
-| | Serial (sweep-070) | Parallel -j8 (sweep-070p) |
-|---|---|---|
-| Wall time | 5 h 39 m | *(see the ledger note — filled on completion)* |
-| Harness verdicts | 471 pass / 16 fail | identical / flip = critical finding |
-| Memory regime | < 64G cap (unrecorded peak) | aggregate peak from `KANI_RSS_TRACE` |
-| Reconciliation artifact | text log | text log + `--export-json` verdict file |
+Two structural facts fall out: harness-model construction scales
+with the harnesses you *invoke*, not the crate count (6-harness
+cold is 26 s; the 487-harness sweeps' warm build phase was ~1 min),
+and a Tier-0 spot check after ANY change pays seconds of compile —
+the chosen harnesses' solver time is the entire cost. The trivial
+change skips ~88 % of even the small cold cost; for full sweeps the
+warm build is ~1 min of a multi-hour run either way.
 
-*(The measured numbers and the verdict-identity check are recorded
-in `.lean/items/SYNTHOS-091.yml` and the ledger note when the run
-completes; this table is the pointer, not the evidence.)*
+**A pitfall found while probing (recorded so it is not re-found):**
+`--output-format old` reports assertion-reachability checks as raw
+FAILURES (`reachability_check.N: FAILURE` — the vacuous-pass
+marker), while the default/terse formats post-process them into
+"(N unreachable)" and pass the harness. The first two probe
+attempts "failed" every run in seconds because of this, not
+because of any verification regression. Use default or terse
+output; `old` is for legacy log-shape compat only.
 
 ## The New Economics
 
@@ -170,13 +243,19 @@ cadence priced a full ladder per bump; per-commit verification
 feedback did not exist.
 
 After: Tier 0 gives every commit minutes-scale proof feedback on
-the code it touched; Tier 1 costs ~1 h per merge including a
-gauntlet pass; Tier 2's full sweep runs at parallel wall (the A/B
-table above) instead of 5 h 39 m serial — which is what makes the
-SYNTHOS-090 cadence ("refresh monthly or per-arc-boundary, bump →
-full validation ladder → re-baseline") affordable enough to
-actually follow. The concrete cycle cost delta is recorded with the
-A/B numbers in the ledger note.
+the code it touched; Tier 1 costs minutes-to-hours per merge
+depending on which crates were touched (a catalyst touch pays the
+full-crate sweep), including a gauntlet pass; Tier 2's full sweep
+runs at parallel wall — **measured 4 h 01 m contended (~2-2.5 h
+quiet-box projection) vs 5 h 39 m serial, with 487/487 verdict
+identity** — which is what makes the SYNTHOS-090 cadence ("refresh
+monthly or per-arc-boundary, bump → full validation ladder →
+re-baseline") affordable enough to actually follow. The monthly
+cycle's Kani line item drops from "an overnight serial event
+nobody ran" to "an afternoon parallel run that fits a working
+day", and the December-3 pattern (a 479/479 green standing for
+three weeks while the tree moved underneath it) has no excuse
+left.
 
 ## Relationship to Existing Policy
 

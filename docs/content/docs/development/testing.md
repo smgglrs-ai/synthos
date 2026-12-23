@@ -104,7 +104,7 @@ Kani harnesses use `#[cfg(kani)]` sections with reduced constant bounds (e.g., `
 
 #### Verification tiers (when to run what)
 
-Verification depth is matched to the decision being made via three tiers — per-commit spot checks (`scripts/kani-tier0.sh`, minutes), per-merge targeted batches plus one cells gauntlet (`scripts/kani-tier1.sh`, ~1 h), and the per-arc full parallel sweep plus the 2x cells bar (`scripts/kani-tier2.sh`, overnight). Full-crate sweeps run in parallel mode (`KANI_JOBS`, operator-sanctioned) under an aggregate memory watchdog. See [`docs/VERIFICATION_TIERS.md`](https://github.com/fabiendupont/synthos/blob/main/docs/VERIFICATION_TIERS.md) for the policy, the soundness argument for parallel verdicts, and the measured economics.
+Verification depth is matched to the decision being made via three tiers — per-commit spot checks (`scripts/kani-tier0.sh`, minutes), per-merge targeted batches plus one cells gauntlet (`scripts/kani-tier1.sh`, minutes to a few hours depending on the crates touched), and the per-arc full parallel sweep plus the 2x cells bar (`scripts/kani-tier2.sh`, ~4 h — it fits a working day). Full-crate sweeps run in parallel mode (`KANI_JOBS`, operator-sanctioned; default 3 jobs at the 64G aggregate budget — the measured-safe pair for fishtank's harness population) under an aggregate memory watchdog. See [`docs/VERIFICATION_TIERS.md`](https://github.com/fabiendupont/synthos/blob/main/docs/VERIFICATION_TIERS.md) for the policy, the soundness argument for parallel verdicts, and the measured economics.
 
 #### Kani version and unwind policy
 
