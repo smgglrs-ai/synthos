@@ -675,6 +675,13 @@ mod verification {
     ///
     /// Verifies that request/reply data packing is identical and reversible.
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23, sweep-070 finding): the
+    // zero-init check below iterates data[8..64] — 56 iterations,
+    // far above the sweep's --default-unwind 10. Kani 0.67 silently
+    // truncated at 10 (no unwinding assertions), so the zero
+    // property was only ever checked for bytes 8..17 — vacuous.
+    // 56 iterations + 1 = 57.
+    #[kani::unwind(57)]
     fn verify_call_reply_data_packing() {
         let data_low: u32 = kani::any();
         let data_high: u32 = kani::any();

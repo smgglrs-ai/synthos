@@ -247,6 +247,12 @@ mod verification {
     }
 
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the only-TTL-and-
+    // checksum-changed loop below iterates data[14..34] — 20
+    // trips, above the sweep's --default-unwind 10. Under 0.67 it
+    // silently truncated at 10, so only bytes 14..23 were ever
+    // compared — vacuous. 20 iterations + 1 = 21.
+    #[kani::unwind(21)]
     fn verify_forward_decrements_ttl_and_fixes_checksum() {
         let ttl: u8 = kani::any();
         kani::assume(ttl >= 2);

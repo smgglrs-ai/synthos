@@ -268,10 +268,19 @@ fn send_ipi(apic_virt: usize, apic_id: u8, icr_low: u32) {
 
 /// INIT assert + deassert (Intel SDM 8.4.4.1 sequence), targeted.
 fn send_init_ipi(apic_virt: usize, apic_id: u8) {
-    // level-triggered, assert, INIT, no shorthand
+    // edge-triggered assert, INIT, no shorthand (the canonical
+    // 0x4500; trigger bit 15 clear). RUNAWAY-AUDIT FIX 2026-12-23:
+    // the deassert below was 0x0000_0500 — edge-triggered — but
+    // the SDM/MP-spec INIT-DEASSERT must be LEVEL-triggered (bit
+    // 15 set) or the target's APIC can miss the deassert entirely
+    // (line stays asserted). Caught by the first SOUND sweep
+    // (sweep-070: verify_init_deassert_encoding FAILED its
+    // trigger-mode claim; the harness was right, the constant was
+    // wrong). QEMU tolerates the edge form; real hardware (071)
+    // would not.
     send_ipi(apic_virt, apic_id, 0x0000_4500);
     // level-triggered, DEassert, INIT, no shorthand
-    send_ipi(apic_virt, apic_id, 0x0000_0500);
+    send_ipi(apic_virt, apic_id, 0x0000_8500);
 }
 
 /// Startup IPI (vector = trampoline page), targeted.
@@ -834,27 +843,38 @@ mod verification {
 
     #[kani::proof]
     fn verify_init_ipi_encoding() {
-        // INIT assert: level + assert + INIT delivery, no shorthand
+        // INIT assert: edge + assert + INIT delivery, no shorthand.
+        // The canonical 0x4500 is EDGE-triggered (bit 15 clear) —
+        // the 2026-12-23 runaway audit: this harness's old
+        // `trigger == 1` claim was wrong (it described the
+        // comment, not the constant); sweep-070 caught the
+        // mismatch. Edge assert is the standard encoding (Linux,
+        // SeaBIOS both send APIC_DM_INIT edge).
         let icr: u32 = 0x0000_4500;
         let dest_short = (icr >> 18) & 0x3;
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
         assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
-        assert_eq!(trigger, 1);       // level-triggered
+        assert_eq!(trigger, 0);       // edge (bit 15 clear)
         assert_eq!(level, 1);         // assert
         assert_eq!(delivery, 0x5);    // INIT
     }
 
     #[kani::proof]
     fn verify_init_deassert_encoding() {
-        let icr: u32 = 0x0000_0500;
+        // INIT DEassert: LEVEL + deassert + INIT delivery, no
+        // shorthand. RUNAWAY-AUDIT FIX 2026-12-23: the SDM/MP-spec
+        // deassert must be level-triggered — the old constant
+        // 0x0000_0500 (edge) is the kernel bug sweep-070's first
+        // functional catch (see send_init_ipi).
+        let icr: u32 = 0x0000_8500;
         let dest_short = (icr >> 18) & 0x3;
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
         assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
-        assert_eq!(trigger, 1);       // level-triggered
+        assert_eq!(trigger, 1);       // level-triggered (required for deassert)
         assert_eq!(level, 0);         // deassert
         assert_eq!(delivery, 0x5);    // INIT
     }

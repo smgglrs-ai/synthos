@@ -214,6 +214,13 @@ mod proofs {
     }
 
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the fill loop below
+    // iterates MAX_QUEUED = 32 times (both the deployed and the
+    // cfg(kani) consts are 32), above the sweep's
+    // --default-unwind 10. Under 0.67 it silently truncated at 10,
+    // so the full-queue rejection was only ever reached with 10
+    // entries pushed — vacuous. 32 iterations + 1 = 33.
+    #[kani::unwind(33)]
     fn event_queue_bounded() {
         let mut q = EventQueue::new();
         assert!(q.is_empty());

@@ -383,6 +383,13 @@ mod verification {
 
     /// Verify: Hex printing doesn't cause out-of-bounds access
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the nibble loop below
+    // iterates 16 times — above the sweep's --default-unwind 10.
+    // Mirror of the catalyst-side verify_print_hex_* annotations
+    // (2adf786): under 0.67 the loop silently truncated at 10, so
+    // only 10/16 nibbles were ever checked — the vacuity class.
+    // 16 iterations + 1 = 17.
+    #[kani::unwind(17)]
     fn verify_print_hex_safety() {
         let value: u64 = kani::any();
 
