@@ -62,7 +62,11 @@ rc=0
 for crate in "${CRATES[@]}"; do
     echo "=== Tier 1: verifying crate $crate (parallel, -j $TIER1_JOBS) ==="
     if [ "$crate" == "catalyst" ]; then
-        KANI_JOBS="$TIER1_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
+        # Full-crate -j8 needs the serial-equivalent memory ceiling (the
+        # sweep-070p finding: the default min(64G, MemAvailable/2) budget
+        # is too tight when the heavy tail runs 8-wide). See
+        # docs/VERIFICATION_TIERS.md.
+        KANI_MEM_LIMIT="${KANI_MEM_LIMIT:-64G}" KANI_JOBS="$TIER1_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
     else
         "$SCRIPT_DIR/run-kani.sh" -p "$crate" || rc=1
     fi
