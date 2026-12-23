@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 6 active items
+# 8 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -25,12 +25,24 @@ items:
     effort: XL
     depends_on: ['SYNTHOS-082']
 
+  - id: "SYNTHOS-092"
+    title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
+    status: planned
+    priority: high
+    effort: M
+
   - id: "SYNTHOS-084"
     title: "Multi-arch port: aarch64 bring-up (generic timer, GICv3, MMU)"
     status: planned
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-082']
+
+  - id: "SYNTHOS-093"
+    title: "verify_multiple_process_registration: cfg(kani)-slim ProcessEntry structural re-scope"
+    status: planned
+    priority: medium
+    effort: S
 
   - id: "SYNTHOS-063"
     title: "CTP web client (browser-based remote access)"
