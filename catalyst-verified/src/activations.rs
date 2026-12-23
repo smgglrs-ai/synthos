@@ -257,6 +257,13 @@ mod verification {
 
     /// Property: monotonicity on an integer grid (exp is increasing)
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the grid loop below
+    // iterates -10..10 — 20 trips, above the sweep's
+    // --default-unwind 10. exp_f32 is loop-free (range reduction +
+    // Horner polynomial), so this is the only loop on the path;
+    // under 0.67 it silently truncated at 10, so the upper half of
+    // the grid was never compared. 20 iterations + 1 = 21.
+    #[kani::unwind(21)]
     fn verify_exp_monotone_grid() {
         for k in -10i32..10 {
             let a = exp_f32(k as f32);
@@ -268,6 +275,10 @@ mod verification {
     /// Property: exp(x)·exp(-x) ≈ 1 (reciprocal identity within
     /// the error budget)
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the identity grid
+    // below iterates -6..6 — 12 trips, above the sweep's
+    // --default-unwind 10. exp_f32 is loop-free. 12 + 1 = 13.
+    #[kani::unwind(13)]
     fn verify_exp_reciprocal() {
         for k in -6i32..6 {
             let x = k as f32 * 0.25;

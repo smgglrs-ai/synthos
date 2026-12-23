@@ -754,6 +754,13 @@ mod verification {
     }
 
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the encode loop below
+    // copies the two /128 addresses 16 bytes each — 16 trips,
+    // above the sweep's --default-unwind 10. Under 0.67 it
+    // silently truncated at 10, so the roundtrip only ever
+    // covered the first 10 bytes of each address — vacuous.
+    // 16 iterations + 1 = 17.
+    #[kani::unwind(17)]
     fn verify_decode_route6_roundtrip() {
         let network: [u8; 16] = [
             kani::any(), kani::any(), kani::any(), kani::any(),

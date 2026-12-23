@@ -604,17 +604,23 @@ mod verification {
 
     /// Property: task_utilization_fp is EXACT — Some(q) iff the
     /// inputs are valid and q <= U_MAX, with q the precise
-    /// fixed-point share. Ranges: wcet 0..=1000, period 1..=1000
-    /// (wcet*2^32 < 2^42, so overflow is impossible here and the
+    /// fixed-point share. Ranges: wcet 0..=1000; periods CONCRETE
+    /// {3, 100} (runaway-audit re-scope, 2026-12-23: a symbolic
+    /// period kept the u64 division in the solver's bit-blasting
+    /// path — 1085 s of solver time for 22 VCCs in sweep-070, the
+    /// verify_admission_accepts ~7h precedent's class; a constant
+    /// divisor keeps the division cheap while wcet stays fully
+    /// symbolic). Period 3 exercises the non-exact floor semantics;
+    /// period 100 puts the share ceiling at wcet 95/96 — the exact
+    /// U_MAX boundary. The symbolic-period general property is the
+    /// Verus twin (catalyst-verified/rt_model.rs, unbounded); the
     /// overflow-reject path is exercised by the host test
-    /// test_utilization_rejects_overflow; the u64::MAX case is
-    /// unbounded in the Verus twin, catalyst-verified/rt_model.rs).
+    /// test_utilization_rejects_overflow.
     #[kani::proof]
     fn verify_task_utilization_fp() {
+        for period in [3u64, 100u64] {
         let wcet: u64 = kani::any();
-        let period: u64 = kani::any();
         kani::assume(wcet <= 1000);
-        kani::assume(period >= 1 && period <= 1000);
 
         let r = task_utilization_fp(wcet, period);
         // In this range the product cannot overflow.
@@ -630,18 +636,28 @@ mod verification {
                 assert!(wcet == 0 || exact > U_MAX_DEFAULT);
             }
         }
+        }
     }
 
     /// Property: admission_accepts <==> u + share <= U_MAX, with NO
     /// overflow path accepting. u_fp is fully symbolic (u64::MAX
-    /// covered — checked_add must reject, never wrap into an accept).
+    /// covered — checked_add must reject, never wrap into an
+    /// accept). RE-SCOPE (runaway audit, 2026-12-23): periods are
+    /// CONCRETE {3, 100} — the symbolic period put the u64
+    /// division on the solver's bit-blasting path (1446 s of
+    /// solver time for 21 VCCs in sweep-070; the ~7h-under-0.67
+    /// precedent's class). Constant divisors keep the division
+    /// cheap: period 3 exercises the non-exact floor semantics,
+    /// period 100 puts the admission ceiling at wcet 95/96 — the
+    /// exact U_MAX boundary. wcet stays fully symbolic. The
+    /// symbolic-period general property is the Verus twin
+    /// (catalyst-verified/rt_model.rs, unbounded).
     #[kani::proof]
     fn verify_admission_accepts() {
         let u_fp: u64 = kani::any();
         let wcet: u64 = kani::any();
-        let period: u64 = kani::any();
         kani::assume(wcet >= 1 && wcet <= 1000);
-        kani::assume(period >= 1 && period <= 1000);
+        for period in [3u64, 100u64] {
 
         let accepts = admission_accepts(u_fp, wcet, period);
         let share = wcet * UTIL_SCALE / period; // no overflow in range
@@ -651,6 +667,7 @@ mod verification {
             None => false, // overflow: reject
         };
         assert!(accepts == expected);
+        }
     }
 
     /// Property: should_demote is the strict boundary — demote iff

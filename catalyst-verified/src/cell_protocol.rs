@@ -560,6 +560,15 @@ mod proofs {
     /// are uncorrupted, and the ring conserves
     /// (sent - received == ring length <= capacity).
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the interleaving
+    // driver below iterates RING_SLOTS * 2 = 16 (RING_SLOTS = 8 in
+    // BOTH the deployed and the cfg(kani) consts), above the
+    // sweep's --default-unwind 10 — under 0.67's silent truncation
+    // the driver never got past 10 ops, so the full wraparound
+    // (fill all 8 slots, drain, refill) was never exercised.
+    // enqueue/dequeue are loop-free (Verus-verified index
+    // arithmetic). 16 iterations + 1 = 17.
+    #[kani::unwind(17)]
     fn verify_ring_fifo_no_loss_no_reorder() {
         let mut ring = CellRing::new();
         let mut next_seq: u64 = 1;
