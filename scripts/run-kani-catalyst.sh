@@ -121,7 +121,10 @@ echo "Running Kani verification on catalyst package..."
 #    at exit (the 2026-12-04 sweep's results were LOST to a host
 #    reboot because the log lived in /tmp).
 PREFLIGHT_THRESHOLD_GB=30
-OTHER_GB=$(ps aux --no-headers -o rss,user | awk -v me="$USER" '$2 != me {s+=$1} END {printf "%d", s/1048576}')
+# NOTE: `ps aux` cannot be combined with -o (conflicting format
+# options) — the old form errored and silently pre-flighted at 0.
+# Poll other users' RSS directly instead.
+OTHER_GB=$(ps --no-headers -o rss=,user= | awk -v me="$USER" '$2 != me {s+=$1} END {printf "%d", s/1048576}')
 if [ "$OTHER_GB" -gt "$PREFLIGHT_THRESHOLD_GB" ] && [ "${KANI_PREFLIGHT_OK:-0}" != "1" ]; then
     echo "WARNING: other users' workloads hold ~${OTHER_GB}GB on this shared host." >&2
     echo "         Proceed only with the operator's approval (or KANI_PREFLIGHT_OK=1)." >&2
