@@ -582,6 +582,13 @@ mod verification {
     }
 
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the Ethernet-header
+    // unchanged loop below iterates data[0..14] — 14 trips, above
+    // the sweep's --default-unwind 10 (the 14..24 loop is exactly
+    // 10, the 30..34 loop is 4). Under 0.67 the loop silently
+    // truncated at 10, so bytes 10..13 were never compared —
+    // vacuous. 14 iterations + 1 = 15.
+    #[kani::unwind(15)]
     fn verify_nat_only_ip_and_checksum_changed() {
         let mut frame = make_ipv4_frame([10, 0, 0, 1], [10, 0, 0, 2]);
         let saved = frame;

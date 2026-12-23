@@ -220,6 +220,16 @@ else
         # (kernel target + build-std) — move it aside or Kani
         # resolves two cores (E0152). Same handling as
         # run_kani_pkg; the -p redirect path must not bypass it.
+        #
+        # --default-unwind pin (runaway audit, 2026-12-23): the
+        # workspace single-harness path got this pin in 2adf786
+        # (the verify_shared_memory_requires_capability pass/fail
+        # anomaly); the standalone redirect path was missed. Under
+        # Kani 0.69 (no implicit default bound) an unbounded
+        # single-harness run can DIVERGE on CAS loops (the pml4
+        # precedent: 439+ unwinds in 46 min) and never matches
+        # sweep semantics for unannotated harnesses. Pin it here
+        # too; per-harness #[kani::unwind(n)] still overrides.
         pkg_config="$pkg/.cargo/config.toml"
         pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
@@ -228,13 +238,13 @@ else
             # mistyped --harness filter) used to `exit 1` past the
             # restore, leaving the package config moved aside. Always
             # restore; propagate the real rc.
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}"
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'"
             local rc
             rc=$?
             mv "$pkg_backup" "$pkg_config"
             exit "$rc"
         else
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]}" || exit 1
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" || exit 1
         fi
     else
         # SYNTHOS-088: catalyst (workspace member) needs the

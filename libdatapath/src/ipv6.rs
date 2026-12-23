@@ -303,6 +303,15 @@ mod verification {
     }
 
     #[kani::proof]
+    // Runaway-audit annotation (2026-12-23): the untouched-bytes
+    // loop below iterates IPV6_FRAME_MIN = ETH_HDR_LEN +
+    // IP6_HDR_LEN = 14 + 40 = 54 trips, above the sweep's
+    // --default-unwind 10. forward_rewrite is loop-free, but
+    // parse -> read_addr runs a 16-trip copy loop (twice) on the
+    // same path — 55 covers both. Under 0.67 the compare silently
+    // truncated at 10, so header bytes 10..53 were never checked.
+    // 54 iterations + 1 = 55.
+    #[kani::unwind(55)]
     fn verify_forward_decrements_hop_limit_only() {
         let hop_limit: u8 = kani::any();
         kani::assume(hop_limit >= 2);
