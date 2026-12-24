@@ -1,0 +1,46 @@
+id: "SYNTHOS-094"
+title: "Wire the Tier-0 changed-harnesses gate into CI (0.67-compatible mode)"
+status: in_progress
+priority: high
+effort: M
+component: CI + verification tooling
+scope:
+  - '.github/workflows/verification.yml'
+  - 'scripts/kani-tier0.sh'
+  - 'docs/VERIFICATION_TIERS.md'
+depends_on: ['SYNTHOS-091']
+description: |
+  The issue smgglrs-ai/synthos#3 gap: verification.yml ran only
+  the full serial sweep — zero references to the tier cadence that
+  landed as SYNTHOS-091. Landed on branch `tier0-ci` (2026-12-24,
+  commits 0d232ad + 175a371):
+
+  - kani-tier0.sh KANI_COMPAT=0.67 mode: no --harness-timeout;
+    heavy-harness deferral via the explicit in-repo TIER0_DEFERRED
+    skip list (tempura SKIP-table pattern: 19 entries, measured
+    reasons from the runaway-audit top-20, loud per-harness
+    DEFERRED report, deferred exits 0, PASS line carries the
+    count). Fail-closed: unresolvable explicit --base refuses the
+    run (empty enumeration = vacuous pass); stale skip entries
+    refuse the run; unknown giants fail via watchdog/budget.
+    --dry-run reports the run/deferred sets without building.
+  - tier0-changed-harnesses job: base = PR base.sha / push
+    event.before / origin-main fallback, fail-closed if
+    unresolvable; timeout 45m; example-ELF pre-step (catalyst
+    build.rs panics without the generated, untracked
+    examples/hello*.elf — the same panic reds the unit-tests job
+    on every main push, run 51438581469); artifact + summary
+    integration. The full sweep stays authoritative; build-test
+    needs untouched; Kani 0.69 adoption is the SYNTHOS-090
+    follow-up, deliberately not this change.
+
+  REMAINING (blocks done):
+  1. Live validation on fishtank (fishtank-cpu was claimed by the
+     dashi #1 probe all night): the 0.67-binary multi---harness
+     run + the compat-mode e2e smoke. Exact commands recorded in
+     the issue #3 comments. Documentary evidence from the
+     kani-0.67.0 tag source already covers the arg shapes
+     (harnesses: Vec<String> + the check_multiple_harnesses parse
+     test; substring filters; --default-unwind/--ignore-global-asm).
+  2. The merge decision (master's; records the 0.69 adoption as
+     the SYNTHOS-090 ladder follow-up).
