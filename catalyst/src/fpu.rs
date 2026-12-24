@@ -84,12 +84,15 @@ pub static AREAS_ALLOCATED: AtomicU64 = AtomicU64::new(0);
 /// ldmxcsr(0x1F80) + save into this buffer). Every fresh process
 /// area is seeded from it. 64-byte aligned: XSAVE requires it and
 /// one frame is always copied, so the full frame is reserved.
+/// `static mut` (NOT a plain static): the save instruction WRITES
+/// this buffer, and an immutable static lands in .rodata — writing
+/// it page-faults (found by the first gauntlet boot).
 #[repr(C, align(64))]
 struct FpuTemplate([u8; PAGE_BYTES]);
 
 const PAGE_BYTES: usize = 4096;
 
-static TEMPLATE: FpuTemplate = FpuTemplate([0; PAGE_BYTES]);
+static mut TEMPLATE: FpuTemplate = FpuTemplate([0; PAGE_BYTES]);
 
 /// MXCSR reset value (Intel SDM: all exception masks set,
 /// FZ/DZ/rounding cleared — the state `ldmxcsr` installs for the
@@ -238,7 +241,7 @@ pub fn init() {
             in(reg) &MXCSR_INIT as *const u32 as usize,
             options(nostack, preserves_flags, readonly)
         );
-        let tmpl = &TEMPLATE as *const FpuTemplate as usize;
+        let tmpl = &raw const TEMPLATE as *const FpuTemplate as usize;
         save_area(tmpl);
     }
 
@@ -359,7 +362,7 @@ pub fn alloc_area() -> Option<u64> {
             core::ptr::write_volatile(dst.add(i), 0);
         }
         core::ptr::copy_nonoverlapping(
-            &TEMPLATE.0 as *const u8,
+            (&raw const TEMPLATE) as *const u8,
             base as *mut u8,
             size,
         );
