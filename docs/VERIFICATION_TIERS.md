@@ -68,6 +68,21 @@ Honest gaps, by design:
 - **Substring filters** — a bare harness name colliding across
   modules runs both harnesses: more work, never less coverage.
 
+**0.67-compatible mode (CI, 2026-12-24).** CI pins
+kani-verifier@0.67.0 (`tier0-changed-harnesses` in
+verification.yml), where `--harness-timeout` does not exist.
+`KANI_COMPAT=0.67` switches the wrapper to the in-repo
+`TIER0_DEFERRED` skip list — the tempura kani.yml SKIP-table
+pattern: every entry carries its measured reason (the
+runaway-audit top-20 VTs), the deferral report is loud and
+per-harness, and a stale entry (renamed/deleted harness) refuses
+the run. An unknown giant not in the list fails the gate closed
+(watchdog or job budget) — the fix is recording it with its
+measured reason. `--dry-run` resolves and reports the run/deferred
+sets without building. Adopting Kani 0.69 in CI (the SYNTHOS-090
+ladder) restores the dynamic timeout and can retire the list; see
+smgglrs-ai/synthos#3.
+
 ### Tier 1 — per merge (minutes–4 h, crate-dependent)
 
 ```bash
