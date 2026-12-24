@@ -79,11 +79,13 @@ jobs:
   # Build + host tests + the Kani harnesses defined in the CHANGED
   # FILES, minutes-scale. Runs in 0.67-COMPATIBLE mode against the
   # same kani-verifier@0.67.0 pin as the kani-verification job:
-  # KANI_COMPAT=0.67 omits --harness-timeout (a 0.69-only flag) and
-  # defers the known heavy harnesses via the scripts/kani-tier0.sh
-  # skip list — loudly, never silently. The full sweep below stays
-  # the authoritative gate; adopting 0.69 (which restores the dynamic
-  # timeout and can retire the skip list) is the SYNTHOS-090 ladder.
+  # KANI_COMPAT=0.67 omits --harness-timeout (parseable on 0.67 but
+  # its classic-path semantics are unvalidated — the 091 flag
+  # archaeology) and defers the known heavy harnesses via the
+  # scripts/kani-tier0.sh skip list — loudly, never silently. The
+  # full sweep below stays the authoritative gate; adopting 0.69
+  # (which validates the dynamic timeout and can retire the skip
+  # list) is the SYNTHOS-090 ladder.
   tier0-changed-harnesses:
     name: Tier 0 — Changed-File Harnesses
     runs-on: ubuntu-latest

@@ -20,8 +20,10 @@
 #         mechanism — a harness that times out is reported loudly
 #         and re-covered at Tier 1.
 #       * KANI_COMPAT=0.67 (the crates.io kani-verifier@0.67.0 that
-#         CI pins — smgglrs-ai/synthos#3): --harness-timeout does
-#         not exist there, so deferral is the explicit in-repo
+#         CI pins — smgglrs-ai/synthos#3): --harness-timeout parses
+#         there behind -Z unstable-options but its classic-path
+#         semantics are UNVALIDATED (the 091 flag archaeology), so
+#         the mode omits it and defers via the explicit in-repo
 #         TIER0_DEFERRED skip list below with a loud per-harness
 #         report — the tempura kani.yml SKIP-table pattern. An
 #         UNKNOWN giant that is not listed breaches TIER0_MEM_LIMIT

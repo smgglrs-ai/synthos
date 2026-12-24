@@ -70,8 +70,11 @@ Honest gaps, by design:
 
 **0.67-compatible mode (CI, 2026-12-24).** CI pins
 kani-verifier@0.67.0 (`tier0-changed-harnesses` in
-verification.yml), where `--harness-timeout` does not exist.
-`KANI_COMPAT=0.67` switches the wrapper to the in-repo
+verification.yml); `--harness-timeout` parses there behind
+`-Z unstable-options` but its classic-path semantics are
+unvalidated (the 091 flag archaeology).
+`KANI_COMPAT=0.67` therefore omits it and switches the wrapper to
+the in-repo
 `TIER0_DEFERRED` skip list — the tempura kani.yml SKIP-table
 pattern: every entry carries its measured reason (the
 runaway-audit top-20 VTs), the deferral report is loud and
