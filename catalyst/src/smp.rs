@@ -383,6 +383,13 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
     // static topology)
     crate::per_cpu::init_ap(cpu_id as u8, apic_id);
 
+    // SYNTHOS-092: this CPU's FPU/SIMD enable (CR0.EM/TS clear,
+    // CR4.OSFXSR/OSXSAVE set, XCR0 programmed) — XCR0 and CR4 are
+    // per-logical-CPU, so every AP applies the mode the BSP's
+    // fpu::init probe decided BEFORE this CPU can dispatch
+    // processes.
+    crate::fpu::per_cpu_enable();
+
     // SYNTHOS-083: each AP probes its OWN hybrid core type
     // (CPUID must execute on the CPU being classified); the
     // table finalizes lazily at the first topology query, which

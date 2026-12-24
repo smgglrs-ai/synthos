@@ -250,6 +250,13 @@ struct ProcessEntry {
     /// syscall pair). 0 = no constraint (fresh processes; the
     /// tick counter starts at 0).
     rt_sporadic_until: u64,
+    /// SYNTHOS-092: PHYSICAL address of this process's FPU/SIMD
+    /// save area (one identity-mapped frame, seeded with the
+    /// canonical init state at allocation). None only for inactive
+    /// slots: spawn fails closed when the frame allocator is
+    /// exhausted, and the switch funnel treats a missing area on a
+    /// live process as an invariant violation (loud degrade).
+    xsave_area: Option<u64>,
 }
 
 impl ProcessEntry {
@@ -278,6 +285,7 @@ impl ProcessEntry {
             rt_cpu: 0,
             demoted_until_deadline: None,
             rt_sporadic_until: 0,
+            xsave_area: None,
         }
     }
 }
@@ -1545,17 +1553,18 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     // never double-free the same frames (SYNTHOS-080 slice (n): the
     // freed set is now the process's whole PT tree — a double free
     // would hand live tables to the next clone).
-    let (old_cr3, old_kstack_base, old_stack_base) = {
+    let (old_cr3, old_kstack_base, old_stack_base, old_xsave_area) = {
         let mut sched = cell().scheduler.lock();
         let entry = &mut sched.processes[idx];
 
         // Only reclaim if the slot is inactive (dead process) with stale resources
         if !entry.active {
-            let claimed = (entry.cr3, entry.kernel_stack_base, entry.stack_base);
+            let claimed = (entry.cr3, entry.kernel_stack_base, entry.stack_base, entry.xsave_area);
             entry.cr3 = None;
             entry.kernel_stack_base = None;
             entry.kernel_stack_top = None;
             entry.stack_base = None;
+            entry.xsave_area = None;
             claimed
         } else {
             return;
@@ -1582,6 +1591,15 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
                 KERNEL_STACK_TOTAL_PAGES,
             );
         }
+    }
+
+    // Free the per-process FPU/SIMD save area (SYNTHOS-092; same
+    // lifecycle as the kernel stack above — claimed under the lock,
+    // freed on the spawner's stack. Same pre-existing envelope as
+    // the other reclaimed frames vs. the page-fault killer's
+    // mark_dead -> context-switch window.)
+    if let Some(xsave_area) = old_xsave_area {
+        crate::fpu::free_area(xsave_area);
     }
 
     // Free the process's ENTIRE page-table tree (PML4, PDPT0, PD0,
@@ -1926,6 +1944,12 @@ pub fn detach_for_migration(
             kernel_stack_base: entry.kernel_stack_base.unwrap_or(0),
             allocated_frames: entry.allocated_frames as u64,
             security_label: entry.security_label,
+            // SYNTHOS-092: the FPU/SIMD save area transfers with the
+            // process (its content was saved at the blocking switch
+            // — see update_context's freshness save; a 0 here means
+            // a pre-092 source image, for which register_migrated
+            // allocates a fresh init-state area).
+            xsave_area: entry.xsave_area.unwrap_or(0),
         };
         (record, entry.state == ProcessState::Runnable)
     };
@@ -1944,6 +1968,10 @@ pub fn detach_for_migration(
     entry.stack_base = None;
     entry.kernel_stack_top = None;
     entry.kernel_stack_base = None;
+    // The xsave area travels with the record (nulling the
+    // descriptor keeps reclaim_dead_slot on a reused PID a no-op
+    // for it, exactly like the kernel stack above).
+    entry.xsave_area = None;
     entry.manifest = None;
     entry.waiting_on_events = false;
     entry.wait_events = WaitEventsState::new();
@@ -1992,6 +2020,22 @@ pub fn register_migrated(
         e.allocated_frames = rec.allocated_frames as usize;
         e.security_label = rec.security_label;
         // console_pid stays 0 (serial-only) — see the doc above.
+        // SYNTHOS-092: the FPU/SIMD area rides the record; a zero
+        // (pre-092 source image — version-gated out anyway) or an
+        // exhausted allocator falls back to a FRESH init-state area
+        // rather than letting the process run on the shared live
+        // register file.
+        e.xsave_area = if rec.xsave_area != 0 {
+            Some(rec.xsave_area)
+        } else {
+            match crate::fpu::alloc_area() {
+                Some(area) => Some(area),
+                None => {
+                    log_error!("FPU: migrated process area alloc FAILED\n\r");
+                    return Err("FPU area allocation failed");
+                }
+            }
+        };
     }
     sched
         .ready_queue
@@ -2301,8 +2345,30 @@ pub fn update_context(pid: ProcessId, ctx: ProcessContext) {
         );
     }
     let mut sched = cell().scheduler.lock();
+    // SYNTHOS-092: save the live FPU/SIMD register file into the
+    // process's area ALONGSIDE the integer context — but only when
+    // THIS CPU's fp_owner is the pid being saved (the process is
+    // current here; another CPU's funnel owns its file otherwise).
+    // Every block/preempt path funnels through here BEFORE the
+    // process becomes requeueable, so the area stays current even
+    // if this CPU idles before its next dispatch (the funnel-side
+    // save below repeats this idempotently — deliberate
+    // redundancy: the funnel save is the always-on discipline,
+    // this one closes the block-then-idle / migrate-out window).
+    let fp_area: Option<u64> = if crate::per_cpu::fp_owner() == pid.as_u64() {
+        match sched.find_process(pid) {
+            Some(entry) => entry.xsave_area,
+            None => None,
+        }
+    } else {
+        None
+    };
     if let Some(entry) = sched.find_process(pid) {
         entry.context = Some(ctx);
+    }
+    drop(sched);
+    if let Some(area) = fp_area {
+        crate::fpu::save_owner_area(area);
     }
 }
 
@@ -2561,6 +2627,14 @@ fn idle_wait_inner() -> ! {
 }
 
 pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: ProcessId) -> ! {
+    // SYNTHOS-092: capture the FPU register file's owner BEFORE
+    // anything else — the switch below hands the file to new_pid
+    // (see fpu::perform_fp_switch). Read from the GS slot, NOT
+    // old_pid: the preempt and block paths pass None while the
+    // outgoing process's live FP state is still in this CPU's
+    // register file.
+    let old_fp_owner = crate::per_cpu::fp_owner();
+
     // 089 line-atomicity: maintain this CPU's current-pid slot
     // (GS:[32]) — the ONE funnel every switch-in goes through. The
     // serial line slots are keyed by it, so a process preempted
@@ -2569,6 +2643,18 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
     crate::per_cpu::set_current_pid(new_pid.as_u64());
 
     let mut sched = cell().scheduler.lock();
+
+    // SYNTHOS-092: the outgoing owner's area (None when the owner
+    // is the kernel/boot state, the process died out from under
+    // the slot, or its slot was reclaimed).
+    let old_fp_area: Option<u64> = if old_fp_owner != 0 {
+        match sched.find_process(ProcessId::new(old_fp_owner)) {
+            Some(entry) => entry.xsave_area,
+            None => None,
+        }
+    } else {
+        None
+    };
 
     // Get mutable references to old and new process contexts
     let old_context_ptr: *mut Option<ProcessContext> = if let Some(old) = old_pid {
@@ -2581,14 +2667,14 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         core::ptr::null_mut()
     };
 
-    let (new_context, new_cr3, new_kernel_stack): (ProcessContext, u64, Option<u64>) = if let Some(new_entry) = sched.find_process(new_pid) {
+    let (new_context, new_cr3, new_kernel_stack, new_fp_area): (ProcessContext, u64, Option<u64>, Option<u64>) = if let Some(new_entry) = sched.find_process(new_pid) {
         if let Some(ctx) = new_entry.context {
             let cr3 = new_entry.cr3.unwrap_or_else(|| {
                 crate::print_str("ERROR: Process has no CR3!\n\r");
                 loop { core::hint::spin_loop(); }
             });
             // Process has been scheduled before - resume from saved state
-            (ctx, cr3, new_entry.kernel_stack_top)
+            (ctx, cr3, new_entry.kernel_stack_top, new_entry.xsave_area)
         } else {
             // Process has never been scheduled - this shouldn't happen
             // because allocate_user_stack sets the initial context
@@ -2641,6 +2727,19 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         crate::syscall::set_syscall_stack_top(kstack);
         crate::syscall::tss::set_kernel_stack(x86_64::VirtAddr::new(kstack));
     }
+
+    // SYNTHOS-092: the FPU/SIMD handover — save the outgoing
+    // owner's live register file into its area, restore the
+    // incoming process's state, and name the new owner. Runs LAST
+    // before the naked dispatch asm: nothing between here and the
+    // iretq/jmp touches the FP register file (the kernel target
+    // disables all FP/SIMD codegen — see fpu.rs).
+    crate::fpu::perform_fp_switch(
+        old_fp_owner,
+        old_fp_area,
+        new_pid.as_u64(),
+        new_fp_area,
+    );
 
     // Perform the context switch (never returns)
     if new_context.user_mode {
@@ -2835,12 +2934,20 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     let kernel_stack_base_addr = kernel_alloc_base;
     let kernel_stack_top_addr = kernel_alloc_base + (KERNEL_STACK_TOTAL_PAGES as u64 * PAGE_SIZE as u64);
 
+    // SYNTHOS-092: the per-process FPU/SIMD save area — one frame,
+    // seeded with the canonical init state. Mandatory (fail closed:
+    // without an area the process would silently share the live FP
+    // register file — the exact bug this fixes).
+    let xsave_area = crate::fpu::alloc_area()
+        .ok_or("Failed to allocate FPU context area")?;
+
     // Update scheduler entry with stack info and context
     let mut sched = cell().scheduler.lock();
     if let Some(entry) = sched.find_process(pid) {
         entry.stack_base = Some(stack_base);
         entry.kernel_stack_top = Some(kernel_stack_top_addr);
         entry.kernel_stack_base = Some(kernel_stack_base_addr);
+        entry.xsave_area = Some(xsave_area);
 
         // RSP starts at top of the full reserved region
         let stack_top = VirtAddr::new(stack_region_top as usize);
@@ -3898,6 +4005,7 @@ mod verification {
             rt_cpu: 0,
             demoted_until_deadline: None,
             rt_sporadic_until: 0,
+            xsave_area: None,
         };
 
         let copied = entry;
@@ -3950,6 +4058,7 @@ mod verification {
             rt_cpu: 0,
             demoted_until_deadline: None,
             rt_sporadic_until: 0,
+            xsave_area: None,
         };
 
         let cloned = entry.clone();

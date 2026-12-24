@@ -1278,6 +1278,25 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 Err(_) => ERR_INVALID_ARGUMENT,
             }
         }
+        // SYNTHOS-092: FPU/SIMD context discipline readout — the
+        // gauntlet's mechanism assertion (areas exist, save/restore
+        // runs on every switch). arg2 = user buffer for five u64s.
+        INFO_FPU_STATS => {
+            let buf = arg2;
+            if buf == 0 || buf > 0x7FFF_FFFF_FFFF {
+                return ERR_INVALID_ARGUMENT;
+            }
+            let (mode, area_size, saves, restores, areas) = crate::fpu::stats();
+            unsafe {
+                let ptr = buf as *mut u64;
+                core::ptr::write(ptr, mode);
+                core::ptr::write(ptr.add(1), area_size);
+                core::ptr::write(ptr.add(2), saves);
+                core::ptr::write(ptr.add(3), restores);
+                core::ptr::write(ptr.add(4), areas);
+            }
+            0
+        }
         INFO_GET_FRAMEBUFFER => {
             // arg2 = user buffer pointer (must fit FramebufferInfo: 24 bytes)
             if arg2 == 0 || arg2 > 0x7FFF_FFFF_FFFF {
