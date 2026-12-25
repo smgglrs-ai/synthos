@@ -217,6 +217,52 @@ pub fn system_idle() -> bool {
     ret == 1
 }
 
+/// SYNTHOS-092: FPU/SIMD context discipline readout (INFO 0x47) —
+/// the gauntlet's mechanism assertion surface.
+#[derive(Debug, Clone, Copy)]
+pub struct FpuStats {
+    /// 0 = none, 1 = xsave, 2 = fxsave (see kernel fpu.rs).
+    pub mode: u64,
+    /// Bytes of the per-process save area.
+    pub area_size: u64,
+    /// Total xsave/fxsave executions (block/preempt saves + funnel
+    /// saves) since boot — strictly increasing across scheduling.
+    pub save_count: u64,
+    /// Total xrstor/fxrstor executions (one per switch-in).
+    pub restore_count: u64,
+    /// Per-process areas allocated since boot (spawn + migration
+    /// fallbacks).
+    pub areas_allocated: u64,
+}
+
+/// Read the kernel's FPU/SIMD context counters (SYNTHOS-092).
+pub fn fpu_stats() -> Result<FpuStats, SyscallError> {
+    const SYS_GET_INFO: u64 = 0xF2;
+    const INFO_FPU_STATS: u64 = 0x47;
+    let mut buf = [0u64; 5];
+    let ret = unsafe {
+        invoke(
+            SYS_GET_INFO,
+            INFO_FPU_STATS,
+            buf.as_mut_ptr() as u64,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    match SyscallError::from_raw(ret) {
+        Some(err) => Err(err),
+        None => Ok(FpuStats {
+            mode: buf[0],
+            area_size: buf[1],
+            save_count: buf[2],
+            restore_count: buf[3],
+            areas_allocated: buf[4],
+        }),
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

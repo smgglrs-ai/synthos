@@ -23,6 +23,16 @@ pub struct PerCpuData {
     pub isr_depth: u8,           // offset 42 (089 line-atomicity: ISR-nesting
                                  // depth — routes ISR-context serial prints
                                  // to the per-CPU ISR line slot)
+    /// SYNTHOS-092: the PID owning this CPU's live FPU/SIMD
+    /// register file (0 = kernel/boot — the kernel never touches
+    /// FP). Maintained ONLY by fpu::perform_fp_switch inside
+    /// perform_context_switch, which is therefore the single
+    /// point where the file's ownership changes hands. NOT the
+    /// same lifecycle as current_pid (which survives into the
+    /// idle loop): the FP owner persists across block-then-idle
+    /// so the file is saved on the NEXT dispatch even when the
+    /// scheduler funnel was entered with old_pid == None.
+    pub fp_owner: u64,           // offset 48 (aligned)
 }
 
 impl PerCpuData {
@@ -38,6 +48,7 @@ impl PerCpuData {
             initialized: false,
             cell_id: 0,
             isr_depth: 0,
+            fp_owner: 0,
         }
     }
 }
@@ -195,6 +206,32 @@ pub fn set_current_pid(pid: u64) {
     unsafe {
         core::arch::asm!(
             "mov gs:[32], {val}",
+            val = in(reg) pid,
+            options(nostack, preserves_flags)
+        );
+    }
+}
+
+/// SYNTHOS-092: the PID owning this CPU's live FPU/SIMD register
+/// file (0 = kernel/boot). See PerCpuData::fp_owner — the single
+/// maintenance point is fpu::perform_fp_switch.
+pub fn fp_owner() -> u64 {
+    let pid: u64;
+    unsafe {
+        core::arch::asm!(
+            "mov {out}, gs:[48]",
+            out = out(reg) pid,
+            options(nostack, preserves_flags, readonly)
+        );
+    }
+    pid
+}
+
+/// SYNTHOS-092: set this CPU's FP-owner slot.
+pub fn set_fp_owner(pid: u64) {
+    unsafe {
+        core::arch::asm!(
+            "mov gs:[48], {val}",
             val = in(reg) pid,
             options(nostack, preserves_flags)
         );
@@ -467,6 +504,9 @@ mod verification {
         assert_eq!(pcpu.kernel_stack_top, 0);
         assert_eq!(pcpu.current_pid, 0);
         assert!(!pcpu.initialized);
+        // SYNTHOS-092: the FP owner starts kernel-owned (0 = no
+        // process owns the live FP register file).
+        assert_eq!(pcpu.fp_owner, 0);
     }
 
     #[kani::proof]
@@ -474,6 +514,12 @@ mod verification {
         assert_eq!(core::mem::offset_of!(PerCpuData, syscall_stack_top), 0);
         assert_eq!(core::mem::offset_of!(PerCpuData, scratch_rsp), 8);
         assert_eq!(core::mem::offset_of!(PerCpuData, cpu_id), 16);
+        // SYNTHOS-092: fp_owner occupies GS offset 48 (the asm
+        // accessors hardcode it; the 088 lesson — byte stores
+        // clobbering padding — does not apply, this is a full
+        // aligned u64 inside the slot).
+        assert_eq!(core::mem::offset_of!(PerCpuData, fp_owner), 48);
+        assert!(core::mem::size_of::<PerCpuData>() >= 56);
     }
 
     #[kani::proof]

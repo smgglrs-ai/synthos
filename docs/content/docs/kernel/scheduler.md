@@ -360,6 +360,44 @@ asserts composition with a bounded boot-storm tolerance
 kernel-work margin; see `scripts/test-rt-deadlines.sh` and
 audit §10.8).
 
+## FPU/SIMD context state (SYNTHOS-092)
+
+The context switch saves and restores the floating-point/SIMD
+register file per process, eagerly. `catalyst/src/fpu.rs` probes
+the save mechanism at boot (XSAVE with a CPUID leaf 0xD-sized
+area, XSAVEOPT when reported; FXSAVE fallback with a 512-byte
+area on CPUs without CPUID.01H.ECX[26] -- QEMU's default qemu64
+CPU model is the standing example), clears CR0.EM/TS (the FPU is
+always live -- no #NM trap gate), sets CR4.OSFXSR/OSXSAVE and
+XCR0 = x87|SSE|AVX per CPU, and captures the canonical init
+state (`fninit` + `ldmxcsr 0x1F80`) once into a template that
+seeds every fresh area.
+
+Each process owns one identity-mapped frame (the `xsave_area` in
+its `ProcessEntry`): allocated and template-seeded at spawn
+(spawn fails closed when the allocator is exhausted), freed at
+`reclaim_dead_slot`, and carried through migration
+(`MigrationRecord` v2). The kernel itself never touches the FP
+register file -- the target disables all FP/SIMD codegen
+(`-mmx,-sse,...,+soft-float`) -- so the handover in
+`perform_context_switch` (the one switch-in funnel) is sound:
+save the outgoing owner's live file into its area, restore the
+incoming process's state, and name the new owner in the per-CPU
+GS slot `fp_owner`. `update_context` also saves the owner's file
+alongside the integer context, closing the block-then-idle and
+migrate-out windows; the funnel save repeats this idempotently.
+
+The gauntlet (`scripts/test-fpu-context.sh`,
+`examples/isolation/fpu_test`) runs two FP-using processes
+interleaved under timer and block preemption -- each holding
+evolving private values in `xmm0..xmm3` -- across two QEMU CPU
+models (FXSAVE and XSAVE paths), plus mechanism assertions via
+INFO 0x47 (mode, area size, save/restore counters, areas
+allocated). The pre-fix baseline run showed the fresh-process
+init-state leak is visible under QEMU on both CPU models (the
+worker's entry `xmm0..3` read back the parent's magic), making
+the gate red->green under QEMU as well as on real hardware.
+
 ## Formally verified properties
 
 The TLA+ `Scheduler.tla` specification verifies:

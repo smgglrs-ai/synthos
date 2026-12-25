@@ -233,7 +233,10 @@ pub fn unlock_channels() {
 /// replacement image must keep the layout stable or bump the
 /// version; checked at intake).
 pub const MIGRATION_MAGIC: u64 = 0x4D494752_50524F31; // "MIGRPRO1"
-pub const MIGRATION_VERSION: u32 = 1;
+/// SYNTHOS-092: version 2 adds the xsave_area field (the FPU/SIMD
+/// context area rides the record; pre-092 records are refused by
+/// the version check instead of misreading the tail).
+pub const MIGRATION_VERSION: u32 = 2;
 
 /// The migration record — the authority's snapshot of a process
 /// detached from cell 0, consumed by the replacement image's
@@ -301,6 +304,11 @@ pub struct MigrationRecord {
     /// Mandatory security label (bitfield — carried; the label
     /// ARRAY is per-cell, the new image re-installs the value).
     pub security_label: u64,
+    /// SYNTHOS-092: the FPU/SIMD save area's physical address
+    /// (0 = none carried; the intake allocates a fresh one). The
+    /// frame transfers ownership with the process like
+    /// kernel_stack_base above. Added at record version 2.
+    pub xsave_area: u64,
 }
 
 fn migration_ptr() -> &'static mut MigrationRecord {

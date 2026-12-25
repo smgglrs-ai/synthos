@@ -89,6 +89,7 @@ pub fn migrate_process(pid: u64) -> Result<(), &'static str> {
     slot.kernel_stack_base = record.kernel_stack_base;
     slot.allocated_frames = record.allocated_frames;
     slot.security_label = record.security_label;
+    slot.xsave_area = record.xsave_area;
     crate::shared_region::migration_seal(slot);
 
     log_info!("MIGRATION: process ");

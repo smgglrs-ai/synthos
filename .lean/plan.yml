@@ -18,6 +18,12 @@ items:
     effort: L
     depends_on: ['SYNTHOS-085']
 
+  - id: "SYNTHOS-092"
+    title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
+    status: in_progress
+    priority: high
+    effort: M
+
   - id: "SYNTHOS-094"
     title: "Wire the Tier-0 changed-harnesses gate into CI (0.67-compatible mode)"
     status: in_progress
@@ -31,12 +37,6 @@ items:
     priority: medium
     effort: XL
     depends_on: ['SYNTHOS-082']
-
-  - id: "SYNTHOS-092"
-    title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
-    status: planned
-    priority: high
-    effort: M
 
   - id: "SYNTHOS-084"
     title: "Multi-arch port: aarch64 bring-up (generic timer, GICv3, MMU)"

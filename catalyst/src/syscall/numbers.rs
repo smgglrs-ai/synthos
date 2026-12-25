@@ -106,6 +106,11 @@ pub const INFO_REQUEST_MMIO: u64 = 0x43;
 pub const INFO_REQUEST_MSIX: u64 = 0x44;
 pub const INFO_PCI_CONFIG_READ: u64 = 0x48;
 pub const INFO_PCI_BAR_SIZE: u64 = 0x49;
+/// SYNTHOS-092: FPU/SIMD context discipline readout (the 092
+/// gauntlet's mechanism assertion). arg2 = user buffer for five
+/// u64s: mode, area_size, save_count, restore_count,
+/// areas_allocated. Read-only, ungated.
+pub const INFO_FPU_STATS: u64 = 0x47;
 
 /// Display (0x50-0x5F)
 pub const INFO_GET_FRAMEBUFFER: u64 = 0x50;

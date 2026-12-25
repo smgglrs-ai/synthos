@@ -61,6 +61,7 @@ mod scheduler;
 mod rt;  // SYNTHOS-082: hard real-time EDF core
 mod topology;  // SYNTHOS-083: CPU speed-class table (heterogeneous RT)
 mod context;  // Process context switching
+mod fpu;  // SYNTHOS-092: FPU/SIMD context save/restore
 mod loader;
 mod manifest;
 mod syscall;
@@ -289,6 +290,14 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
 
     let phys_mem_offset = boot_info.physical_memory_offset.unwrap_or(0);
     unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
+
+    // SYNTHOS-092: FPU/SIMD discipline — probe the save mechanism,
+    // enable it on this CPU, size the per-process area, and capture
+    // the canonical init template. Must precede smp::start_aps (APs
+    // apply per_cpu_enable against the mode decided here) and the
+    // first user dispatch (perform_context_switch restores from
+    // areas seeded by the template).
+    fpu::init();
 
     vma::init();
     ipc::init();
