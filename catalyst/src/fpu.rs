@@ -106,9 +106,19 @@ const MXCSR_INIT: u32 = 0x1F80;
 /// baseline keeps the smallest correct set — extending is a
 /// one-line change here plus a re-sized area).
 fn xcr0_value() -> u64 {
-    let leaf1 = core::arch::x86_64::__cpuid(1);
+    xcr0_from_cpuid_ecx(core::arch::x86_64::__cpuid(1).ecx)
+}
+
+/// Pure decision core of the XCR0 request (the tick_quantum_step
+/// extraction precedent): the CPUID reach is inline asm Kani cannot
+/// model — the first tier-0 battery run (2026-12-25) left
+/// verify_xcr0_pairs_x87_sse UNDETERMINED-as-FAILED on it — so the
+/// harness asserts the pairing property over this pure function of
+/// a symbolic ECX; xcr0_value anchors the delegation with the real
+/// CPUID (the boot gauntlet exercises it live).
+fn xcr0_from_cpuid_ecx(ecx: u32) -> u64 {
     let mut xcr0 = 0x3; // x87 | SSE
-    if leaf1.ecx & (1 << 28) != 0 {
+    if ecx & (1 << 28) != 0 {
         xcr0 |= 1 << 2; // AVX
     }
     xcr0
@@ -474,7 +484,12 @@ mod verification {
     /// architectural constraint for any CPUID ECX value.
     #[kani::proof]
     fn verify_xcr0_pairs_x87_sse() {
-        let xcr0 = xcr0_value();
+        // Symbolic CPUID.01H.ECX (re-scope 2026-12-25): calling
+        // xcr0_value() here reaches the real __cpuid asm, which Kani
+        // cannot model (UNDETERMINED -> FAILED in the first battery
+        // run) — the pure core carries the same property.
+        let ecx: u32 = kani::any();
+        let xcr0 = xcr0_from_cpuid_ecx(ecx);
         assert_eq!(xcr0 & 0x3, 0x3);
     }
 
