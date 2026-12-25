@@ -7,22 +7,24 @@ files:
   "./bootloader-uefi-verify/src/lib.rs": {kani: 10, verus: 0}
   "./catalyst/src/ap_trampoline.rs": {kani: 10, verus: 0}
   "./catalyst/src/boot.rs": {kani: 17, verus: 0}
-  "./catalyst/src/capabilities.rs": {kani: 22, verus: 0}
+  "./catalyst/src/cell_protocol.rs": {kani: 1, verus: 0}
   "./catalyst/src/compiler_builtins.rs": {kani: 16, verus: 0}
   "./catalyst/src/context.rs": {kani: 7, verus: 0}
   "./catalyst/src/getrandom_impl.rs": {kani: 2, verus: 0}
   "./catalyst/src/interrupts.rs": {kani: 35, verus: 0}
-  "./catalyst/src/ipc.rs": {kani: 32, verus: 0}
+  "./catalyst/src/ipc.rs": {kani: 37, verus: 0}
   "./catalyst/src/kprint.rs": {kani: 12, verus: 0}
+  "./catalyst/src/loader/cell_image.rs": {kani: 3, verus: 0}
   "./catalyst/src/loader/polymer.rs": {kani: 13, verus: 0}
   "./catalyst/src/main.rs": {kani: 16, verus: 0}
   "./catalyst/src/manifest.rs": {kani: 11, verus: 0}
-  "./catalyst/src/memory.rs": {kani: 29, verus: 0}
+  "./catalyst/src/memory.rs": {kani: 34, verus: 0}
   "./catalyst/src/paging.rs": {kani: 30, verus: 0}
   "./catalyst/src/per_cpu.rs": {kani: 6, verus: 0}
+  "./catalyst/src/rt.rs": {kani: 11, verus: 0}
   "./catalyst/src/scheduler.rs": {kani: 74, verus: 0}
   "./catalyst/src/serial.rs": {kani: 4, verus: 0}
-  "./catalyst/src/smp.rs": {kani: 11, verus: 0}
+  "./catalyst/src/smp.rs": {kani: 12, verus: 0}
   "./catalyst/src/syscall/capability_syscalls.rs": {kani: 12, verus: 0}
   "./catalyst/src/syscall/handler.rs": {kani: 27, verus: 0}
   "./catalyst/src/syscall/integration_verification.rs": {kani: 11, verus: 0}
@@ -34,8 +36,9 @@ files:
   "./catalyst-verified/src/activations.rs": {kani: 9, verus: 0}
   "./catalyst-verified/src/allocator.rs": {kani: 15, verus: 4}
   "./catalyst-verified/src/capabilities.rs": {kani: 10, verus: 18}
+  "./catalyst-verified/src/cell_protocol.rs": {kani: 2, verus: 15}
   "./catalyst-verified/src/compartment.rs": {kani: 6, verus: 6}
-  "./catalyst-verified/src/compositor.rs": {kani: 18, verus: 7}
+  "./catalyst-verified/src/compositor.rs": {kani: 18, verus: 8}
   "./catalyst-verified/src/console.rs": {kani: 22, verus: 0}
   "./catalyst-verified/src/ctp_protocol.rs": {kani: 9, verus: 8}
   "./catalyst-verified/src/framebuffer.rs": {kani: 5, verus: 0}
@@ -47,16 +50,17 @@ files:
   "./catalyst-verified/src/irq_forward.rs": {kani: 5, verus: 2}
   "./catalyst-verified/src/memory.rs": {kani: 12, verus: 0}
   "./catalyst-verified/src/operators_fast.rs": {kani: 5, verus: 0}
-  "./catalyst-verified/src/operators_i8.rs": {kani: 6, verus: 2}
+  "./catalyst-verified/src/operators_i8.rs": {kani: 6, verus: 5}
   "./catalyst-verified/src/operators.rs": {kani: 9, verus: 3}
   "./catalyst-verified/src/paging.rs": {kani: 30, verus: 11}
   "./catalyst-verified/src/ramfs.rs": {kani: 8, verus: 8}
+  "./catalyst-verified/src/rt_model.rs": {kani: 0, verus: 29}
   "./catalyst-verified/src/service_graph.rs": {kani: 5, verus: 9}
   "./catalyst-verified/src/service_registry.rs": {kani: 5, verus: 7}
   "./catalyst-verified/src/shared_memory.rs": {kani: 11, verus: 6}
   "./catalyst-verified/src/size_class_allocator.rs": {kani: 11, verus: 5}
   "./catalyst-verified/src/spawn.rs": {kani: 4, verus: 0}
-  "./catalyst-verified/src/tensor.rs": {kani: 8, verus: 4}
+  "./catalyst-verified/src/tensor.rs": {kani: 8, verus: 5}
   "./catalyst-verified/src/typed_pool.rs": {kani: 12, verus: 9}
   "./catalyst-verified/src/types.rs": {kani: 23, verus: 16}
   "./catalyst-verified/src/unsafe_patterns.rs": {kani: 31, verus: 12}
@@ -159,7 +163,7 @@ files:
   "./interfaces/src/boot_info.rs": {kani: 14, verus: 0}
   "./libdatapath/src/arp.rs": {kani: 9, verus: 0}
   "./libdatapath/src/checksum_offload.rs": {kani: 6, verus: 0}
-  "./libdatapath/src/config.rs": {kani: 26, verus: 0}
+  "./libdatapath/src/config.rs": {kani: 28, verus: 0}
   "./libdatapath/src/conntrack.rs": {kani: 9, verus: 0}
   "./libdatapath/src/fib.rs": {kani: 26, verus: 0}
   "./libdatapath/src/filter.rs": {kani: 9, verus: 0}
@@ -174,11 +178,13 @@ files:
   "./libdatapath/src/nat.rs": {kani: 25, verus: 0}
   "./libdatapath/src/ndp.rs": {kani: 13, verus: 0}
   "./libdatapath/src/rate_limit.rs": {kani: 5, verus: 0}
+  "./libdatapath/src/redirect.rs": {kani: 8, verus: 0}
   "./libdatapath/src/rewrite.rs": {kani: 8, verus: 0}
-  "./libdatapath/src/router.rs": {kani: 76, verus: 0}
+  "./libdatapath/src/router.rs": {kani: 83, verus: 0}
   "./libdatapath/src/srv6.rs": {kani: 8, verus: 0}
   "./libdatapath/src/vlan.rs": {kani: 18, verus: 0}
   "./libdatapath/src/vxlan.rs": {kani: 7, verus: 0}
+  "./libsynthos/src/admission.rs": {kani: 7, verus: 0}
   "./libsynthos/src/ipc.rs": {kani: 5, verus: 0}
   "./libsynthos/src/net.rs": {kani: 9, verus: 0}
   "./libsynthos/src/policy.rs": {kani: 10, verus: 0}
@@ -186,7 +192,11 @@ files:
   "./libsynthos/src/types.rs": {kani: 9, verus: 0}
   "./polymer-format/src/verify.rs": {kani: 6, verus: 0}
   "./polymer-format-verify/src/lib.rs": {kani: 6, verus: 0}
+  "./verus-verified/src/admission.rs": {kani: 0, verus: 10}
   "./verus-verified/src/allocator.rs": {kani: 0, verus: 11}
+  "./verus-verified/src/cell_protocol.rs": {kani: 0, verus: 15}
   "./verus-verified/src/compositor.rs": {kani: 0, verus: 4}
   "./verus-verified/src/memory.rs": {kani: 0, verus: 19}
+  "./verus-verified/src/rt_model.rs": {kani: 0, verus: 29}
+  "./verus-verified/src/service_registry.rs": {kani: 0, verus: 8}
   "./verus-verified/src/tensor.rs": {kani: 0, verus: 5}
