@@ -124,7 +124,8 @@ pub fn alloc_slice<T>(count: usize) -> Option<&'static mut [T]> {
     let size = count * core::mem::size_of::<T>();
     // align_of is always a power of two — REQUIRED for the mask math
     // below. The old `.max(size_of)` invented non-pow2 "alignments"
-    // for large entries (ProcessEntry ~6KB), making
+    // for large entries (ProcessEntry ~1.2KB — the old "~6KB" claim
+    // was wrong, measured 1232 bytes on e46652d), making
     // `(cur + align - 1) & !(align - 1)` produce garbage offsets and
     // overlapping allocations (host: SIGSEGV in the region write;
     // Kani did not fault on the unaligned/overlapping writes — the
