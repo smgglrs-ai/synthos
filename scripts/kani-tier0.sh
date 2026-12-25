@@ -119,7 +119,11 @@ extract_harnesses() {
 }
 
 # TIER0_DEFERRED — the KANI_COMPAT=0.67 skip list (see header).
-# Criterion: harnesses that cannot fit the per-commit CI budget.
+# Criterion: harnesses that cannot fit the per-commit CI budget —
+# VT-class giants AND asm-barrier harnesses (unrunnable-by-
+# construction at any budget: the proof path crosses real inline
+# asm, Kani aborts UNDETERMINED; the extraction fix is owed on
+# the tracking issue, issue #6).
 # Every entry is MEASURED (Kani 0.69, fishtank, the sweep-070 tree —
 # the runaway-audit top-20 VT table, docs/content/docs/verification/
 # runaway-audit.md): each is >=400 s VT, and the top-20 class is 91%
@@ -148,6 +152,8 @@ TIER0_DEFERRED[verify_block_sets_state]="measured VT 543s under Kani 0.69 (top-2
 TIER0_DEFERRED[verify_unblock_sets_state]="measured VT 543s under Kani 0.69 (top-20 #19; SSA/model size)"
 TIER0_DEFERRED[verify_receive_returns_none_on_empty_queue]="measured VT 402s under Kani 0.69 (top-20 #20; SSA/model size)"
 TIER0_DEFERRED[verify_multiple_process_registration]="structural giant — excluded from default sweeps (SAT memory: 32G and 48G caps both watchdog-killed it; needs >=64G solo; SYNTHOS-093 cfg(kani)-slim re-scope pending)"
+TIER0_DEFERRED[verify_getpid_returns_valid_pid]="asm-barrier harness — the proof path crosses syscall::invoke's real asm!(syscall) (Kani aborts UNDETERMINED); unrunnable-by-construction at ANY budget, extraction fix owed (#6); proven pre-existing: identical 2-verified/2-failed verdict at main e46652d and the fpu-context tip (2026-12-25 direct runs, ~/synthos-sweep-logs/fpu-tier1-20261225-A.log)"
+TIER0_DEFERRED[verify_debug_print_valid_message]="asm-barrier harness — the proof path crosses syscall::invoke's real asm!(syscall) (Kani aborts UNDETERMINED); unrunnable-by-construction at ANY budget, extraction fix owed (#6); proven pre-existing: identical 2-verified/2-failed verdict at main e46652d and the fpu-context tip (2026-12-25 direct runs, ~/synthos-sweep-logs/fpu-tier1-20261225-A.log)"
 
 # SKIP-table hygiene (tempura pattern): a stale entry — a harness
 # renamed or deleted in-tree — would rot the table silently. Refuse
