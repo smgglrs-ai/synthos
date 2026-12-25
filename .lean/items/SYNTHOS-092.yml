@@ -78,3 +78,15 @@ notes: |
     Kani arms (fpu.rs + per_cpu.rs + scheduler.rs touched-file
     harnesses — the 092 battery) deferred to fishtank per the
     standing laptop ban. Real-HW validation rides SYNTHOS-071.
+
+  - 2026-12-25: THE PENDING KANI ARM RAN (fishtank finishing sweep,
+    0.69, capped): the fpu.rs/per_cpu.rs battery first went 10/11 —
+    verify_xcr0_pairs_x87_sse UNDETERMINED-as-FAILED reaching real
+    __cpuid inline asm (a harness defect, not a kernel bug; its own
+    doc promised symbolic ECX). Fixed per the tick_quantum_step
+    precedent (pure core xcr0_from_cpuid_ecx + kani::any() ECX,
+    commit 4c6e4fb): 11/11 verified, Tier 0: PASS. Remaining for
+    done: the merge round's tier-1 battery (scheduler.rs 74 +
+    handler.rs 27 + main.rs 16 + smp.rs 12 + libsynthos/process.rs 4
+    — 137 harnesses) and the real-HW gauntlet (SYNTHOS-071). Full
+    record: smgglrs-ai/synthos#1 comment 8066786845.
