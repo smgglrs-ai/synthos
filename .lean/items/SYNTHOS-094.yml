@@ -35,12 +35,27 @@ description: |
     follow-up, deliberately not this change.
 
   REMAINING (blocks done):
-  1. Live validation on fishtank (fishtank-cpu was claimed by the
-     dashi #1 probe all night): the 0.67-binary multi---harness
-     run + the compat-mode e2e smoke. Exact commands recorded in
-     the issue #3 comments. Documentary evidence from the
-     kani-0.67.0 tag source already covers the arg shapes
-     (harnesses: Vec<String> + the check_multiple_harnesses parse
-     test; substring filters; --default-unwind/--ignore-global-asm).
+  1. RESOLVED (2026-12-25, the fishtank finishing sweep): live
+     validation ran under the org cap — (a) the 0.67-binary
+     multi---harness probe rc=0, accumulation live-confirmed
+     (2/2 libdatapath harnesses verified); (c) both dry-run
+     re-proofs (14 DEFERRED w/ reasons on 59dade3~1; bogus-ref
+     fail-closed); (b) the compat-mode e2e via the wrapper FAILED
+     CLOSED rc=1 on FIVE real pre-existing mainline reds (the
+     unmerged synthos-runaway-audit branch's unwind annotations:
+     ipv4::checksum/ipv6::read_addr unwinding assertions, and
+     cv verify_activations_totality NaN) — the wiring's honest-red
+     semantics demonstrated end-to-end; not a wiring defect.
+     Honest gap: the run-path skip-list deferral wasn't exercised
+     by (b)'s changed set (no catalyst files in the cross-branch
+     diff); dry-run resolution is proven, CI's first .rs-touching
+     catalyst push exercises the run path. Full record:
+     smgglrs-ai/synthos#3 comment 8067123103.
   2. The merge decision (master's; records the 0.69 adoption as
-     the SYNTHOS-090 ladder follow-up).
+     the SYNTHOS-090 ladder follow-up). Merge-order note: the
+     audit branch (annotations) must merge before the
+     changed-harnesses gate can go green on cross-branch-scale
+     diffs; mpr-rescope (093) updates this branch's
+     TIER0_DEFERRED[verify_multiple_process_registration] reason
+     text at merge (it now COMPLETES at sweep budgets, 57m/32G,
+     but stays deferred for the CI 12G budget).

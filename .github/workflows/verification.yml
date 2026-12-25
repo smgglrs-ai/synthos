@@ -260,6 +260,17 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
 
+      # catalyst's build.rs panics without examples/hello*.elf, which are
+      # generated (untracked) — the same pre-step build-test and the tier-0
+      # gate carry. This is the root-cause fix for the unit-tests job redding
+      # at ~1m37s on every fresh checkout (run 51438581469; smgglrs-ai/synthos#4).
+      - name: Build example ELFs (catalyst build.rs inputs)
+        run: |
+          cd examples
+          cargo build --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/hello_user hello_user.elf
+          as hello.s -o hello.elf
+
       - name: Run unit tests
         run: ./scripts/run-tests.sh
 
