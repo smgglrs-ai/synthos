@@ -9,14 +9,17 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# NOTE (2026-12-23): the tier cadence (docs/VERIFICATION_TIERS.md,
-# scripts/kani-tier0.sh / kani-tier1.sh / kani-tier2.sh) is NOT wired
-# here yet. The tier wrappers require the Kani 0.69 feature set
-# (--harness-timeout, --jobs) validated against the source build the
-# sweeps use, while the kani-verification job below pins
-# kani-verifier@0.67.0. Deciding the CI Kani version (0.67-compatible
-# tier-0 mode vs the SYNTHOS-090 refresh to 0.69) is tracked in
-# smgglrs-ai/synthos#3 — do not add a tier-0 job without resolving it.
+# NOTE (2026-12-24): the tier cadence (docs/VERIFICATION_TIERS.md,
+# scripts/kani-tier0.sh / kani-tier1.sh / kani-tier2.sh) is wired at
+# Tier 0: the tier0-changed-harnesses job below runs the per-commit
+# gate in 0.67-COMPATIBLE mode (KANI_COMPAT=0.67 — no
+# --harness-timeout; heavy-harness deferral via the in-repo skip
+# list in scripts/kani-tier0.sh, reported loudly per harness). The
+# authoritative gate remains the kani-verification full sweep
+# below. Decision record: smgglrs-ai/synthos#3. Adopting Kani 0.69
+# in CI (restoring --harness-timeout as the dynamic deferral
+# mechanism, retiring the skip list) is the SYNTHOS-090
+# toolchain-refresh follow-up — deliberately not this change.
 
 jobs:
   kani-verification:
@@ -71,6 +74,108 @@ jobs:
         with:
           name: kani-verification-results
           path: kani-output.log
+
+  # Tier 0 — the per-commit changed-file gate (issue smgglrs-ai/synthos#3).
+  # Build + host tests + the Kani harnesses defined in the CHANGED
+  # FILES, minutes-scale. Runs in 0.67-COMPATIBLE mode against the
+  # same kani-verifier@0.67.0 pin as the kani-verification job:
+  # KANI_COMPAT=0.67 omits --harness-timeout (parseable on 0.67 but
+  # its classic-path semantics are unvalidated — the 091 flag
+  # archaeology) and defers the known heavy harnesses via the
+  # scripts/kani-tier0.sh skip list — loudly, never silently. The
+  # full sweep below stays the authoritative gate; adopting 0.69
+  # (which validates the dynamic timeout and can retire the skip
+  # list) is the SYNTHOS-090 ladder.
+  tier0-changed-harnesses:
+    name: Tier 0 — Changed-File Harnesses
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2026-12-21
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier@0.67.0
+          cargo kani setup
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+
+      # catalyst's build.rs panics without examples/hello*.elf, which
+      # are generated (untracked) — same pre-step as build-test; the
+      # tier-0 gate's `cargo build --workspace` + host tests need it.
+      - name: Build example ELFs (catalyst build.rs inputs)
+        run: |
+          cd examples
+          cargo build --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/hello_user hello_user.elf
+          as hello.s -o hello.elf
+
+      - name: Resolve tier-0 base ref (fail closed)
+        run: |
+          set -euo pipefail
+          # PRs diff against the PR base sha; pushes against the
+          # previous tip (github.event.before); origin/main is the
+          # fallback (first push / rewritten history). A base that
+          # resolves to nothing would enumerate nothing — a vacuous
+          # pass — so an unresolvable base FAILS the job instead.
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            BASE='${{ github.event.pull_request.base.sha }}'
+          else
+            BASE='${{ github.event.before }}'
+          fi
+          # all-zero SHA (branch creation / force-push): no previous tip
+          if [ -n "$BASE" ] && printf '%s' "$BASE" | grep -qE '^0+$'; then
+            BASE=""
+          fi
+          # checkout only fetches the event ref — make the fallback
+          # ref exist for every event shape (best-effort).
+          git fetch --no-tags origin main:refs/remotes/origin/main >/dev/null 2>&1 || true
+          if [ -n "$BASE" ] && git rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null 2>&1; then
+            echo "tier0 base: $BASE (event)"
+          elif git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null 2>&1; then
+            BASE=$(git rev-parse refs/remotes/origin/main)
+            echo "tier0 base: $BASE (origin/main fallback)"
+          else
+            echo "tier0: no resolvable base (event base missing, origin/main unavailable) — failing closed" >&2
+            exit 1
+          fi
+          echo "TIER0_BASE=$BASE" >> "$GITHUB_ENV"
+
+      - name: Run tier-0 gate
+        run: |
+          set -o pipefail
+          echo "::group::Tier 0: build + host tests + changed-file harnesses"
+          # TIER0_MEM_LIMIT=12G: the GH runner has 16G; the known
+          # giants are skip-listed, so a watchdog breach here is an
+          # UNKNOWN giant and the gate fails closed (honestly red).
+          KANI_COMPAT=0.67 TIER0_MEM_LIMIT=12G \
+            ./scripts/kani-tier0.sh --base "$TIER0_BASE" 2>&1 | tee tier0-output.log
+          echo "::endgroup::"
+
+      - name: Upload tier-0 results
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier0-verification-results
+          path: tier0-output.log
 
   tla-verification:
     name: TLA+ Model Checking
@@ -154,6 +259,17 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
+
+      # catalyst's build.rs panics without examples/hello*.elf, which are
+      # generated (untracked) — the same pre-step build-test and the tier-0
+      # gate carry. This is the root-cause fix for the unit-tests job redding
+      # at ~1m37s on every fresh checkout (run 51438581469; smgglrs-ai/synthos#4).
+      - name: Build example ELFs (catalyst build.rs inputs)
+        run: |
+          cd examples
+          cargo build --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/hello_user hello_user.elf
+          as hello.s -o hello.elf
 
       - name: Run unit tests
         run: ./scripts/run-tests.sh
@@ -249,7 +365,7 @@ jobs:
   verification-summary:
     name: Verification Summary
     runs-on: ubuntu-latest
-    needs: [kani-verification, tla-verification, unit-tests, build-test]
+    needs: [kani-verification, tla-verification, unit-tests, build-test, tier0-changed-harnesses]
     if: always()
     steps:
       - name: Download all artifacts
@@ -271,6 +387,17 @@ jobs:
           SPEC_COUNT=$(ls tla-verification-results/*-output.log 2>/dev/null | wc -l)
           SPEC_PASS=$(grep -l "Model checking completed. No error" tla-verification-results/*-output.log 2>/dev/null | wc -l)
           echo "- **$SPEC_PASS / $SPEC_COUNT specs verified**" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+
+          echo "## Tier 0 — Changed-File Harnesses" >> $GITHUB_STEP_SUMMARY
+          if [ -f tier0-verification-results/tier0-output.log ]; then
+            DEFERRED_COUNT=$(grep -c "DEFERRED (recorded, not run at Tier 0)" tier0-verification-results/tier0-output.log || true)
+            if grep -q "^=== Tier 0: PASS" tier0-verification-results/tier0-output.log; then
+              echo "- **PASS** — changed-file harnesses verified ($DEFERRED_COUNT heavy harness(es) deferred to Tier 1 / the full sweep)" >> $GITHUB_STEP_SUMMARY
+            else
+              echo "- **FAIL** — see the Tier 0 job log" >> $GITHUB_STEP_SUMMARY
+            fi
+          fi
           echo "" >> $GITHUB_STEP_SUMMARY
 
           echo "## Boot Test" >> $GITHUB_STEP_SUMMARY

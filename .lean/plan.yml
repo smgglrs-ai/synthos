@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 8 active items
+# 9 active items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -17,6 +17,13 @@ items:
     priority: high
     effort: L
     depends_on: ['SYNTHOS-085']
+
+  - id: "SYNTHOS-094"
+    title: "Wire the Tier-0 changed-harnesses gate into CI (0.67-compatible mode)"
+    status: in_progress
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-091']
 
   - id: "SYNTHOS-083"
     title: "Heterogeneous-core hard RT: speed-normalized admission and capability sets"
