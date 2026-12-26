@@ -140,16 +140,46 @@ impl ResourceLimits {
 
 // --- Intent Enforcement Manifest (Phase 26) ---
 
+// SYNTHOS-093 (cfg(kani) slim, 2026-12-25): these in-memory arrays
+// are the dominant mass of the kernel's ProcessEntry (ProcessManifest
+// = 712 of its 1232 bytes, measured on main e46652d) and the SAT
+// phase of verify_multiple_process_registration dies on that width
+// (50G+ RSS at capacity 9, both 32G and 48G caps watchdog-killed it
+// — a structural giant). NO Kani harness reaches manifest-parsing or
+// -validation code (grepped 2026-12-25: catalyst/manifest.rs loops
+// are count-bounded against these consts; polymer-format-verify,
+// bootloader-uefi-verify, harness-stubs, libsynthos and libdatapath
+// carry zero manifest references), so under Kani the model sees
+// bounded 1-element instances through identical code paths. Host
+// tests (cfg(test)) and the real kernel keep the full capacities.
+#[cfg(not(kani))]
 pub const MAX_MANIFEST_IPC_TARGETS: usize = 16;
+#[cfg(kani)]
+pub const MAX_MANIFEST_IPC_TARGETS: usize = 1;
+
+#[cfg(not(kani))]
 pub const MAX_MANIFEST_CAP_TYPES: usize = 8;
+#[cfg(kani)]
+pub const MAX_MANIFEST_CAP_TYPES: usize = 1;
+
+#[cfg(not(kani))]
 pub const MAX_MANIFEST_SERVICES: usize = 8;
+#[cfg(kani)]
+pub const MAX_MANIFEST_SERVICES: usize = 1;
 
 pub const MANIFEST_FLAG_PRIVILEGED: u16 = 0x0001;
 pub const MANIFEST_FLAG_SESSION_INDEPENDENT: u16 = 0x0002;
 pub const MANIFEST_FLAG_HAS_SERVICE_GRAPH: u16 = 0x0004;
 
+#[cfg(not(kani))]
 pub const MAX_SERVICE_REQUIRES: usize = 8;
+#[cfg(kani)]
+pub const MAX_SERVICE_REQUIRES: usize = 1;
+
+#[cfg(not(kani))]
 pub const MAX_SERVICE_WANTS: usize = 4;
+#[cfg(kani)]
+pub const MAX_SERVICE_WANTS: usize = 1;
 
 pub const MANIFEST_DIR_SEND: u8 = 0x01;
 pub const MANIFEST_DIR_RECEIVE: u8 = 0x02;

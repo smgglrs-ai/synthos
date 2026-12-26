@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 84 completed items
+# 85 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -552,4 +552,10 @@ Known limitations:
     priority: high
     effort: M
     depends_on: ['SYNTHOS-090']
+
+  - id: "SYNTHOS-093"
+    title: "verify_multiple_process_registration: cfg(kani)-slim ProcessEntry structural re-scope"
+    status: done
+    priority: medium
+    effort: S
 

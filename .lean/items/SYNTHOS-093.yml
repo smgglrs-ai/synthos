@@ -1,6 +1,6 @@
 id: "SYNTHOS-093"
 title: "verify_multiple_process_registration: cfg(kani)-slim ProcessEntry structural re-scope"
-status: planned
+status: done
 priority: medium
 effort: S
 component: catalyst Kani harnesses (scheduler registration property)
@@ -43,3 +43,4 @@ notes: |
     2c70bcb "queued for" promise is an actual tracked item.
     Priority medium: coverage is partially held by the sibling
     cluster; this is debt burn-down, not an open hole.
+  - 2026-12-25: RE-SCOPE LANDED AND ACCEPTED (branch mpr-rescope from main e46652d). Measurement first: ProcessEntry is 1232 bytes (host probe), NOT the recorded ~6KB; Option<ProcessManifest> = 712 of it (58%), wait_events sources 160 (13%). The slim: polymer-format MAX_MANIFEST_*/MAX_SERVICE_* 16/8/8/8/4 -> 1/1/1/1/1 and catalyst MAX_WAIT_SOURCES 8 -> 2 under cfg(kani) — the established const-shrink pattern, ZERO use-site changes; no Kani harness repo-wide reaches manifest or wait_events code (grepped: polymer-format-verify duplicates sources without depending on the crate; bootloader-uefi-verify/harness-stubs/libsynthos/libdatapath carry zero manifest references). cfg(kani) ProcessEntry = 528-536 bytes (2.3x cut, assert-bracket measured); program expression 285,707 -> 119,711 steps, sliced assignments 228,393 -> 94,236, VCC structure unchanged (5,113/360 — same property). Acceptance (fishtank, Kani 0.69, solo, niced, capped): 16G cap kills it at 24m34s/17.5GB (still far deeper than the fat model ever got); 32G/40m window cut at 20.7GB still solving; 32G/75m **SUCCESSFUL — 57m17s, peak 31.9GB, decision procedure 3,374s, rc=0** (logs ~/synthos-sweep-logs/mpr-slim-acceptance*). Sibling no-flip proof: 13/13 with_capacity(8)-cluster harnesses SUCCESSFUL under 16G. Verdict: ACCEPTED at sweep-budget scale — rejoins the default sweep set as the repo heaviest harness (~57m VT / ~32G); stays on the CI tier-0 skip list (16G kills it — that list is for CI-budget-class giants; its reason text should be updated at the tier0-ci merge). kernel_tables.rs ~6KB claim corrected in-tree.

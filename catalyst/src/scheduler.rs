@@ -95,7 +95,17 @@ impl ProcessContext {
 const AGING_THRESHOLD: usize = 50;
 
 /// Maximum event sources per wait_events call
+///
+/// SYNTHOS-093 (cfg(kani) slim, 2026-12-25): the sources array is the
+/// second-largest mass in ProcessEntry (160 of 1232 bytes). No Kani
+/// harness reaches the wait_events syscall paths (wait_syscalls.rs
+/// carries no harnesses; the count validation rejects anything above
+/// this bound), so under Kani the model carries a bounded 2-source
+/// instance through identical code. Host tests and the kernel keep 8.
+#[cfg(not(kani))]
 pub const MAX_WAIT_SOURCES: usize = 8;
+#[cfg(kani)]
+pub const MAX_WAIT_SOURCES: usize = 2;
 
 /// An event source kind for wait_events
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4417,6 +4427,18 @@ mod verification {
     // of the zeroing model — the same class as the sibling
     // with_capacity(8) scheduler harnesses, which complete.
     // Zeroing: 9 iterations; registration loop: 8; queue ops O(8).
+    //
+    // SYNTHOS-093 RE-SCOPE (2026-12-25): even at capacity 9 the SAT
+    // phase OOM'd CBMC (50G+ RSS; 32G and 48G solo caps both
+    // watchdog-killed it after ~70m — audit-mpr-r3 log). The residual
+    // width driver is ProcessEntry itself: 1232 bytes, 58% of it the
+    // Option<ProcessManifest> payload and 13% the wait_events sources
+    // array. Both are now cfg(kani)-slimmed at the TYPE level
+    // (polymer-format MAX_MANIFEST_* 1-element instances;
+    // MAX_WAIT_SOURCES 2) — no harness reaches manifest or
+    // wait_events code, so the property is asserted over the same
+    // code paths with a bounded-instance model, the established
+    // sibling-cluster pattern.
     #[kani::unwind(12)]
     fn verify_multiple_process_registration() {
         let mut sched = Scheduler::with_capacity(9);

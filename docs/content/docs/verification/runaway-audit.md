@@ -46,7 +46,7 @@ This is the payoff of soundness: the vacuous baseline never checked these.
 | 10 | `kprint::verify_print_u64_buffer_size` | unwinding assertion (20-digit loop) | `#[kani::unwind(21)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
 | 11 | `loader::polymer::verify_load_error_uniqueness` | unwinding assertion (11-variant loop) | `#[kani::unwind(13)]` (2adf786) | **SUCCESSFUL** 2 s (audit run) |
 | 12 | `main_harnesses::verify_print_str_iteration` | unwinding assertion (symbolic-100 byte loop) | `#[kani::unwind(102)]` (2adf786) | **SUCCESSFUL** 1 s (audit run) |
-| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) → **re-scoped on this branch** (capacity 9, `unwind(12)`) | **excluded from sweeps — the re-scope OOMs at 32 G and 48 G** (structural giant; see below) |
+| 13 | `scheduler::verify_multiple_process_registration` | unwinding assertion (16-entry zeroing) | `#[kani::unwind(32)]` (2adf786) → **re-scoped on this branch** (capacity 9, `unwind(12)`) | **type-slim re-scope (SYNTHOS-093, 2026-12-25): SUCCESSFUL — the harness completes and rejoins the default sweep set** — see below |
 | 14 | `syscall::ipc_syscalls::verify_call_reply_data_packing` | unwinding assertion (56-byte zero-check loop) | **NEW**: `#[kani::unwind(57)]` (this branch) | **SUCCESSFUL** 3 s (audit run) |
 | 15 | `smp::verify_init_ipi_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: harness claim was wrong — the canonical INIT *assert* 0x4500 is EDGE-triggered; claim corrected to `trigger == 0` | **SUCCESSFUL** 1 s (audit run) |
 | 16 | `smp::verify_init_deassert_encoding` | **FUNCTIONAL**: `trigger == 1` failed | **NEW**: **kernel bug** — INIT *deassert* was sent edge-triggered (0x0500); SDM 8.4.4.1 requires LEVEL (0x8500) or the target APIC can miss the deassert. `send_init_ipi` fixed; harness constant updated | **SUCCESSFUL** 2 s (audit run) |
@@ -82,13 +82,33 @@ every time. The wall is SAT-phase memory: the ~6 KB `ProcessEntry` payload × 9 
 drives cadical's clause database past 53 GB even at minimal capacity. This is a
 *structural* giant — neither annotation nor capacity re-scoping tames it.
 
-**Disposition**: `verify_multiple_process_registration` is excluded from default
-sweep budgets (it would die under any per-harness sweep cap) and queued for a
-*structural* re-scope — cfg(kani)-shrinking the `ProcessEntry` payload the same way
-the `MAX_*` consts are shrunk (bounded-instance trade, the established house
-pattern). Until then it needs a dedicated ≥64 G solo run. The 082 registration
-property is partially covered in-sweep by the sibling `with_capacity(8)` scheduler
-cluster, which completes soundly.
+**Disposition (updated 2026-12-25, SYNTHOS-093)**: the structural re-scope
+LANDED — not by cfg-guarding fields out of `ProcessEntry`, but by slimming the
+two fat TYPES it carries, under `cfg(kani)`, at the array-bound consts (the
+established house pattern):
+
+- `polymer-format` `MAX_MANIFEST_*` / `MAX_SERVICE_*`: 16/8/8/8/4 → 1/1/1/1/1
+  (the `Option<ProcessManifest>` payload was **712 of the measured 1232 bytes**
+  of `ProcessEntry` — the old "~6 KB" claim in kernel_tables.rs was wrong and
+  is corrected in-tree). No Kani harness anywhere reaches manifest-parsing or
+  -validation code (grepped: polymer-format-verify duplicates sources and does
+  not depend on the crate; bootloader-uefi-verify, harness-stubs, libsynthos,
+  libdatapath carry zero manifest references), so the bounded instance asserts
+  the same properties over identical code paths.
+- `catalyst` `MAX_WAIT_SOURCES`: 8 → 2 (the `wait_events` sources array, 160
+  bytes; no harness reaches the wait_events syscall paths).
+
+Result: the cfg(kani) `ProcessEntry` is **528–536 bytes (measured by assert
+bracket, was 1232)** — a 2.3× width cut; the program expression dropped
+285,707 → 119,711 steps and sliced assignments 228,393 → 94,236 with the VCC
+structure unchanged (5,113 VCCs, 360 after simplification — the property is
+the same). Acceptance (fishtank, Kani 0.69, solo, niced, capped):
+SUCCESSFUL — the harness completes and rejoins the default sweep set — 57 m 17 s wall under the 32 G solo (sweep-budget class; the -j3/64G sweep absorbs it as its heaviest member) cap, peak 31.9 GB (decision procedure 3,374 s).
+The 16 G tier-0 budget still kills it (24 m 34 s at 17.5 GB — far deeper
+than the fat model ever got, but over) — it stays on the CI tier-0 skip
+list; at sweep budget scale the verdict above governs its sweep-set
+membership. The 082 registration property keeps its partial in-sweep cover
+from the sibling `with_capacity(8)` cluster regardless.
 
 The INIT-IPI finding (#16) is the first functional kernel bug a Kani sweep has caught
 in this project: benign under QEMU (which ignores trigger mode for INIT), potentially
