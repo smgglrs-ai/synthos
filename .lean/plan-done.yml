@@ -1,5 +1,5 @@
 # GENERATED — do not edit. Source of truth: .lean/items/*.yml
-# 85 completed items
+# 87 completed items
 # Regenerate: bash ~/.claude/lean/scripts/generate-plan.sh
 
 version: 1
@@ -553,9 +553,22 @@ Known limitations:
     effort: M
     depends_on: ['SYNTHOS-090']
 
+  - id: "SYNTHOS-092"
+    title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
+    status: done
+    priority: high
+    effort: M
+
   - id: "SYNTHOS-093"
     title: "verify_multiple_process_registration: cfg(kani)-slim ProcessEntry structural re-scope"
     status: done
     priority: medium
     effort: S
+
+  - id: "SYNTHOS-094"
+    title: "Wire the Tier-0 changed-harnesses gate into CI (0.67-compatible mode)"
+    status: done
+    priority: high
+    effort: M
+    depends_on: ['SYNTHOS-091']
 

@@ -1,6 +1,6 @@
 id: "SYNTHOS-092"
 title: "FPU/SIMD context-switch state: per-process xsave area + CR0.TS discipline (red-team gap)"
-status: in_progress
+status: done
 priority: high
 effort: M
 component: catalyst kernel (context switch + scheduler)
@@ -90,3 +90,24 @@ notes: |
     handler.rs 27 + main.rs 16 + smp.rs 12 + libsynthos/process.rs 4
     — 137 harnesses) and the real-HW gauntlet (SYNTHOS-071). Full
     record: smgglrs-ai/synthos#1 comment 8066786845.
+
+  - 2026-12-26: DONE — the merge round's STEP 2 (owner-sequenced on
+    #3, issuecomment-8073418737). The owed tier-1 battery ran in full
+    at the fpu-context tip cf15093 (fishtank, Kani 0.69, capped; logs
+    ~/synthos-sweep-logs/fpu-tier1-20261225-*): ALL-VERDICTED — 128/130
+    unique names verified across 132 slots (134 FQN verdicts), all 13
+    scheduler giants green (F/G/H batches; no giant pairing is safe at
+    this tip — solo SAT peaks 23.9G; the F/G watchdog kills at 16.8G/
+    29.5G are the recorded evidence), zero fpu-context regressions;
+    the 2 non-green are the pre-existing asm-barrier pair (identical
+    on main e46652d by direct run — issue #6, extraction fix owed,
+    interim-skip-listed at bddc3f8); MPR deferred with its measured
+    reason. The 137 of the sequencing comment reconciles to 133
+    (144 changed-file harnesses = 11 tier-0 arm + 133 this round).
+    Merged to main at e0f1442; post-merge CI: Unit Tests PASS 2m58s,
+    debt-gate PASS, tier-0 job red on the pre-existing #7 CI-toolchain
+    defect (kani-0.67's bundled rustc 1.93 vs x86_64@0.16.0-rc.0 MSRV
+    1.98 — first CI catalyst compile, latent since dd4ed6b; NOT an fpu
+    regression). Issue #1 closed with the full account
+    (issuecomment-8078630869 + the close note). Real-HW validation
+    rides SYNTHOS-071 as the item always recorded.

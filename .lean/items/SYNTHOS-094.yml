@@ -1,6 +1,6 @@
 id: "SYNTHOS-094"
 title: "Wire the Tier-0 changed-harnesses gate into CI (0.67-compatible mode)"
-status: in_progress
+status: done
 priority: high
 effort: M
 component: CI + verification tooling
@@ -59,3 +59,25 @@ description: |
      TIER0_DEFERRED[verify_multiple_process_registration] reason
      text at merge (it now COMPLETES at sweep budgets, 57m/32G,
      but stays deferred for the CI 12G budget).
+
+  - 2026-12-26: DONE — merged to main via PR #5 (ea0e063, the
+    owner-sequenced STEP 1 on #3, issuecomment-8073418737) together
+    with the unit-tests example-ELF pre-step (#4, a9e4164). The
+    audit-branch merge-order note resolved pre-merge (67e01d7/82b4375
+    ancestry-verified on main). The MPR reason-text sync landed at
+    1f7b9fc (with the 093 merge at 9a8710d). Debt-gate baseline
+    refreshed twice this round (04b12ed the capabilities->cell_protocol
+    drift; 1f7b9fc covers fpu.rs). First live CI runs: the wiring's
+    nothing-to-do path PASS (44s, the PR #5 merge push), the run-path
+    skip-list deferral exercised LIVE on the SYNTHOS-092 merge push
+    (16 harnesses DEFERRED loudly with measured reasons incl. the 2
+    new asm-barrier entries; libsynthos's 2 run-harnesses green) — the
+    last-remaining validation gap closed. NEW FOLLOW-UP (blocks the
+    gate's catalyst compile path until fixed): issue #7 —
+    kani-verifier@0.67's bundled analysis toolchain (rustc
+    1.93-nightly) trips the x86_64@0.16.0-rc.0 MSRV gate (catalyst's
+    dep since dd4ed6b; the repo pin is 1.103-nightly) — latent on
+    every main push since dd4ed6b, first exposed by the 092 merge
+    push; the 0.69 adoption (SYNTHOS-090) or an x86_64 pin-back owns
+    the fix. A secondary unexplained rc=143 (libsynthos run exit
+    after green verdicts) is recorded on #7.
