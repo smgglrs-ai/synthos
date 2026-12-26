@@ -151,7 +151,7 @@ TIER0_DEFERRED[verify_block_clears_current]="measured VT 550s under Kani 0.69 (t
 TIER0_DEFERRED[verify_block_sets_state]="measured VT 543s under Kani 0.69 (top-20 #18; SSA/model size)"
 TIER0_DEFERRED[verify_unblock_sets_state]="measured VT 543s under Kani 0.69 (top-20 #19; SSA/model size)"
 TIER0_DEFERRED[verify_receive_returns_none_on_empty_queue]="measured VT 402s under Kani 0.69 (top-20 #20; SSA/model size)"
-TIER0_DEFERRED[verify_multiple_process_registration]="structural giant — excluded from default sweeps (SAT memory: 32G and 48G caps both watchdog-killed it; needs >=64G solo; SYNTHOS-093 cfg(kani)-slim re-scope pending)"
+TIER0_DEFERRED[verify_multiple_process_registration]="structural giant — the SYNTHOS-093 cfg(kani)-slim model COMPLETES at 57m17s wall / 31.9G peak (sweep-budget-class; fat model never completed: 32G/48G watchdog kills) but the CI tier-0 budget still kills the slim model (16G: 24m34s / 17.5G) — the authoritative sweep owns it"
 TIER0_DEFERRED[verify_getpid_returns_valid_pid]="asm-barrier harness — the proof path crosses syscall::invoke's real asm!(syscall) (Kani aborts UNDETERMINED); unrunnable-by-construction at ANY budget, extraction fix owed (#6); proven pre-existing: identical 2-verified/2-failed verdict at main e46652d and the fpu-context tip (2026-12-25 direct runs, ~/synthos-sweep-logs/fpu-tier1-20261225-A.log)"
 TIER0_DEFERRED[verify_debug_print_valid_message]="asm-barrier harness — the proof path crosses syscall::invoke's real asm!(syscall) (Kani aborts UNDETERMINED); unrunnable-by-construction at ANY budget, extraction fix owed (#6); proven pre-existing: identical 2-verified/2-failed verdict at main e46652d and the fpu-context tip (2026-12-25 direct runs, ~/synthos-sweep-logs/fpu-tier1-20261225-A.log)"
 

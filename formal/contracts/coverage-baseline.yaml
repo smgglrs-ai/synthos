@@ -10,6 +10,7 @@ files:
   "./catalyst/src/cell_protocol.rs": {kani: 1, verus: 0}
   "./catalyst/src/compiler_builtins.rs": {kani: 16, verus: 0}
   "./catalyst/src/context.rs": {kani: 7, verus: 0}
+  "./catalyst/src/fpu.rs": {kani: 5, verus: 0}
   "./catalyst/src/getrandom_impl.rs": {kani: 2, verus: 0}
   "./catalyst/src/interrupts.rs": {kani: 35, verus: 0}
   "./catalyst/src/ipc.rs": {kani: 37, verus: 0}
