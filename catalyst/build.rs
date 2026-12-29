@@ -84,19 +84,18 @@ fn find_polymer_link(project_root: &Path) -> PathBuf {
         // (CARGO_ENCODED_RUSTFLAGS, TARGET, ...). Without stripping
         // them, the host-tool build inherits the kernel's rustflags
         // (--cfg getrandom_backend="custom") and target context,
-        // breaking the link. RUSTUP_TOOLCHAIN must also go: the shim
-        // exports it for the whole process tree, and it overrides
-        // tools/polymer-link/rust-toolchain.toml (stable) — without
-        // this, the root workspace's [unstable] build-std applies to
-        // the host tool and produces duplicate lang items.
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_RUSTFLAGS")
-        .env_remove("RUSTFLAGS")
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .env_remove("TARGET")
-        .env_remove("HOST")
-        .env_remove("CARGO_MAKEFLAGS")
-        .env_remove("CARGO_TARGET_DIR")
+        // breaking the link. The env is SCRUBBED ENTIRELY rather than
+        // stripped piecemeal: `cargo clippy` leaks its driver through
+        // the whole process tree (RUSTC, RUSTC_WORKSPACE_WRAPPER, ...)
+        // and every missed variable means the host tool COMPILES WITH
+        // CLIPPY — inheriting the outer -D warnings and failing the
+        // workspace build from inside a build script (the 52558373756
+        // lesson: 9 polymer-link lint errors mid-build.rs). The nested
+        // build needs only a clean host context: PATH (the cargo
+        // shim) and HOME (rustup/cargo state).
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", std::env::var_os("HOME").unwrap_or_default())
         .status()
         .expect("Failed to build polymer-link");
 
