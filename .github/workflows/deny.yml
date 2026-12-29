@@ -1,0 +1,54 @@
+# cargo-deny supply-chain gate (org #5's rung, adopted in the org #9
+# dependency versions sweep).
+#
+# Calls the org's reusable workflow (smgglrs-ai/.github/.github/workflows/
+# cargo-deny.yml@v5 — v5 adds the submodules input this repo needs: the
+# graph resolves catalyst -> catalyst-verified -> verus_builtin et al.,
+# path deps into the third_party/verus submodule) with the SHARED DEFAULT
+# policy (no `config` input): the 2026-12-29 sweep cleared EVERY advisory
+# on the --all-features graph with fixes, leaving ZERO tracked exceptions —
+#   - fips204 0.4.6 -> 0.5.2 (RUSTSEC-2026-0682/0707, vulnerabilities)
+#   - heapless 0.9.3 -> 0.9.4 (RUSTSEC-2026-0574..0582, nine unsound)
+#   - spin yanked pins cleared (0.12.0 -> 0.12.3; the 0.9.x copy died
+#     with the postcard elimination)
+#   - postcard ELIMINATED (dead dep; took heapless 0.7 + atomic-polyfill
+#     + spin 0.9 + hash32 0.2 with it — the unmaintained advisory needed
+#     no ignore at all)
+#   - the 7 wildcard path deps versioned; polymer-format + libdatapath
+#     licensed
+# If a future round must record an exception, copy the shared default to
+# deny.toml in-tree with one tracked, commented entry per the protocol —
+# never blanket-ignore.
+#
+# FAIL-CLOSED: any advisory/ban/license/source violation fails the job.
+# An UNRUN gate is a vacuous pass — this job runs on every push to main
+# and every PR.
+name: cargo-deny Supply-Chain Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# The reusable workflow declares no concurrency group of its own, so this
+# caller owns it without deadlock risk (the kani-matrix @v2 lesson: never
+# duplicate the callee's group name).
+concurrency:
+  group: deny-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deny:
+    uses: smgglrs-ai/.github/.github/workflows/cargo-deny.yml@v5
+    with:
+      # The verus submodule crates are path deps into third_party/ — the
+      # graph needs the submodule present to resolve, same as every other
+      # job in this repo's CI.
+      submodules: recursive
+      # No `config` input: the shared default policy. No `policy-ref`
+      # override: its default (v5) IS this call's pin. No `arguments`
+      # override: the default --all-features gates the maximal graph.
+      command: check advisories bans licenses sources
