@@ -76,12 +76,22 @@ jobs:
       - name: Pre-build polymer-link (catalyst's build.rs dependency)
         # catalyst's build.rs runs polymer-link on its example inputs;
         # pre-building avoids its nested cargo build entirely (the
-        # verification.yml build-test pattern). build.rs also strips
-        # RUSTC from the nested build now — both layers guard the
+        # verification.yml build-test pattern). build.rs also strips RUSTC
+        # from the nested build now — both layers guard the
         # host tool against clippy-driver leakage.
         run: |
           cd tools/polymer-link
           cargo build --release
+      - name: Build example ELFs (catalyst build.rs inputs)
+        # build.rs generates hello.poly from these ELFs and panics on
+        # their absence — the verification.yml pattern (both kani and
+        # build-test pre-build them; the 52595827318 lesson: a fresh
+        # cache has no prebuilt artifacts).
+        run: |
+          cd examples
+          cargo build --release --target x86_64-unknown-none
+          cp target/x86_64-unknown-none/release/hello_user hello_user.elf
+          as hello.s -o hello.elf
       - name: clippy -D warnings (build-std custom target via .cargo/config.toml)
         # The recorded classes (needless_range_loop,
         # declare_interior_mutable_const, too_many_arguments) are
