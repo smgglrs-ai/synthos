@@ -101,8 +101,8 @@ fn report(parent: ProcessId, msg: &[u8]) {
 fn spin() {
     let mut acc: u64 = 0;
     for i in 0..SPIN_ITERS {
-        acc = acc
-            .wrapping_add(unsafe { core::ptr::read_volatile(&i as *const usize as *const u64) });
+        acc =
+            acc.wrapping_add(unsafe { core::ptr::read_volatile(&i as *const usize as *const u64) });
     }
     if acc == u64::MAX {
         process::debug_print(b"").ok();
@@ -175,10 +175,14 @@ pub extern "C" fn _start() -> ! {
 
         let mut vals = [[0u64; 2]; 4];
         fp_capture(&mut vals);
-        if vals[0][0] != CHILD_TAG || vals[0][1] != 0
-            || vals[1][0] != CHILD_TAG || vals[1][1] != 1
-            || vals[2][0] != CHILD_TAG || vals[2][1] != 2
-            || vals[3][0] != expected_lo || vals[3][1] != expected_hi
+        if vals[0][0] != CHILD_TAG
+            || vals[0][1] != 0
+            || vals[1][0] != CHILD_TAG
+            || vals[1][1] != 1
+            || vals[2][0] != CHILD_TAG
+            || vals[2][1] != 2
+            || vals[3][0] != expected_lo
+            || vals[3][1] != expected_hi
         {
             process::debug_print(b"FPU_FAIL:worker_xmm_corrupted\n").ok();
             report(parent, b"FPU_FAIL:worker_xmm_corrupted");

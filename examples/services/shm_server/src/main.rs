@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, memory, capabilities, services, ProcessId};
+use libsynthos::{capabilities, ipc, memory, process, services, ProcessId};
 
 const MAX_REGIONS: usize = 8;
 const SHM_SERVER_VADDR_START: usize = 0xA0_0000;
@@ -32,7 +32,14 @@ struct ShmRegion {
 
 impl ShmRegion {
     const fn empty() -> Self {
-        ShmRegion { phys_base: 0, num_pages: 0, owner: 0, refcount: 0, cap_idx: 0, active: false }
+        ShmRegion {
+            phys_base: 0,
+            num_pages: 0,
+            owner: 0,
+            refcount: 0,
+            cap_idx: 0,
+            active: false,
+        }
     }
 }
 
@@ -46,9 +53,7 @@ fn handle_create(sender_pid: u64, num_pages: u8) -> [u8; 8] {
     }
 
     // Find free region slot
-    let slot_idx = unsafe {
-        REGIONS.iter().position(|r| !r.active)
-    };
+    let slot_idx = unsafe { REGIONS.iter().position(|r| !r.active) };
     let slot_idx = match slot_idx {
         Some(i) => i,
         None => return reply_error(),
@@ -61,7 +66,9 @@ fn handle_create(sender_pid: u64, num_pages: u8) -> [u8; 8] {
         Err(_) => return reply_error(),
     };
 
-    unsafe { NEXT_VADDR += num_pages as usize * PAGE_SIZE; }
+    unsafe {
+        NEXT_VADDR += num_pages as usize * PAGE_SIZE;
+    }
 
     let handle = unsafe {
         let h = NEXT_HANDLE;
@@ -95,7 +102,9 @@ fn handle_create(sender_pid: u64, num_pages: u8) -> [u8; 8] {
 fn handle_attach(sender_pid: u64, perms: u8, handle: u32) -> [u8; 8] {
     // Find region by handle (handle = NEXT_HANDLE at creation time, so handle-1 is offset from first)
     let region_idx = unsafe {
-        REGIONS.iter().position(|r| r.active && find_handle(r, handle))
+        REGIONS
+            .iter()
+            .position(|r| r.active && find_handle(r, handle))
     };
 
     // Since handles are monotonic and we store them implicitly, look up by handle value
@@ -119,7 +128,9 @@ fn handle_attach(sender_pid: u64, perms: u8, handle: u32) -> [u8; 8] {
         }
     };
 
-    unsafe { REGIONS[slot].refcount += 1; }
+    unsafe {
+        REGIONS[slot].refcount += 1;
+    }
 
     process::debug_print(b"[SHM-SRV] Attached client\n").ok();
 
@@ -191,11 +202,19 @@ fn find_region_by_handle(handle: u32) -> Option<usize> {
     // For simplicity, store handle in a field... but we don't have one.
     // Instead, use a simple mapping: handle maps to array index directly.
     // Handle 1 → slot 0, handle 2 → slot 1, etc.
-    if handle == 0 { return None; }
+    if handle == 0 {
+        return None;
+    }
     let idx = (handle - 1) as usize;
-    if idx >= MAX_REGIONS { return None; }
+    if idx >= MAX_REGIONS {
+        return None;
+    }
     unsafe {
-        if REGIONS[idx].active { Some(idx) } else { None }
+        if REGIONS[idx].active {
+            Some(idx)
+        } else {
+            None
+        }
     }
 }
 
@@ -248,5 +267,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SHM-SRV] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -75,10 +75,19 @@ unsafe impl Pod for SqEntry {}
 impl SqEntry {
     const fn zeroed() -> Self {
         SqEntry {
-            cdw0: 0, nsid: 0, cdw2: 0, cdw3: 0,
-            mptr: 0, prp1: 0, prp2: 0,
-            cdw10: 0, cdw11: 0, cdw12: 0,
-            cdw13: 0, cdw14: 0, cdw15: 0,
+            cdw0: 0,
+            nsid: 0,
+            cdw2: 0,
+            cdw3: 0,
+            mptr: 0,
+            prp1: 0,
+            prp2: 0,
+            cdw10: 0,
+            cdw11: 0,
+            cdw12: 0,
+            cdw13: 0,
+            cdw14: 0,
+            cdw15: 0,
         }
     }
 
@@ -149,22 +158,28 @@ impl NvmeController {
         }
 
         let asq = DmaBuffer::allocate(unsafe { ASQ_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: ASQ alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: ASQ alloc\n");
+            process::exit(1);
         });
         let acq = DmaBuffer::allocate(unsafe { ACQ_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: ACQ alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: ACQ alloc\n");
+            process::exit(1);
         });
         let iosq = DmaBuffer::allocate(unsafe { IOSQ_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: IOSQ alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: IOSQ alloc\n");
+            process::exit(1);
         });
         let iocq = DmaBuffer::allocate(unsafe { IOCQ_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: IOCQ alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: IOCQ alloc\n");
+            process::exit(1);
         });
         let data = DmaBuffer::allocate(unsafe { DATA_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: data alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: data alloc\n");
+            process::exit(1);
         });
         let identify = DmaBuffer::allocate(unsafe { IDENTIFY_VADDR }, 1).unwrap_or_else(|_| {
-            print::str(b"[BLK] FAIL: identify alloc\n"); process::exit(1);
+            print::str(b"[BLK] FAIL: identify alloc\n");
+            process::exit(1);
         });
 
         // Disable controller
@@ -178,11 +193,14 @@ impl NvmeController {
         regs.write64(REG_ACQ, acq.paddr());
 
         // Enable controller
-        let cc_val = CC_EN | CC_CSS_NVM | CC_MPS_4K | CC_AMS_RR | CC_SHN_NONE
-            | CC_IOSQES_6 | CC_IOCQES_4;
+        let cc_val =
+            CC_EN | CC_CSS_NVM | CC_MPS_4K | CC_AMS_RR | CC_SHN_NONE | CC_IOSQES_6 | CC_IOCQES_4;
         regs.write32(REG_CC, cc_val);
 
-        if regs.poll32(REG_CSTS, CSTS_RDY, CSTS_RDY, 1_000_000).is_err() {
+        if regs
+            .poll32(REG_CSTS, CSTS_RDY, CSTS_RDY, 1_000_000)
+            .is_err()
+        {
             print::str(b"[BLK] FAIL: controller not ready\n");
             process::exit(1);
         }
@@ -224,7 +242,9 @@ impl NvmeController {
         print::str(b"[BLK] Controller identified: SN=");
         for i in 4..24 {
             let b: u8 = identify.read_val(i);
-            if b == 0 || b == b' ' { break; }
+            if b == 0 || b == b' ' {
+                break;
+            }
             process::debug_print(&[b]).ok();
         }
         print::str(b"\n");
@@ -325,13 +345,16 @@ impl NvmeController {
         let idx = self.admin_sq_tail as usize;
         self.asq.write_val(idx * SQ_ENTRY_SIZE, cmd);
         self.admin_sq_tail = (self.admin_sq_tail + 1) % ADMIN_QUEUE_SIZE;
-        self.regs.write32(self.sq_doorbell_offset(0), self.admin_sq_tail as u32);
+        self.regs
+            .write32(self.sq_doorbell_offset(0), self.admin_sq_tail as u32);
         cid
     }
 
     fn wait_admin_completion(&mut self, _cid: u16) -> Result<CqEntry, u16> {
         for _ in 0..1_000_000 {
-            let entry: CqEntry = self.acq.read_val(self.admin_cq_head as usize * CQ_ENTRY_SIZE);
+            let entry: CqEntry = self
+                .acq
+                .read_val(self.admin_cq_head as usize * CQ_ENTRY_SIZE);
 
             let phase = (entry.status_phase & 1) != 0;
             if phase == self.admin_cq_phase {
@@ -340,9 +363,12 @@ impl NvmeController {
                 if self.admin_cq_head == 0 {
                     self.admin_cq_phase = !self.admin_cq_phase;
                 }
-                self.regs.write32(self.cq_doorbell_offset(0), self.admin_cq_head as u32);
+                self.regs
+                    .write32(self.cq_doorbell_offset(0), self.admin_cq_head as u32);
 
-                if status != 0 { return Err(status); }
+                if status != 0 {
+                    return Err(status);
+                }
                 return Ok(entry);
             }
             core::hint::spin_loop();
@@ -360,7 +386,8 @@ impl NvmeController {
         let idx = self.io_sq_tail as usize;
         self.iosq.write_val(idx * SQ_ENTRY_SIZE, cmd);
         self.io_sq_tail = (self.io_sq_tail + 1) % IO_QUEUE_SIZE;
-        self.regs.write32(self.sq_doorbell_offset(1), self.io_sq_tail as u32);
+        self.regs
+            .write32(self.sq_doorbell_offset(1), self.io_sq_tail as u32);
         cid
     }
 
@@ -375,9 +402,12 @@ impl NvmeController {
                 if self.io_cq_head == 0 {
                     self.io_cq_phase = !self.io_cq_phase;
                 }
-                self.regs.write32(self.cq_doorbell_offset(1), self.io_cq_head as u32);
+                self.regs
+                    .write32(self.cq_doorbell_offset(1), self.io_cq_head as u32);
 
-                if status != 0 { return Err(status); }
+                if status != 0 {
+                    return Err(status);
+                }
                 return Ok(entry);
             }
             core::hint::spin_loop();

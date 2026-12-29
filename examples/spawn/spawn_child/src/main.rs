@@ -17,5 +17,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SPAWN-CHILD] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -497,7 +497,10 @@ mod verification {
         let idx = size_class_index(size).unwrap();
         assert!(SIZE_CLASSES[idx] >= size, "class must be >= requested size");
         if idx > 0 {
-            assert!(SIZE_CLASSES[idx - 1] < size, "must be smallest fitting class");
+            assert!(
+                SIZE_CLASSES[idx - 1] < size,
+                "must be smallest fitting class"
+            );
         }
     }
 
@@ -658,7 +661,10 @@ mod verification {
     fn verify_large_alloc_independent() {
         let mut alloc = SizeClassAllocatorModel::new(4);
 
-        assert!(alloc.alloc(5000).is_none(), "size > 4096 must return None in model");
+        assert!(
+            alloc.alloc(5000).is_none(),
+            "size > 4096 must return None in model"
+        );
 
         if let Some(a1) = alloc.alloc(64) {
             assert_eq!(alloc.total_allocated(), 1);

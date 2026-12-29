@@ -10,19 +10,19 @@
 //!
 //! See docs/SYSCALL_DESIGN.md for complete specification.
 
-pub mod numbers;
-pub mod handler;
-pub mod tss;
-pub mod ipc_syscalls;
-pub mod memory_syscalls;
 pub mod capability_syscalls;
-pub mod io_syscalls;
-pub mod irq_syscalls;
-pub mod process_syscalls;
 pub mod fs_syscalls;
-pub mod wait_syscalls;
-pub mod rt_syscalls;
+pub mod handler;
 pub mod integration_verification;
+pub mod io_syscalls;
+pub mod ipc_syscalls;
+pub mod irq_syscalls;
+pub mod memory_syscalls;
+pub mod numbers;
+pub mod process_syscalls;
+pub mod rt_syscalls;
+pub mod tss;
+pub mod wait_syscalls;
 
 pub use handler::init_syscall_stack;
 pub use handler::set_syscall_stack_top;

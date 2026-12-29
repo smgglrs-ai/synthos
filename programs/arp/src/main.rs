@@ -5,13 +5,15 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print};
 use libsynthos::net::NetClient;
+use libsynthos::{print, process};
 
 fn print_ip(ip: &[u8; 4]) {
     for i in 0..4 {
         print::u64(ip[i] as u64);
-        if i < 3 { process::debug_print(b".").ok(); }
+        if i < 3 {
+            process::debug_print(b".").ok();
+        }
     }
 }
 
@@ -21,7 +23,9 @@ fn print_mac(mac: &[u8; 6]) {
         let lo = mac[i] & 0x0F;
         let hex = |n: u8| if n < 10 { b'0' + n } else { b'a' + n - 10 };
         process::debug_print(&[hex(hi), hex(lo)]).ok();
-        if i < 5 { process::debug_print(b":").ok(); }
+        if i < 5 {
+            process::debug_print(b":").ok();
+        }
     }
 }
 
@@ -39,7 +43,9 @@ pub extern "C" fn _start() -> ! {
         Ok(entries) => {
             let mut count = 0u32;
             for (ip, mac, valid) in &entries {
-                if !valid { continue; }
+                if !valid {
+                    continue;
+                }
                 print_ip(ip);
                 print::str(b" at ");
                 print_mac(mac);
@@ -64,5 +70,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"arp: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

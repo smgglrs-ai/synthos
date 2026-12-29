@@ -18,7 +18,10 @@ fn main() {
         std::process::exit(1);
     }
 
-    println!("Creating bootloader 0.11 disk image for: {}", kernel_path.display());
+    println!(
+        "Creating bootloader 0.11 disk image for: {}",
+        kernel_path.display()
+    );
 
     // Create disk image using bootloader 0.11
     match create_disk_image(&kernel_path) {
@@ -53,7 +56,10 @@ fn create_disk_image(kernel_path: &PathBuf) -> Result<PathBuf, Box<dyn std::erro
 
     builder.create_bios_image(&disk_path)?;
 
-    println!("Disk image size: {} bytes", std::fs::metadata(&disk_path)?.len());
+    println!(
+        "Disk image size: {} bytes",
+        std::fs::metadata(&disk_path)?.len()
+    );
 
     Ok(disk_path)
 }

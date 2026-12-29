@@ -23,7 +23,12 @@ impl Cell {
     }
 
     pub const fn styled(ch: u8, fg: Rgb, bg: Rgb, underline: bool) -> Self {
-        Self { ch, fg, bg, underline }
+        Self {
+            ch,
+            fg,
+            bg,
+            underline,
+        }
     }
 }
 
@@ -131,15 +136,18 @@ impl Grid {
                 }
                 0x09 => {
                     let next = (self.cursor_col + 8) & !7;
-                    self.cursor_col = if next >= self.cols { self.cols - 1 } else { next };
+                    self.cursor_col = if next >= self.cols {
+                        self.cols - 1
+                    } else {
+                        next
+                    };
                 }
                 0x20..=0x7E => {
                     if self.cursor_col >= self.cols {
                         self.cursor_col = 0;
                         self.advance_row();
                     }
-                    self.cells[self.cursor_row][self.cursor_col] =
-                        Cell::styled(ch, fg, bg, ul);
+                    self.cells[self.cursor_row][self.cursor_col] = Cell::styled(ch, fg, bg, ul);
                     self.dirty[self.cursor_row] = true;
                     self.cursor_col += 1;
                 }
@@ -148,8 +156,15 @@ impl Grid {
         }
     }
 
-    pub fn write_styled_at(&mut self, col: u16, row: u16,
-                           fg: Rgb, bg: Rgb, flags: u8, text: &[u8]) {
+    pub fn write_styled_at(
+        &mut self,
+        col: u16,
+        row: u16,
+        fg: Rgb,
+        bg: Rgb,
+        flags: u8,
+        text: &[u8],
+    ) {
         let r = (row as usize).min(self.rows.saturating_sub(1));
         let mut c = (col as usize).min(self.cols.saturating_sub(1));
         let ul = flags & crate::protocol::STYLE_UNDERLINE != 0;
@@ -165,7 +180,9 @@ impl Grid {
             fg
         };
         for &ch in text {
-            if c >= self.cols { break; }
+            if c >= self.cols {
+                break;
+            }
             if ch >= 0x20 && ch <= 0x7E {
                 self.cells[r][c] = Cell::styled(ch, eff_fg, bg, ul);
                 c += 1;
@@ -194,12 +211,10 @@ impl Grid {
                 self.cursor_row = self.cursor_row.saturating_sub(n);
             }
             crate::protocol::DIR_DOWN => {
-                self.cursor_row = (self.cursor_row + n)
-                    .min(self.rows.saturating_sub(1));
+                self.cursor_row = (self.cursor_row + n).min(self.rows.saturating_sub(1));
             }
             crate::protocol::DIR_RIGHT => {
-                self.cursor_col = (self.cursor_col + n)
-                    .min(self.cols.saturating_sub(1));
+                self.cursor_col = (self.cursor_col + n).min(self.cols.saturating_sub(1));
             }
             crate::protocol::DIR_LEFT => {
                 self.cursor_col = self.cursor_col.saturating_sub(n);
@@ -255,8 +270,7 @@ impl Grid {
         }
     }
 
-    pub fn fill(&mut self, col: u16, row: u16, w: u16, h: u16,
-                ch: u8, fg: Rgb, bg: Rgb) {
+    pub fn fill(&mut self, col: u16, row: u16, w: u16, h: u16, ch: u8, fg: Rgb, bg: Rgb) {
         let r0 = (row as usize).min(self.rows);
         let c0 = (col as usize).min(self.cols);
         let r1 = (r0 + h as usize).min(self.rows);

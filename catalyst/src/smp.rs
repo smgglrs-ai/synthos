@@ -78,10 +78,7 @@ pub fn start_aps() {
         core::arch::asm!("mov {}, cr3", out(reg) kernel_cr3, options(nomem, nostack));
     }
     unsafe {
-        core::ptr::write_volatile(
-            ap_trampoline::DATA_KERNEL_CR3 as *mut u64,
-            kernel_cr3,
-        );
+        core::ptr::write_volatile(ap_trampoline::DATA_KERNEL_CR3 as *mut u64, kernel_cr3);
         core::ptr::write_volatile(
             ap_trampoline::DATA_KERNEL_ENTRY as *mut u64,
             ap_entry as *const () as u64,
@@ -190,8 +187,7 @@ pub fn start_one_ap(cpu_index: usize, apic_id: u8, apic_virt: usize) {
     // region — but the badboot negative control hangs at
     // ap_init's top BEFORE the counter moves, so the wait must
     // still time out to let the stability gate fire).
-    let wait_cap: u32 = if crate::loader::cell_image::staged()
-        || crate::rotation::rollback_armed()
+    let wait_cap: u32 = if crate::loader::cell_image::staged() || crate::rotation::rollback_armed()
     {
         5000
     } else {
@@ -375,9 +371,7 @@ extern "C" fn ap_init(cpu_id: u64) -> ! {
         }
     }
 
-    let apic_id = acpi::get_cpu_info(cpu_idx)
-        .map(|c| c.apic_id)
-        .unwrap_or(0);
+    let apic_id = acpi::get_cpu_info(cpu_idx).map(|c| c.apic_id).unwrap_or(0);
 
     // Per-CPU data and GS base (sets this CPU's cell from the
     // static topology)
@@ -599,7 +593,8 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
         log_info!("CELL 1: load engaged (interrupts dark until release)\n\r");
         // Monotonic token (never collides with a stale ack from
         // an earlier dark round — the request slot resets to 0).
-        let token = crate::shared_region::dark_seq().fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
+        let token =
+            crate::shared_region::dark_seq().fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
         crate::shared_region::dark().store(token, core::sync::atomic::Ordering::Release);
         ack_dark_self(token);
         let _ = crate::cell_protocol::send(
@@ -614,9 +609,7 @@ fn service_cell_command(m: catalyst_verified::cell_protocol::CellMessage) {
             }
             // Belt: consume the channel release too (the
             // authority sends it after clearing the flag).
-            if let Some(r) = crate::cell_protocol::try_receive(
-                crate::cell_protocol::CH_COMMANDS,
-            ) {
+            if let Some(r) = crate::cell_protocol::try_receive(crate::cell_protocol::CH_COMMANDS) {
                 if r.kind == crate::cell_protocol::KIND_RELEASE {
                     break;
                 }
@@ -862,10 +855,10 @@ mod verification {
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
-        assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
-        assert_eq!(trigger, 0);       // edge (bit 15 clear)
-        assert_eq!(level, 1);         // assert
-        assert_eq!(delivery, 0x5);    // INIT
+        assert_eq!(dest_short, 0x0); // no shorthand (targeted)
+        assert_eq!(trigger, 0); // edge (bit 15 clear)
+        assert_eq!(level, 1); // assert
+        assert_eq!(delivery, 0x5); // INIT
     }
 
     #[kani::proof]
@@ -880,10 +873,10 @@ mod verification {
         let trigger = (icr >> 15) & 1;
         let level = (icr >> 14) & 1;
         let delivery = (icr >> 8) & 0x7;
-        assert_eq!(dest_short, 0x0);  // no shorthand (targeted)
-        assert_eq!(trigger, 1);       // level-triggered (required for deassert)
-        assert_eq!(level, 0);         // deassert
-        assert_eq!(delivery, 0x5);    // INIT
+        assert_eq!(dest_short, 0x0); // no shorthand (targeted)
+        assert_eq!(trigger, 1); // level-triggered (required for deassert)
+        assert_eq!(level, 0); // deassert
+        assert_eq!(delivery, 0x5); // INIT
     }
 
     #[kani::proof]
@@ -893,9 +886,9 @@ mod verification {
         let dest_short = (icr >> 18) & 0x3;
         let delivery = (icr >> 8) & 0x7;
         let vec = icr & 0xFF;
-        assert_eq!(dest_short, 0x0);     // no shorthand (targeted)
-        assert_eq!(delivery, 0x6);       // Startup
-        assert_eq!(vec, vector as u32);  // vector preserved
+        assert_eq!(dest_short, 0x0); // no shorthand (targeted)
+        assert_eq!(delivery, 0x6); // Startup
+        assert_eq!(vec, vector as u32); // vector preserved
     }
 
     #[kani::proof]

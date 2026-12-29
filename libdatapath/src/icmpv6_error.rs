@@ -17,8 +17,8 @@
 
 use crate::ipv4::ETH_HDR_LEN;
 use crate::ipv6::{
-    icmpv6_checksum, NEXT_HEADER_ICMP6, OFF_DST, OFF_HOP_LIMIT, OFF_NEXT_HEADER, OFF_SRC,
-    IPV6_FRAME_MIN,
+    icmpv6_checksum, IPV6_FRAME_MIN, NEXT_HEADER_ICMP6, OFF_DST, OFF_HOP_LIMIT, OFF_NEXT_HEADER,
+    OFF_SRC,
 };
 
 /// Ethernet + fixed IPv6 header + ICMPv6 error header.
@@ -150,13 +150,9 @@ mod verification {
     use super::*;
 
     const OUR_MAC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
-    const OUR_IP6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    ];
+    const OUR_IP6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     const SRC_MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-    const SRC_IP6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-    ];
+    const SRC_IP6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
     const DST_IP6: [u8; 16] = [
         0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
     ];
@@ -211,8 +207,7 @@ mod verification {
         let frame = make_offending();
         let mut out = [0u8; ERROR_FRAME_MAX];
         let total =
-            build_icmpv6_error(&frame, Icmpv6Error::NoRoute, &OUR_MAC, &OUR_IP6, &mut out)
-                .unwrap();
+            build_icmpv6_error(&frame, Icmpv6Error::NoRoute, &OUR_MAC, &OUR_IP6, &mut out).unwrap();
         // Fixed header + the full convention quote (48 bytes).
         assert!(total == ERROR_FRAME_MAX);
         assert!(out[54] == ICMPV6_DEST_UNREACHABLE && out[55] == 0);
@@ -253,8 +248,7 @@ mod verification {
         let frame = make_offending();
         let mut out = [0u8; ERROR_FRAME_MAX];
         let total =
-            build_icmpv6_error(&frame, Icmpv6Error::NoRoute, &OUR_MAC, &OUR_IP6, &mut out)
-                .unwrap();
+            build_icmpv6_error(&frame, Icmpv6Error::NoRoute, &OUR_MAC, &OUR_IP6, &mut out).unwrap();
         let mut i = 0;
         while i < QUOTE_MAX {
             assert!(out[62 + i] == frame[14 + i]);
@@ -291,16 +285,14 @@ mod verification {
     fn verify_error_suppressed_without_address() {
         let frame = make_offending();
         let mut out = [0u8; ERROR_FRAME_MAX];
-        assert!(
-            build_icmpv6_error(
-                &frame,
-                Icmpv6Error::NoRoute,
-                &OUR_MAC,
-                &crate::ndp::UNSPECIFIED,
-                &mut out
-            )
-            .is_none()
-        );
+        assert!(build_icmpv6_error(
+            &frame,
+            Icmpv6Error::NoRoute,
+            &OUR_MAC,
+            &crate::ndp::UNSPECIFIED,
+            &mut out
+        )
+        .is_none());
     }
 
     /// Multicast destination: no error (RFC 4443 §2.4 (e)).

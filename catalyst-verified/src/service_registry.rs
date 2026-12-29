@@ -153,8 +153,7 @@ impl ServiceRegistry {
         }
 
         for entry in &self.services {
-            if entry.active && entry.name_len == name.len()
-                && &entry.name[..entry.name_len] == name
+            if entry.active && entry.name_len == name.len() && &entry.name[..entry.name_len] == name
             {
                 return Err(ServiceError::DuplicateName);
             }
@@ -175,8 +174,7 @@ impl ServiceRegistry {
 
     pub fn lookup(&self, name: &[u8]) -> Result<ProcessId, ServiceError> {
         for entry in &self.services {
-            if entry.active && entry.name_len == name.len()
-                && &entry.name[..entry.name_len] == name
+            if entry.active && entry.name_len == name.len() && &entry.name[..entry.name_len] == name
             {
                 return Ok(entry.pid);
             }
@@ -253,7 +251,7 @@ mod verification {
         let mut reg = ServiceRegistry::new();
         let names: [u8; 4] = [b'A', b'B', b'C', b'D'];
         for i in 0..MAX_SERVICES {
-            let _ = reg.register(&names[i..i+1], ProcessId::new(i as u64));
+            let _ = reg.register(&names[i..i + 1], ProcessId::new(i as u64));
         }
         assert!(reg.active_count() <= MAX_SERVICES);
 

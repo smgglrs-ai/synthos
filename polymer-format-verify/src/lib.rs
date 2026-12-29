@@ -9,8 +9,7 @@ pub const HEADER_SIZE: usize = 64;
 pub const SECTION_ENTRY_SIZE: usize = 32;
 
 #[repr(C)]
-#[derive(PartialEq)]
-#[derive(Debug, Clone, Copy)]
+#[derive(PartialEq, Debug, Clone, Copy)]
 pub struct PolymerHeader {
     pub magic: u64,
     pub version_major: u16,

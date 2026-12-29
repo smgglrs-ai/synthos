@@ -29,16 +29,16 @@
 //!                                            VLAN_OUT ──► ARP_OUT ──► Transmit
 //! ```
 
+use crate::arp::ArpCache;
+use crate::config::{ConfigError, ConfigOp};
 use crate::conntrack::{self, FlowTable};
 use crate::fib::{Fib, Fib6};
-use crate::config::{ConfigError, ConfigOp};
 use crate::graph::{EdgeId, Graph, NodeId, NodeSet, PacketMeta, EDGE_DROP};
 use crate::icmp_error::{build_icmp_error, DropCounters, IcmpError};
-use crate::arp::ArpCache;
-use crate::ndp::NeighborCache;
-use crate::nat::{self, NatTable, NaptTable};
 use crate::ipv4;
 use crate::ipv6;
+use crate::nat::{self, NaptTable, NatTable};
+use crate::ndp::NeighborCache;
 use crate::vlan::{self, VlanTable};
 
 // --- Node ids (sequential; must match `build_graph` insertion order) ---
@@ -565,12 +565,15 @@ impl Router {
         hashes: &[u32],
         actions: &mut [RouterAction],
     ) -> usize {
-        let count = bufs.len().min(lens.len()).min(actions.len()).min(hashes.len());
+        let count = bufs
+            .len()
+            .min(lens.len())
+            .min(actions.len())
+            .min(hashes.len());
         let mut i = 0;
         while i < count {
-            actions[i] = self.process_frame_in_vrf_with_hash(
-                bufs[i], lens[i], input_port, vrf, hashes[i],
-            );
+            actions[i] =
+                self.process_frame_in_vrf_with_hash(bufs[i], lens[i], input_port, vrf, hashes[i]);
             i += 1;
         }
         count
@@ -1242,9 +1245,7 @@ impl Router {
             self.conntrack.count_packet(idx);
             meta.flow_id = idx as u32;
             if let Some((ip, port)) = self.conntrack.get_nat(idx) {
-                if port != 0
-                    && !nat::translate(pkt, nat::NaptDirection::Outbound, ip, port)
-                {
+                if port != 0 && !nat::translate(pkt, nat::NaptDirection::Outbound, ip, port) {
                     return EDGE_DROP;
                 }
             }
@@ -1295,12 +1296,7 @@ impl Router {
                 let reverse = conntrack::reverse_flow_key(&translated);
                 if let Some(idx) = self.conntrack.insert(key, reverse) {
                     self.conntrack.set_nat(idx, rule.external_ip, port);
-                    if !nat::translate(
-                        pkt,
-                        nat::NaptDirection::Outbound,
-                        rule.external_ip,
-                        port,
-                    ) {
+                    if !nat::translate(pkt, nat::NaptDirection::Outbound, rule.external_ip, port) {
                         return EDGE_DROP;
                     }
                     meta.flow_id = idx as u32;
@@ -1339,9 +1335,7 @@ impl Router {
             self.conntrack.count_packet(idx);
             meta.flow_id = idx as u32;
             if let Some((ip, id)) = self.conntrack.get_nat(idx) {
-                if id != 0
-                    && !nat::translate_icmp(pkt, nat::NaptDirection::Outbound, ip, id)
-                {
+                if id != 0 && !nat::translate_icmp(pkt, nat::NaptDirection::Outbound, ip, id) {
                     return EDGE_DROP;
                 }
             }
@@ -1385,12 +1379,8 @@ impl Router {
                 };
                 if let Some(idx) = self.conntrack.insert(key, reverse) {
                     self.conntrack.set_nat(idx, rule.external_ip, id);
-                    if !nat::translate_icmp(
-                        pkt,
-                        nat::NaptDirection::Outbound,
-                        rule.external_ip,
-                        id,
-                    ) {
+                    if !nat::translate_icmp(pkt, nat::NaptDirection::Outbound, rule.external_ip, id)
+                    {
                         return EDGE_DROP;
                     }
                     meta.flow_id = idx as u32;
@@ -1567,14 +1557,10 @@ mod verification {
 
     const OUR_MAC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
     const OUR_IP: [u8; 4] = [10, 0, 2, 15];
-    const OUR_IP6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    ];
+    const OUR_IP6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     const GATEWAY: [u8; 4] = [10, 0, 2, 2];
     const GATEWAY_MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-    const GATEWAY6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-    ];
+    const GATEWAY6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 
     /// A valid IPv4 frame addressed to `dst` with a correct checksum.
     fn make_ipv4_frame(ttl: u8, src: [u8; 4], dst: [u8; 4]) -> [u8; 70] {
@@ -1627,7 +1613,10 @@ mod verification {
         assert!(frame[0..6] == GATEWAY_MAC);
         assert!(frame[6..12] == OUR_MAC);
         // The flow was tracked
-        assert!(router.conntrack.lookup(&crate::conntrack::extract_flow_key(&frame).unwrap()).is_some());
+        assert!(router
+            .conntrack
+            .lookup(&crate::conntrack::extract_flow_key(&frame).unwrap())
+            .is_some());
     }
 
     #[kani::proof]
@@ -1927,13 +1916,16 @@ mod verification {
         assert!(again[26..30] == EXT_IP);
         assert!(again[34] == 0x80 && again[35] == 0x00);
         assert!(tcp_checksum_valid(&again));
-        assert!(router.conntrack.lookup_reverse(&crate::conntrack::FlowKey {
-            src_ip: [8, 8, 8, 8],
-            dst_ip: EXT_IP,
-            src_port: 80,
-            dst_port: 32768,
-            protocol: 6,
-        }).is_some());
+        assert!(router
+            .conntrack
+            .lookup_reverse(&crate::conntrack::FlowKey {
+                src_ip: [8, 8, 8, 8],
+                dst_ip: EXT_IP,
+                src_port: 80,
+                dst_port: 32768,
+                protocol: 6,
+            })
+            .is_some());
     }
 
     #[kani::proof]
@@ -2034,13 +2026,7 @@ mod verification {
         assert!(router.counters.fragmented == 0);
     }
 
-    fn make_icmp_frame(
-        src: [u8; 4],
-        dst: [u8; 4],
-        icmp_type: u8,
-        id: u16,
-        seq: u16,
-    ) -> [u8; 42] {
+    fn make_icmp_frame(src: [u8; 4], dst: [u8; 4], icmp_type: u8, id: u16, seq: u16) -> [u8; 42] {
         let mut frame = [0u8; 42];
         frame[12] = 0x08;
         frame[13] = 0x00;
@@ -2238,11 +2224,13 @@ mod verification {
         assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
         assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_some());
 
-        assert!(router.apply_config(ConfigOp::RouteDel {
-            network: [0, 0, 0, 0],
-            prefix_len: 0,
-            vrf: 0,
-        }) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::RouteDel {
+                network: [0, 0, 0, 0],
+                prefix_len: 0,
+                vrf: 0,
+            }) == Ok(())
+        );
         assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_none());
     }
 
@@ -2250,11 +2238,13 @@ mod verification {
     #[kani::unwind(8)]
     fn verify_apply_config_missing_delete_is_not_found() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::RouteDel {
-            network: [10, 0, 0, 0],
-            prefix_len: 8,
-            vrf: 0,
-        }) == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::RouteDel {
+                network: [10, 0, 0, 0],
+                prefix_len: 8,
+                vrf: 0,
+            }) == Err(ConfigError::NotFound)
+        );
         assert!(router.fib.route_count() == 0);
     }
 
@@ -2274,13 +2264,15 @@ mod verification {
             assert!(router.apply_config(ConfigOp::RouteAdd(route)) == Ok(()));
             i += 1;
         }
-        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
-            network: [10, 9, 9, 0],
-            prefix_len: 24,
-            next_hop: [1, 1, 1, 1],
-            port: 0,
-            vrf: 0,
-        })) == Err(ConfigError::TableFull));
+        assert!(
+            router.apply_config(ConfigOp::RouteAdd(Route {
+                network: [10, 9, 9, 0],
+                prefix_len: 24,
+                next_hop: [1, 1, 1, 1],
+                port: 0,
+                vrf: 0,
+            })) == Err(ConfigError::TableFull)
+        );
     }
 
     /// Config-driven routes are partitioned by VRF exactly like direct
@@ -2289,30 +2281,36 @@ mod verification {
     #[kani::unwind(8)]
     fn verify_apply_config_route_vrf_isolation() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
-            network: [0, 0, 0, 0],
-            prefix_len: 0,
-            next_hop: GATEWAY,
-            port: 0,
-            vrf: 0,
-        })) == Ok(()));
-        assert!(router.apply_config(ConfigOp::RouteAdd(Route {
-            network: [0, 0, 0, 0],
-            prefix_len: 0,
-            next_hop: [10, 0, 3, 2],
-            port: 1,
-            vrf: 1,
-        })) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::RouteAdd(Route {
+                network: [0, 0, 0, 0],
+                prefix_len: 0,
+                next_hop: GATEWAY,
+                port: 0,
+                vrf: 0,
+            })) == Ok(())
+        );
+        assert!(
+            router.apply_config(ConfigOp::RouteAdd(Route {
+                network: [0, 0, 0, 0],
+                prefix_len: 0,
+                next_hop: [10, 0, 3, 2],
+                port: 1,
+                vrf: 1,
+            })) == Ok(())
+        );
         assert!(router.fib.route_count() == 2);
 
         let hit = router.fib.lookup(&[8, 8, 8, 8], 1).unwrap();
         assert!(hit.0 == [10, 0, 3, 2] && hit.1 == 1);
         // Deleting the vrf-0 route leaves the vrf-1 route intact.
-        assert!(router.apply_config(ConfigOp::RouteDel {
-            network: [0, 0, 0, 0],
-            prefix_len: 0,
-            vrf: 0,
-        }) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::RouteDel {
+                network: [0, 0, 0, 0],
+                prefix_len: 0,
+                vrf: 0,
+            }) == Ok(())
+        );
         assert!(router.fib.lookup(&[8, 8, 8, 8], 0).is_none());
         assert!(router.fib.lookup(&[8, 8, 8, 8], 1).is_some());
     }
@@ -2610,30 +2608,30 @@ mod verification {
     #[kani::unwind(6)]
     fn verify_apply_config_vlan_add_then_delete() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
-            0,
-            10,
-            VlanMode::Trunk
-        ))) == Ok(()));
-        assert!(router.vlan.ingress(0, crate::vlan::VlanTag::Tagged(10)).is_some());
+        assert!(
+            router.apply_config(ConfigOp::VlanAdd(vlan_rule(0, 10, VlanMode::Trunk))) == Ok(())
+        );
+        assert!(router
+            .vlan
+            .ingress(0, crate::vlan::VlanTag::Tagged(10))
+            .is_some());
 
         // Re-adding the identical rule is idempotent; conflicting mode is
         // reported as a full/refused insert.
-        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
-            0,
-            10,
-            VlanMode::Trunk
-        ))) == Ok(()));
-        assert!(router.apply_config(ConfigOp::VlanAdd(vlan_rule(
-            0,
-            10,
-            VlanMode::Access
-        ))) == Err(ConfigError::TableFull));
+        assert!(
+            router.apply_config(ConfigOp::VlanAdd(vlan_rule(0, 10, VlanMode::Trunk))) == Ok(())
+        );
+        assert!(
+            router.apply_config(ConfigOp::VlanAdd(vlan_rule(0, 10, VlanMode::Access)))
+                == Err(ConfigError::TableFull)
+        );
 
         assert!(router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 }) == Ok(()));
         assert!(router.vlan.is_empty());
-        assert!(router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 })
-            == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::VlanDel { port: 0, vid: 10 })
+                == Err(ConfigError::NotFound)
+        );
     }
 
     // --------------------------- IPv6 harnesses ---------------------------
@@ -2645,9 +2643,7 @@ mod verification {
     };
     use crate::ndp;
 
-    const PEER6_NET: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0,
-    ];
+    const PEER6_NET: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0];
 
     /// A forwarding-path IPv6 frame: Ethernet + fixed header + a small
     /// UDP header, so the frame is well-formed but carries no flow
@@ -2728,7 +2724,9 @@ mod verification {
     #[kani::unwind(25)]
     fn verify_ipv6_transit_packet_is_forwarded() {
         let mut router = make_v6_router();
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         let action = router.process(&mut frame);
         assert!(action == RouterAction::Transmit { port: 0 });
@@ -2759,7 +2757,9 @@ mod verification {
     #[kani::unwind(64)]
     fn verify_ipv6_no_route_sends_icmpv6_error() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         let action = router.process(&mut frame);
         let len = match action {
@@ -2800,7 +2800,9 @@ mod verification {
     #[kani::unwind(64)]
     fn verify_ipv6_hop_limit_one_sends_icmpv6_error() {
         let mut router = make_v6_router();
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(1, PEER6_NET, dst);
         let action = router.process(&mut frame);
         let len = match action {
@@ -2821,7 +2823,9 @@ mod verification {
     #[kani::unwind(64)]
     fn verify_ipv6_no_route_without_address_is_dropped() {
         let mut router = Router::new(OUR_MAC, OUR_IP, crate::ndp::UNSPECIFIED);
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Drop);
         assert!(router.counters.v6_unreachable == 1);
@@ -2832,9 +2836,7 @@ mod verification {
     #[kani::unwind(64)]
     fn verify_ipv6_no_route_multicast_is_not_answered() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        let dst = [
-            0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-        ]; // all-nodes
+        let dst = [0xFF, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]; // all-nodes
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Drop);
         assert!(router.counters.v6_unreachable == 1);
@@ -2856,7 +2858,9 @@ mod verification {
     #[kani::unwind(25)]
     fn verify_ipv6_bad_version_is_dropped() {
         let mut router = make_v6_router();
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         frame[14] = 0x50; // version 5
         assert!(router.process(&mut frame) == RouterAction::Drop);
@@ -2890,7 +2894,9 @@ mod verification {
     #[kani::unwind(25)]
     fn verify_ns_for_other_target_is_learned_not_answered() {
         let mut router = make_v6_router();
-        let other = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99];
+        let other = [
+            0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x99,
+        ];
         let mut frame = make_ns_frame(GATEWAY_MAC, GATEWAY6, other);
         assert!(router.process(&mut frame) == RouterAction::Drop);
         assert!(router.ndp.lookup(&GATEWAY6) == Some(GATEWAY_MAC));
@@ -2926,7 +2932,9 @@ mod verification {
             vrf: 0,
         }));
         // No neighbor entry for the gateway.
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         let action = router.process(&mut frame);
         let len = match action {
@@ -2982,7 +2990,9 @@ mod verification {
         }));
         router.arp.learn(GATEWAY, GATEWAY_MAC);
 
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut v6 = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut v6) == RouterAction::Transmit { port: 0 });
         assert!(v6[OFF_HOP_LIMIT] == 63);
@@ -2996,7 +3006,9 @@ mod verification {
     #[kani::unwind(64)]
     fn verify_ipv6_vrf_partitions() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        let gateway_b = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B];
+        let gateway_b = [
+            0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0B,
+        ];
         assert!(router.fib6.add_route(Route6 {
             network: [0; 16],
             prefix_len: 0,
@@ -3006,7 +3018,9 @@ mod verification {
         }));
         router.ndp.learn(gateway_b, GATEWAY2_MAC);
 
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         // VRF 1 forwards through its own default route.
         let mut frame1 = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process_in_vrf(&mut frame1, 1) == RouterAction::Transmit { port: 1 });
@@ -3014,9 +3028,7 @@ mod verification {
         // VRF 0 has no v6 route at all: the miss is counted and
         // answered with an ICMPv6 destination unreachable.
         let mut frame0 = make_ipv6_frame(64, PEER6_NET, dst);
-        assert!(
-            router.process_in_vrf(&mut frame0, 0) == RouterAction::Icmpv6Error { len: 110 }
-        );
+        assert!(router.process_in_vrf(&mut frame0, 0) == RouterAction::Icmpv6Error { len: 110 });
         assert!(router.counters.v6_unreachable == 1);
     }
 
@@ -3031,7 +3043,9 @@ mod verification {
         assert!(router.vlan.add_rule(vlan_rule(0, 10, VlanMode::Access)));
         assert!(router.vlan.add_rule(vlan_rule(1, 10, VlanMode::Trunk)));
 
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut base = [0u8; 54];
         base[12] = 0x86;
         base[13] = 0xDD;
@@ -3066,19 +3080,29 @@ mod verification {
             vrf: 0,
         };
         assert!(router.apply_config(ConfigOp::Route6Add(route)) == Ok(()));
-        assert!(router.fib6.lookup(&[0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88], 0).is_some());
+        assert!(router
+            .fib6
+            .lookup(
+                &[0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88],
+                0
+            )
+            .is_some());
 
-        assert!(router.apply_config(ConfigOp::Route6Del {
-            network: [0; 16],
-            prefix_len: 0,
-            vrf: 0,
-        }) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::Route6Del {
+                network: [0; 16],
+                prefix_len: 0,
+                vrf: 0,
+            }) == Ok(())
+        );
         assert!(router.fib6.route_count() == 0);
-        assert!(router.apply_config(ConfigOp::Route6Del {
-            network: [0; 16],
-            prefix_len: 0,
-            vrf: 0,
-        }) == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::Route6Del {
+                network: [0; 16],
+                prefix_len: 0,
+                vrf: 0,
+            }) == Err(ConfigError::NotFound)
+        );
     }
 
     /// The unused-neighbor-cache default is explicit: a router with no
@@ -3098,7 +3122,9 @@ mod verification {
         router.ndp.learn(GATEWAY6, GATEWAY_MAC);
 
         // Transit traffic still forwards.
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
 
@@ -3161,7 +3187,7 @@ mod verification {
         assert!(buf[30..34] == ENDPOINT);
         assert!(crate::ipv4::verify_checksum(&buf[..62]));
         assert!(buf[16] == 0 && buf[17] == 48); // outer total length
-        // Inner packet verbatim at offset 34 (its TTL is untouched).
+                                                // Inner packet verbatim at offset 34 (its TTL is untouched).
         let mut i = 0;
         while i < 28 {
             assert!(buf[34 + i] == inner[14 + i]);
@@ -3284,25 +3310,31 @@ mod verification {
     #[kani::unwind(8)]
     fn verify_apply_config_tunnel_add_then_delete() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::TunnelAdd(TunnelRule {
-            network: [8, 8, 8, 0],
-            prefix_len: 24,
-            endpoint: ENDPOINT,
-            vrf: 0,
-        })) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::TunnelAdd(TunnelRule {
+                network: [8, 8, 8, 0],
+                prefix_len: 24,
+                endpoint: ENDPOINT,
+                vrf: 0,
+            })) == Ok(())
+        );
         assert!(router.tunnel.match_rule(&[8, 8, 8, 8], 0).is_some());
 
-        assert!(router.apply_config(ConfigOp::TunnelDel {
-            network: [8, 8, 8, 0],
-            prefix_len: 24,
-            vrf: 0,
-        }) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::TunnelDel {
+                network: [8, 8, 8, 0],
+                prefix_len: 24,
+                vrf: 0,
+            }) == Ok(())
+        );
         assert!(router.tunnel.rule_count() == 0);
-        assert!(router.apply_config(ConfigOp::TunnelDel {
-            network: [8, 8, 8, 0],
-            prefix_len: 24,
-            vrf: 0,
-        }) == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::TunnelDel {
+                network: [8, 8, 8, 0],
+                prefix_len: 24,
+                vrf: 0,
+            }) == Err(ConfigError::NotFound)
+        );
     }
 
     // Tunnel-rule VRF partitioning is NOT proven end-to-end: the
@@ -3450,8 +3482,7 @@ mod verification {
         let inner = make_minimal_inner();
         let mut buf = [0u8; 128];
         buf[..34].copy_from_slice(&inner);
-        let len = crate::vxlan::encapsulate(&mut buf, 34, 100, &OUR_IP, &OUR_MAC, &OUR_IP)
-            .unwrap();
+        let len = crate::vxlan::encapsulate(&mut buf, 34, 100, &OUR_IP, &OUR_MAC, &OUR_IP).unwrap();
         // Rewrite the outer source to the remote VTEP (encapsulate
         // wrote our address as the outer source). Zero the checksum
         // field before recomputing — the sum covers it.
@@ -3477,17 +3508,21 @@ mod verification {
     #[kani::unwind(8)]
     fn verify_apply_config_vxlan_add_then_delete() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.apply_config(ConfigOp::VxlanAdd(VxlanRule {
-            vlan: 10,
-            vni: 100,
-            endpoint: ENDPOINT,
-        })) == Ok(()));
+        assert!(
+            router.apply_config(ConfigOp::VxlanAdd(VxlanRule {
+                vlan: 10,
+                vni: 100,
+                endpoint: ENDPOINT,
+            })) == Ok(())
+        );
         assert!(router.vxlan.match_rule(10).is_some());
 
         assert!(router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 }) == Ok(()));
         assert!(router.vxlan.rule_count() == 0);
-        assert!(router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 })
-            == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::VxlanDel { vlan: 10, vni: 100 })
+                == Err(ConfigError::NotFound)
+        );
     }
 
     // ----------------------- NAT66 harnesses -----------------------
@@ -3511,7 +3546,9 @@ mod verification {
             direction: Nat6Direction::Src,
         }));
 
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         let action = router.process(&mut frame);
         assert!(action == RouterAction::Transmit { port: 0 });
@@ -3551,7 +3588,9 @@ mod verification {
     #[kani::unwind(32)]
     fn verify_nat6_no_rule_untouched() {
         let mut router = make_v6_router();
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let mut frame = make_ipv6_frame(64, PEER6_NET, dst);
         assert!(router.process(&mut frame) == RouterAction::Transmit { port: 0 });
         assert!(frame[OFF_SRC..OFF_SRC + 16] == PEER6_NET);
@@ -3583,15 +3622,9 @@ mod verification {
 
     // ----------------------- SRv6 harnesses -----------------------
 
-    const SEG_A6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xA,
-    ];
-    const SEG_B6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB,
-    ];
-    const FINAL6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC,
-    ];
+    const SEG_A6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xA];
+    const SEG_B6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB];
+    const FINAL6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC];
 
     /// An SRv6 packet: fixed header (next header 43) + SRH with two
     /// segments and the given active destination.
@@ -3629,7 +3662,10 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_end_processes_rewritten_dst() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: SEG_B6, flavor: crate::srv6::Srv6Flavor::End }));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid {
+            sid: SEG_B6,
+            flavor: crate::srv6::Srv6Flavor::End
+        }));
 
         // Segment list: [our address, SEG_B6]; the active segment is
         // SEG_B6 with one segment left.
@@ -3654,7 +3690,10 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_no_sid_not_processed() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: SEG_B6, flavor: crate::srv6::Srv6Flavor::End }));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid {
+            sid: SEG_B6,
+            flavor: crate::srv6::Srv6Flavor::End
+        }));
 
         let mut frame = make_srv6_packet(SEG_B6, 1);
         // Addressed to us, not to the configured SID.
@@ -3672,7 +3711,10 @@ mod verification {
     #[kani::unwind(28)]
     fn verify_srv6_final_segment_not_processed() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid { sid: OUR_IP6, flavor: crate::srv6::Srv6Flavor::End }));
+        assert!(router.srv6.add_sid(crate::srv6::Srv6Sid {
+            sid: OUR_IP6,
+            flavor: crate::srv6::Srv6Flavor::End
+        }));
 
         let mut frame = make_srv6_packet(OUR_IP6, 0);
         let action = router.process(&mut frame);
@@ -3686,7 +3728,10 @@ mod verification {
     #[kani::unwind(24)]
     fn verify_apply_config_srv6_sid_add_then_delete() {
         let mut router = Router::new(OUR_MAC, OUR_IP, OUR_IP6);
-        let sid = crate::srv6::Srv6Sid { sid: SEG_A6, flavor: crate::srv6::Srv6Flavor::End };
+        let sid = crate::srv6::Srv6Sid {
+            sid: SEG_A6,
+            flavor: crate::srv6::Srv6Flavor::End,
+        };
         assert!(router.apply_config(ConfigOp::Srv6SidAdd(sid)) == Ok(()));
         assert!(router.srv6.contains(&SEG_A6));
         // Idempotent re-add.
@@ -3694,8 +3739,7 @@ mod verification {
         assert!(router.srv6.sid_count() == 1);
         assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6)) == Ok(()));
         assert!(router.srv6.sid_count() == 0);
-        assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6))
-            == Err(ConfigError::NotFound));
+        assert!(router.apply_config(ConfigOp::Srv6SidDel(SEG_A6)) == Err(ConfigError::NotFound));
     }
 
     /// End.X (RFC 8986 §4.2): after advancing the segment, the packet
@@ -3745,7 +3789,9 @@ mod verification {
         let mut router = make_v6_router();
 
         // Frame 1: a transit packet (forwarded, hop decremented).
-        let dst = [0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88];
+        let dst = [
+            0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
+        ];
         let inner1 = make_ipv6_frame(64, PEER6_NET, dst);
         // Frame 2: a local packet.
         let inner2 = make_ipv6_frame(64, PEER6_NET, OUR_IP6);
@@ -3769,13 +3815,7 @@ mod verification {
         b2[..62].copy_from_slice(&inner2);
         let mut bufs: [&mut [u8]; 2] = [&mut b1, &mut b2];
         let mut actions = [RouterAction::Drop; 2];
-        let count = router2.process_burst(
-            &mut bufs,
-            &[62, 62],
-            0,
-            0,
-            &mut actions,
-        );
+        let count = router2.process_burst(&mut bufs, &[62, 62], 0, 0, &mut actions);
         assert!(count == 2);
         assert!(actions[0] == want1);
         assert!(actions[1] == want2);
@@ -3797,15 +3837,15 @@ mod verification {
     #[kani::unwind(20)]
     fn verify_redirect_hash_class_is_cross_connected() {
         let mut router = make_router();
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0xFF,
                 value: 0x42,
                 port: 0,
                 queue: 5,
                 vrf: 0,
-            }
-        )) == Ok(()));
+            })) == Ok(())
+        );
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let pristine = frame;
         // 0x142 & 0xFF == 0x42: the hash class matches.
@@ -3827,15 +3867,15 @@ mod verification {
     #[kani::unwind(20)]
     fn verify_redirect_miss_continues_pipeline() {
         let mut router = make_router();
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0xFF,
                 value: 0x42,
                 port: 0,
                 queue: 5,
                 vrf: 0,
-            }
-        )) == Ok(()));
+            })) == Ok(())
+        );
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         // 0x143 & 0xFF == 0x43: no match — ordinary forwarding.
         let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x143);
@@ -3850,15 +3890,15 @@ mod verification {
         let mut router = make_router();
         // mask 0 / value 0: every packet in VRF 0 — including the
         // zero hash of unclassified (non-IP) traffic.
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0,
                 value: 0,
                 port: 1,
                 queue: 0,
                 vrf: 0,
-            }
-        )) == Ok(()));
+            })) == Ok(())
+        );
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0);
         assert!(action == RouterAction::Redirect { port: 1, queue: 0 });
@@ -3870,15 +3910,15 @@ mod verification {
     fn verify_redirect_vrf_scoped() {
         let mut router = make_router();
         // The rule lives in VRF 1; the packet is in VRF 0.
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0,
                 value: 0,
                 port: 0,
                 queue: 0,
                 vrf: 1,
-            }
-        )) == Ok(()));
+            })) == Ok(())
+        );
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x142);
         assert!(action == RouterAction::Transmit { port: 0 });
@@ -3889,29 +3929,33 @@ mod verification {
     #[kani::unwind(20)]
     fn verify_redirect_delete_stops_steering() {
         let mut router = make_router();
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0,
                 value: 0,
                 port: 0,
                 queue: 0,
                 vrf: 0,
-            }
-        )) == Ok(()));
-        assert!(router.apply_config(ConfigOp::RedirectDel {
-            mask: 0,
-            value: 0,
-            vrf: 0
-        }) == Ok(()));
+            })) == Ok(())
+        );
+        assert!(
+            router.apply_config(ConfigOp::RedirectDel {
+                mask: 0,
+                value: 0,
+                vrf: 0
+            }) == Ok(())
+        );
         let mut frame = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let action = router.process_frame_in_vrf_with_hash(&mut frame, 70, 0, 0, 0x142);
         assert!(action == RouterAction::Transmit { port: 0 });
         // Deleting a rule that is no longer installed is NotFound.
-        assert!(router.apply_config(ConfigOp::RedirectDel {
-            mask: 0,
-            value: 0,
-            vrf: 0
-        }) == Err(ConfigError::NotFound));
+        assert!(
+            router.apply_config(ConfigOp::RedirectDel {
+                mask: 0,
+                value: 0,
+                vrf: 0
+            }) == Err(ConfigError::NotFound)
+        );
     }
 
     /// A burst with mixed redirect/forward verdicts — the RX fast path
@@ -3927,15 +3971,15 @@ mod verification {
     #[kani::unwind(20)]
     fn verify_burst_with_redirect_mixed() {
         let mut router = make_router();
-        assert!(router.apply_config(ConfigOp::RedirectAdd(
-            crate::redirect::RedirectRule {
+        assert!(
+            router.apply_config(ConfigOp::RedirectAdd(crate::redirect::RedirectRule {
                 mask: 0x1,
                 value: 0x1,
                 port: 0,
                 queue: 3,
                 vrf: 0,
-            }
-        )) == Ok(()));
+            })) == Ok(())
+        );
         let mut c1 = make_ipv4_frame(64, [192, 168, 1, 10], [8, 8, 8, 8]);
         let mut c2 = make_ipv4_frame(64, [192, 168, 1, 11], [8, 8, 8, 8]);
         let ref1 = c1;
@@ -3945,7 +3989,12 @@ mod verification {
         let mut bufs: [&mut [u8]; 2] = [&mut c1, &mut c2];
         let mut actions = [RouterAction::Drop; 2];
         let count = router.process_burst_with_hashes(
-            &mut bufs, &[70, 70], 0, 0, &[0x11, 0x10], &mut actions,
+            &mut bufs,
+            &[70, 70],
+            0,
+            0,
+            &[0x11, 0x10],
+            &mut actions,
         );
         assert!(count == 2);
         assert!(actions[0] == RouterAction::Redirect { port: 0, queue: 3 });

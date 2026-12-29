@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use ml_dsa::{MlDsa44, KeyInit, Signer, SignatureEncoding};
+use ml_dsa::{KeyInit, MlDsa44, SignatureEncoding, Signer};
 
 const CTP_VERSION: u16 = 1;
 const CTRL_HELLO: u8 = 0x01;
@@ -75,7 +75,9 @@ enum Commands {
 fn send_frame(stream: &mut TcpStream, channel: u8, payload: &[u8]) -> Result<Vec<u8>> {
     // Wire format: [len:u16 LE, channel:u8, payload...]
     let frame_len = (1 + payload.len()) as u16;
-    stream.write_all(&frame_len.to_le_bytes()).context("send length")?;
+    stream
+        .write_all(&frame_len.to_le_bytes())
+        .context("send length")?;
     stream.write_all(&[channel]).context("send channel")?;
     stream.write_all(payload).context("send payload")?;
     stream.flush()?;
@@ -83,7 +85,9 @@ fn send_frame(stream: &mut TcpStream, channel: u8, payload: &[u8]) -> Result<Vec
     // Read response: [len:u16 LE, data...]
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut len_buf = [0u8; 2];
-    stream.read_exact(&mut len_buf).context("read response length")?;
+    stream
+        .read_exact(&mut len_buf)
+        .context("read response length")?;
     let resp_len = u16::from_le_bytes(len_buf) as usize;
     if resp_len == 0 || resp_len > 256 {
         bail!("invalid response length: {}", resp_len);
@@ -112,7 +116,12 @@ fn do_hello(stream: &mut TcpStream) -> Result<()> {
     Ok(())
 }
 
-fn do_token(stream: &mut TcpStream, subject: &str, services: &[&str], key_path: &Option<String>) -> Result<()> {
+fn do_token(
+    stream: &mut TcpStream,
+    subject: &str,
+    services: &[&str],
+    key_path: &Option<String>,
+) -> Result<()> {
     // Build token body (after CTRL_TOKEN byte): subject + svc_count + services
     let body_len = MAX_TOKEN_SUBJECT + 1 + services.len() * 16;
     let mut body = vec![0u8; body_len];
@@ -139,13 +148,19 @@ fn do_token(stream: &mut TcpStream, subject: &str, services: &[&str], key_path: 
         if seed_bytes.len() != 32 {
             bail!("key must be 32-byte seed, got {} bytes", seed_bytes.len());
         }
-        let seed: ml_dsa::Seed = seed_bytes.as_slice().try_into()
+        let seed: ml_dsa::Seed = seed_bytes
+            .as_slice()
+            .try_into()
             .map_err(|_| anyhow::anyhow!("invalid seed"))?;
         let sk = ml_dsa::SigningKey::<MlDsa44>::new(&seed);
         let sig = sk.sign(&body);
         let sig_bytes = sig.to_bytes();
         token.extend_from_slice(&sig_bytes);
-        println!("  Signed token ({} bytes, sig {} bytes)", token.len(), sig_bytes.len());
+        println!(
+            "  Signed token ({} bytes, sig {} bytes)",
+            token.len(),
+            sig_bytes.len()
+        );
     }
 
     let reply = send_frame(stream, CHANNEL_CONTROL, &token)?;
@@ -154,7 +169,10 @@ fn do_token(stream: &mut TcpStream, subject: &str, services: &[&str], key_path: 
     }
     match reply[0] {
         CTRL_TOKEN_ACCEPT => {
-            println!("  TOKEN_ACCEPT: session={}", reply.get(1).copied().unwrap_or(0));
+            println!(
+                "  TOKEN_ACCEPT: session={}",
+                reply.get(1).copied().unwrap_or(0)
+            );
         }
         CTRL_TOKEN_REJECT => {
             let reason = reply.get(1).copied().unwrap_or(0);
@@ -186,7 +204,8 @@ fn do_ipc(stream: &mut TcpStream, service: &str, cmd_byte: u8) -> Result<()> {
                 if !payload.is_empty() {
                     println!("  Hex:  {:02x?}", &payload[..payload.len().min(32)]);
                     // Try to interpret as text if printable
-                    let text: Vec<u8> = payload.iter()
+                    let text: Vec<u8> = payload
+                        .iter()
                         .take(48)
                         .copied()
                         .filter(|&b| b >= 0x20 && b < 0x7f)
@@ -217,24 +236,32 @@ fn main() -> Result<()> {
     match cli.command {
         Commands::Hello { target } => {
             println!("Connecting to {}...", target);
-            let mut stream = TcpStream::connect(&target)
-                .context(format!("connect to {}", target))?;
+            let mut stream =
+                TcpStream::connect(&target).context(format!("connect to {}", target))?;
             println!("Connected.");
             do_hello(&mut stream)?;
         }
-        Commands::Ipc { target, subject, service, cmd, key } => {
-            let cmd_byte = u8::from_str_radix(&cmd, 16)
-                .context("cmd must be hex (e.g., '03')")?;
+        Commands::Ipc {
+            target,
+            subject,
+            service,
+            cmd,
+            key,
+        } => {
+            let cmd_byte = u8::from_str_radix(&cmd, 16).context("cmd must be hex (e.g., '03')")?;
 
             println!("Connecting to {}...", target);
-            let mut stream = TcpStream::connect(&target)
-                .context(format!("connect to {}", target))?;
+            let mut stream =
+                TcpStream::connect(&target).context(format!("connect to {}", target))?;
             println!("Connected.");
 
             println!("Handshake...");
             do_hello(&mut stream)?;
 
-            println!("Authenticating as '{}' with service '{}'...", subject, service);
+            println!(
+                "Authenticating as '{}' with service '{}'...",
+                subject, service
+            );
             do_token(&mut stream, &subject, &[&service], &key)?;
 
             println!("IPC to '{}' cmd=0x{:02x}...", service, cmd_byte);
@@ -243,18 +270,26 @@ fn main() -> Result<()> {
             do_disconnect(&mut stream)?;
             println!("Disconnected.");
         }
-        Commands::Session { target, subject, services, key } => {
+        Commands::Session {
+            target,
+            subject,
+            services,
+            key,
+        } => {
             let svc_list: Vec<&str> = services.split(',').collect();
 
             println!("Connecting to {}...", target);
-            let mut stream = TcpStream::connect(&target)
-                .context(format!("connect to {}", target))?;
+            let mut stream =
+                TcpStream::connect(&target).context(format!("connect to {}", target))?;
             println!("Connected.");
 
             println!("Handshake...");
             do_hello(&mut stream)?;
 
-            println!("Authenticating as '{}' with services {:?}...", subject, svc_list);
+            println!(
+                "Authenticating as '{}' with services {:?}...",
+                subject, svc_list
+            );
             do_token(&mut stream, &subject, &svc_list, &key)?;
 
             println!("Session established. Services: {:?}", svc_list);

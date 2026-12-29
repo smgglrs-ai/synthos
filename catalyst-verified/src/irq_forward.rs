@@ -14,13 +14,11 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
-
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_IRQ_FORWARDS: usize = 16;
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -223,7 +221,6 @@ impl IrqForwardTable {
     }
 }
 
-
 #[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
@@ -236,7 +233,10 @@ mod verification {
         let pid = ProcessId::new(5);
         let r = table.register_pid(vector, pid);
         assert!(r.is_ok());
-        assert!(table.has_pending_pid(pid).is_none(), "no pending after register");
+        assert!(
+            table.has_pending_pid(pid).is_none(),
+            "no pending after register"
+        );
     }
 
     #[kani::proof]
@@ -248,9 +248,15 @@ mod verification {
         table.notify(32);
         assert!(table.has_pending_pid(pid) == Some(32));
         table.ack_pid(32, pid);
-        assert!(table.has_pending_pid(pid) == Some(32), "still 1 pending after ack");
+        assert!(
+            table.has_pending_pid(pid) == Some(32),
+            "still 1 pending after ack"
+        );
         table.ack_pid(32, pid);
-        assert!(table.has_pending_pid(pid).is_none(), "no pending after second ack");
+        assert!(
+            table.has_pending_pid(pid).is_none(),
+            "no pending after second ack"
+        );
     }
 
     #[kani::proof]
@@ -281,6 +287,9 @@ mod verification {
         let pid2 = ProcessId::new(2);
         let _ = table.register_pid(32, pid1);
         table.notify(32);
-        assert!(table.has_pending_pid(pid2).is_none(), "wrong pid must not see pending");
+        assert!(
+            table.has_pending_pid(pid2).is_none(),
+            "wrong pid must not see pending"
+        );
     }
 }

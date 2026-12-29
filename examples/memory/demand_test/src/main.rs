@@ -49,13 +49,13 @@ fn use_deep_stack() -> u8 {
     big[20479] = 0x46;
 
     // Read back to verify
-    unsafe {
-        core::ptr::read_volatile(&big[0])
-    }
+    unsafe { core::ptr::read_volatile(&big[0]) }
 }
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[DEMAND] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

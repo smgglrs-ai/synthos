@@ -381,8 +381,8 @@ pub fn requantize_i8(v: i32, scale_num: i32, scale_den: i32, zero_point: i32) ->
 #[cfg(kani)]
 mod verification {
     use super::*;
+    use crate::operators_fast::{matmul_fast, transpose};
     use crate::tensor::Tensor2;
-    use crate::operators_fast::{transpose, matmul_fast};
 
     /// DUAL-PIPELINE REDUCTION: for integer-valued float inputs
     /// (unit scale), the int8 kernel result equals the verified

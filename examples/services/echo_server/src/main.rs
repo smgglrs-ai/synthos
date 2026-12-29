@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, ProcessId};
+use libsynthos::{ipc, process, services, ProcessId};
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -52,5 +52,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[ECHO-SRV] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

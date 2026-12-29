@@ -8,12 +8,12 @@
 //! - PD (Level 2)   - 512 entries, each covers 2 MB
 //! - PT (Level 1)   - 512 entries, each covers 4 KB
 
-use core::ptr;
+use crate::memory::{LoadedSection, PAGE_SIZE};
 use alloc::vec::Vec;
+use core::ptr;
+use polymer_format::SectionType;
 use uefi::boot::AllocateType;
 use uefi::mem::memory_map::MemoryType;
-use crate::memory::{LoadedSection, PAGE_SIZE};
-use polymer_format::SectionType;
 
 /// Page table entry flags (bits 0-11 and 52-62)
 ///
@@ -101,40 +101,39 @@ pub fn create_kernel_page_tables(
         let pd0 = &mut *(pd0_addr as *mut PageTable);
 
         // CRITICAL: Copy UEFI's entire PML4
-        ptr::copy_nonoverlapping(
-            uefi_pml4 as *const PageTable,
-            pml4 as *mut PageTable,
-            1
-        );
+        ptr::copy_nonoverlapping(uefi_pml4 as *const PageTable, pml4 as *mut PageTable, 1);
         log::info!("  Copied UEFI's PML4 (all 512 entries)");
 
         // CRITICAL: Get and copy UEFI's entire PDPT0
         // UEFI has all 512 PDPT0 entries populated!
         let uefi_pdpt0_addr = uefi_pml4.entries[0] & 0x000F_FFFF_FFFF_F000;
         let uefi_pdpt0 = &*(uefi_pdpt0_addr as *const PageTable);
-        ptr::copy_nonoverlapping(
-            uefi_pdpt0 as *const PageTable,
-            pdpt0 as *mut PageTable,
-            1
-        );
+        ptr::copy_nonoverlapping(uefi_pdpt0 as *const PageTable, pdpt0 as *mut PageTable, 1);
         log::info!("  Copied UEFI's PDPT0 (all 512 entries)");
 
         // Zero only our new PD0
         ptr::write_bytes(pd0 as *mut PageTable, 0, 1);
 
         // Now modify PDPT0[0] to point to our custom PD0
-        let flags = PageFlags::Present as u64
-                  | PageFlags::Writable as u64
-                  | PageFlags::Accessed as u64;
+        let flags =
+            PageFlags::Present as u64 | PageFlags::Writable as u64 | PageFlags::Accessed as u64;
 
         let old_pdpt0_0 = pdpt0.entries[0];
         pdpt0.set_entry(0, pd0_addr, flags);
-        log::info!("  Modified PDPT0[0]: {:#x} -> {:#x}", old_pdpt0_0, pdpt0.entries[0]);
+        log::info!(
+            "  Modified PDPT0[0]: {:#x} -> {:#x}",
+            old_pdpt0_0,
+            pdpt0.entries[0]
+        );
 
         // Update PML4[0] to point to our modified PDPT0
         let old_pml4_0 = pml4.entries[0];
         pml4.set_entry(0, pdpt0_addr, flags);
-        log::info!("  Modified PML4[0]: {:#x} -> {:#x}", old_pml4_0, pml4.entries[0]);
+        log::info!(
+            "  Modified PML4[0]: {:#x} -> {:#x}",
+            old_pml4_0,
+            pml4.entries[0]
+        );
 
         log::info!("  ✓ Page table hierarchy created");
 
@@ -147,8 +146,12 @@ pub fn create_kernel_page_tables(
         // - Page tables at ~97MB (pml4_addr, pdpt0_addr, pd0_addr)
         // - Kernel sections
         log::info!("  Creating identity mapping in PD0 (0-1GB)...");
-        log::info!("    Page tables: PML4={:#x} (copied from UEFI), PDPT0={:#x}, PD0={:#x}",
-                   pml4_addr, pdpt0_addr, pd0_addr);
+        log::info!(
+            "    Page tables: PML4={:#x} (copied from UEFI), PDPT0={:#x}, PD0={:#x}",
+            pml4_addr,
+            pdpt0_addr,
+            pd0_addr
+        );
 
         // Map kernel sections at their expected virtual addresses using 4KB pages
         // This allows arbitrary virtual→physical mappings regardless of UEFI allocation
@@ -169,26 +172,28 @@ pub fn create_kernel_page_tables(
             // Map each kernel section page-by-page
             for section in sections {
                 match section.section_type {
-                    SectionType::Code | SectionType::RoData | SectionType::Data | SectionType::Bss => {
+                    SectionType::Code
+                    | SectionType::RoData
+                    | SectionType::Data
+                    | SectionType::Bss => {
                         // Determine page flags based on section type
                         // Kernel pages: NO UserAccessible flag.
                         // Only Ring 0 (kernel mode) can access these.
                         let section_flags = match section.section_type {
                             SectionType::Code => {
-                                PageFlags::Present as u64
-                                | PageFlags::Accessed as u64
+                                PageFlags::Present as u64 | PageFlags::Accessed as u64
                             }
                             SectionType::RoData => {
                                 PageFlags::Present as u64
-                                | PageFlags::NoExecute as u64
-                                | PageFlags::Accessed as u64
+                                    | PageFlags::NoExecute as u64
+                                    | PageFlags::Accessed as u64
                             }
                             SectionType::Data | SectionType::Bss => {
                                 PageFlags::Present as u64
-                                | PageFlags::Writable as u64
-                                | PageFlags::NoExecute as u64
-                                | PageFlags::Accessed as u64
-                                | PageFlags::Dirty as u64
+                                    | PageFlags::Writable as u64
+                                    | PageFlags::NoExecute as u64
+                                    | PageFlags::Accessed as u64
+                                    | PageFlags::Dirty as u64
                             }
                             _ => unreachable!(),
                         };
@@ -196,11 +201,15 @@ pub fn create_kernel_page_tables(
                         // Align virtual and physical addresses to page boundaries
                         // This preserves the offset within pages (e.g., if virt is at +0x140, phys will also be +0x140)
                         let virt_page_base = section.virtual_addr & !0xFFF; // Round down to 4KB
-                        let phys_page_base = section.base_addr & !0xFFF;     // Round down to 4KB
+                        let phys_page_base = section.base_addr & !0xFFF; // Round down to 4KB
 
-                        log::info!("    Mapping {:?}: virt {:#x} → phys {:#x} ({} pages)",
-                                   section.section_type, virt_page_base,
-                                   phys_page_base, section.pages);
+                        log::info!(
+                            "    Mapping {:?}: virt {:#x} → phys {:#x} ({} pages)",
+                            section.section_type,
+                            virt_page_base,
+                            phys_page_base,
+                            section.pages
+                        );
 
                         // Map each 4KB page in this section.
                         // For BSS: skip the first page if it shares a page with the
@@ -249,8 +258,8 @@ pub fn create_kernel_page_tables(
                             let old = pt.entries[pt_index];
                             if old & PageFlags::Present as u64 != 0 {
                                 let nx = PageFlags::NoExecute as u64;
-                                let combined = ((old | section_flags) & !nx)
-                                             | ((old & section_flags) & nx);
+                                let combined =
+                                    ((old | section_flags) & !nx) | ((old & section_flags) & nx);
                                 pt.entries[pt_index] = (old & 0x000F_FFFF_FFFF_F000) | combined;
                             } else {
                                 pt.set_entry(pt_index, phys_addr, section_flags);
@@ -262,24 +271,26 @@ pub fn create_kernel_page_tables(
             }
 
             // Link every PT into PD0 at its 2MB region
-            let pt_flags = PageFlags::Present as u64
-                         | PageFlags::Writable as u64
-                         | PageFlags::Accessed as u64;
+            let pt_flags =
+                PageFlags::Present as u64 | PageFlags::Writable as u64 | PageFlags::Accessed as u64;
             for (pd_index, pt_addr) in &pts {
                 pd0.set_entry(*pd_index, *pt_addr, pt_flags);
                 kernel_pd_entries.push(*pd_index);
             }
 
-            log::info!("    ✓ Linked {} PT(s) into PD0 for kernel virtual range", pts.len());
+            log::info!(
+                "    ✓ Linked {} PT(s) into PD0 for kernel virtual range",
+                pts.len()
+            );
             log::info!("    ✓ Kernel mapped with 4KB pages (allows arbitrary virt→phys)");
         }
 
         // Create identity mapping for 0-1GB using 2MB huge pages
         let huge_flags = PageFlags::Present as u64
-                  | PageFlags::Writable as u64
-                  | PageFlags::Accessed as u64
-                  | PageFlags::Dirty as u64
-                  | PageFlags::HugePage as u64;
+            | PageFlags::Writable as u64
+            | PageFlags::Accessed as u64
+            | PageFlags::Dirty as u64
+            | PageFlags::HugePage as u64;
 
         // Split PD0[0] (0x0-0x200000) into 4KB pages to add a stack guard page.
         // The kernel stack is at 0x100000; guard page at 0xFF000 is left non-present
@@ -288,9 +299,9 @@ pub fn create_kernel_page_tables(
         let pt_low = &mut *(pt_low_addr as *mut PageTable);
 
         let small_flags = PageFlags::Present as u64
-                        | PageFlags::Writable as u64
-                        | PageFlags::Accessed as u64
-                        | PageFlags::Dirty as u64;
+            | PageFlags::Writable as u64
+            | PageFlags::Accessed as u64
+            | PageFlags::Dirty as u64;
 
         let guard_page_index = 0xFF000u64 / 0x1000; // Page index for 0xFF000 = 255
 
@@ -304,15 +315,15 @@ pub fn create_kernel_page_tables(
         }
 
         // Link PT into PD0[0]
-        let pt_link_flags = PageFlags::Present as u64
-                          | PageFlags::Writable as u64
-                          | PageFlags::Accessed as u64;
+        let pt_link_flags =
+            PageFlags::Present as u64 | PageFlags::Writable as u64 | PageFlags::Accessed as u64;
         pd0.set_entry(0, pt_low_addr, pt_link_flags);
         log::info!("    ✓ PD0[0]: Split into 4KB pages with guard page at 0xFF000");
 
         // Create identity mapping for 0-1GB, EXCEPT PD0[0] (already split) and kernel PTs
         // (PD0 can cover 512 * 2MB = 1GB with huge pages)
-        for i in 1..512 {  // Start at 1 — PD0[0] already handled above
+        for i in 1..512 {
+            // Start at 1 — PD0[0] already handled above
             if kernel_pd_entries.contains(&i) {
                 // Skip this entry - already has PT for kernel virtual mapping
                 continue;
@@ -320,8 +331,10 @@ pub fn create_kernel_page_tables(
             let phys_addr = (i * 0x20_0000) as u64;
             pd0.set_entry(i, phys_addr, huge_flags);
         }
-        log::info!("    ✓ PD0: Mapped 2MB-1GB identity (skipped {} kernel PT entries)",
-                   kernel_pd_entries.len());
+        log::info!(
+            "    ✓ PD0: Mapped 2MB-1GB identity (skipped {} kernel PT entries)",
+            kernel_pd_entries.len()
+        );
 
         // SYNTHOS-080 slice (m): PHYSICAL MEMORY WINDOW at PML4[256]
         // (0x8000_0000_0000). The kernel accesses ALL physical memory
@@ -347,21 +360,23 @@ pub fn create_kernel_page_tables(
             let pdpt_win = &mut *(pdpt_win_addr as *mut PageTable);
 
             let win_flags = PageFlags::Present as u64
-                          | PageFlags::Writable as u64
-                          | PageFlags::Accessed as u64
-                          | PageFlags::Dirty as u64
-                          | PageFlags::HugePage as u64;
+                | PageFlags::Writable as u64
+                | PageFlags::Accessed as u64
+                | PageFlags::Dirty as u64
+                | PageFlags::HugePage as u64;
             for i in 0..PHYS_WINDOW_GB {
                 pdpt_win.set_entry(i, (i as u64) * 0x4000_0000, win_flags);
             }
-            let link_flags = PageFlags::Present as u64
-                           | PageFlags::Writable as u64
-                           | PageFlags::Accessed as u64;
+            let link_flags =
+                PageFlags::Present as u64 | PageFlags::Writable as u64 | PageFlags::Accessed as u64;
             pml4.set_entry(PHYS_WINDOW_PML4, pdpt_win_addr, link_flags);
             let rb_pml4 = pml4.entries[PHYS_WINDOW_PML4];
             log::info!("    ✓ PML4[256]: physical memory window (64GB, 1GB pages)");
-            log::info!("    ✓ window readback: pml4[256]={:#x} pdpt[0]={:#x}",
-                       rb_pml4, pdpt_win.entries[0]);
+            log::info!(
+                "    ✓ window readback: pml4[256]={:#x} pdpt[0]={:#x}",
+                rb_pml4,
+                pdpt_win.entries[0]
+            );
         }
 
         // Note: PML4[1-511] are copied from UEFI (we only modified PML4[0])
@@ -379,8 +394,8 @@ pub fn create_kernel_page_tables(
 fn allocate_page_table() -> Result<u64, &'static str> {
     let ptr = uefi::boot::allocate_pages(
         AllocateType::MaxAddress(0xFFFFFFFF), // Below 4GB
-        MemoryType::LOADER_DATA,  // Standard memory type for page tables
-        1,  // 1 page (4 KB)
+        MemoryType::LOADER_DATA,              // Standard memory type for page tables
+        1,                                    // 1 page (4 KB)
     )
     .map_err(|_| "Failed to allocate page table")?;
 
@@ -413,40 +428,44 @@ fn map_section(
         SectionType::RoData => {
             // RoData: Present + UserAccessible + NoExecute (READ only)
             PageFlags::Present as u64
-            | PageFlags::UserAccessible as u64
-            | PageFlags::NoExecute as u64
+                | PageFlags::UserAccessible as u64
+                | PageFlags::NoExecute as u64
         }
         SectionType::Data => {
             // Data: Present + Writable + UserAccessible + NoExecute (READ + WRITE)
             PageFlags::Present as u64
-            | PageFlags::Writable as u64
-            | PageFlags::UserAccessible as u64
-            | PageFlags::NoExecute as u64
+                | PageFlags::Writable as u64
+                | PageFlags::UserAccessible as u64
+                | PageFlags::NoExecute as u64
         }
         SectionType::Bss => {
             // BSS: Same as Data
             PageFlags::Present as u64
-            | PageFlags::Writable as u64
-            | PageFlags::UserAccessible as u64
-            | PageFlags::NoExecute as u64
+                | PageFlags::Writable as u64
+                | PageFlags::UserAccessible as u64
+                | PageFlags::NoExecute as u64
         }
         _ => return Err("Unsupported section type for mapping"),
     };
 
-    log::info!("    [{section_idx}] {:?}: {:#x} identity-mapped (flags: {:#x})",
-               section.section_type, section.base_addr, flags);
+    log::info!(
+        "    [{section_idx}] {:?}: {:#x} identity-mapped (flags: {:#x})",
+        section.section_type,
+        section.base_addr,
+        flags
+    );
 
     // Identity map: virtual address = physical address
     // This allows the kernel to run at the address where it was loaded
 
     // Calculate PD index from physical address
     // Each PD entry covers 2 MB (with huge pages)
-    let base_pd_index = (section.base_addr / 0x20_0000) as usize;  // 2 MB per entry
+    let base_pd_index = (section.base_addr / 0x20_0000) as usize; // 2 MB per entry
 
     for page_i in 0..section.pages {
         // For tiny sections (< 2 MB), map as a single 2 MB huge page
         let phys_addr = section.base_addr + (page_i as u64 * PAGE_SIZE as u64);
-        let pd_index = base_pd_index + (page_i / 512);  // 512 pages per 2 MB
+        let pd_index = base_pd_index + (page_i / 512); // 512 pages per 2 MB
 
         if pd_index >= 512 {
             return Err("Section address too high - exceeds page directory");

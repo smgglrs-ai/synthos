@@ -3,10 +3,13 @@
 //!
 //! Loads .poly format executables into memory and creates processes.
 
-use polymer_format::{Architecture, PolymerHeader, ProcessManifest, ResourceLimits, SectionTableEntry, SectionType, POLYMER_MAGIC, HEADER_SIZE, SECTION_ENTRY_SIZE};
 use crate::memory;
 use crate::paging::{self};
-use catalyst_verified::{VirtAddr, ProcessId, PAGE_SIZE};
+use catalyst_verified::{ProcessId, VirtAddr, PAGE_SIZE};
+use polymer_format::{
+    Architecture, PolymerHeader, ProcessManifest, ResourceLimits, SectionTableEntry, SectionType,
+    HEADER_SIZE, POLYMER_MAGIC, SECTION_ENTRY_SIZE,
+};
 use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 
 /// Minimum virtual address for user program sections.
@@ -76,7 +79,7 @@ pub enum LoadError {
 pub struct ParsedBinary<'a> {
     header: PolymerHeader,
     binary_data: &'a [u8],
-    sections: &'a [u8],  // Section table bytes
+    sections: &'a [u8], // Section table bytes
     resources: Option<ResourceLimits>,
     manifest: Option<ProcessManifest>,
 }
@@ -103,8 +106,8 @@ impl<'a> ParsedBinary<'a> {
         }
 
         // Check architecture (only x86-64 supported for now)
-        let arch = Architecture::from_u16(header.arch_target)
-            .ok_or(LoadError::WrongArchitecture)?;
+        let arch =
+            Architecture::from_u16(header.arch_target).ok_or(LoadError::WrongArchitecture)?;
         if arch != Architecture::X86_64 && arch != Architecture::Agnostic {
             return Err(LoadError::WrongArchitecture);
         }
@@ -113,7 +116,8 @@ impl<'a> ParsedBinary<'a> {
         let section_table_offset = header.section_table_offset as usize;
         let section_table_size = header.section_count as usize * SECTION_ENTRY_SIZE;
 
-        let section_table_end = section_table_offset.checked_add(section_table_size)
+        let section_table_end = section_table_offset
+            .checked_add(section_table_size)
             .ok_or(LoadError::InvalidSectionTable)?;
         if section_table_end > data.len() {
             return Err(LoadError::InvalidSectionTable);
@@ -171,14 +175,17 @@ impl<'a> ParsedBinary<'a> {
 
     /// Get entry point
     pub fn entry_point(&self) -> (u16, u64) {
-        (self.header.entry_point_section, self.header.entry_point_offset)
+        (
+            self.header.entry_point_section,
+            self.header.entry_point_offset,
+        )
     }
 
     /// Get resource limits
     pub fn resources(&self) -> ResourceLimits {
         self.resources.unwrap_or(ResourceLimits {
-            stack_size: 1024 * 1024,       // 1 MB default
-            heap_max: 16 * 1024 * 1024,    // 16 MB default
+            stack_size: 1024 * 1024,        // 1 MB default
+            heap_max: 16 * 1024 * 1024,     // 16 MB default
             execution_quantum: 10_000,      // 10ms default
             memory_limit: 64 * 1024 * 1024, // 64 MB default
             ipc_queue_depth: 16,
@@ -211,9 +218,7 @@ fn verify_polymer_signature(data: &[u8]) -> Result<(), LoadError> {
         // not a signature matter.
         return Ok(());
     }
-    let format_flags = u32::from_le_bytes([
-        data[12], data[13], data[14], data[15],
-    ]);
+    let format_flags = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
     if format_flags & FORMAT_FLAG_SIGNED == 0 {
         log_debug!("  Unsigned binary (format flag clear)\n\r");
         return Ok(());
@@ -257,9 +262,7 @@ pub fn verify_kernel_image_signature(data: &[u8]) -> Result<(), LoadError> {
     if data.len() < HEADER_SIZE {
         return Err(LoadError::TooSmall);
     }
-    let format_flags = u32::from_le_bytes([
-        data[12], data[13], data[14], data[15],
-    ]);
+    let format_flags = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
     if format_flags & FORMAT_FLAG_SIGNED == 0 {
         return Err(LoadError::SignatureInvalid);
     }
@@ -274,9 +277,13 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
             Some(s) => s,
             None => continue,
         };
-        if a.virtual_addr == 0 { continue; }
+        if a.virtual_addr == 0 {
+            continue;
+        }
         let a_start = a.virtual_addr;
-        let a_end = a_start.checked_add(a.section_size).ok_or(LoadError::InvalidSectionTable)?;
+        let a_end = a_start
+            .checked_add(a.section_size)
+            .ok_or(LoadError::InvalidSectionTable)?;
 
         // User programs must not map into the kernel's virtual range
         // (kernel image + low identity region live below USER_MIN_VADDR).
@@ -294,9 +301,13 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
                 Some(s) => s,
                 None => continue,
             };
-            if b.virtual_addr == 0 { continue; }
+            if b.virtual_addr == 0 {
+                continue;
+            }
             let b_start = b.virtual_addr;
-            let b_end = b_start.checked_add(b.section_size).ok_or(LoadError::InvalidSectionTable)?;
+            let b_end = b_start
+                .checked_add(b.section_size)
+                .ok_or(LoadError::InvalidSectionTable)?;
 
             if a_start < b_end && b_start < a_end {
                 log_error!("Overlapping sections detected\n\r");
@@ -311,7 +322,11 @@ fn validate_no_section_overlap(binary: &ParsedBinary) -> Result<(), LoadError> {
 ///
 /// If target_cr3 is provided, sections will be mapped into those page tables.
 /// Otherwise, sections are mapped into current (kernel) page tables.
-pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) -> Result<(VirtAddr, Option<ProcessManifest>), LoadError> {
+pub fn load_binary(
+    data: &[u8],
+    process_id: ProcessId,
+    target_cr3: Option<u64>,
+) -> Result<(VirtAddr, Option<ProcessManifest>), LoadError> {
     log_info!("Loading Polymer binary...\n\r");
 
     // Verify signature BEFORE parsing sections (defense-in-depth)
@@ -361,8 +376,8 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
             }
         };
 
-        let section_type = SectionType::from_u32(section.section_type)
-            .ok_or(LoadError::InvalidSectionTable)?;
+        let section_type =
+            SectionType::from_u32(section.section_type).ok_or(LoadError::InvalidSectionTable)?;
 
         match section_type {
             SectionType::Code => {
@@ -376,7 +391,7 @@ pub fn load_binary(data: &[u8], process_id: ProcessId, target_cr3: Option<u64>) 
                         return Err(LoadError::EntryPointOutOfBounds);
                     }
                     entry_virt_addr = Some(VirtAddr::new(
-                        virt_addr.as_usize() + binary.header.entry_point_offset as usize
+                        virt_addr.as_usize() + binary.header.entry_point_offset as usize,
                     ));
                 }
             }
@@ -430,7 +445,9 @@ fn load_code_section(
     section: &SectionTableEntry,
     _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
-    let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
+    let data = binary
+        .section_data(section)
+        .ok_or(LoadError::InvalidSectionTable)?;
 
     // Allocate physical frames
     let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
@@ -440,19 +457,21 @@ fn load_code_section(
     let process_offset = 0;
 
     // Use the virtual address from the Polymer file + process offset
-    let page_base = (section.virtual_addr as usize + process_offset) & !0xFFF;  // Page-align down
-    let section_offset = (section.virtual_addr as usize + process_offset) & 0xFFF;  // Offset within first page
+    let page_base = (section.virtual_addr as usize + process_offset) & !0xFFF; // Page-align down
+    let section_offset = (section.virtual_addr as usize + process_offset) & 0xFFF; // Offset within first page
 
     allocate_and_map_section_at(
         data,
         num_pages,
         page_base,
         section_offset,
-        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE,  // READ + EXECUTE (no WRITABLE)
+        PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE, // READ + EXECUTE (no WRITABLE)
     )?;
 
     // Return the actual section virtual address (including offset)
-    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
+    Ok(VirtAddr::new(
+        section.virtual_addr as usize + process_offset,
+    ))
 }
 
 /// Load read-only data section
@@ -461,7 +480,9 @@ fn load_rodata_section(
     section: &SectionTableEntry,
     _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
-    let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
+    let data = binary
+        .section_data(section)
+        .ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
 
@@ -480,7 +501,9 @@ fn load_rodata_section(
         PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
     )?;
 
-    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
+    Ok(VirtAddr::new(
+        section.virtual_addr as usize + process_offset,
+    ))
 }
 
 /// Load read-write data section
@@ -489,7 +512,9 @@ fn load_data_section(
     section: &SectionTableEntry,
     _process_id: ProcessId,
 ) -> Result<VirtAddr, LoadError> {
-    let data = binary.section_data(section).ok_or(LoadError::InvalidSectionTable)?;
+    let data = binary
+        .section_data(section)
+        .ok_or(LoadError::InvalidSectionTable)?;
 
     let num_pages = (section.section_size as usize).div_ceil(PAGE_SIZE);
 
@@ -505,16 +530,19 @@ fn load_data_section(
         num_pages,
         page_base,
         section_offset,
-        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE,
+        PageTableFlags::PRESENT
+            | PageTableFlags::WRITABLE
+            | PageTableFlags::USER_ACCESSIBLE
+            | PageTableFlags::NO_EXECUTE,
     )?;
 
-    Ok(VirtAddr::new(section.virtual_addr as usize + process_offset))
+    Ok(VirtAddr::new(
+        section.virtual_addr as usize + process_offset,
+    ))
 }
 
 /// Allocate and zero-initialize BSS section pages
-fn load_bss_section(
-    section: &SectionTableEntry,
-) -> Result<VirtAddr, LoadError> {
+fn load_bss_section(section: &SectionTableEntry) -> Result<VirtAddr, LoadError> {
     let bss_start = section.virtual_addr as usize;
     let bss_end = bss_start + section.section_size as usize;
     let page_base = bss_start & !0xFFF;
@@ -524,8 +552,10 @@ fn load_bss_section(
         return Ok(VirtAddr::new(bss_start));
     }
 
-    let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE
-        | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::NO_EXECUTE;
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE
+        | PageTableFlags::NO_EXECUTE;
 
     unsafe {
         for page_i in 0..num_pages {
@@ -539,15 +569,13 @@ fn load_bss_section(
                 continue;
             }
 
-            let phys_addr = crate::memory::allocate_frame()
-                .map_err(|_| LoadError::OutOfMemory)?;
+            let phys_addr = crate::memory::allocate_frame().map_err(|_| LoadError::OutOfMemory)?;
 
-            let page = Page::<Size4KiB>::containing_address(
-                x86_64::VirtAddr::new(virt_addr as u64),
-            );
-            let frame = PhysFrame::<Size4KiB>::containing_address(
-                x86_64::PhysAddr::new(phys_addr.as_usize() as u64),
-            );
+            let page =
+                Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(virt_addr as u64));
+            let frame = PhysFrame::<Size4KiB>::containing_address(x86_64::PhysAddr::new(
+                phys_addr.as_usize() as u64,
+            ));
             let mut allocator = crate::paging::CatalystFrameAllocator;
 
             crate::paging::map_page_current_cr3(page, frame, flags, &mut allocator)
@@ -565,11 +593,10 @@ fn allocate_and_map_section_at(
     data: &[u8],
     num_pages: usize,
     virt_base: usize,
-    section_offset: usize,  // Offset within first page where section data starts
+    section_offset: usize, // Offset within first page where section data starts
     flags: PageTableFlags,
 ) -> Result<usize, LoadError> {
     unsafe {
-
         // Allocate and map each page
         for page_i in 0..num_pages {
             let virt_addr = virt_base + page_i * PAGE_SIZE;
@@ -593,16 +620,17 @@ fn allocate_and_map_section_at(
             // How much data to copy (min of available space and remaining data)
             let bytes_to_copy = core::cmp::min(
                 available_in_page,
-                data.len().saturating_sub(data_offset_in_source)
+                data.len().saturating_sub(data_offset_in_source),
             );
 
             // Allocate physical frame
-            let phys_addr = memory::alloc_frame()
-                .ok_or(LoadError::OutOfMemory)?;
+            let phys_addr = memory::alloc_frame().ok_or(LoadError::OutOfMemory)?;
 
             // Map page
-            let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(virt_addr as u64));
-            let frame = PhysFrame::containing_address(x86_64::PhysAddr::new(phys_addr.as_usize() as u64));
+            let page =
+                Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(virt_addr as u64));
+            let frame =
+                PhysFrame::containing_address(x86_64::PhysAddr::new(phys_addr.as_usize() as u64));
 
             if page_i == 0 {
                 log_debug_val!("  Mapping first page at virt ", hex virt_addr as u64);
@@ -870,7 +898,7 @@ mod verification {
     /// Verifies that bytes are interpreted in little-endian order.
     #[kani::proof]
     fn verify_read_u16_endianness() {
-        let data = [0x34, 0x12];  // Little-endian 0x1234
+        let data = [0x34, 0x12]; // Little-endian 0x1234
 
         let result = read_u16_le(&data, 0).unwrap();
         assert_eq!(result, 0x1234);
@@ -881,7 +909,7 @@ mod verification {
     /// Verifies that bytes are interpreted in little-endian order.
     #[kani::proof]
     fn verify_read_u32_endianness() {
-        let data = [0x78, 0x56, 0x34, 0x12];  // Little-endian 0x12345678
+        let data = [0x78, 0x56, 0x34, 0x12]; // Little-endian 0x12345678
 
         let result = read_u32_le(&data, 0).unwrap();
         assert_eq!(result, 0x12345678);
@@ -969,7 +997,7 @@ mod verification {
     #[kani::proof]
     fn verify_section_page_calculation() {
         let section_size: u64 = kani::any();
-        kani::assume(section_size <= 0x1000000);  // Limit to 16MB
+        kani::assume(section_size <= 0x1000000); // Limit to 16MB
 
         // Page count calculation
         let num_pages = (section_size as usize + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -1011,8 +1039,8 @@ mod verification {
     #[kani::proof]
     fn verify_resource_limits_defaults() {
         let limits = ResourceLimits {
-            stack_size: 1024 * 1024,       // 1 MB
-            heap_max: 16 * 1024 * 1024,    // 16 MB
+            stack_size: 1024 * 1024,        // 1 MB
+            heap_max: 16 * 1024 * 1024,     // 16 MB
             execution_quantum: 10_000,      // 10ms
             memory_limit: 64 * 1024 * 1024, // 64 MB
             ipc_queue_depth: 16,

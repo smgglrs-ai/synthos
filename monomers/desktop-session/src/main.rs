@@ -7,11 +7,11 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print, services, ipc, memory, capabilities, fs};
 use libsynthos::display::{DisplayClient, SurfaceId, PIXEL_FORMAT_XRGB8888};
 use libsynthos::input;
-use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::types::ProcessId;
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{capabilities, fs, ipc, memory, print, process, services};
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 // ── Font ──
@@ -194,13 +194,7 @@ struct Surface {
     stride: u32,
 }
 
-fn create_surface(
-    display: &DisplayClient,
-    vaddr: u64,
-    w: u32,
-    h: u32,
-    z: i32,
-) -> Option<Surface> {
+fn create_surface(display: &DisplayClient, vaddr: u64, w: u32, h: u32, z: i32) -> Option<Surface> {
     let stride = w * 4;
     let size = stride as u64 * h as u64;
     let pages = (size + 4095) / 4096;
@@ -226,7 +220,14 @@ fn create_surface(
         }
     };
     if display
-        .set_buffer(id, grant, w as u16, h as u16, stride as u16, PIXEL_FORMAT_XRGB8888)
+        .set_buffer(
+            id,
+            grant,
+            w as u16,
+            h as u16,
+            stride as u16,
+            PIXEL_FORMAT_XRGB8888,
+        )
         .is_err()
     {
         print::str(b"[DESKTOP] set_buffer fail\n");
@@ -290,8 +291,7 @@ fn draw_text(s: &Surface, text: &[u8], px: u32, py: u32, fg: u32, bg: u32) {
                     let g = ((fg_g * a + bg_g * inv) / 255) as u8;
                     let b = ((fg_b * a + bg_b * inv) / 255) as u8;
                     let off = (y as usize * s.stride as usize / 4) + x as usize;
-                    let pixel =
-                        (b as u32) | ((g as u32) << 8) | ((r as u32) << 16) | 0xFF000000;
+                    let pixel = (b as u32) | ((g as u32) << 8) | ((r as u32) << 16) | 0xFF000000;
                     unsafe {
                         core::ptr::write_volatile((s.vaddr as *mut u32).add(off), pixel);
                     }
@@ -372,7 +372,9 @@ fn set_focus(display: &DisplayClient, slot: usize) {
             win_mut(i).focused = i == slot;
         }
     }
-    unsafe { FOCUS_IDX = slot; }
+    unsafe {
+        FOCUS_IDX = slot;
+    }
 
     let win = win_ref(slot);
     input::set_focus(win.app_surface.0, unsafe { MY_PID }).ok();
@@ -538,7 +540,11 @@ fn render_taskbar(display: &DisplayClient, taskbar: &Surface) {
         if !win_ref(i).active {
             continue;
         }
-        let color = if win_ref(i).focused { ACCENT } else { 0xFF888888 };
+        let color = if win_ref(i).focused {
+            ACCENT
+        } else {
+            0xFF888888
+        };
         let name = &win_ref(i).title[..win_ref(i).title_len];
         draw_text(taskbar, name, tx, 6, color, TASKBAR_COLOR);
         tx += (win_ref(i).title_len as u32 + 2) * gw;
@@ -616,9 +622,7 @@ fn render_wallpaper_text(display: &DisplayClient, wallpaper: &Surface) {
     let hx = if sw > help_w { (sw - help_w) / 2 } else { 4 };
     draw_text(wallpaper, help, hx, ty + 24, 0xFF3A3A5A, BG_COLOR);
 
-    display
-        .damage_full(wallpaper.id, sw as u16, sh as u16)
-        .ok();
+    display.damage_full(wallpaper.id, sw as u16, sh as u16).ok();
     display.commit(wallpaper.id).ok();
 }
 
@@ -771,7 +775,9 @@ fn toggle_mode(display: &DisplayClient) {
             }
         }
     }
-    unsafe { LAYOUT_MODE = new_mode; }
+    unsafe {
+        LAYOUT_MODE = new_mode;
+    }
     let mode_name = match new_mode {
         WindowMode::Tiling => b"Tiling" as &[u8],
         WindowMode::Floating => b"Floating" as &[u8],
@@ -894,8 +900,7 @@ fn discover_user_programs(display: &DisplayClient) {
     loop {
         let mut disk_names = [[0u8; 64]; 8];
         let mut disk_lens = [0u8; 8];
-        let found = match fs::readdir(b"/data/programs/", offset, &mut disk_names, &mut disk_lens)
-        {
+        let found = match fs::readdir(b"/data/programs/", offset, &mut disk_names, &mut disk_lens) {
             Ok(n) => n as usize,
             Err(_) => break,
         };
@@ -993,7 +998,9 @@ fn launch_next_program(display: &DisplayClient) {
             print::str(base_name);
             print::str(b"\n");
             add_window(display, pid.as_u64(), base_name);
-            unsafe { NEXT_SPAWN_IDX = start as u64 + i as u64 + 1; }
+            unsafe {
+                NEXT_SPAWN_IDX = start as u64 + i as u64 + 1;
+            }
             return;
         }
     }
@@ -1007,7 +1014,9 @@ fn handle_key_event(display: &DisplayClient, taskbar: &Option<Surface>, flags: u
 
     // Track Alt modifier state
     if keycode == KEY_LEFT_ALT || keycode == KEY_RIGHT_ALT {
-        unsafe { ALT_HELD = pressed; }
+        unsafe {
+            ALT_HELD = pressed;
+        }
         return;
     }
 
@@ -1017,29 +1026,39 @@ fn handle_key_event(display: &DisplayClient, taskbar: &Option<Surface>, flags: u
         match keycode {
             KEY_TAB => {
                 cycle_focus(display);
-                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                if let Some(ref t) = taskbar {
+                    render_taskbar(display, t);
+                }
                 recompose(display);
             }
             KEY_T => {
                 toggle_mode(display);
-                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                if let Some(ref t) = taskbar {
+                    render_taskbar(display, t);
+                }
                 recompose(display);
             }
             KEY_F => {
                 toggle_fullscreen(display);
-                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                if let Some(ref t) = taskbar {
+                    render_taskbar(display, t);
+                }
                 recompose(display);
             }
             KEY_W => {
                 close_focused(display);
                 relayout(display);
-                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                if let Some(ref t) = taskbar {
+                    render_taskbar(display, t);
+                }
                 recompose(display);
             }
             KEY_L => {
                 launch_next_program(display);
                 relayout(display);
-                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                if let Some(ref t) = taskbar {
+                    render_taskbar(display, t);
+                }
                 recompose(display);
             }
             _ => {
@@ -1067,7 +1086,13 @@ fn forward_key_to_focused(flags: u8, keycode: u16) {
     }
 }
 
-fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, buttons: u8, raw_x: i16, raw_y: i16) {
+fn handle_mouse_event(
+    display: &DisplayClient,
+    taskbar: &Option<Surface>,
+    buttons: u8,
+    raw_x: i16,
+    raw_y: i16,
+) {
     let sw = unsafe { SCREEN_W } as i32;
     let sh = unsafe { SCREEN_H } as i32;
 
@@ -1082,14 +1107,18 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
 
     let cursor_sid = unsafe { CURSOR_SURFACE };
     if cursor_sid != SurfaceId::NONE {
-        display.set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+        display
+            .set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z)
+            .ok();
         if cx != prev_cx || cy != prev_cy {
             display.recompose().ok();
         }
     }
 
     let prev = unsafe { PREV_BUTTONS };
-    unsafe { PREV_BUTTONS = buttons; }
+    unsafe {
+        PREV_BUTTONS = buttons;
+    }
 
     // Drag in progress: move the window (floating mode only)
     if unsafe { DRAG_ACTIVE } && buttons & 1 != 0 {
@@ -1108,14 +1137,20 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
 
                 let z = APP_Z_BASE + 50;
                 if win_ref(slot).app_surface != SurfaceId::NONE {
-                    display.set_transform(win_ref(slot).app_surface, new_x, new_y, w, h, z).ok();
+                    display
+                        .set_transform(win_ref(slot).app_surface, new_x, new_y, w, h, z)
+                        .ok();
                 }
-                display.set_transform(
-                    win_ref(slot).decor_surface,
-                    new_x, new_y - DECOR_HEIGHT as i32,
-                    w, DECOR_HEIGHT,
-                    z + DECOR_Z_OFFSET,
-                ).ok();
+                display
+                    .set_transform(
+                        win_ref(slot).decor_surface,
+                        new_x,
+                        new_y - DECOR_HEIGHT as i32,
+                        w,
+                        DECOR_HEIGHT,
+                        z + DECOR_Z_OFFSET,
+                    )
+                    .ok();
                 display.recompose().ok();
             }
         }
@@ -1124,7 +1159,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
 
     // Button released → end drag
     if buttons & 1 == 0 && prev & 1 != 0 {
-        unsafe { DRAG_ACTIVE = false; }
+        unsafe {
+            DRAG_ACTIVE = false;
+        }
         return;
     }
 
@@ -1132,7 +1169,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
     if buttons & 1 != 0 && prev & 1 == 0 {
         let cursor_sid = unsafe { CURSOR_SURFACE };
         if cursor_sid != SurfaceId::NONE {
-            display.set_transform(cursor_sid, -100, -100, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+            display
+                .set_transform(cursor_sid, -100, -100, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z)
+                .ok();
         }
         if let Ok((hit_sid, _hit_pid)) = display.hit_test(cx as u32, cy as u32) {
             if hit_sid != SurfaceId::NONE && hit_sid != cursor_sid {
@@ -1144,7 +1183,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                     if win_ref(i).app_surface == hit_sid || win_ref(i).decor_surface == hit_sid {
                         if !win_ref(i).focused {
                             set_focus(display, i);
-                            if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                            if let Some(ref t) = taskbar {
+                                render_taskbar(display, t);
+                            }
                             recompose(display);
                         }
                         // Decoration click: close button or start drag
@@ -1155,7 +1196,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
                             if decor_local_x >= close_x {
                                 close_focused(display);
                                 relayout(display);
-                                if let Some(ref t) = taskbar { render_taskbar(display, t); }
+                                if let Some(ref t) = taskbar {
+                                    render_taskbar(display, t);
+                                }
                                 recompose(display);
                             } else if unsafe { LAYOUT_MODE } == WindowMode::Floating {
                                 unsafe {
@@ -1172,7 +1215,9 @@ fn handle_mouse_event(display: &DisplayClient, taskbar: &Option<Surface>, button
             }
         }
         if cursor_sid != SurfaceId::NONE {
-            display.set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+            display
+                .set_transform(cursor_sid, cx, cy, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z)
+                .ok();
         }
     }
 }
@@ -1192,10 +1237,22 @@ fn create_cursor(display: &DisplayClient) {
         Ok(s) => s,
         Err(_) => return,
     };
-    if display.set_buffer(sid, grant, CURSOR_SIZE as u16, CURSOR_SIZE as u16, stride as u16, PIXEL_FORMAT_ARGB8888).is_err() {
+    if display
+        .set_buffer(
+            sid,
+            grant,
+            CURSOR_SIZE as u16,
+            CURSOR_SIZE as u16,
+            stride as u16,
+            PIXEL_FORMAT_ARGB8888,
+        )
+        .is_err()
+    {
         return;
     }
-    display.set_transform(sid, 0, 0, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z).ok();
+    display
+        .set_transform(sid, 0, 0, CURSOR_SIZE, CURSOR_SIZE, CURSOR_Z)
+        .ok();
 
     // Render arrow cursor (white outline, black fill)
     #[rustfmt::skip]
@@ -1226,14 +1283,20 @@ fn create_cursor(display: &DisplayClient) {
                 2 => 0xFF000000, // black fill
                 _ => 0x00000000, // transparent
             };
-            unsafe { core::ptr::write_volatile(ptr.add(y * CURSOR_SIZE as usize + x), pixel); }
+            unsafe {
+                core::ptr::write_volatile(ptr.add(y * CURSOR_SIZE as usize + x), pixel);
+            }
         }
     }
 
-    display.damage_full(sid, CURSOR_SIZE as u16, CURSOR_SIZE as u16).ok();
+    display
+        .damage_full(sid, CURSOR_SIZE as u16, CURSOR_SIZE as u16)
+        .ok();
     display.commit(sid).ok();
 
-    unsafe { CURSOR_SURFACE = sid; }
+    unsafe {
+        CURSOR_SURFACE = sid;
+    }
     print::str(b"[DESKTOP] Cursor created\n");
 }
 
@@ -1305,8 +1368,8 @@ pub extern "C" fn _start() -> ! {
     print::str(b"\n");
 
     // Create wallpaper and taskbar before committing (commits block on GPU)
-    let wallpaper = create_surface(&display, WALLPAPER_VADDR, sw, sh, WALLPAPER_Z)
-        .unwrap_or_else(|| {
+    let wallpaper =
+        create_surface(&display, WALLPAPER_VADDR, sw, sh, WALLPAPER_Z).unwrap_or_else(|| {
             print::str(b"[DESKTOP] wallpaper fail\n");
             process::exit(1);
         });

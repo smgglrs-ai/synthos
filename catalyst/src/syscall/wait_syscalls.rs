@@ -5,8 +5,7 @@
 
 use super::numbers::ERR_INVALID_ARGUMENT;
 use crate::scheduler::{
-    WaitEventKind, WaitEventSource, WaitEventsState, WaitEventResult, WaitMode,
-    MAX_WAIT_SOURCES,
+    WaitEventKind, WaitEventResult, WaitEventSource, WaitEventsState, WaitMode, MAX_WAIT_SOURCES,
 };
 use catalyst_verified::ProcessId;
 
@@ -61,7 +60,11 @@ pub fn sys_wait_events(src_ptr: u64, count: u64, mode: u64, result_ptr: u64) -> 
             core::ptr::copy_nonoverlapping(entry_ptr.add(2), param_bytes.as_mut_ptr(), 6);
             let param = u64::from_le_bytes(param_bytes);
 
-            wait.sources[i] = WaitEventSource { kind, priority, param };
+            wait.sources[i] = WaitEventSource {
+                kind,
+                priority,
+                param,
+            };
         }
     }
 
@@ -111,9 +114,7 @@ fn scan_ready(wait: &WaitEventsState, pid: ProcessId) -> Option<WaitEventResult>
     for i in 0..wait.source_count as usize {
         let src = &wait.sources[i];
         let ready = match src.kind {
-            WaitEventKind::Ipc => {
-                crate::ipc::has_pending_message(pid)
-            }
+            WaitEventKind::Ipc => crate::ipc::has_pending_message(pid),
             WaitEventKind::Irq => {
                 crate::interrupts::has_pending_irq_for_vector(pid, src.param as u8)
             }

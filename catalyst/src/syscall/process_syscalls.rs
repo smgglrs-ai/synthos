@@ -22,7 +22,9 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
         // the freshly cloned PT tree immediately (it previously
         // leaked: nothing referenced it and the PID slot was never
         // taken, so the lazy reclaim could never see it).
-        unsafe { crate::paging::free_process_page_tables(process_cr3); }
+        unsafe {
+            crate::paging::free_process_page_tables(process_cr3);
+        }
         return ERR_OUT_OF_RESOURCES;
     }
 
@@ -57,15 +59,13 @@ fn spawn_from_bytes(program_data: &[u8]) -> u64 {
                 Ok(()) => {
                     if let Some(policy_pid) = crate::ipc::get_policy_server_pid() {
                         if new_pid != policy_pid {
-                            let mut msg = catalyst_verified::Message::new(
-                                ProcessId::new(0), policy_pid,
-                            );
+                            let mut msg =
+                                catalyst_verified::Message::new(ProcessId::new(0), policy_pid);
                             msg.data[0] = 0x01; // SPAWN_NOTIFY
                             msg.data[1..9].copy_from_slice(&new_pid.as_u64().to_le_bytes());
                             msg.len = 9;
-                            let cap = catalyst_verified::Capability::new(
-                                ProcessId::new(0), policy_pid,
-                            );
+                            let cap =
+                                catalyst_verified::Capability::new(ProcessId::new(0), policy_pid);
                             let _ = crate::ipc::send(msg, &cap);
                         } else {
                             // SYNTHOS-088 RECOVERY: the policy server
@@ -160,7 +160,10 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     }
 
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
-    if data_ptr.checked_add(data_len).map_or(true, |end| end >= USER_SPACE_MAX) {
+    if data_ptr
+        .checked_add(data_len)
+        .map_or(true, |end| end >= USER_SPACE_MAX)
+    {
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -179,11 +182,7 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     };
 
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            data_ptr as *const u8,
-            phys_base as *mut u8,
-            len,
-        );
+        core::ptr::copy_nonoverlapping(data_ptr as *const u8, phys_base as *mut u8, len);
     }
 
     // NOTE (SYNTHOS-080 slice (m) regression fix): phys_base here is a
@@ -191,16 +190,16 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     // pre-(m) it worked via the identity coincidence (offset 0); do NOT
     // window it. The kernel reads the caller's memory through the
     // current CR3, where the vaddr is valid.
-    let program_data = unsafe {
-        core::slice::from_raw_parts(phys_base as *const u8, len)
-    };
+    let program_data = unsafe { core::slice::from_raw_parts(phys_base as *const u8, len) };
 
     let result = spawn_from_bytes(program_data);
 
     // Free the temporary pages
     for i in 0..num_pages {
         let addr = catalyst_verified::PhysAddr::new((phys_base as usize) + i * 4096);
-        unsafe { crate::memory::free_frame(addr); }
+        unsafe {
+            crate::memory::free_frame(addr);
+        }
     }
 
     result

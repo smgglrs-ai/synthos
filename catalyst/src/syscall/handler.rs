@@ -10,14 +10,16 @@ use x86_64::{PrivilegeLevel, VirtAddr};
 
 /// Initialize syscall MSRs
 pub fn init_syscalls() {
-    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Configuring MSRs...");
+    #[cfg(feature = "debug-log")]
+    crate::serial_println!("Syscall: Configuring MSRs...");
 
     unsafe {
         // 1. Enable SYSCALL/SYSRET in EFER
         Efer::update(|flags| {
             *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS;
         });
-        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: EFER.SCE = 1 (SYSCALL enabled)");
+        #[cfg(feature = "debug-log")]
+        crate::serial_println!("Syscall: EFER.SCE = 1 (SYSCALL enabled)");
 
         // 2. Set STAR - segment selectors
         // STAR[63:48] = Kernel CS (+8 for SS)
@@ -64,17 +66,20 @@ pub fn init_syscalls() {
         // SYSRET: CS = base+16, SS = base+8, so base = 0x20 → CS=0x30, SS=0x28
         // SYSCALL: CS = value, SS = value+8, so value = 0x08 → CS=0x08, SS=0x10
         Star::write(
-            SegmentSelector::new(6, PrivilegeLevel::Ring3),  // cs_sysret: index 6 = 0x30 (user code)
-            SegmentSelector::new(5, PrivilegeLevel::Ring3),  // ss_sysret: index 5 = 0x28 (user data)
-            SegmentSelector::new(1, PrivilegeLevel::Ring0),  // cs_syscall: index 1 = 0x08 (kernel code)
-            SegmentSelector::new(2, PrivilegeLevel::Ring0),  // ss_syscall: index 2 = 0x10 (kernel data)
-        ).expect("STAR MSR configuration failed");
-        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: STAR configured (kernel=0x08, user=0x2B)");
+            SegmentSelector::new(6, PrivilegeLevel::Ring3), // cs_sysret: index 6 = 0x30 (user code)
+            SegmentSelector::new(5, PrivilegeLevel::Ring3), // ss_sysret: index 5 = 0x28 (user data)
+            SegmentSelector::new(1, PrivilegeLevel::Ring0), // cs_syscall: index 1 = 0x08 (kernel code)
+            SegmentSelector::new(2, PrivilegeLevel::Ring0), // ss_syscall: index 2 = 0x10 (kernel data)
+        )
+        .expect("STAR MSR configuration failed");
+        #[cfg(feature = "debug-log")]
+        crate::serial_println!("Syscall: STAR configured (kernel=0x08, user=0x2B)");
 
         // 3. Set LSTAR - syscall entry point
         let entry_point = VirtAddr::new(syscall_entry as *const () as u64);
         LStar::write(entry_point);
-        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: LSTAR = {:#x}", entry_point.as_u64());
+        #[cfg(feature = "debug-log")]
+        crate::serial_println!("Syscall: LSTAR = {:#x}", entry_point.as_u64());
 
         // 4. Set SFMASK - RFLAGS bits to clear on SYSCALL
         // Clear: IF (interrupts), DF (direction), TF (trap), AC (alignment check)
@@ -83,10 +88,12 @@ pub fn init_syscalls() {
             | RFlags::TRAP_FLAG
             | RFlags::ALIGNMENT_CHECK;
         SFMask::write(flags_to_clear);
-        #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: SFMASK configured (mask IF, DF, TF, AC)");
+        #[cfg(feature = "debug-log")]
+        crate::serial_println!("Syscall: SFMASK configured (mask IF, DF, TF, AC)");
     }
 
-    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: MSR configuration complete");
+    #[cfg(feature = "debug-log")]
+    crate::serial_println!("Syscall: MSR configuration complete");
 }
 
 /// Syscall entry point
@@ -103,7 +110,9 @@ static mut SCRATCH_RSP: u64 = 0;
 
 /// Update the SYSCALL stack pointer for per-process kernel stacks
 pub fn set_syscall_stack_top(top: u64) {
-    unsafe { SYSCALL_STACK_TOP = top; }
+    unsafe {
+        SYSCALL_STACK_TOP = top;
+    }
     crate::per_cpu::set_syscall_stack_top(top);
 }
 
@@ -151,22 +160,22 @@ pub unsafe fn user_return_rflags() -> u64 {
 
 pub unsafe fn save_user_context_to(ctx: &mut crate::scheduler::ProcessContext) {
     let top = current_syscall_stack_top() as *const u64;
-    ctx.rax     = *top.offset(-1);
-    ctx.rdi     = *top.offset(-2);
-    ctx.rsi     = *top.offset(-3);
-    ctx.rdx     = *top.offset(-4);
-    ctx.r10     = *top.offset(-5);
-    ctx.r8      = *top.offset(-6);
-    ctx.r9      = *top.offset(-7);
-    ctx.r15     = *top.offset(-8);
-    ctx.r14     = *top.offset(-9);
-    ctx.r13     = *top.offset(-10);
-    ctx.r12     = *top.offset(-11);
-    ctx.rbp     = *top.offset(-12);
-    ctx.rbx     = *top.offset(-13);
-    ctx.rflags  = *top.offset(-14);
-    ctx.rip     = *top.offset(-15);
-    ctx.rsp     = *top.offset(-16);
+    ctx.rax = *top.offset(-1);
+    ctx.rdi = *top.offset(-2);
+    ctx.rsi = *top.offset(-3);
+    ctx.rdx = *top.offset(-4);
+    ctx.r10 = *top.offset(-5);
+    ctx.r8 = *top.offset(-6);
+    ctx.r9 = *top.offset(-7);
+    ctx.r15 = *top.offset(-8);
+    ctx.r14 = *top.offset(-9);
+    ctx.r13 = *top.offset(-10);
+    ctx.r12 = *top.offset(-11);
+    ctx.rbp = *top.offset(-12);
+    ctx.rbx = *top.offset(-13);
+    ctx.rflags = *top.offset(-14);
+    ctx.rip = *top.offset(-15);
+    ctx.rsp = *top.offset(-16);
     ctx.user_mode = true;
 }
 
@@ -273,7 +282,11 @@ extern "C" fn syscall_dispatcher(
 ) -> u64 {
     x86_64::instructions::interrupts::enable();
 
-    let start_tsc = if crate::trace::mode() > 0 { crate::trace::read_tsc() } else { 0 };
+    let start_tsc = if crate::trace::mode() > 0 {
+        crate::trace::read_tsc()
+    } else {
+        0
+    };
 
     let result = match syscall_num {
         SYS_EXIT => sys_exit(arg1 as u32),
@@ -318,7 +331,19 @@ extern "C" fn syscall_dispatcher(
     if start_tsc != 0 {
         let cpu = crate::per_cpu::current_cpu_id();
         let pid = crate::scheduler::current().map(|p| p.as_u64()).unwrap_or(0);
-        crate::trace::record(cpu, pid, syscall_num, arg1, arg2, arg3, arg4, arg5, arg6, result, start_tsc);
+        crate::trace::record(
+            cpu,
+            pid,
+            syscall_num,
+            arg1,
+            arg2,
+            arg3,
+            arg4,
+            arg5,
+            arg6,
+            result,
+            start_tsc,
+        );
     }
 
     let stack_top = current_syscall_stack_top();
@@ -341,12 +366,12 @@ extern "C" fn syscall_dispatcher(
 /// NOTE: 4KB is sufficient for Phase 5F testing. Phase 6 should use per-CPU stacks
 /// with proper guard pages and larger size.
 pub fn init_syscall_stack() {
-    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Allocating 4 KB syscall stack...");
+    #[cfg(feature = "debug-log")]
+    crate::serial_println!("Syscall: Allocating 4 KB syscall stack...");
 
     // Allocate 1 page (4 KB) for syscall stack
     // This is sufficient since we only save 2 registers + call one handler
-    let stack_frame = crate::memory::allocate_frame()
-        .expect("Failed to allocate syscall stack");
+    let stack_frame = crate::memory::allocate_frame().expect("Failed to allocate syscall stack");
 
     // Stack grows downward, so top is bottom + 4KB
     let stack_top = stack_frame.as_usize() + 4096;
@@ -356,7 +381,8 @@ pub fn init_syscall_stack() {
     }
     crate::per_cpu::set_syscall_stack_top(stack_top as u64);
 
-    #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
+    #[cfg(feature = "debug-log")]
+    crate::serial_println!("Syscall: Stack allocated at {:#x}", stack_top);
 }
 
 /// Syscall implementations
@@ -384,8 +410,12 @@ fn shutdown_all_processes(init_pid: catalyst_verified::ProcessId) {
     // The QEMU exit that follows makes cleanup unnecessary.
     for i in 1..table_capacity() {
         let pid = catalyst_verified::ProcessId::new(i as u64);
-        if pid == init_pid { continue; }
-        if !crate::scheduler::is_active(pid) { continue; }
+        if pid == init_pid {
+            continue;
+        }
+        if !crate::scheduler::is_active(pid) {
+            continue;
+        }
         crate::ipc::unregister_services_for_pid(pid);
         crate::scheduler::mark_dead(pid);
     }
@@ -512,14 +542,10 @@ pub fn sys_exit_tail(pid_raw: u64, code: u64) -> ! {
     if p.as_u64() != 1 && crate::scheduler::only_idle_remain() {
         log_info!("All client processes exited, signaling init\n\r");
         let init = catalyst_verified::ProcessId::new(1);
-        let mut msg = catalyst_verified::Message::new(
-            catalyst_verified::ProcessId::new(0), init,
-        );
+        let mut msg = catalyst_verified::Message::new(catalyst_verified::ProcessId::new(0), init);
         msg.data[0] = 0xFF; // shutdown signal
         msg.len = 1;
-        let cap = catalyst_verified::Capability::new(
-            catalyst_verified::ProcessId::new(0), init,
-        );
+        let cap = catalyst_verified::Capability::new(catalyst_verified::ProcessId::new(0), init);
         let _ = crate::ipc::send(msg, &cap);
     }
 
@@ -532,12 +558,10 @@ pub fn sys_exit_tail(pid_raw: u64, code: u64) -> ! {
     // resume_to_user's 8-byte-tagged old-save asm (mismatching
     // the 152-byte niche-packed Option layout) is dead code.
     match crate::scheduler::schedule() {
-        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => {
-            unsafe {
-                x86_64::instructions::interrupts::enable();
-                crate::scheduler::perform_context_switch(None, next_pid)
-            }
-        }
+        catalyst_verified::SchedulerDecision::SwitchTo(next_pid) => unsafe {
+            x86_64::instructions::interrupts::enable();
+            crate::scheduler::perform_context_switch(None, next_pid)
+        },
         catalyst_verified::SchedulerDecision::Idle => {
             if crate::scheduler::only_idle_remain() {
                 crate::trace::drain_to_serial();
@@ -573,7 +597,9 @@ fn sys_yield() -> u64 {
             catalyst_verified::VirtAddr::new(0),
             catalyst_verified::VirtAddr::new(0),
         );
-        unsafe { save_user_context_to(&mut ctx); }
+        unsafe {
+            save_user_context_to(&mut ctx);
+        }
         ctx.rax = 0; // yield returns success
         crate::scheduler::update_context(pid, ctx);
     }
@@ -590,7 +616,9 @@ fn sys_yield() -> u64 {
 }
 
 fn sys_sleep(ticks: u64) -> u64 {
-    if ticks == 0 { return 0; }
+    if ticks == 0 {
+        return 0;
+    }
 
     let old_pid = crate::scheduler::current();
 
@@ -607,7 +635,9 @@ fn sys_sleep(ticks: u64) -> u64 {
             catalyst_verified::VirtAddr::new(0),
             catalyst_verified::VirtAddr::new(0),
         );
-        unsafe { save_user_context_to(&mut ctx); }
+        unsafe {
+            save_user_context_to(&mut ctx);
+        }
         ctx.rax = 0;
         crate::scheduler::update_context(pid, ctx);
     }
@@ -631,11 +661,13 @@ fn sys_get_pid() -> u64 {
     let pid = crate::scheduler::current();
     match pid {
         Some(pid) => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Get PID -> {}", pid.as_u64());
+            #[cfg(feature = "debug-log")]
+            crate::serial_println!("Syscall: Get PID -> {}", pid.as_u64());
             pid.as_u64()
         }
         None => {
-            #[cfg(feature = "debug-log")] crate::serial_println!("Syscall: Get PID -> no current process");
+            #[cfg(feature = "debug-log")]
+            crate::serial_println!("Syscall: Get PID -> no current process");
             0 // No current process (shouldn't happen in syscall context)
         }
     }
@@ -644,9 +676,15 @@ fn sys_get_pid() -> u64 {
 fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
     const MAX_MESSAGE_LEN: u64 = 4096;
 
-    if msg_len == 0 { return 0; }
-    if msg_len > MAX_MESSAGE_LEN { return ERR_INVALID_ARGUMENT; }
-    if msg_ptr == 0 { return ERR_INVALID_ARGUMENT; }
+    if msg_len == 0 {
+        return 0;
+    }
+    if msg_len > MAX_MESSAGE_LEN {
+        return ERR_INVALID_ARGUMENT;
+    }
+    if msg_ptr == 0 {
+        return ERR_INVALID_ARGUMENT;
+    }
 
     // Always write to serial (earlycon — test infrastructure depends on this)
     unsafe {
@@ -667,8 +705,12 @@ fn sys_debug_print(msg_ptr: u64, msg_len: u64) -> u64 {
     0
 }
 
-fn send_to_console(caller: catalyst_verified::ProcessId, console_pid: u64,
-                   msg_ptr: u64, msg_len: u64) {
+fn send_to_console(
+    caller: catalyst_verified::ProcessId,
+    console_pid: u64,
+    msg_ptr: u64,
+    msg_len: u64,
+) {
     let target = catalyst_verified::ProcessId::new(console_pid);
     let cap = catalyst_verified::Capability::new(caller, target);
     let mut offset = 0u64;
@@ -720,14 +762,17 @@ fn patch_authority_gate(pid: catalyst_verified::ProcessId, operation: &str) -> b
         Some(authority) => {
             crate::serial_println!(
                 "PATCH AUTHORITY: PID {} refused {} (authority is PID {})",
-                pid.as_u64(), operation, authority.as_u64()
+                pid.as_u64(),
+                operation,
+                authority.as_u64()
             );
             false
         }
         None => {
             crate::serial_println!(
                 "PATCH AUTHORITY: PID {} refused {} (no patch authority registered)",
-                pid.as_u64(), operation
+                pid.as_u64(),
+                operation
             );
             false
         }
@@ -746,13 +791,13 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if arg3 == 0 || arg3 > 16 || arg2 == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
-            let name = unsafe {
-                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
-            };
+            let name = unsafe { core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize) };
             match crate::ipc::register_service(name, pid) {
                 Ok(()) => {
-                    crate::serial_println!("SYS_GET_INFO: Registered service for PID {}",
-                        pid.as_u64());
+                    crate::serial_println!(
+                        "SYS_GET_INFO: Registered service for PID {}",
+                        pid.as_u64()
+                    );
                     0
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
@@ -763,9 +808,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if arg3 == 0 || arg3 > 16 || arg2 == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
-            let name = unsafe {
-                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
-            };
+            let name = unsafe { core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize) };
             match crate::ipc::lookup_service(name) {
                 Ok(service_pid) => service_pid.as_u64(),
                 Err(_) => ERR_INVALID_ARGUMENT,
@@ -780,13 +823,14 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if arg3 == 0 || arg3 > 16 || arg2 == 0 || arg4 == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
-            let name = unsafe {
-                core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize)
-            };
+            let name = unsafe { core::slice::from_raw_parts(arg2 as *const u8, arg3 as usize) };
             match crate::ipc::transfer_service(name, pid, catalyst_verified::ProcessId::new(arg4)) {
                 Ok(()) => {
-                    crate::serial_println!("SERVICE_TRANSFER: PID {} -> {} (live upgrade)",
-                        pid.as_u64(), arg4);
+                    crate::serial_println!(
+                        "SERVICE_TRANSFER: PID {} -> {} (live upgrade)",
+                        pid.as_u64(),
+                        arg4
+                    );
                     0
                 }
                 Err(_) => ERR_PERMISSION_DENIED,
@@ -799,8 +843,12 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             }
             match crate::ipc::grant_io_capability(pid, arg2 as u16, arg3 as u16) {
                 Ok(()) => {
-                    crate::serial_println!("SYS_GET_INFO: Granted I/O ports {:#x}-{:#x} to PID {}",
-                        arg2, arg3, pid.as_u64());
+                    crate::serial_println!(
+                        "SYS_GET_INFO: Granted I/O ports {:#x}-{:#x} to PID {}",
+                        arg2,
+                        arg3,
+                        pid.as_u64()
+                    );
                     0
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
@@ -809,7 +857,9 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
         INFO_PROGRAM_COUNT => {
             let boot_info = unsafe {
                 let ptr = crate::BOOT_INFO;
-                if ptr.is_null() { return 0; }
+                if ptr.is_null() {
+                    return 0;
+                }
                 &*ptr
             };
             boot_info.program_count as u64
@@ -818,7 +868,9 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             // arg2 = program index, arg3 = user buffer ptr
             let boot_info = unsafe {
                 let ptr = crate::BOOT_INFO;
-                if ptr.is_null() { return ERR_INVALID_ARGUMENT; }
+                if ptr.is_null() {
+                    return ERR_INVALID_ARGUMENT;
+                }
                 &*ptr
             };
             let idx = arg2 as usize;
@@ -842,7 +894,9 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             // arg2 = program index, arg3 = user buffer ptr (700 bytes), arg4 = buf size
             let boot_info = unsafe {
                 let ptr = crate::BOOT_INFO;
-                if ptr.is_null() { return ERR_INVALID_ARGUMENT; }
+                if ptr.is_null() {
+                    return ERR_INVALID_ARGUMENT;
+                }
                 &*ptr
             };
             let idx = arg2 as usize;
@@ -872,9 +926,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             crate::trace::set_mode(arg2 as u8);
             0
         }
-        INFO_GET_TRACE_MODE => {
-            crate::trace::mode() as u64
-        }
+        INFO_GET_TRACE_MODE => crate::trace::mode() as u64,
         INFO_REGISTER_POLICY_SERVER => {
             // Only privileged processes may register as PolicyServer.
             // No manifest = unrestricted (backward compatibility).
@@ -886,7 +938,10 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
 
             match crate::ipc::register_policy_server(pid) {
                 Ok(()) => {
-                    crate::serial_println!("SYS_GET_INFO: PID {} registered as PolicyServer", pid.as_u64());
+                    crate::serial_println!(
+                        "SYS_GET_INFO: PID {} registered as PolicyServer",
+                        pid.as_u64()
+                    );
                     0
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
@@ -900,14 +955,15 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if arg3 == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
-            let data = unsafe {
-                core::slice::from_raw_parts(arg3 as *const u8, 700)
-            };
+            let data = unsafe { core::slice::from_raw_parts(arg3 as *const u8, 700) };
             match polymer_format::ProcessManifest::from_bytes(data) {
                 Some(manifest) => {
                     let target = catalyst_verified::ProcessId::new(arg2);
                     crate::scheduler::set_manifest(target, manifest);
-                    crate::serial_println!("SYS_GET_INFO: PolicyServer set manifest for PID {}", arg2);
+                    crate::serial_println!(
+                        "SYS_GET_INFO: PolicyServer set manifest for PID {}",
+                        arg2
+                    );
                     0
                 }
                 None => ERR_INVALID_ARGUMENT,
@@ -973,7 +1029,11 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
         INFO_GET_PROCESS_STATE => {
             // arg2 = target PID. Returns 1 if active, 0 if dead/unused.
             let target = catalyst_verified::ProcessId::new(arg2);
-            if crate::scheduler::is_active(target) { 1 } else { 0 }
+            if crate::scheduler::is_active(target) {
+                1
+            } else {
+                0
+            }
         }
         INFO_IS_SYSTEM_IDLE => {
             // SYNTHOS-077: revalidation for the 0xFF shutdown signal.
@@ -985,7 +1045,11 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if pid.as_u64() != 1 {
                 return ERR_PERMISSION_DENIED;
             }
-            if crate::scheduler::only_idle_remain() { 1 } else { 0 }
+            if crate::scheduler::only_idle_remain() {
+                1
+            } else {
+                0
+            }
         }
         INFO_GET_POLICY_SERVER_PID => {
             // Read-only, unprivileged: lets a service authenticate the
@@ -1022,8 +1086,10 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             crate::kprint::print_u64(demoted_c0 as u64);
             log_info!(" RT task(s) on cell 0 (cpu ");
             crate::kprint::print_u64(caller_cpu as u64);
-            log_info!(") — bounded-stall window OPEN (SYNTHOS-086 (e))
-\r");
+            log_info!(
+                ") — bounded-stall window OPEN (SYNTHOS-086 (e))
+\r"
+            );
             match crate::loader::cell_image::stage_image(arg2, arg3) {
                 Ok(()) => 0,
                 Err(_) => {
@@ -1123,9 +1189,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 }
             }
         }
-        INFO_PCI_DEVICE_COUNT => {
-            crate::pci::device_count() as u64
-        }
+        INFO_PCI_DEVICE_COUNT => crate::pci::device_count() as u64,
         INFO_PCI_DEVICE_INFO => {
             // arg2 = device index
             // Returns: vendor_id(15:0) | device_id(31:16) | class(39:32) | subclass(47:40) | irq_line(55:48) | irq_pin(63:56)
@@ -1145,12 +1209,10 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             // arg2 = device index, arg3 = bar index
             // Returns: bar_base (physical address, masked)
             match crate::pci::get_device(arg2 as usize) {
-                Some(d) => {
-                    match d.bar_base(arg3 as usize) {
-                        Some((base, _is_mmio, _is_64bit)) => base,
-                        None => 0,
-                    }
-                }
+                Some(d) => match d.bar_base(arg3 as usize) {
+                    Some((base, _is_mmio, _is_64bit)) => base,
+                    None => 0,
+                },
                 None => ERR_INVALID_ARGUMENT,
             }
         }
@@ -1169,9 +1231,8 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             if !is_mmio || base == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
-            let size = crate::pci::bar_size(
-                device.bus, device.device, device.function, arg3 as u8,
-            ) as u64;
+            let size =
+                crate::pci::bar_size(device.bus, device.device, device.function, arg3 as u8) as u64;
             if size == 0 {
                 return ERR_INVALID_ARGUMENT;
             }
@@ -1191,8 +1252,13 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             );
             match crate::ipc::grant_capability(pid, cap) {
                 Ok(idx) => {
-                    crate::serial_println!("SYS_GET_INFO: Granted MMIO cap {} for BAR {:#x}+{:#x} to PID {}",
-                        idx, base, size, pid.as_u64());
+                    crate::serial_println!(
+                        "SYS_GET_INFO: Granted MMIO cap {} for BAR {:#x}+{:#x} to PID {}",
+                        idx,
+                        base,
+                        size,
+                        pid.as_u64()
+                    );
                     idx as u64
                 }
                 Err(_) => ERR_OUT_OF_RESOURCES,
@@ -1248,8 +1314,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
             let bar_idx = arg3 as usize;
             match crate::pci::get_device(dev_idx) {
                 Some(d) => {
-                    let size =
-                        crate::pci::bar_size(d.bus, d.device, d.function, bar_idx as u8);
+                    let size = crate::pci::bar_size(d.bus, d.device, d.function, bar_idx as u8);
                     size as u64
                 }
                 None => ERR_INVALID_ARGUMENT,
@@ -1268,9 +1333,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                         core::ptr::write(ptr as *mut u64, msg.from.as_u64());
                         core::ptr::write((ptr.add(8)) as *mut u64, msg.to.as_u64());
                         core::ptr::write((ptr.add(16)) as *mut u64, msg.len as u64);
-                        core::ptr::copy_nonoverlapping(
-                            msg.data.as_ptr(), ptr.add(24), 64,
-                        );
+                        core::ptr::copy_nonoverlapping(msg.data.as_ptr(), ptr.add(24), 64);
                     }
                     0 // success, message written
                 }
@@ -1343,28 +1406,34 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 let page = x86_64::structures::paging::Page::<x86_64::structures::paging::Size4KiB>::containing_address(
                     x86_64::VirtAddr::new(page_vaddr),
                 );
-                let frame = x86_64::structures::paging::PhysFrame::<x86_64::structures::paging::Size4KiB>::containing_address(
-                    x86_64::PhysAddr::new(page_phys),
-                );
+                let frame = x86_64::structures::paging::PhysFrame::<
+                    x86_64::structures::paging::Size4KiB,
+                >::containing_address(x86_64::PhysAddr::new(page_phys));
                 unsafe {
                     let mut allocator = crate::paging::CatalystFrameAllocator;
-                    if let Err(_) = crate::paging::map_page_current_cr3(
-                        page, frame, page_flags, &mut allocator,
-                    ) {
+                    if let Err(_) =
+                        crate::paging::map_page_current_cr3(page, frame, page_flags, &mut allocator)
+                    {
                         return ERR_OUT_OF_RESOURCES;
                     }
                 }
                 i += 1;
             }
-            crate::serial_println!("SYS_GET_INFO: Mapped {} framebuffer pages at {:#x} for PID {}",
-                num_pages, vaddr, pid.as_u64());
+            crate::serial_println!(
+                "SYS_GET_INFO: Mapped {} framebuffer pages at {:#x} for PID {}",
+                num_pages,
+                vaddr,
+                pid.as_u64()
+            );
             num_pages
         }
         // Console routing
         0x60 => {
             // SET_CONSOLE: arg2 = console service PID (0 to clear)
             let target = arg2;
-            if target != 0 && !crate::scheduler::is_active(catalyst_verified::ProcessId::new(target)) {
+            if target != 0
+                && !crate::scheduler::is_active(catalyst_verified::ProcessId::new(target))
+            {
                 return ERR_INVALID_ARGUMENT;
             }
             crate::scheduler::set_console_pid(pid, target);
@@ -1375,15 +1444,21 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
 }
 
 #[cfg(kani)]
-fn handle_syscall(syscall_num: u64, _a1: u64, _a2: u64, _a3: u64, _a4: u64, _a5: u64, _a6: u64) -> u64 {
+fn handle_syscall(
+    syscall_num: u64,
+    _a1: u64,
+    _a2: u64,
+    _a3: u64,
+    _a4: u64,
+    _a5: u64,
+    _a6: u64,
+) -> u64 {
     match syscall_num {
-        SYS_EXIT | SYS_YIELD | SYS_SLEEP | SYS_GET_PID | SYS_SPAWN |
-        SYS_DEBUG_PRINT | SYS_SEND | SYS_RECEIVE | SYS_CALL | SYS_REPLY |
-        SYS_MAP | SYS_UNMAP | SYS_GRANT | SYS_REVOKE | SYS_SHM_CREATE |
-        SYS_CAP_DERIVE | SYS_CAP_GRANT | SYS_CAP_REVOKE | SYS_CAP_IDENTIFY |
-        SYS_GET_INFO | SYS_IO_IN | SYS_IO_OUT |
-        SYS_IRQ_REGISTER | SYS_IRQ_ACK | SYS_IRQ_WAIT | SYS_WAIT_EVENTS |
-        SYS_OPEN | SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_STAT => 0,
+        SYS_EXIT | SYS_YIELD | SYS_SLEEP | SYS_GET_PID | SYS_SPAWN | SYS_DEBUG_PRINT | SYS_SEND
+        | SYS_RECEIVE | SYS_CALL | SYS_REPLY | SYS_MAP | SYS_UNMAP | SYS_GRANT | SYS_REVOKE
+        | SYS_SHM_CREATE | SYS_CAP_DERIVE | SYS_CAP_GRANT | SYS_CAP_REVOKE | SYS_CAP_IDENTIFY
+        | SYS_GET_INFO | SYS_IO_IN | SYS_IO_OUT | SYS_IRQ_REGISTER | SYS_IRQ_ACK | SYS_IRQ_WAIT
+        | SYS_WAIT_EVENTS | SYS_OPEN | SYS_READ | SYS_WRITE | SYS_CLOSE | SYS_STAT => 0,
         _ => ERR_INVALID_SYSCALL,
     }
 }
@@ -1482,37 +1557,37 @@ mod verification {
         let syscall_num: u64 = kani::any();
         kani::assume(
             syscall_num == SYS_YIELD
-            || syscall_num == SYS_GET_PID
-            || syscall_num == SYS_DEBUG_PRINT
-            || syscall_num == SYS_SEND
-            || syscall_num == SYS_RECEIVE
-            || syscall_num == SYS_CALL
-            || syscall_num == SYS_REPLY
-            || syscall_num == SYS_MAP
-            || syscall_num == SYS_UNMAP
-            || syscall_num == SYS_GRANT
-            || syscall_num == SYS_REVOKE
-            || syscall_num == SYS_CAP_DERIVE
-            || syscall_num == SYS_CAP_GRANT
-            || syscall_num == SYS_CAP_REVOKE
-            || syscall_num == SYS_CAP_IDENTIFY
-            || syscall_num == SYS_GET_INFO
-            || syscall_num == SYS_IO_IN
-            || syscall_num == SYS_IO_OUT
-            || syscall_num == SYS_IRQ_REGISTER
-            || syscall_num == SYS_IRQ_ACK
-            || syscall_num == SYS_IRQ_WAIT
-            || syscall_num == SYS_SPAWN
-            || syscall_num == SYS_SPAWN_DATA
-            || syscall_num == SYS_SLEEP
-            || syscall_num == SYS_SHM_CREATE
-            || syscall_num == SYS_WAIT_EVENTS
-            || syscall_num == SYS_GET_TIME
-            || syscall_num == SYS_OPEN
-            || syscall_num == SYS_READ
-            || syscall_num == SYS_WRITE
-            || syscall_num == SYS_CLOSE
-            || syscall_num == SYS_STAT
+                || syscall_num == SYS_GET_PID
+                || syscall_num == SYS_DEBUG_PRINT
+                || syscall_num == SYS_SEND
+                || syscall_num == SYS_RECEIVE
+                || syscall_num == SYS_CALL
+                || syscall_num == SYS_REPLY
+                || syscall_num == SYS_MAP
+                || syscall_num == SYS_UNMAP
+                || syscall_num == SYS_GRANT
+                || syscall_num == SYS_REVOKE
+                || syscall_num == SYS_CAP_DERIVE
+                || syscall_num == SYS_CAP_GRANT
+                || syscall_num == SYS_CAP_REVOKE
+                || syscall_num == SYS_CAP_IDENTIFY
+                || syscall_num == SYS_GET_INFO
+                || syscall_num == SYS_IO_IN
+                || syscall_num == SYS_IO_OUT
+                || syscall_num == SYS_IRQ_REGISTER
+                || syscall_num == SYS_IRQ_ACK
+                || syscall_num == SYS_IRQ_WAIT
+                || syscall_num == SYS_SPAWN
+                || syscall_num == SYS_SPAWN_DATA
+                || syscall_num == SYS_SLEEP
+                || syscall_num == SYS_SHM_CREATE
+                || syscall_num == SYS_WAIT_EVENTS
+                || syscall_num == SYS_GET_TIME
+                || syscall_num == SYS_OPEN
+                || syscall_num == SYS_READ
+                || syscall_num == SYS_WRITE
+                || syscall_num == SYS_CLOSE
+                || syscall_num == SYS_STAT,
         );
 
         // Symbolic arguments
@@ -1690,26 +1765,26 @@ mod verification {
         let syscall_num: u64 = kani::any();
         kani::assume(
             syscall_num == SYS_YIELD
-            || syscall_num == SYS_GET_PID
-            || syscall_num == SYS_DEBUG_PRINT
-            || syscall_num == SYS_SEND
-            || syscall_num == SYS_RECEIVE
-            || syscall_num == SYS_CALL
-            || syscall_num == SYS_REPLY
-            || syscall_num == SYS_MAP
-            || syscall_num == SYS_UNMAP
-            || syscall_num == SYS_GRANT
-            || syscall_num == SYS_REVOKE
-            || syscall_num == SYS_CAP_DERIVE
-            || syscall_num == SYS_CAP_GRANT
-            || syscall_num == SYS_CAP_REVOKE
-            || syscall_num == SYS_CAP_IDENTIFY
-            || syscall_num == SYS_GET_INFO
-            || syscall_num == SYS_OPEN
-            || syscall_num == SYS_READ
-            || syscall_num == SYS_WRITE
-            || syscall_num == SYS_CLOSE
-            || syscall_num == SYS_STAT
+                || syscall_num == SYS_GET_PID
+                || syscall_num == SYS_DEBUG_PRINT
+                || syscall_num == SYS_SEND
+                || syscall_num == SYS_RECEIVE
+                || syscall_num == SYS_CALL
+                || syscall_num == SYS_REPLY
+                || syscall_num == SYS_MAP
+                || syscall_num == SYS_UNMAP
+                || syscall_num == SYS_GRANT
+                || syscall_num == SYS_REVOKE
+                || syscall_num == SYS_CAP_DERIVE
+                || syscall_num == SYS_CAP_GRANT
+                || syscall_num == SYS_CAP_REVOKE
+                || syscall_num == SYS_CAP_IDENTIFY
+                || syscall_num == SYS_GET_INFO
+                || syscall_num == SYS_OPEN
+                || syscall_num == SYS_READ
+                || syscall_num == SYS_WRITE
+                || syscall_num == SYS_CLOSE
+                || syscall_num == SYS_STAT,
         );
 
         let result = handle_syscall(syscall_num, 0, 0, 0, 0, 0, 0);
@@ -1805,8 +1880,8 @@ mod verification {
 
         // Simulate stack frame allocation
         let frame_addr: u64 = kani::any();
-        kani::assume(frame_addr % PAGE_SIZE == 0);  // Page allocator returns aligned
-        kani::assume(frame_addr <= u64::MAX - PAGE_SIZE);  // Prevent overflow
+        kani::assume(frame_addr % PAGE_SIZE == 0); // Page allocator returns aligned
+        kani::assume(frame_addr <= u64::MAX - PAGE_SIZE); // Prevent overflow
 
         // Stack top is frame + 4KB (stack grows down)
         let stack_top = frame_addr + PAGE_SIZE;
@@ -1824,7 +1899,7 @@ mod verification {
     /// Models the maximum stack usage during syscall handling.
     #[kani::proof]
     fn verify_syscall_stack_bounds() {
-        const STACK_SIZE: u64 = 4096;  // 1 page
+        const STACK_SIZE: u64 = 4096; // 1 page
 
         // Maximum registers pushed (conservative estimate):
         // 9 registers * 8 bytes = 72 bytes
@@ -1858,9 +1933,9 @@ mod verification {
     fn verify_user_rsp_preservation() {
         // Symbolic user RSP (must be in user address range)
         let user_rsp: u64 = kani::any();
-        kani::assume(user_rsp < 0x0000_8000_0000_0000);  // Canonical user address
-        kani::assume(user_rsp > 0x1000);  // Not in null page
-        kani::assume(user_rsp % 8 == 0);   // Aligned
+        kani::assume(user_rsp < 0x0000_8000_0000_0000); // Canonical user address
+        kani::assume(user_rsp > 0x1000); // Not in null page
+        kani::assume(user_rsp % 8 == 0); // Aligned
 
         // Simulating: save user RSP before switch
         let saved = user_rsp;
@@ -1945,7 +2020,7 @@ mod verification {
 
         // Property: User code at 0x33 (index 6, RPL 3)
         // Actually index 4, but SYSRET adds 16 to get to CS
-        assert_eq!(user_code.0, 0x23);  // Index 4, RPL 3
+        assert_eq!(user_code.0, 0x23); // Index 4, RPL 3
     }
 
     /// Property: Syscall dispatcher is total (handles all inputs)
@@ -2032,7 +2107,9 @@ mod verification {
         let mut terminated = 0usize;
         for i in 1..process_count + 1 {
             let pid = i as u64;
-            if pid == init_pid { continue; }
+            if pid == init_pid {
+                continue;
+            }
             terminated += 1;
         }
 

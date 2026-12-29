@@ -102,20 +102,28 @@ impl MemoryRegions {
         if self.regions_ptr.is_null() || self.regions_len == 0 {
             [].iter()
         } else {
-            unsafe {
-                core::slice::from_raw_parts(self.regions_ptr, self.regions_len).iter()
-            }
+            unsafe { core::slice::from_raw_parts(self.regions_ptr, self.regions_len).iter() }
         }
     }
 }
 
 impl ProgramInfo {
     pub const fn new(phys_addr: u64, size: u64, pid: u64, name: [u8; 16]) -> Self {
-        ProgramInfo { phys_addr, size, pid, name }
+        ProgramInfo {
+            phys_addr,
+            size,
+            pid,
+            name,
+        }
     }
 
     pub const fn zeroed() -> Self {
-        ProgramInfo { phys_addr: 0, size: 0, pid: 0, name: [0; 16] }
+        ProgramInfo {
+            phys_addr: 0,
+            size: 0,
+            pid: 0,
+            name: [0; 16],
+        }
     }
 
     pub fn is_valid(&self) -> bool {
@@ -147,8 +155,13 @@ pub const PIXEL_FORMAT_BGR: u8 = 1;
 impl FramebufferInfo {
     pub const fn zeroed() -> Self {
         FramebufferInfo {
-            base_addr: 0, stride: 0, width: 0, height: 0,
-            bpp: 0, pixel_format: 0, _pad: [0; 2],
+            base_addr: 0,
+            stride: 0,
+            width: 0,
+            height: 0,
+            bpp: 0,
+            pixel_format: 0,
+            _pad: [0; 2],
         }
     }
 }
@@ -185,7 +198,6 @@ impl FramebufferInfo {
 #[repr(C)]
 pub struct BootInfo {
     // ===== Memory Management (from old BootInfo) =====
-
     /// Physical memory offset for accessing physical memory
     /// If None, uses identity mapping (phys == virt)
     pub physical_memory_offset: Option<u64>,
@@ -204,7 +216,6 @@ pub struct BootInfo {
     pub kernel_addr: KernelAddresses,
 
     // ===== Program Loading (from new BootInfo) =====
-
     /// Number of programs loaded (0-8)
     pub program_count: u32,
 
@@ -215,14 +226,12 @@ pub struct BootInfo {
     pub programs: [ProgramInfo; MAX_BOOT_PROGRAMS],
 
     // ===== ACPI (Phase 18: SMP) =====
-
     /// Physical address of the ACPI RSDP (Root System Description Pointer)
     /// Set by the bootloader from the UEFI configuration table.
     /// 0 if not found.
     pub acpi_rsdp_addr: u64,
 
     // ===== Runtime-configurable limits =====
-
     /// Maximum pages per shared memory region (0 = use default 256)
     pub max_shm_pages: u32,
 
@@ -234,7 +243,6 @@ pub struct BootInfo {
     pub max_processes: u32,
 
     // ===== Framebuffer (GOP) =====
-
     /// 1 if framebuffer info is valid, 0 otherwise
     pub fb_present: u8,
     pub _fb_pad: [u8; 7],
@@ -316,7 +324,10 @@ impl Default for BootInfo {
 
 // Compile-time size checks
 const _: () = {
-    assert!(core::mem::size_of::<ProgramInfo>() == 40, "ProgramInfo must be 40 bytes");
+    assert!(
+        core::mem::size_of::<ProgramInfo>() == 40,
+        "ProgramInfo must be 40 bytes"
+    );
     // BootInfo size calculation:
     // - physical_memory_offset: Option<u64> = 16 bytes (8-byte discriminant + 8-byte value)
     // - memory_regions: MemoryRegions = 16 bytes (pointer + len)
@@ -542,7 +553,7 @@ mod verification {
     #[kani::proof]
     fn verify_program_info_clone() {
         let original = ProgramInfo::new(0xABCD, 2048, 7, [0; 16]);
-        let cloned = original;  // Copy
+        let cloned = original; // Copy
 
         assert_eq!(cloned.phys_addr, original.phys_addr);
         assert_eq!(cloned.size, original.size);

@@ -5,7 +5,9 @@
 // Use consolidated BootInfo from interfaces crate
 // (MemoryRegion/KernelAddresses are used by the cfg(kani) module below)
 #[allow(unused_imports)]
-pub use interfaces::boot_info::{BootInfo, MemoryRegion, MemoryRegionKind, MemoryRegions, KernelAddresses, MAX_BOOT_PROGRAMS};
+pub use interfaces::boot_info::{
+    BootInfo, KernelAddresses, MemoryRegion, MemoryRegionKind, MemoryRegions, MAX_BOOT_PROGRAMS,
+};
 
 // Note: Kani verification harnesses for these types are in interfaces/src/boot_info.rs
 
@@ -38,21 +40,66 @@ mod verification {
     /// Verifies that each memory region kind has a unique value.
     #[kani::proof]
     fn verify_memory_region_kind_uniqueness() {
-        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Bootloader as u32);
-        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Kernel as u32);
-        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::UefiRuntime as u32);
-        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::AcpiTables as u32);
-        assert_ne!(MemoryRegionKind::Usable as u32, MemoryRegionKind::Unusable as u32);
-        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::Kernel as u32);
-        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::UefiRuntime as u32);
-        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::AcpiTables as u32);
-        assert_ne!(MemoryRegionKind::Bootloader as u32, MemoryRegionKind::Unusable as u32);
-        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::UefiRuntime as u32);
-        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::AcpiTables as u32);
-        assert_ne!(MemoryRegionKind::Kernel as u32, MemoryRegionKind::Unusable as u32);
-        assert_ne!(MemoryRegionKind::UefiRuntime as u32, MemoryRegionKind::AcpiTables as u32);
-        assert_ne!(MemoryRegionKind::UefiRuntime as u32, MemoryRegionKind::Unusable as u32);
-        assert_ne!(MemoryRegionKind::AcpiTables as u32, MemoryRegionKind::Unusable as u32);
+        assert_ne!(
+            MemoryRegionKind::Usable as u32,
+            MemoryRegionKind::Bootloader as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Usable as u32,
+            MemoryRegionKind::Kernel as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Usable as u32,
+            MemoryRegionKind::UefiRuntime as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Usable as u32,
+            MemoryRegionKind::AcpiTables as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Usable as u32,
+            MemoryRegionKind::Unusable as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Bootloader as u32,
+            MemoryRegionKind::Kernel as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Bootloader as u32,
+            MemoryRegionKind::UefiRuntime as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Bootloader as u32,
+            MemoryRegionKind::AcpiTables as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Bootloader as u32,
+            MemoryRegionKind::Unusable as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Kernel as u32,
+            MemoryRegionKind::UefiRuntime as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Kernel as u32,
+            MemoryRegionKind::AcpiTables as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::Kernel as u32,
+            MemoryRegionKind::Unusable as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::UefiRuntime as u32,
+            MemoryRegionKind::AcpiTables as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::UefiRuntime as u32,
+            MemoryRegionKind::Unusable as u32
+        );
+        assert_ne!(
+            MemoryRegionKind::AcpiTables as u32,
+            MemoryRegionKind::Unusable as u32
+        );
     }
 
     /// Property: MemoryRegions handles null pointer safely
@@ -195,7 +242,10 @@ mod verification {
         };
 
         // Property: Stack doesn't overlap with kernel
-        assert!(addrs.stack_virt >= kernel_end || addrs.virt_base >= addrs.stack_virt + addrs.stack_size);
+        assert!(
+            addrs.stack_virt >= kernel_end
+                || addrs.virt_base >= addrs.stack_virt + addrs.stack_size
+        );
     }
 
     /// Property: Memory region alignment check
@@ -267,7 +317,7 @@ mod verification {
     /// Property: Stack size is reasonable
     #[kani::proof]
     fn verify_stack_size_bounds() {
-        const MIN_STACK: u64 = 4096;     // 1 page minimum
+        const MIN_STACK: u64 = 4096; // 1 page minimum
         const MAX_STACK: u64 = 1024 * 1024; // 1MB maximum
 
         let stack_size: u64 = kani::any();
@@ -292,7 +342,7 @@ mod verification {
     #[kani::proof]
     fn verify_virt_phys_mapping() {
         let virt_base = 0xFFFF800000000000u64; // Higher half
-        let phys_base = 0x100000u64;           // Low physical memory
+        let phys_base = 0x100000u64; // Low physical memory
 
         let addrs = KernelAddresses {
             virt_base,

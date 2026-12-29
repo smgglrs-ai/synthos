@@ -17,8 +17,8 @@
 
 use libsynthos::net::{NetControl, RouteConfig};
 use libsynthos::policy::SessionTable;
-use libsynthos::{process, ipc, services, policy};
 use libsynthos::types::Message;
+use libsynthos::{ipc, policy, process, services};
 
 const CMD_SPAWN_NOTIFY: u8 = 0x01;
 const CMD_CREATE_SESSION: u8 = 0x10;
@@ -42,7 +42,9 @@ const STATUS_UNAVAILABLE: u8 = 5;
 const BOOT_GATEWAY: [u8; 4] = [10, 0, 2, 2];
 
 fn is_service(name: &[u8], pid: u64) -> bool {
-    services::lookup(name).map(|service_pid| service_pid == pid).unwrap_or(false)
+    services::lookup(name)
+        .map(|service_pid| service_pid == pid)
+        .unwrap_or(false)
 }
 
 fn read_u64(bytes: &[u8]) -> u64 {
@@ -262,5 +264,7 @@ fn print_u64(val: u64) {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[POLICY] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

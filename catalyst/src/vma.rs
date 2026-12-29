@@ -14,9 +14,13 @@ fn cell() -> &'static crate::cells::Cell {
 
 /// SYNTHOS-080 slice (b): runtime-length, sized at boot (init()).
 #[cfg(not(kani))]
-fn process_limit() -> usize { crate::system_limits::max_processes() }
+fn process_limit() -> usize {
+    crate::system_limits::max_processes()
+}
 #[cfg(kani)]
-fn process_limit() -> usize { 4 }
+fn process_limit() -> usize {
+    4
+}
 
 #[cfg(not(kani))]
 const MAX_VMAS_PER_PROCESS: usize = 16;
@@ -63,20 +67,22 @@ pub(crate) struct VmaTableInner {
 
 impl VmaTableInner {
     pub(crate) const fn new() -> Self {
-        VmaTableInner { pools: &mut [], entries: &mut [] }
+        VmaTableInner {
+            pools: &mut [],
+            entries: &mut [],
+        }
     }
 
     fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
         const SLOT_SIZE: usize = core::mem::size_of::<Vma>();
         let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("vma pool region exhausted")?;
+            crate::kernel_tables::alloc_slice(limit).ok_or("vma pool region exhausted")?;
         for pool in pools.iter_mut() {
             *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         }
         let entries: &'static mut [Vma] =
             crate::kernel_tables::alloc_slice(limit * MAX_VMAS_PER_PROCESS)
-            .ok_or("vma entry region exhausted")?;
+                .ok_or("vma entry region exhausted")?;
         self.pools = pools;
         self.entries = entries;
         Ok(())
@@ -90,18 +96,19 @@ impl VmaTableInner {
 
 /// Boot allocation of the runtime-length VMA tables.
 pub fn init() {
-    cell().vma_table.lock().alloc_tables(process_limit())
+    cell()
+        .vma_table
+        .lock()
+        .alloc_tables(process_limit())
         .expect("vma: cannot allocate tables");
 }
-
 
 pub fn init_process_vmas(pid: ProcessId) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() {
         return Err("PID out of range");
     }
-    let frame = crate::memory::allocate_frame()
-        .map_err(|_| "VMA pool: out of memory")?;
+    let frame = crate::memory::allocate_frame().map_err(|_| "VMA pool: out of memory")?;
     let mut table = cell().vma_table.lock();
     table.pools[idx].add_page(frame.as_usize() as u64);
     Ok(())
@@ -119,9 +126,7 @@ pub fn cleanup_vmas(pid: ProcessId) {
     for page in pages.iter().take(count) {
         if *page != 0 {
             unsafe {
-                crate::memory::free_frame(
-                    catalyst_verified::PhysAddr::new(*page as usize)
-                );
+                crate::memory::free_frame(catalyst_verified::PhysAddr::new(*page as usize));
             }
         }
     }
@@ -131,14 +136,21 @@ pub fn cleanup_vmas(pid: ProcessId) {
     }
 }
 
-pub fn add_vma(pid: ProcessId, vma_type: VmaType, start: u64, end: u64, max_pages: u16) -> Result<(), &'static str> {
+pub fn add_vma(
+    pid: ProcessId,
+    vma_type: VmaType,
+    start: u64,
+    end: u64,
+    max_pages: u16,
+) -> Result<(), &'static str> {
     let idx = pid.as_u64() as usize;
     if idx >= process_limit() {
         return Err("PID out of range");
     }
 
     let mut table = cell().vma_table.lock();
-    let handle = table.pools[idx].allocate()
+    let handle = table.pools[idx]
+        .allocate()
         .ok_or("VMA table full for process")?;
     let slot = handle.index();
     if slot >= MAX_VMAS_PER_PROCESS {

@@ -10,9 +10,7 @@ pub fn sys_open(name_ptr: u64, name_len: u64, flags: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    let name = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name = unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
 
     match crate::ramfs::open(pid, name, flags as u32) {
         Ok(fd) => fd as u64,
@@ -38,9 +36,7 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    let buf = unsafe {
-        core::slice::from_raw_parts_mut(buf_ptr as *mut u8, count as usize)
-    };
+    let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, count as usize) };
 
     match crate::ramfs::read(pid, fd as u32, buf) {
         Ok(n) => n as u64,
@@ -65,9 +61,7 @@ pub fn sys_write(fd: u64, buf_ptr: u64, count: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    let data = unsafe {
-        core::slice::from_raw_parts(buf_ptr as *const u8, count as usize)
-    };
+    let data = unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, count as usize) };
 
     match crate::ramfs::write(pid, fd as u32, data) {
         Ok(n) => n as u64,
@@ -100,9 +94,7 @@ pub fn sys_stat(name_ptr: u64, name_len: u64, stat_ptr: u64) -> u64 {
         return ERR_INVALID_ARGUMENT;
     }
 
-    let name = unsafe {
-        core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize)
-    };
+    let name = unsafe { core::slice::from_raw_parts(name_ptr as *const u8, name_len as usize) };
 
     match crate::ramfs::stat(name) {
         Ok((size, owner)) => {

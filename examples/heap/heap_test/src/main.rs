@@ -12,8 +12,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::process;
 use libsynthos::alloc;
+use libsynthos::process;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -145,5 +145,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[HEAP] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

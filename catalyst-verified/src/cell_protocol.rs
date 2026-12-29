@@ -580,7 +580,11 @@ mod proofs {
             let do_send: bool = kani::any();
             if do_send {
                 // Discipline: strictly increasing seq per sender.
-                let msg = CellMessage { kind: 1, seq: next_seq, payload: next_seq * 10 };
+                let msg = CellMessage {
+                    kind: 1,
+                    seq: next_seq,
+                    payload: next_seq * 10,
+                };
                 if ring.enqueue(msg) {
                     sent_ok += 1;
                     next_seq += 1;
@@ -623,10 +627,18 @@ mod proofs {
         let v: bool = kani::any();
         let s: u8 = kani::any();
         let r: u8 = kani::any();
-        caps[ch] = ChannelCap { valid: v, sender_cell: s, receiver_cell: r };
+        caps[ch] = ChannelCap {
+            valid: v,
+            sender_cell: s,
+            receiver_cell: r,
+        };
 
         let mut ring = CellRing::new();
-        let msg = CellMessage { kind: 1, seq: 1, payload: 1 };
+        let msg = CellMessage {
+            kind: 1,
+            seq: 1,
+            payload: 1,
+        };
 
         let ok = authorized_send(&caps, ch, cell, &mut ring, msg);
         // Unauthorized => no send, no mutation.

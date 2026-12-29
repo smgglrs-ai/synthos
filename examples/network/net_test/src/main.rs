@@ -9,8 +9,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print};
 use libsynthos::net::NetClient;
+use libsynthos::{print, process};
 
 fn ip_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
@@ -35,8 +35,11 @@ fn print_mac(mac: &[u8; 6]) {
         process::debug_print(&[
             if hi < 10 { b'0' + hi } else { b'a' + hi - 10 },
             if lo < 10 { b'0' + lo } else { b'a' + lo - 10 },
-        ]).ok();
-        if i < 5 { process::debug_print(b":").ok(); }
+        ])
+        .ok();
+        if i < 5 {
+            process::debug_print(b":").ok();
+        }
     }
 }
 
@@ -82,19 +85,30 @@ pub extern "C" fn _start() -> ! {
     let mut frame = [0u8; 42];
     frame[0..6].copy_from_slice(&[0xFF; 6]);
     frame[6..12].copy_from_slice(&our_mac);
-    frame[12] = 0x08; frame[13] = 0x06;
-    frame[14] = 0x00; frame[15] = 0x01;
-    frame[16] = 0x08; frame[17] = 0x00;
-    frame[18] = 6; frame[19] = 4;
-    frame[20] = 0x00; frame[21] = 0x01;
+    frame[12] = 0x08;
+    frame[13] = 0x06;
+    frame[14] = 0x00;
+    frame[15] = 0x01;
+    frame[16] = 0x08;
+    frame[17] = 0x00;
+    frame[18] = 6;
+    frame[19] = 4;
+    frame[20] = 0x00;
+    frame[21] = 0x01;
     frame[22..28].copy_from_slice(&our_mac);
     frame[28..32].copy_from_slice(&our_ip);
     frame[32..38].copy_from_slice(&[0; 6]);
     frame[38..42].copy_from_slice(&gw_ip);
 
     match client.send_frame(&frame) {
-        Ok(()) => { print::str(b" OK\n"); passed += 1; }
-        Err(_) => { print::str(b" FAIL\n"); failed += 1; }
+        Ok(()) => {
+            print::str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print::str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 3: Receive ARP reply — extract gateway MAC for ICMP test
@@ -105,8 +119,11 @@ pub extern "C" fn _start() -> ! {
     for _ in 0..1000 {
         match client.recv_frame(&mut rx_buf) {
             Ok(Some(len)) => {
-                if len >= 42 && rx_buf[12] == 0x08 && rx_buf[13] == 0x06
-                    && rx_buf[20] == 0x00 && rx_buf[21] == 0x02
+                if len >= 42
+                    && rx_buf[12] == 0x08
+                    && rx_buf[13] == 0x06
+                    && rx_buf[20] == 0x00
+                    && rx_buf[21] == 0x02
                 {
                     gw_mac.copy_from_slice(&rx_buf[22..28]);
                     print::str(b" OK (MAC=");
@@ -136,19 +153,23 @@ pub extern "C" fn _start() -> ! {
         // Ethernet header
         ping[0..6].copy_from_slice(&gw_mac);
         ping[6..12].copy_from_slice(&our_mac);
-        ping[12] = 0x08; ping[13] = 0x00; // IPv4
+        ping[12] = 0x08;
+        ping[13] = 0x00; // IPv4
 
         // IPv4 header (20 bytes at offset 14)
         let ip_total = 20 + 8 + 4; // IP header + ICMP header + 4 bytes payload
-        ping[14] = 0x45;                      // Version=4, IHL=5
-        ping[15] = 0;                         // DSCP
+        ping[14] = 0x45; // Version=4, IHL=5
+        ping[15] = 0; // DSCP
         ping[16] = (ip_total >> 8) as u8;
         ping[17] = ip_total as u8;
-        ping[18] = 0; ping[19] = 0;          // ID
-        ping[20] = 0x40; ping[21] = 0;       // Don't Fragment
-        ping[22] = 64;                        // TTL
-        ping[23] = 1;                         // Protocol: ICMP
-        ping[24] = 0; ping[25] = 0;          // Checksum (computed below)
+        ping[18] = 0;
+        ping[19] = 0; // ID
+        ping[20] = 0x40;
+        ping[21] = 0; // Don't Fragment
+        ping[22] = 64; // TTL
+        ping[23] = 1; // Protocol: ICMP
+        ping[24] = 0;
+        ping[25] = 0; // Checksum (computed below)
         ping[26..30].copy_from_slice(&our_ip);
         ping[30..34].copy_from_slice(&gw_ip);
 
@@ -157,14 +178,19 @@ pub extern "C" fn _start() -> ! {
         ping[25] = ip_cksum as u8;
 
         // ICMP Echo Request (8 bytes at offset 34) + 4 bytes payload
-        ping[34] = 8;                         // Type: Echo Request
-        ping[35] = 0;                         // Code: 0
-        ping[36] = 0; ping[37] = 0;          // Checksum (computed below)
-        ping[38] = 0x00; ping[39] = 0x01;    // Identifier
-        ping[40] = 0x00; ping[41] = 0x01;    // Sequence number
-        // Payload
-        ping[42] = 0xDE; ping[43] = 0xAD;
-        ping[44] = 0xBE; ping[45] = 0xEF;
+        ping[34] = 8; // Type: Echo Request
+        ping[35] = 0; // Code: 0
+        ping[36] = 0;
+        ping[37] = 0; // Checksum (computed below)
+        ping[38] = 0x00;
+        ping[39] = 0x01; // Identifier
+        ping[40] = 0x00;
+        ping[41] = 0x01; // Sequence number
+                         // Payload
+        ping[42] = 0xDE;
+        ping[43] = 0xAD;
+        ping[44] = 0xBE;
+        ping[45] = 0xEF;
 
         let icmp_cksum = ip_checksum(&ping[34..46]);
         ping[36] = (icmp_cksum >> 8) as u8;
@@ -184,12 +210,19 @@ pub extern "C" fn _start() -> ! {
             match client.recv_frame(&mut rx_buf) {
                 Ok(Some(len)) => {
                     // Check: IPv4 (0x0800), ICMP (proto 1), Echo Reply (type 0)
-                    if len >= 42 && rx_buf[12] == 0x08 && rx_buf[13] == 0x00
-                        && rx_buf[23] == 1 && rx_buf[34] == 0 && rx_buf[35] == 0
+                    if len >= 42
+                        && rx_buf[12] == 0x08
+                        && rx_buf[13] == 0x00
+                        && rx_buf[23] == 1
+                        && rx_buf[34] == 0
+                        && rx_buf[35] == 0
                     {
                         // Verify payload
-                        if len >= 46 && rx_buf[42] == 0xDE && rx_buf[43] == 0xAD
-                            && rx_buf[44] == 0xBE && rx_buf[45] == 0xEF
+                        if len >= 46
+                            && rx_buf[42] == 0xDE
+                            && rx_buf[43] == 0xAD
+                            && rx_buf[44] == 0xBE
+                            && rx_buf[45] == 0xEF
                         {
                             print::str(b" OK (echo reply, payload verified)\n");
                             got_ping = true;
@@ -236,5 +269,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[NET_TEST] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

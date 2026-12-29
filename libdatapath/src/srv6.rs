@@ -160,7 +160,9 @@ pub struct Srv6Table {
 
 impl Srv6Table {
     pub const fn new() -> Self {
-        Srv6Table { sids: [None; MAX_SIDS] }
+        Srv6Table {
+            sids: [None; MAX_SIDS],
+        }
     }
 
     /// Add a SID. Re-adding the same SID and flavor is idempotent.
@@ -228,15 +230,9 @@ impl Srv6Table {
 mod verification {
     use super::*;
 
-    const SEG_A: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xA,
-    ];
-    const SEG_B: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB,
-    ];
-    const FINAL: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC,
-    ];
+    const SEG_A: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xA];
+    const SEG_B: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xB];
+    const FINAL: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xC];
 
     /// An SRv6 packet: fixed header (next header 43) + SRH with the
     /// given segment list. `dst` is the currently active segment.
@@ -258,7 +254,7 @@ mod verification {
         frame[56] = SRH_TYPE;
         frame[57] = segments_left;
         frame[58] = (seglist.len() - 1) as u8; // last_entry
-        // Segment list, index 0 = final destination.
+                                               // Segment list, index 0 = final destination.
         let mut s = 0;
         while s < seglist.len() {
             let mut i = 0;
@@ -374,14 +370,23 @@ mod verification {
     #[kani::unwind(24)]
     fn verify_sid_table_semantics() {
         let mut table = Srv6Table::new();
-        assert!(table.add_sid(Srv6Sid { sid: SEG_A, flavor: Srv6Flavor::End }));
+        assert!(table.add_sid(Srv6Sid {
+            sid: SEG_A,
+            flavor: Srv6Flavor::End
+        }));
         // Idempotent re-add.
-        assert!(table.add_sid(Srv6Sid { sid: SEG_A, flavor: Srv6Flavor::End }));
+        assert!(table.add_sid(Srv6Sid {
+            sid: SEG_A,
+            flavor: Srv6Flavor::End
+        }));
         assert!(table.sid_count() == 1);
         assert!(table.lookup(&SEG_A) == Some(Srv6Flavor::End));
         assert!(table.lookup(&SEG_B).is_none());
         // A second flavor for another SID.
-        assert!(table.add_sid(Srv6Sid { sid: SEG_B, flavor: Srv6Flavor::EndX { port: 3 } }));
+        assert!(table.add_sid(Srv6Sid {
+            sid: SEG_B,
+            flavor: Srv6Flavor::EndX { port: 3 }
+        }));
         assert!(table.lookup(&SEG_B) == Some(Srv6Flavor::EndX { port: 3 }));
         // Delete by address removes either flavor.
         assert!(table.remove_sid(&SEG_A));

@@ -96,7 +96,15 @@ pub fn admit_pinned_masked(
     class_mask: u64,
 ) -> Result<(), RtError> {
     let ret = unsafe {
-        invoke(SYS_RT_ADMIT, period_ticks, wcet_ticks, pin_cpu, class_mask, 0, 0)
+        invoke(
+            SYS_RT_ADMIT,
+            period_ticks,
+            wcet_ticks,
+            pin_cpu,
+            class_mask,
+            0,
+            0,
+        )
     };
     match ret {
         0 => Ok(()),

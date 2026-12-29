@@ -18,18 +18,18 @@ pub const HEADER_SIZE: usize = 64;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct PolymerHeader {
-    pub magic: u64,                    // 0x504F4C594D455221
-    pub version_major: u16,            // Format version (0 for now)
-    pub version_minor: u16,            // Format minor version
-    pub format_flags: u32,             // Bit flags for format features
-    pub arch_target: u16,              // Primary architecture
-    pub section_count: u16,            // Number of sections
-    pub section_table_offset: u64,     // Offset to section table
-    pub signature_offset: u64,         // Offset to signature section
-    pub entry_point_section: u16,      // Section index containing entry point
-    pub entry_point_offset: u64,       // Offset within section
-    pub required_capabilities: u32,    // Capability requirements bitfield
-    pub reserved: [u8; 14],            // Future use, must be zero (14 bytes for 64-byte total)
+    pub magic: u64,                 // 0x504F4C594D455221
+    pub version_major: u16,         // Format version (0 for now)
+    pub version_minor: u16,         // Format minor version
+    pub format_flags: u32,          // Bit flags for format features
+    pub arch_target: u16,           // Primary architecture
+    pub section_count: u16,         // Number of sections
+    pub section_table_offset: u64,  // Offset to section table
+    pub signature_offset: u64,      // Offset to signature section
+    pub entry_point_section: u16,   // Section index containing entry point
+    pub entry_point_offset: u64,    // Offset within section
+    pub required_capabilities: u32, // Capability requirements bitfield
+    pub reserved: [u8; 14],         // Future use, must be zero (14 bytes for 64-byte total)
 }
 
 /// Format flags
@@ -95,12 +95,12 @@ impl Architecture {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SectionTableEntry {
-    pub section_type: u32,       // Section type identifier
-    pub section_flags: u32,      // Permission/attribute flags
-    pub section_offset: u64,     // File offset to section data
-    pub section_size: u64,       // Size in bytes
-    pub virtual_addr: u64,       // Virtual address where section should be loaded
-    pub section_align: u32,      // Required alignment (power of 2)
+    pub section_type: u32,        // Section type identifier
+    pub section_flags: u32,       // Permission/attribute flags
+    pub section_offset: u64,      // File offset to section data
+    pub section_size: u64,        // Size in bytes
+    pub virtual_addr: u64,        // Virtual address where section should be loaded
+    pub section_align: u32,       // Required alignment (power of 2)
     pub section_name_offset: u32, // Optional: offset to name string
 }
 
@@ -188,12 +188,12 @@ impl SectionFlags {
 #[repr(C)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignatureSection {
-    pub algorithm_id: u32,           // 0x04 = ML-DSA-44
-    pub public_key_offset: u64,      // Offset to public key
-    pub signature_offset: u64,       // Offset to signature
-    pub signed_region_start: u64,    // File offset of signed region start
-    pub signed_region_length: u64,   // Length of signed region
-    pub signature_timestamp: u64,    // Unix timestamp
+    pub algorithm_id: u32,         // 0x04 = ML-DSA-44
+    pub public_key_offset: u64,    // Offset to public key
+    pub signature_offset: u64,     // Offset to signature
+    pub signed_region_start: u64,  // File offset of signed region start
+    pub signed_region_length: u64, // Length of signed region
+    pub signature_timestamp: u64,  // Unix timestamp
 }
 
 /// Signature algorithms
@@ -210,11 +210,11 @@ pub enum SignatureAlgorithm {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CapabilityDescriptor {
-    pub capability_type: u32,        // IPC, Memory, IO, etc.
-    pub permissions: u64,            // Permission bits
-    pub base_address: u64,           // Base virtual address
-    pub length: u64,                 // Length in bytes
-    pub metadata: u64,               // Capability-specific metadata
+    pub capability_type: u32, // IPC, Memory, IO, etc.
+    pub permissions: u64,     // Permission bits
+    pub base_address: u64,    // Base virtual address
+    pub length: u64,          // Length in bytes
+    pub metadata: u64,        // Capability-specific metadata
 }
 
 /// Capability types
@@ -242,23 +242,23 @@ impl PermissionBits {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ResourceSection {
-    pub stack_size: u64,             // Stack size in bytes
-    pub heap_max: u64,               // Maximum heap allocation
-    pub execution_quantum: u64,      // Suggested CPU time quantum (microseconds)
-    pub memory_limit: u64,           // Total memory limit
-    pub ipc_queue_depth: u32,        // IPC message queue depth
-    pub open_capabilities_max: u32,  // Maximum open capabilities
+    pub stack_size: u64,            // Stack size in bytes
+    pub heap_max: u64,              // Maximum heap allocation
+    pub execution_quantum: u64,     // Suggested CPU time quantum (microseconds)
+    pub memory_limit: u64,          // Total memory limit
+    pub ipc_queue_depth: u32,       // IPC message queue depth
+    pub open_capabilities_max: u32, // Maximum open capabilities
 }
 
 impl Default for ResourceSection {
     fn default() -> Self {
         ResourceSection {
-            stack_size: 1024 * 1024,           // 1 MB stack
-            heap_max: 16 * 1024 * 1024,        // 16 MB heap
-            execution_quantum: 10_000,          // 10ms quantum
-            memory_limit: 64 * 1024 * 1024,    // 64 MB total
-            ipc_queue_depth: 16,                // 16 messages
-            open_capabilities_max: 64,          // 64 capabilities
+            stack_size: 1024 * 1024,        // 1 MB stack
+            heap_max: 16 * 1024 * 1024,     // 16 MB heap
+            execution_quantum: 10_000,      // 10ms quantum
+            memory_limit: 64 * 1024 * 1024, // 64 MB total
+            ipc_queue_depth: 16,            // 16 messages
+            open_capabilities_max: 64,      // 64 capabilities
         }
     }
 }
@@ -267,11 +267,11 @@ impl Default for ResourceSection {
 #[repr(C)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchitectureSection {
-    pub primary_arch: u16,           // Primary architecture target
-    pub minimum_isa_level: u16,      // Minimum ISA level
-    pub required_features: u64,      // Bitfield of required CPU features
-    pub code_model: u16,             // Code model (PIC, absolute)
-    pub variant_count: u16,          // Number of architecture variants
+    pub primary_arch: u16,      // Primary architecture target
+    pub minimum_isa_level: u16, // Minimum ISA level
+    pub required_features: u64, // Bitfield of required CPU features
+    pub code_model: u16,        // Code model (PIC, absolute)
+    pub variant_count: u16,     // Number of architecture variants
 }
 
 /// Code models
@@ -318,7 +318,9 @@ pub struct ManifestHeader {
     pub security_label: u64,
 }
 
-fn default_manifest_version() -> u16 { 1 }
+fn default_manifest_version() -> u16 {
+    1
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestIpcTargetToml {
@@ -328,7 +330,9 @@ pub struct ManifestIpcTargetToml {
     pub direction: String,
 }
 
-fn default_direction() -> String { "both".to_string() }
+fn default_direction() -> String {
+    "both".to_string()
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestCapTypeToml {
@@ -340,8 +344,12 @@ pub struct ManifestCapTypeToml {
     pub max_count: u8,
 }
 
-fn default_permissions() -> String { "rw".to_string() }
-fn default_max_count() -> u8 { 8 }
+fn default_permissions() -> String {
+    "rw".to_string()
+}
+fn default_max_count() -> u8 {
+    8
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ManifestServiceToml {

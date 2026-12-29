@@ -336,7 +336,7 @@ mod verification {
 
     /// Property: Decimal conversion is correct
     #[kani::proof]
-    #[kani::unwind(4)]  // count < 3, so max 3 iterations + 1 for safety
+    #[kani::unwind(4)] // count < 3, so max 3 iterations + 1 for safety
     fn verify_decimal_conversion() {
         let n: u64 = kani::any();
         kani::assume(n < 100); // Small bound for verification
@@ -475,7 +475,7 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(21)]
     fn verify_scheduler_decision_printing() {
-        use catalyst_verified::{SchedulerDecision, ProcessId};
+        use catalyst_verified::{ProcessId, SchedulerDecision};
 
         let variant: u8 = kani::any();
         kani::assume(variant < 3);

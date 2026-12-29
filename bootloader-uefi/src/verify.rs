@@ -2,7 +2,7 @@
 //!
 //! Post-quantum signature verification and Kani safety harnesses.
 
-use ml_dsa::{MlDsa44, KeyInit, Verifier};
+use ml_dsa::{KeyInit, MlDsa44, Verifier};
 
 const MLDSA44_SIG_SIZE: usize = 2420;
 const MLDSA44_PUBKEY_SIZE: usize = 1312;
@@ -29,11 +29,13 @@ pub fn verify_kernel_signature(binary_data: &[u8]) -> Result<usize, &'static str
     let signature = ml_dsa::Signature::<MlDsa44>::try_from(sig_bytes)
         .map_err(|_| "Failed to parse signature")?;
 
-    let pubkey_enc: ml_dsa::EncodedVerifyingKey<MlDsa44> = pubkey_bytes.try_into()
+    let pubkey_enc: ml_dsa::EncodedVerifyingKey<MlDsa44> = pubkey_bytes
+        .try_into()
         .map_err(|_| "Failed to parse embedded public key")?;
     let public_key = ml_dsa::VerifyingKey::<MlDsa44>::new(&pubkey_enc);
 
-    public_key.verify(original_binary, &signature)
+    public_key
+        .verify(original_binary, &signature)
         .map_err(|_| "Signature verification FAILED")?;
 
     Ok(original_end)

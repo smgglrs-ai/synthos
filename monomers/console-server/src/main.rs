@@ -15,11 +15,11 @@ mod protocol;
 mod render_target;
 mod surface;
 
-use libsynthos::{process, ipc, services, print};
-use libsynthos::kbd::KbdClient;
-use libsynthos::framebuffer::Framebuffer;
-use libsynthos::wait_events::{EventSource, WaitMode};
 use color::Rgb;
+use libsynthos::framebuffer::Framebuffer;
+use libsynthos::kbd::KbdClient;
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{ipc, print, process, services};
 use protocol::*;
 
 use font::FontRenderer;
@@ -106,22 +106,20 @@ pub extern "C" fn _start() -> ! {
             print::str(b"\n");
             RenderTarget::Compositor(s)
         }
-        None => {
-            match Framebuffer::open(FB_VADDR) {
-                Ok(fb) => {
-                    print::str(b"[CONSOLE] Direct framebuffer: ");
-                    print::u64(fb.width() as u64);
-                    print::str(b"x");
-                    print::u64(fb.height() as u64);
-                    print::str(b"\n");
-                    RenderTarget::Direct(fb)
-                }
-                Err(_) => {
-                    print::str(b"[CONSOLE] FAIL: no display\n");
-                    process::exit(1);
-                }
+        None => match Framebuffer::open(FB_VADDR) {
+            Ok(fb) => {
+                print::str(b"[CONSOLE] Direct framebuffer: ");
+                print::u64(fb.width() as u64);
+                print::str(b"x");
+                print::u64(fb.height() as u64);
+                print::str(b"\n");
+                RenderTarget::Direct(fb)
             }
-        }
+            Err(_) => {
+                print::str(b"[CONSOLE] FAIL: no display\n");
+                process::exit(1);
+            }
+        },
     };
 
     let renderer = FontRenderer::new();
@@ -134,7 +132,9 @@ pub extern "C" fn _start() -> ! {
     print::u64(rows as u64);
     print::str(b"\n");
 
-    unsafe { GRID.set_size(cols, rows); }
+    unsafe {
+        GRID.set_size(cols, rows);
+    }
 
     target.fill_rect(0, 0, target.width(), target.height(), 0, 0, 0);
 
@@ -159,11 +159,12 @@ pub extern "C" fn _start() -> ! {
     let sources = [EventSource::ipc(0)];
 
     loop {
-        let _event = match libsynthos::wait_events::wait(
-            &sources, WaitMode::Deterministic
-        ) {
+        let _event = match libsynthos::wait_events::wait(&sources, WaitMode::Deterministic) {
             Ok(e) => e,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         let msg = match ipc::receive() {
@@ -201,16 +202,29 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
 
-        unsafe { load_pid_style(sender_pid); }
-        let reply_data = unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &target, &renderer) };
-        unsafe { save_pid_style(sender_pid); }
-        unsafe { renderer.render_dirty_rows(&target, &mut GRID); }
+        unsafe {
+            load_pid_style(sender_pid);
+        }
+        let reply_data =
+            unsafe { dispatch(msg.data[0], &msg.data[1..len], &kbd, &target, &renderer) };
+        unsafe {
+            save_pid_style(sender_pid);
+        }
+        unsafe {
+            renderer.render_dirty_rows(&target, &mut GRID);
+        }
         ipc::reply(caller, &reply_data).ok();
         target.commit_if_dirty();
     }
 }
 
-unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &FontRenderer) -> [u8; 8] {
+unsafe fn dispatch(
+    cmd: u8,
+    args: &[u8],
+    kbd: &Option<KbdClient>,
+    target: &RenderTarget,
+    renderer: &FontRenderer,
+) -> [u8; 8] {
     match cmd {
         CMD_WRITE => {
             GRID.write_text(args);
@@ -254,9 +268,7 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, target: &Rende
             }
             [0, 0, 0, 0, 0, 0, 0, 0]
         }
-        CMD_READ_KEY => {
-            read_key(kbd, target, renderer)
-        }
+        CMD_READ_KEY => read_key(kbd, target, renderer),
         CMD_GET_SIZE => {
             let c = GRID.cols as u16;
             let r = GRID.rows as u16;
@@ -299,13 +311,15 @@ unsafe fn dispatch(cmd: u8, args: &[u8], kbd: &Option<KbdClient>, target: &Rende
             GRID.erase(ERASE_SCREEN);
             [0, 0, 0, 0, 0, 0, 0, 0]
         }
-        _ => {
-            [0xFF, 0, 0, 0, 0, 0, 0, 0]
-        }
+        _ => [0xFF, 0, 0, 0, 0, 0, 0, 0],
     }
 }
 
-unsafe fn read_key(kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &FontRenderer) -> [u8; 8] {
+unsafe fn read_key(
+    kbd: &Option<KbdClient>,
+    target: &RenderTarget,
+    renderer: &FontRenderer,
+) -> [u8; 8] {
     let kbd = match kbd {
         Some(k) => k,
         None => return [1, 0, 0, 0, 0, 0, 0, 0],
@@ -313,9 +327,7 @@ unsafe fn read_key(kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &Fo
 
     match kbd.read_event() {
         Ok(Some(ev)) => {
-            if ev.keycode == keymap::KEY_LEFT_SHIFT
-                || ev.keycode == keymap::KEY_RIGHT_SHIFT
-            {
+            if ev.keycode == keymap::KEY_LEFT_SHIFT || ev.keycode == keymap::KEY_RIGHT_SHIFT {
                 SHIFT_HELD = ev.pressed;
                 return [1, 0, 0, 0, 0, 0, 0, 0];
             }
@@ -357,7 +369,8 @@ unsafe fn read_key(kbd: &Option<KbdClient>, target: &RenderTarget, renderer: &Fo
                 if ev.pressed { 1 } else { 0 },
                 ascii,
                 special,
-                0, 0,
+                0,
+                0,
             ]
         }
         _ => [1, 0, 0, 0, 0, 0, 0, 0],
@@ -376,9 +389,7 @@ fn encode_special(keycode: u16) -> u8 {
         keymap::KEY_PAGEDOWN => 8,
         keymap::KEY_INSERT => 9,
         keymap::KEY_DELETE => 10,
-        keymap::KEY_F1..=keymap::KEY_F12 => {
-            11 + (keycode - keymap::KEY_F1) as u8
-        }
+        keymap::KEY_F1..=keymap::KEY_F12 => 11 + (keycode - keymap::KEY_F1) as u8,
         keymap::KEY_ESC => 23,
         _ => 0,
     }
@@ -387,5 +398,7 @@ fn encode_special(keycode: u16) -> u8 {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[CONSOLE] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -235,7 +235,11 @@ impl FrameMetadataTable {
     /// Produces an empty table; call `init()` at runtime to set num_frames.
     pub const fn const_new() -> Self {
         FrameMetadataTable {
-            entries: [FrameEntry { owner: UNOWNED, usage: FrameUsage::Free, ref_count: 0 }; MAX_FRAMES],
+            entries: [FrameEntry {
+                owner: UNOWNED,
+                usage: FrameUsage::Free,
+                ref_count: 0,
+            }; MAX_FRAMES],
             num_frames: 0,
             bitmap: [0u64; BITMAP_WORDS],
             allocated: 0,

@@ -8,8 +8,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::process;
 use libsynthos::ipc;
+use libsynthos::process;
 use libsynthos::types::ProcessId;
 
 #[no_mangle]

@@ -100,14 +100,28 @@ pub struct RtTask {
 
 impl RtTask {
     pub const fn new(period: u64, wcet: u64, deadline: u64) -> Self {
-        RtTask { period, wcet, wcet_eff: wcet, deadline, budget_used: 0, overruns: 0 }
+        RtTask {
+            period,
+            wcet,
+            wcet_eff: wcet,
+            deadline,
+            budget_used: 0,
+            overruns: 0,
+        }
     }
 
     /// SYNTHOS-083: construct with the class-normalized effective
     /// wcet (the deployed rt_admit path; `wcet_eff` is the
     /// capacity-scaled value used by demotion and budget return).
     pub const fn new_with_effective(period: u64, wcet: u64, wcet_eff: u64, deadline: u64) -> Self {
-        RtTask { period, wcet, wcet_eff, deadline, budget_used: 0, overruns: 0 }
+        RtTask {
+            period,
+            wcet,
+            wcet_eff,
+            deadline,
+            budget_used: 0,
+            overruns: 0,
+        }
     }
 }
 
@@ -258,7 +272,10 @@ pub struct EdfQueue {
 
 impl EdfQueue {
     pub const fn new() -> Self {
-        EdfQueue { entries: &mut [], count: 0 }
+        EdfQueue {
+            entries: &mut [],
+            count: 0,
+        }
     }
 
     fn capacity(&self) -> usize {
@@ -487,7 +504,10 @@ mod tests {
         // class's utilization is >= the fastest class's.
         let (wcet, period) = (3u64, 50u64);
         let u_fast = task_utilization_fp_class(wcet, period, crate::topology::CAP_SCALE).unwrap();
-        for cap in [crate::topology::CAP_SCALE / 2, (crate::topology::CAP_SCALE * 3) / 4] {
+        for cap in [
+            crate::topology::CAP_SCALE / 2,
+            (crate::topology::CAP_SCALE * 3) / 4,
+        ] {
             let u_slow = task_utilization_fp_class(wcet, period, cap).unwrap();
             assert!(u_slow >= u_fast);
         }
@@ -525,9 +545,21 @@ mod tests {
     #[test]
     fn test_edf_insert_pop_order() {
         let mut q = EdfQueue::with_capacity(8);
-        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
-        q.insert(RtReady { pid: pid(1), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(3),
+            deadline: 300,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(1),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(2),
+            deadline: 200,
+        })
+        .unwrap();
         assert_eq!(q.len(), 3);
         assert_eq!(q.pop_earliest().unwrap().pid, pid(1));
         assert_eq!(q.pop_earliest().unwrap().pid, pid(2));
@@ -538,17 +570,37 @@ mod tests {
     #[test]
     fn test_edf_tie_break_lower_pid() {
         let mut q = EdfQueue::with_capacity(8);
-        q.insert(RtReady { pid: pid(7), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(4), deadline: 100 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(7),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(4),
+            deadline: 100,
+        })
+        .unwrap();
         assert_eq!(q.peek_earliest().unwrap().pid, pid(4));
     }
 
     #[test]
     fn test_edf_remove() {
         let mut q = EdfQueue::with_capacity(8);
-        q.insert(RtReady { pid: pid(1), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
-        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(1),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(2),
+            deadline: 200,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(3),
+            deadline: 300,
+        })
+        .unwrap();
         assert_eq!(q.remove(pid(2)), Some(200));
         assert_eq!(q.len(), 2);
         assert!(!q.contains(pid(2)));
@@ -560,9 +612,24 @@ mod tests {
     #[test]
     fn test_edf_full_rejects() {
         let mut q = EdfQueue::with_capacity(2);
-        assert!(q.insert(RtReady { pid: pid(1), deadline: 1 }).is_ok());
-        assert!(q.insert(RtReady { pid: pid(2), deadline: 2 }).is_ok());
-        assert!(q.insert(RtReady { pid: pid(3), deadline: 3 }).is_err());
+        assert!(q
+            .insert(RtReady {
+                pid: pid(1),
+                deadline: 1
+            })
+            .is_ok());
+        assert!(q
+            .insert(RtReady {
+                pid: pid(2),
+                deadline: 2
+            })
+            .is_ok());
+        assert!(q
+            .insert(RtReady {
+                pid: pid(3),
+                deadline: 3
+            })
+            .is_err());
         q.clear();
         assert!(q.is_empty());
     }
@@ -619,23 +686,23 @@ mod verification {
     #[kani::proof]
     fn verify_task_utilization_fp() {
         for period in [3u64, 100u64] {
-        let wcet: u64 = kani::any();
-        kani::assume(wcet <= 1000);
+            let wcet: u64 = kani::any();
+            kani::assume(wcet <= 1000);
 
-        let r = task_utilization_fp(wcet, period);
-        // In this range the product cannot overflow.
-        let exact = wcet * UTIL_SCALE / period;
-        match r {
-            Some(q) => {
-                assert!(q == exact);
-                assert!(q <= U_MAX_DEFAULT);
+            let r = task_utilization_fp(wcet, period);
+            // In this range the product cannot overflow.
+            let exact = wcet * UTIL_SCALE / period;
+            match r {
+                Some(q) => {
+                    assert!(q == exact);
+                    assert!(q <= U_MAX_DEFAULT);
+                }
+                None => {
+                    // None is justified: either wcet == 0 or the share
+                    // alone exceeds the ceiling (no spurious None).
+                    assert!(wcet == 0 || exact > U_MAX_DEFAULT);
+                }
             }
-            None => {
-                // None is justified: either wcet == 0 or the share
-                // alone exceeds the ceiling (no spurious None).
-                assert!(wcet == 0 || exact > U_MAX_DEFAULT);
-            }
-        }
         }
     }
 
@@ -658,15 +725,14 @@ mod verification {
         let wcet: u64 = kani::any();
         kani::assume(wcet >= 1 && wcet <= 1000);
         for period in [3u64, 100u64] {
-
-        let accepts = admission_accepts(u_fp, wcet, period);
-        let share = wcet * UTIL_SCALE / period; // no overflow in range
-        // The deployed decision is exactly the checked-sum test.
-        let expected = match u_fp.checked_add(share) {
-            Some(total) => total <= U_MAX_DEFAULT,
-            None => false, // overflow: reject
-        };
-        assert!(accepts == expected);
+            let accepts = admission_accepts(u_fp, wcet, period);
+            let share = wcet * UTIL_SCALE / period; // no overflow in range
+                                                    // The deployed decision is exactly the checked-sum test.
+            let expected = match u_fp.checked_add(share) {
+                Some(total) => total <= U_MAX_DEFAULT,
+                None => false, // overflow: reject
+            };
+            assert!(accepts == expected);
         }
     }
 
@@ -751,76 +817,80 @@ mod verification {
         for period in [3u64, 100u64] {
             let wcet: u64 = kani::any();
             kani::assume(wcet >= 1 && wcet <= 1000);
-        let u0: u64 = kani::any();
-        let u1: u64 = kani::any();
-        kani::assume(u0 <= U_MAX_DEFAULT);
-        kani::assume(u1 <= U_MAX_DEFAULT);
-        let mask: u64 = kani::any();
-        // Mask bits the deployed world can produce: any / fast
-        // only (bit 0) / slow only (bit 1).
-        kani::assume(mask == 0 || mask == 1 || mask == 2);
+            let u0: u64 = kani::any();
+            let u1: u64 = kani::any();
+            kani::assume(u0 <= U_MAX_DEFAULT);
+            kani::assume(u1 <= U_MAX_DEFAULT);
+            let mask: u64 = kani::any();
+            // Mask bits the deployed world can produce: any / fast
+            // only (bit 0) / slow only (bit 1).
+            kani::assume(mask == 0 || mask == 1 || mask == 2);
 
-        // Cell 0 on the synthetic test topology: CPU 0 fast,
-        // CPU 1 slow (cell-local indices; deployed CPU 2 maps to
-        // index 1 here — the capacities are what matter).
-        let caps = [CAP_SCALE, CAP_SCALE / 2];
-        let classes = [0u8, 1u8];
-        let fps = [u0, u1];
+            // Cell 0 on the synthetic test topology: CPU 0 fast,
+            // CPU 1 slow (cell-local indices; deployed CPU 2 maps to
+            // index 1 here — the capacities are what matter).
+            let caps = [CAP_SCALE, CAP_SCALE / 2];
+            let classes = [0u8, 1u8];
+            let fps = [u0, u1];
 
-        // The deployed candidate loop, mirrored: try each allowed
-        // candidate in order, admit to the first that fits.
-        let mut chosen: Option<usize> = None;
-        for i in 0..2 {
-            if !class_allowed(mask, classes[i]) {
-                continue;
-            }
-            if admission_accepts_class(fps[i], wcet, period, caps[i]) {
-                chosen = Some(i);
-                break;
-            }
-        }
-
-        // Each CPU's effective share (exact, no overflow in range).
-        let share0 = wcet * UTIL_SCALE / period; // fast: identity
-        let eff1 = {
-            let prod = wcet * crate::topology::CAP_SCALE;
-            prod / caps[1] + if prod % caps[1] > 0 { 1 } else { 0 }
-        };
-        let share1 = eff1 * UTIL_SCALE / period;
-
-        match chosen {
-            Some(i) => {
-                // The guarantee direction: the CHOSEN CPU's budget
-                // stays within the ceiling (with its class's
-                // normalized share).
-                let (fp, share) = if i == 0 { (fps[0], share0) } else { (fps[1], share1) };
-                assert!(fp + share <= U_MAX_DEFAULT);
-                // The class mask was respected.
-                assert!(class_allowed(mask, classes[i]));
-                // First-fit ORDER (082/088 playbook, loop-free):
-                // the ONLY strictly-earlier case is i == 1, and an
-                // earlier candidate that was ALLOWED must then
-                // have rejected. A mask that disallows class 0
-                // SKIPS candidate 0 — it did not lose by rejection
-                // (first-ever-run finding, 2026-12-23: the
-                // unconditional form failed on mask == 2; the
-                // deployed code is correct, the harness claim was
-                // not — the edf_queue_order precedent).
-                if i == 1 && class_allowed(mask, classes[0]) {
-                    assert!(fps[0] + share0 > U_MAX_DEFAULT);
+            // The deployed candidate loop, mirrored: try each allowed
+            // candidate in order, admit to the first that fits.
+            let mut chosen: Option<usize> = None;
+            for i in 0..2 {
+                if !class_allowed(mask, classes[i]) {
+                    continue;
+                }
+                if admission_accepts_class(fps[i], wcet, period, caps[i]) {
+                    chosen = Some(i);
+                    break;
                 }
             }
-            None => {
-                // Rejection justified: NO allowed candidate had
-                // headroom for its class's normalized share.
-                if class_allowed(mask, classes[0]) {
-                    assert!(u0 + share0 > U_MAX_DEFAULT);
+
+            // Each CPU's effective share (exact, no overflow in range).
+            let share0 = wcet * UTIL_SCALE / period; // fast: identity
+            let eff1 = {
+                let prod = wcet * crate::topology::CAP_SCALE;
+                prod / caps[1] + if prod % caps[1] > 0 { 1 } else { 0 }
+            };
+            let share1 = eff1 * UTIL_SCALE / period;
+
+            match chosen {
+                Some(i) => {
+                    // The guarantee direction: the CHOSEN CPU's budget
+                    // stays within the ceiling (with its class's
+                    // normalized share).
+                    let (fp, share) = if i == 0 {
+                        (fps[0], share0)
+                    } else {
+                        (fps[1], share1)
+                    };
+                    assert!(fp + share <= U_MAX_DEFAULT);
+                    // The class mask was respected.
+                    assert!(class_allowed(mask, classes[i]));
+                    // First-fit ORDER (082/088 playbook, loop-free):
+                    // the ONLY strictly-earlier case is i == 1, and an
+                    // earlier candidate that was ALLOWED must then
+                    // have rejected. A mask that disallows class 0
+                    // SKIPS candidate 0 — it did not lose by rejection
+                    // (first-ever-run finding, 2026-12-23: the
+                    // unconditional form failed on mask == 2; the
+                    // deployed code is correct, the harness claim was
+                    // not — the edf_queue_order precedent).
+                    if i == 1 && class_allowed(mask, classes[0]) {
+                        assert!(fps[0] + share0 > U_MAX_DEFAULT);
+                    }
                 }
-                if class_allowed(mask, classes[1]) {
-                    assert!(u1 + share1 > U_MAX_DEFAULT);
+                None => {
+                    // Rejection justified: NO allowed candidate had
+                    // headroom for its class's normalized share.
+                    if class_allowed(mask, classes[0]) {
+                        assert!(u0 + share0 > U_MAX_DEFAULT);
+                    }
+                    if class_allowed(mask, classes[1]) {
+                        assert!(u1 + share1 > U_MAX_DEFAULT);
+                    }
                 }
             }
-        }
         }
     }
 
@@ -911,10 +981,26 @@ mod verification {
         let mut q = EdfQueue::with_capacity(4);
         // Mixed deadlines, out of order, with a PID tie-break case
         // (pids 4 and 7 share deadline 100).
-        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
-        q.insert(RtReady { pid: pid(7), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(4), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(3),
+            deadline: 300,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(7),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(4),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(2),
+            deadline: 200,
+        })
+        .unwrap();
         assert_eq!(q.len(), 4);
 
         // Pops come in exact (deadline, pid) order: the tie at
@@ -948,9 +1034,21 @@ mod verification {
         let d3: u64 = kani::any();
         kani::assume(d1 <= 100 && d2 <= 100 && d3 <= 100);
 
-        q.insert(RtReady { pid: pid(1), deadline: d1 }).unwrap();
-        q.insert(RtReady { pid: pid(2), deadline: d2 }).unwrap();
-        q.insert(RtReady { pid: pid(3), deadline: d3 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(1),
+            deadline: d1,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(2),
+            deadline: d2,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(3),
+            deadline: d3,
+        })
+        .unwrap();
         assert_eq!(q.len(), 3);
 
         let p1 = q.pop_earliest().unwrap();
@@ -973,9 +1071,21 @@ mod verification {
     #[kani::proof]
     fn verify_edf_queue_remove() {
         let mut q = EdfQueue::with_capacity(4);
-        q.insert(RtReady { pid: pid(1), deadline: 100 }).unwrap();
-        q.insert(RtReady { pid: pid(2), deadline: 200 }).unwrap();
-        q.insert(RtReady { pid: pid(3), deadline: 300 }).unwrap();
+        q.insert(RtReady {
+            pid: pid(1),
+            deadline: 100,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(2),
+            deadline: 200,
+        })
+        .unwrap();
+        q.insert(RtReady {
+            pid: pid(3),
+            deadline: 300,
+        })
+        .unwrap();
 
         // Remove the middle entry: returns its deadline, count
         // drops, order preserved for the rest.

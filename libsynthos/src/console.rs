@@ -97,19 +97,17 @@ impl ConsoleClient {
     pub fn cursor_to(&self, col: u16, row: u16) -> Result<(), SyscallError> {
         let msg = [
             CMD_CURSOR_TO,
-            col as u8, (col >> 8) as u8,
-            row as u8, (row >> 8) as u8,
+            col as u8,
+            (col >> 8) as u8,
+            row as u8,
+            (row >> 8) as u8,
         ];
         let reply = ipc::call(self.server_pid, &msg)?;
         check_reply(&reply)
     }
 
     pub fn cursor_rel(&self, direction: u8, count: u16) -> Result<(), SyscallError> {
-        let msg = [
-            CMD_CURSOR_REL,
-            direction,
-            count as u8, (count >> 8) as u8,
-        ];
+        let msg = [CMD_CURSOR_REL, direction, count as u8, (count >> 8) as u8];
         let reply = ipc::call(self.server_pid, &msg)?;
         check_reply(&reply)
     }
@@ -131,11 +129,7 @@ impl ConsoleClient {
     }
 
     pub fn scroll(&self, direction: u8, count: u16) -> Result<(), SyscallError> {
-        let msg = [
-            CMD_SCROLL,
-            direction,
-            count as u8, (count >> 8) as u8,
-        ];
+        let msg = [CMD_SCROLL, direction, count as u8, (count >> 8) as u8];
         let reply = ipc::call(self.server_pid, &msg)?;
         check_reply(&reply)
     }
@@ -145,33 +139,62 @@ impl ConsoleClient {
         check_reply(&reply)
     }
 
-    pub fn fill(&self, col: u16, row: u16, w: u16, h: u16,
-                ch: u8, fg: Rgb, bg: Rgb) -> Result<(), SyscallError> {
+    pub fn fill(
+        &self,
+        col: u16,
+        row: u16,
+        w: u16,
+        h: u16,
+        ch: u8,
+        fg: Rgb,
+        bg: Rgb,
+    ) -> Result<(), SyscallError> {
         let msg = [
             CMD_FILL,
-            col as u8, (col >> 8) as u8,
-            row as u8, (row >> 8) as u8,
-            w as u8, (w >> 8) as u8,
-            h as u8, (h >> 8) as u8,
+            col as u8,
+            (col >> 8) as u8,
+            row as u8,
+            (row >> 8) as u8,
+            w as u8,
+            (w >> 8) as u8,
+            h as u8,
+            (h >> 8) as u8,
             ch,
-            fg.r, fg.g, fg.b,
-            bg.r, bg.g, bg.b,
+            fg.r,
+            fg.g,
+            fg.b,
+            bg.r,
+            bg.g,
+            bg.b,
         ];
         let reply = ipc::call(self.server_pid, &msg)?;
         check_reply(&reply)
     }
 
-    pub fn write_styled(&self, col: u16, row: u16, fg: Rgb, bg: Rgb,
-                        flags: u8, text: &[u8]) -> Result<(), SyscallError> {
+    pub fn write_styled(
+        &self,
+        col: u16,
+        row: u16,
+        fg: Rgb,
+        bg: Rgb,
+        flags: u8,
+        text: &[u8],
+    ) -> Result<(), SyscallError> {
         let max_text = 52; // 64 - 1(cmd) - 11(header)
         let text_len = text.len().min(max_text);
         let msg_len = 12 + text_len;
         let mut msg = [0u8; 64];
         msg[0] = CMD_WRITE_STYLED;
-        msg[1] = col as u8; msg[2] = (col >> 8) as u8;
-        msg[3] = row as u8; msg[4] = (row >> 8) as u8;
-        msg[5] = fg.r; msg[6] = fg.g; msg[7] = fg.b;
-        msg[8] = bg.r; msg[9] = bg.g; msg[10] = bg.b;
+        msg[1] = col as u8;
+        msg[2] = (col >> 8) as u8;
+        msg[3] = row as u8;
+        msg[4] = (row >> 8) as u8;
+        msg[5] = fg.r;
+        msg[6] = fg.g;
+        msg[7] = fg.b;
+        msg[8] = bg.r;
+        msg[9] = bg.g;
+        msg[10] = bg.b;
         msg[11] = flags;
         msg[12..12 + text_len].copy_from_slice(&text[..text_len]);
         let reply = ipc::call(self.server_pid, &msg[..msg_len])?;
@@ -187,7 +210,12 @@ impl ConsoleClient {
         let pressed = reply.data[3] != 0;
         let ascii = reply.data[4];
         let special = reply.data[5];
-        Ok(Some(ConsoleKeyEvent { keycode, pressed, ascii, special }))
+        Ok(Some(ConsoleKeyEvent {
+            keycode,
+            pressed,
+            ascii,
+            special,
+        }))
     }
 
     pub fn get_size(&self) -> Result<(u16, u16), SyscallError> {

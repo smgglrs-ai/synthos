@@ -48,7 +48,11 @@ struct PendingFrame {
 
 impl PendingFrame {
     const fn new() -> Self {
-        PendingFrame { data: [0; 2048], len: 0, ready: false }
+        PendingFrame {
+            data: [0; 2048],
+            len: 0,
+            ready: false,
+        }
     }
 }
 
@@ -88,7 +92,8 @@ impl Device for SmolDevice {
 
 impl RxToken for SmolRxToken {
     fn consume<R, F>(self, f: F) -> R
-    where F: FnOnce(&[u8]) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
     {
         let pending = unsafe { &mut PENDING_RX };
         let len = pending.len;
@@ -99,7 +104,8 @@ impl RxToken for SmolRxToken {
 
 impl TxToken for SmolTxToken {
     fn consume<R, F>(self, len: usize, f: F) -> R
-    where F: FnOnce(&mut [u8]) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
     {
         let pending = unsafe { &mut PENDING_TX };
         let result = f(&mut pending.data[..len]);
@@ -120,7 +126,10 @@ pub struct TcpStack {
 impl TcpStack {
     pub fn new(mac: &[u8; 6], ip: [u8; 4]) -> Self {
         let hw_addr = EthernetAddress::from_bytes(mac);
-        let ip_addr = IpCidr::Ipv4(Ipv4Cidr::new(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3]), 24));
+        let ip_addr = IpCidr::Ipv4(Ipv4Cidr::new(
+            Ipv4Address::new(ip[0], ip[1], ip[2], ip[3]),
+            24,
+        ));
 
         let mut config = Config::new(hw_addr.into());
         config.random_seed = 0x5501_7805;
@@ -130,7 +139,10 @@ impl TcpStack {
         iface.update_ip_addrs(|addrs| {
             addrs.push(ip_addr).ok();
         });
-        iface.routes_mut().add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2)).ok();
+        iface
+            .routes_mut()
+            .add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2))
+            .ok();
 
         // Create socket set with static storage
         let mut sockets = SocketSet::new(unsafe {
@@ -191,16 +203,21 @@ impl TcpStack {
         // Check if there's already a pending TX from a previous poll
         let pending = unsafe { &PENDING_TX };
         if pending.ready {
-            unsafe { PENDING_TX.ready = false; }
+            unsafe {
+                PENDING_TX.ready = false;
+            }
             return Some(&pending.data[..pending.len]);
         }
 
         let timestamp = Instant::from_millis(timestamp_ms);
-        self.iface.poll(timestamp, &mut self.device, &mut self.sockets);
+        self.iface
+            .poll(timestamp, &mut self.device, &mut self.sockets);
 
         let pending = unsafe { &PENDING_TX };
         if pending.ready {
-            unsafe { PENDING_TX.ready = false; }
+            unsafe {
+                PENDING_TX.ready = false;
+            }
             Some(&pending.data[..pending.len])
         } else {
             None
@@ -228,7 +245,8 @@ impl TcpStack {
             let socket = self.sockets.get_mut::<tcp::Socket>(handle);
             socket.abort();
             // Poll to process the abort
-            self.iface.poll(Instant::from_millis(0), &mut self.device, &mut self.sockets);
+            self.iface
+                .poll(Instant::from_millis(0), &mut self.device, &mut self.sockets);
             let socket = self.sockets.get_mut::<tcp::Socket>(handle);
             socket.listen(port).is_ok()
         } else {

@@ -93,7 +93,6 @@ pub struct Message {
     pub data: [u8; MAX_MESSAGE_SIZE],
 }
 
-
 impl Message {
     /// Create a new message with empty payload
     pub const fn new(from: ProcessId, to: ProcessId) -> Self {

@@ -6,12 +6,14 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, pci, print, irq};
-use libsynthos::virtio::{VirtioDevice, SplitQueue, VRING_DESC_F_WRITE,
-    STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK};
-use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::dma::DmaBuffer;
 use libsynthos::types::ProcessId;
+use libsynthos::virtio::{
+    SplitQueue, VirtioDevice, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK,
+    STATUS_FEATURES_OK, VRING_DESC_F_WRITE,
+};
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{ipc, irq, pci, print, process, services};
 
 const VIRTIO_VENDOR: u16 = 0x1AF4;
 const VIRTIO_INPUT_DEVICE: u16 = 0x1052;
@@ -44,7 +46,11 @@ unsafe impl libsynthos::untyped::Pod for VirtioInputEvent {}
 const EV_KEY: u16 = 1;
 
 const MAX_BUFFERED: usize = 16;
-static mut EVENT_BUF: [VirtioInputEvent; MAX_BUFFERED] = [VirtioInputEvent { type_: 0, code: 0, value: 0 }; MAX_BUFFERED];
+static mut EVENT_BUF: [VirtioInputEvent; MAX_BUFFERED] = [VirtioInputEvent {
+    type_: 0,
+    code: 0,
+    value: 0,
+}; MAX_BUFFERED];
 static mut EVENT_HEAD: usize = 0;
 static mut EVENT_TAIL: usize = 0;
 
@@ -71,7 +77,9 @@ fn pop_event() -> Option<VirtioInputEvent> {
 
 fn forward_to_input_router(ev: &VirtioInputEvent) {
     let router_pid = unsafe { INPUT_ROUTER_PID };
-    if router_pid == 0 { return; }
+    if router_pid == 0 {
+        return;
+    }
     let device_id = unsafe { INPUT_DEVICE_ID };
     let kc = (ev.code as u16).to_le_bytes();
     let flags: u8 = if ev.value != 0 { 0x01 } else { 0x00 };
@@ -80,9 +88,12 @@ fn forward_to_input_router(ev: &VirtioInputEvent) {
         device_id,
         INPUT_TYPE_KEY,
         flags,
-        kc[0], kc[1],
+        kc[0],
+        kc[1],
         0, // modifiers (kbd-driver doesn't track modifier state)
-        0, 0, 0, // timestamp placeholder
+        0,
+        0,
+        0, // timestamp placeholder
     ];
     ipc::send(ProcessId::new(router_pid), &msg).ok();
 }
@@ -207,10 +218,14 @@ pub extern "C" fn _start() -> ! {
 
     loop {
         let event = match libsynthos::wait_events::wait(
-            &sources[..source_count], WaitMode::Deterministic
+            &sources[..source_count],
+            WaitMode::Deterministic,
         ) {
             Ok(e) => e,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         // Poll used ring on every wakeup (IRQ or IPC)
@@ -239,21 +254,19 @@ pub extern "C" fn _start() -> ! {
         let caller = libsynthos::ProcessId::new(msg.from);
 
         match msg.data[0] {
-            KBD_CMD_READ_EVENT => {
-                match pop_event() {
-                    Some(ev) if ev.type_ == EV_KEY => {
-                        let mut reply = [0u8; 4];
-                        reply[0] = 0;
-                        reply[1] = ev.code as u8;
-                        reply[2] = (ev.code >> 8) as u8;
-                        reply[3] = if ev.value != 0 { 1 } else { 0 };
-                        ipc::reply(caller, &reply).ok();
-                    }
-                    _ => {
-                        ipc::reply(caller, &[1]).ok();
-                    }
+            KBD_CMD_READ_EVENT => match pop_event() {
+                Some(ev) if ev.type_ == EV_KEY => {
+                    let mut reply = [0u8; 4];
+                    reply[0] = 0;
+                    reply[1] = ev.code as u8;
+                    reply[2] = (ev.code >> 8) as u8;
+                    reply[3] = if ev.value != 0 { 1 } else { 0 };
+                    ipc::reply(caller, &reply).ok();
                 }
-            }
+                _ => {
+                    ipc::reply(caller, &[1]).ok();
+                }
+            },
             _ => {
                 ipc::reply(caller, &[0xFF]).ok();
             }
@@ -264,5 +277,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[KBD] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

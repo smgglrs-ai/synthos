@@ -459,7 +459,10 @@ impl TypedPool {
 // Functions not yet under Verus verification (complex iterators)
 impl TypedPool {
     pub fn drain(&mut self) -> DrainIterator<'_> {
-        DrainIterator { pool: self, next: 0 }
+        DrainIterator {
+            pool: self,
+            next: 0,
+        }
     }
 
     pub fn reclaim_pages(&mut self, page_buf: &mut [u64]) -> usize {

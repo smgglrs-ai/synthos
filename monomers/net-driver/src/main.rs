@@ -8,17 +8,16 @@
 #![no_main]
 
 mod igb;
-mod ring;
 mod ip;
+mod ring;
 mod tcp;
 
-use libsynthos::{process, ipc, memory, services, pci, print, irq};
-use libsynthos::wait_events::{EventSource, WaitMode};
-use ring::ClientRing;
 use libdatapath::arp as dp_arp;
 use libdatapath::config as dp_config;
 use libdatapath::router::{Router, RouterAction};
-
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{ipc, irq, memory, pci, print, process, services};
+use ring::ClientRing;
 
 const INTEL_VENDOR: u16 = 0x8086;
 const IGB_82576_DEVICE: u16 = 0x10C9;
@@ -92,7 +91,10 @@ fn self_test(nic: &mut igb::IgbNic, router: &mut Router) {
 
     match nic.send(&frame[..len]) {
         Ok(()) => {}
-        Err(()) => { print::str(b"[NET] FAIL: ARP send\n"); return; }
+        Err(()) => {
+            print::str(b"[NET] FAIL: ARP send\n");
+            return;
+        }
     }
     nic.wait_tx_done(0);
 
@@ -177,7 +179,11 @@ fn benchmark_router(router: &mut Router) {
     let dt = t1 - t0;
 
     let ticks_per_pkt = dt / N;
-    let pps = if ticks_per_pkt > 0 { ticks_per_sec / ticks_per_pkt } else { 0 };
+    let pps = if ticks_per_pkt > 0 {
+        ticks_per_sec / ticks_per_pkt
+    } else {
+        0
+    };
     print::str(b"[NET] BENCH router core: ");
     print::u64(ticks_per_pkt);
     print::str(b" tsc/pkt, ~");
@@ -264,7 +270,10 @@ fn validate_tx_offload(nic: &mut igb::IgbNic) {
 /// with respect to the IPC handler: no instance observes a partial
 /// configuration. Copies are equal-capacity, so a TableFull failure
 /// happens on the first instance and is representative.
-fn apply_all(routers: &mut [Router], op: dp_config::ConfigOp) -> Result<(), dp_config::ConfigError> {
+fn apply_all(
+    routers: &mut [Router],
+    op: dp_config::ConfigOp,
+) -> Result<(), dp_config::ConfigError> {
     let mut result = Ok(());
     for router in routers.iter_mut() {
         let r = router.apply_config(op);
@@ -334,9 +343,7 @@ fn redirect_self_test(router: &mut Router) {
         frame[24] = (c >> 8) as u8;
         frame[25] = c as u8;
 
-        let action = router.process_frame_in_vrf_with_hash(
-            &mut frame, 42, 0, 0, h,
-        );
+        let action = router.process_frame_in_vrf_with_hash(&mut frame, 42, 0, 0, h);
         if h & 0x0F == 0x05 {
             if action != (RouterAction::Redirect { port: 0, queue: 7 }) {
                 redirected = usize::MAX;
@@ -374,9 +381,7 @@ fn redirect_self_test(router: &mut Router) {
     print::u64(forwarded as u64);
     print::str(b" forwarded\n");
 
-    if redirected == 4 && forwarded == 60 && frame_ok
-        && router.counters.redirected == 4
-    {
+    if redirected == 4 && forwarded == 60 && frame_ok && router.counters.redirected == 4 {
         print::str(b"[NET] REDIRECT self-test PASSED\n");
     } else {
         print::str(b"[NET] REDIRECT self-test FAILED\n");
@@ -417,36 +422,50 @@ fn shard_self_test(routers: &mut [Router]) {
             agreeing += 1;
         }
     }
-    let _ = apply_all(routers, dp_config::ConfigOp::RedirectDel {
-        mask: 0x0F,
-        value: 0x05,
-        vrf: 0,
-    });
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RedirectDel {
+            mask: 0x0F,
+            value: 0x05,
+            vrf: 0,
+        },
+    );
 
     // (2) Independence: forward one flow through instance 0 only.
-    let _ = apply_all(routers, dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
-        network: [0, 0, 0, 0],
-        prefix_len: 0,
-        next_hop: [10, 0, 2, 2],
-        port: 0,
-        vrf: 0,
-    }));
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: [10, 0, 2, 2],
+            port: 0,
+            vrf: 0,
+        }),
+    );
     let mut frame = make_transit_frame();
     let action = routers[0].process_frame_in_vrf_with_hash(&mut frame, 42, 0, 0, 0x16);
     let tracked_here = match libdatapath::conntrack::extract_flow_key(&frame[..42]) {
-        Some(key) => routers[0].conntrack.lookup(&key).is_some()
-            && routers.iter().skip(1).all(|r| r.conntrack.lookup(&key).is_none()),
+        Some(key) => {
+            routers[0].conntrack.lookup(&key).is_some()
+                && routers
+                    .iter()
+                    .skip(1)
+                    .all(|r| r.conntrack.lookup(&key).is_none())
+        }
         None => false,
     };
     let forwarded = action == RouterAction::Transmit { port: 0 };
 
     // Clean up so the service loop starts from the policy server's
     // view of the world.
-    let _ = apply_all(routers, dp_config::ConfigOp::RouteDel {
-        network: [0, 0, 0, 0],
-        prefix_len: 0,
-        vrf: 0,
-    });
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RouteDel {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            vrf: 0,
+        },
+    );
 
     print::str(b"[NET] SHARD verdicts: ");
     print::u64(agreeing as u64);
@@ -527,13 +546,16 @@ fn benchmark_sharded(routers: &mut [Router]) {
     let t1 = rdtsc();
     let ticks_per_sec = (t1 - t0).saturating_mul(10);
 
-    let _ = apply_all(routers, dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
-        network: [0, 0, 0, 0],
-        prefix_len: 0,
-        next_hop: [10, 0, 2, 2],
-        port: 0,
-        vrf: 0,
-    }));
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RouteAdd(libdatapath::fib::Route {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            next_hop: [10, 0, 2, 2],
+            port: 0,
+            vrf: 0,
+        }),
+    );
 
     const N: u64 = 10_000;
 
@@ -585,15 +607,16 @@ fn benchmark_sharded(routers: &mut [Router]) {
 
     // (2) The redirect fast path on the same instances. A rule
     // matching (hash & 0x0F) == 0x06; hash 0x16 steers.
-    let _ = apply_all(routers, dp_config::ConfigOp::RedirectAdd(
-        libdatapath::redirect::RedirectRule {
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RedirectAdd(libdatapath::redirect::RedirectRule {
             mask: 0x0F,
             value: 0x06,
             port: 0,
             queue: 0,
             vrf: 0,
-        },
-    ));
+        }),
+    );
     let mut buf = make_transit_frame();
     let expect = routers[0].process_frame_in_vrf_with_hash(&mut buf, 42, 0, 0, 0x16);
     if expect != (RouterAction::Redirect { port: 0, queue: 0 }) {
@@ -608,22 +631,32 @@ fn benchmark_sharded(routers: &mut [Router]) {
     }
     let dt = rdtsc() - t0;
     let redirect_per = dt / N;
-    let _ = apply_all(routers, dp_config::ConfigOp::RedirectDel {
-        mask: 0x0F,
-        value: 0x06,
-        vrf: 0,
-    });
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RedirectDel {
+            mask: 0x0F,
+            value: 0x06,
+            vrf: 0,
+        },
+    );
     print::str(b"[NET] BENCH redirect fast path: ");
     print::u64(redirect_per);
     print::str(b" tsc/pkt, ~");
-    print::u64(if redirect_per > 0 { ticks_per_sec / redirect_per } else { 0 });
+    print::u64(if redirect_per > 0 {
+        ticks_per_sec / redirect_per
+    } else {
+        0
+    });
     print::str(b" pkt/s\n");
 
-    let _ = apply_all(routers, dp_config::ConfigOp::RouteDel {
-        network: [0, 0, 0, 0],
-        prefix_len: 0,
-        vrf: 0,
-    });
+    let _ = apply_all(
+        routers,
+        dp_config::ConfigOp::RouteDel {
+            network: [0, 0, 0, 0],
+            prefix_len: 0,
+            vrf: 0,
+        },
+    );
 
     // The comparison line: the fast path's cost relative to transit.
     if transit_tsc[0] > 0 && redirect_per > 0 {
@@ -662,9 +695,7 @@ fn multiqueue_self_test(nic: &mut igb::IgbNic, router: &Router) {
         // Teach the virtual gateway the MAC for this source address
         // first: slirp only routes replies to IPs it can resolve, and
         // it learns guest IP->MAC pairs from ARP request senders.
-        if let Some(arp_len) = dp_arp::build_request(
-            &our_mac, &src_ip, &gw_ip, &mut frame,
-        ) {
+        if let Some(arp_len) = dp_arp::build_request(&our_mac, &src_ip, &gw_ip, &mut frame) {
             nic.send(&frame[..arp_len]).ok();
         }
         for _ in 0..20 {
@@ -821,9 +852,7 @@ fn process_rx_frame(
     // `frame_len` stays the logical length of the received frame.
     // The NIC's RSS hash rides in the metadata (SYNTHOS-079: hardware
     // classification consumed as data, not re-derived by parsing).
-    let action = router.process_frame_in_vrf_with_hash(
-        frame, frame_len as u16, 0, 0, rx_hash,
-    );
+    let action = router.process_frame_in_vrf_with_hash(frame, frame_len as u16, 0, 0, rx_hash);
     // Ingress untagging may have shortened the frame; everything below
     // works on the router's logical view of it.
     let frame_len = router.frame_len() as usize;
@@ -874,7 +903,9 @@ fn process_rx_frame(
         RouterAction::Local => {}
     }
 
-    if frame_len < 14 { return; }
+    if frame_len < 14 {
+        return;
+    }
 
     let ethertype = ((frame[12] as u16) << 8) | frame[13] as u16;
 
@@ -895,7 +926,9 @@ fn process_rx_frame(
                     tcp_stack.rx_frame(&frame[..frame_len]);
                     for _ in 0..8 {
                         match tcp_stack.poll(0) {
-                            Some(tx_frame) => { nic.send(tx_frame).ok(); }
+                            Some(tx_frame) => {
+                                nic.send(tx_frame).ok();
+                            }
                             None => break,
                         }
                     }
@@ -918,11 +951,8 @@ fn process_rx_frame(
                             // libdatapath::checksum_offload.
                             reply[36] = 0;
                             reply[37] = 0;
-                            let plan = libdatapath::checksum_offload::plan_icmp(
-                                34,
-                                reply_len - 34,
-                            )
-                            .unwrap();
+                            let plan = libdatapath::checksum_offload::plan_icmp(34, reply_len - 34)
+                                .unwrap();
                             nic.send_with_checksum(
                                 &reply[..reply_len],
                                 plan.css as u8,
@@ -995,9 +1025,8 @@ pub extern "C" fn _start() -> ! {
     // registers, so routing policy lives outside the driver.
     // Non-IP traffic (ARP) is unclassified by RSS and always lands on
     // queue 0, so neighbor state converges on instance 0.
-    let mut routers: [Router; igb::NUM_RX_QUEUES] = core::array::from_fn(|_q| {
-        Router::new(*nic.mac(), OUR_IP, OUR_IP6)
-    });
+    let mut routers: [Router; igb::NUM_RX_QUEUES] =
+        core::array::from_fn(|_q| Router::new(*nic.mac(), OUR_IP, OUR_IP6));
 
     self_test(&mut nic, &mut routers[0]);
     // The self-test's ARP exchange learned the gateway on instance 0
@@ -1013,8 +1042,10 @@ pub extern "C" fn _start() -> ! {
     benchmark_sharded(&mut routers);
 
     let mut clients = [
-        ClientRing::empty(), ClientRing::empty(),
-        ClientRing::empty(), ClientRing::empty(),
+        ClientRing::empty(),
+        ClientRing::empty(),
+        ClientRing::empty(),
+        ClientRing::empty(),
     ];
     let mut pending_rx = [0u8; 2048];
     let mut pending_rx_len: usize = 0;
@@ -1041,9 +1072,12 @@ pub extern "C" fn _start() -> ! {
     // vector. On IRQ we drain all queues (a burst may have landed on
     // any of them); the fired vector tells us which queue signaled.
     let mut sources = [
-        EventSource::ipc(0), EventSource::ipc(1),
-        EventSource::irq(0, 0), EventSource::irq(0, 0),
-        EventSource::irq(0, 0), EventSource::irq(0, 0),
+        EventSource::ipc(0),
+        EventSource::ipc(1),
+        EventSource::irq(0, 0),
+        EventSource::irq(0, 0),
+        EventSource::irq(0, 0),
+        EventSource::irq(0, 0),
     ];
     // sources = 2 ipc + up to MAX_IRQ_SOURCES irq entries; the static
     // array above is sized 2 + MAX_IRQ_SOURCES.
@@ -1060,10 +1094,14 @@ pub extern "C" fn _start() -> ! {
     let mut first_irq = true;
     loop {
         let event = match libsynthos::wait_events::wait(
-            &sources[..source_count], WaitMode::Deterministic
+            &sources[..source_count],
+            WaitMode::Deterministic,
         ) {
             Ok(e) => e,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         // Poll smoltcp on every wakeup for timers and retransmissions
@@ -1080,15 +1118,21 @@ pub extern "C" fn _start() -> ! {
             }
             while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                 process_rx_frame(
-                    &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
-                    &clients, &mut pending_rx, &mut pending_rx_len,
-                    &mut tcp_stack, hash,
+                    &mut rx_buf,
+                    pkt_len,
+                    &mut nic,
+                    &mut routers[queue],
+                    &clients,
+                    &mut pending_rx,
+                    &mut pending_rx_len,
+                    &mut tcp_stack,
+                    hash,
                 );
             }
             // Fan out neighbor state learned on this batch (ARP lands
             // on queue 0; the other shards need the resolved MACs).
             let (first, rest) = routers.split_at_mut(1);
-    propagate_arp(&first[0], rest);
+            propagate_arp(&first[0], rest);
             // Notify TCP listeners after processing all IRQ frames
             for idx in 0..4u8 {
                 let notify_pid = unsafe { TCP_NOTIFY_PIDS[idx as usize] };
@@ -1096,7 +1140,8 @@ pub extern "C" fn _start() -> ! {
                     ipc::send(
                         libsynthos::ProcessId::new(notify_pid),
                         &[TCP_NOTIFY_DATA, idx],
-                    ).ok();
+                    )
+                    .ok();
                 }
             }
             irq::ack(event.irq_vector()).ok();
@@ -1126,8 +1171,14 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_REGISTER => {
                 let cap_idx = u16::from_le_bytes([msg.data[1], msg.data[2]]) as u64;
                 let phys_addr = u64::from_le_bytes([
-                    msg.data[3], msg.data[4], msg.data[5], msg.data[6],
-                    msg.data[7], msg.data[8], msg.data[9], msg.data[10],
+                    msg.data[3],
+                    msg.data[4],
+                    msg.data[5],
+                    msg.data[6],
+                    msg.data[7],
+                    msg.data[8],
+                    msg.data[9],
+                    msg.data[10],
                 ]);
 
                 if let Some(slot) = allocate_client(&clients) {
@@ -1137,7 +1188,9 @@ pub extern "C" fn _start() -> ! {
 
                     let mut map_ok = true;
                     for p in 0..ring::RING_PAGES {
-                        if memory::map_page(vaddr + p * 4096, frame_idx + p, flags, cap_idx).is_err() {
+                        if memory::map_page(vaddr + p * 4096, frame_idx + p, flags, cap_idx)
+                            .is_err()
+                        {
                             map_ok = false;
                             break;
                         }
@@ -1184,10 +1237,13 @@ pub extern "C" fn _start() -> ! {
                     } else if let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                         // Run the frame through the verified router
                         // (ARP handling, forwarding) before delivery
-                        let action =
-                            routers[queue].process_frame_in_vrf_with_hash(
-                                &mut rx_buf, pkt_len as u16, 0, 0, hash,
-                            );
+                        let action = routers[queue].process_frame_in_vrf_with_hash(
+                            &mut rx_buf,
+                            pkt_len as u16,
+                            0,
+                            0,
+                            hash,
+                        );
                         let out_len = routers[queue].frame_len() as usize;
                         match action {
                             RouterAction::Drop => {}
@@ -1243,7 +1299,10 @@ pub extern "C" fn _start() -> ! {
                                     let mac = *nic.mac();
                                     let mut arp_frame = [0u8; 64];
                                     if let Some(arp_len) = dp_arp::build_request(
-                                        &mac, &OUR_IP, &dst_ip, &mut arp_frame,
+                                        &mac,
+                                        &OUR_IP,
+                                        &dst_ip,
+                                        &mut arp_frame,
                                     ) {
                                         nic.send(&arp_frame[..arp_len]).ok();
                                     }
@@ -1260,12 +1319,11 @@ pub extern "C" fn _start() -> ! {
                         // Ethernet header
                         frame[0..6].copy_from_slice(&dst_mac);
                         frame[6..12].copy_from_slice(nic.mac());
-                        frame[12] = 0x08; frame[13] = 0x00; // IPv4
+                        frame[12] = 0x08;
+                        frame[13] = 0x00; // IPv4
 
                         // IPv4 header
-                        ip::build_ipv4_header(
-                            &mut frame, &OUR_IP, &dst_ip, protocol, payload_len,
-                        );
+                        ip::build_ipv4_header(&mut frame, &OUR_IP, &dst_ip, protocol, payload_len);
 
                         // Payload
                         frame[34..34 + payload_len].copy_from_slice(payload);
@@ -1284,7 +1342,9 @@ pub extern "C" fn _start() -> ! {
                 let mut reply = [0u8; 64];
                 let mut off = 0;
                 for (ip, mac) in routers[0].arp.entries() {
-                    if off + 11 > 64 { break; }
+                    if off + 11 > 64 {
+                        break;
+                    }
                     reply[off] = 1;
                     reply[off + 1..off + 5].copy_from_slice(&ip);
                     reply[off + 5..off + 11].copy_from_slice(&mac);
@@ -1320,16 +1380,24 @@ pub extern "C" fn _start() -> ! {
             NET_CMD_TCP_STATUS => {
                 while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
-                        &clients, &mut pending_rx, &mut pending_rx_len,
-                        &mut tcp_stack, hash,
+                        &mut rx_buf,
+                        pkt_len,
+                        &mut nic,
+                        &mut routers[queue],
+                        &clients,
+                        &mut pending_rx,
+                        &mut pending_rx_len,
+                        &mut tcp_stack,
+                        hash,
                     );
                 }
                 let (first, rest) = routers.split_at_mut(1);
-    propagate_arp(&first[0], rest);
+                propagate_arp(&first[0], rest);
                 for _ in 0..8 {
                     match tcp_stack.poll(0) {
-                        Some(tx_frame) => { nic.send(tx_frame).ok(); }
+                        Some(tx_frame) => {
+                            nic.send(tx_frame).ok();
+                        }
                         None => break,
                     }
                 }
@@ -1341,16 +1409,24 @@ pub extern "C" fn _start() -> ! {
                 // Drain NIC + flush all smoltcp output
                 while let Some((pkt_len, hash, queue)) = nic.recv_any(&mut rx_buf) {
                     process_rx_frame(
-                        &mut rx_buf, pkt_len, &mut nic, &mut routers[queue],
-                        &clients, &mut pending_rx, &mut pending_rx_len,
-                        &mut tcp_stack, hash,
+                        &mut rx_buf,
+                        pkt_len,
+                        &mut nic,
+                        &mut routers[queue],
+                        &clients,
+                        &mut pending_rx,
+                        &mut pending_rx_len,
+                        &mut tcp_stack,
+                        hash,
                     );
                 }
                 let (first, rest) = routers.split_at_mut(1);
-    propagate_arp(&first[0], rest);
+                propagate_arp(&first[0], rest);
                 for _ in 0..8 {
                     match tcp_stack.poll(0) {
-                        Some(tx_frame) => { nic.send(tx_frame).ok(); }
+                        Some(tx_frame) => {
+                            nic.send(tx_frame).ok();
+                        }
                         None => break,
                     }
                 }
@@ -1375,7 +1451,9 @@ pub extern "C" fn _start() -> ! {
                 // Poll smoltcp until all pending frames are sent
                 for _ in 0..8 {
                     match tcp_stack.poll(0) {
-                        Some(tx_frame) => { nic.send(tx_frame).ok(); }
+                        Some(tx_frame) => {
+                            nic.send(tx_frame).ok();
+                        }
                         None => break,
                     }
                 }
@@ -1385,7 +1463,9 @@ pub extern "C" fn _start() -> ! {
                 // [cmd(1), socket_idx(1)] — register caller for data notifications
                 let idx = msg.data[1] as usize;
                 if idx < 4 {
-                    unsafe { TCP_NOTIFY_PIDS[idx] = msg.from; }
+                    unsafe {
+                        TCP_NOTIFY_PIDS[idx] = msg.from;
+                    }
                     ipc::reply(caller, &[0]).ok();
                 } else {
                     ipc::reply(caller, &[1]).ok();
@@ -1444,10 +1524,8 @@ pub extern "C" fn _start() -> ! {
                     };
                 }
             }
-            NET_CMD_ROUTE_ADD | NET_CMD_ROUTE_DEL
-            | NET_CMD_NAPT_ADD | NET_CMD_NAPT_DEL
-            | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL
-            | NET_CMD_VLAN_ADD | NET_CMD_VLAN_DEL
+            NET_CMD_ROUTE_ADD | NET_CMD_ROUTE_DEL | NET_CMD_NAPT_ADD | NET_CMD_NAPT_DEL
+            | NET_CMD_NAT_ADD | NET_CMD_NAT_DEL | NET_CMD_VLAN_ADD | NET_CMD_VLAN_DEL
             | NET_CMD_REDIRECT_ADD | NET_CMD_REDIRECT_DEL => {
                 let status = if !is_control_authority(msg.from) {
                     dp_config::STATUS_DENIED
@@ -1476,5 +1554,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[NET] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

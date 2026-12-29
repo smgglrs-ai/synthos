@@ -12,15 +12,17 @@ const MAX_LEAF_ENTRIES: usize = (BLOCK_SIZE - HEADER_SIZE) / ENTRY_SIZE;
 
 /// Look up a blob by its content hash.
 /// Returns the disk LBA and size if found.
-pub fn lookup(bio: &BlockIO, root_lba: u64, hash: &[u8; 32]) -> Result<Option<(u64, u32)>, &'static str> {
+pub fn lookup(
+    bio: &BlockIO,
+    root_lba: u64,
+    hash: &[u8; 32],
+) -> Result<Option<(u64, u32)>, &'static str> {
     let mut current_lba = root_lba;
 
     loop {
         bio.read_block(current_lba)?;
 
-        let header = unsafe {
-            core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-        };
+        let header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
 
         if !header.is_valid() {
             return Err("corrupt blob B-tree node");
@@ -30,9 +32,7 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, hash: &[u8; 32]) -> Result<Option<(u
             // Leaf — scan entries
             for i in 0..header.count as usize {
                 let off = HEADER_SIZE + i * ENTRY_SIZE;
-                let entry = unsafe {
-                    core::ptr::read(bio.io_buf().add(off) as *const BlobEntry)
-                };
+                let entry = unsafe { core::ptr::read(bio.io_buf().add(off) as *const BlobEntry) };
                 if &entry.content_hash == hash {
                     return Ok(Some((entry.disk_lba, entry.size)));
                 }
@@ -44,12 +44,8 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, hash: &[u8; 32]) -> Result<Option<(u
             let mut child_lba = 0u64;
             for i in 0..header.count as usize {
                 let off = HEADER_SIZE + i * 40;
-                let key = unsafe {
-                    core::slice::from_raw_parts(bio.io_buf().add(off), 32)
-                };
-                let lba = unsafe {
-                    core::ptr::read(bio.io_buf().add(off + 32) as *const u64)
-                };
+                let key = unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), 32) };
+                let lba = unsafe { core::ptr::read(bio.io_buf().add(off + 32) as *const u64) };
                 if hash_less_than(hash, key) {
                     break;
                 }
@@ -64,12 +60,16 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, hash: &[u8; 32]) -> Result<Option<(u
 }
 
 /// Insert a blob entry into the B-tree leaf.
-pub fn insert(bio: &BlockIO, root_lba: u64, hash: &[u8; 32], disk_lba: u64, size: u32) -> Result<(), &'static str> {
+pub fn insert(
+    bio: &BlockIO,
+    root_lba: u64,
+    hash: &[u8; 32],
+    disk_lba: u64,
+    size: u32,
+) -> Result<(), &'static str> {
     bio.read_block(root_lba)?;
 
-    let mut header = unsafe {
-        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-    };
+    let mut header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
 
     if !header.is_valid() || header.level != 0 {
         return Err("can only insert into leaf");
@@ -82,9 +82,7 @@ pub fn insert(bio: &BlockIO, root_lba: u64, hash: &[u8; 32], disk_lba: u64, size
     // Check for duplicate
     for i in 0..header.count as usize {
         let off = HEADER_SIZE + i * ENTRY_SIZE;
-        let existing = unsafe {
-            core::ptr::read(bio.io_buf().add(off) as *const BlobEntry)
-        };
+        let existing = unsafe { core::ptr::read(bio.io_buf().add(off) as *const BlobEntry) };
         if &existing.content_hash == hash {
             return Ok(()); // dedup — already exists
         }
@@ -94,9 +92,7 @@ pub fn insert(bio: &BlockIO, root_lba: u64, hash: &[u8; 32], disk_lba: u64, size
     let mut insert_idx = header.count as usize;
     for i in 0..header.count as usize {
         let off = HEADER_SIZE + i * ENTRY_SIZE;
-        let existing_hash = unsafe {
-            core::slice::from_raw_parts(bio.io_buf().add(off), 32)
-        };
+        let existing_hash = unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), 32) };
         if hash_less_than(hash, existing_hash) {
             insert_idx = i;
             break;
@@ -140,8 +136,12 @@ pub fn insert(bio: &BlockIO, root_lba: u64, hash: &[u8; 32], disk_lba: u64, size
 
 fn hash_less_than(a: &[u8], b: &[u8]) -> bool {
     for i in 0..a.len().min(b.len()) {
-        if a[i] < b[i] { return true; }
-        if a[i] > b[i] { return false; }
+        if a[i] < b[i] {
+            return true;
+        }
+        if a[i] > b[i] {
+            return false;
+        }
     }
     false
 }

@@ -1,5 +1,5 @@
 use libsynthos::console::{ConsoleClient, Rgb, STYLE_BOLD, STYLE_DIM};
-use libsynthos::{fs, process, memory};
+use libsynthos::{fs, memory, process};
 
 const MAX_JOBS: usize = 16;
 
@@ -12,7 +12,12 @@ struct Job {
 
 impl Job {
     const fn empty() -> Self {
-        Job { pid: 0, name: [0; 16], name_len: 0, active: false }
+        Job {
+            pid: 0,
+            name: [0; 16],
+            name_len: 0,
+            active: false,
+        }
     }
 }
 
@@ -37,13 +42,15 @@ fn reap_jobs(con: &ConsoleClient) {
     unsafe {
         for (i, job) in JOBS.iter_mut().enumerate() {
             if job.active && !process::is_alive(job.pid) {
-                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM)
+                    .ok();
                 con.write(b"[").ok();
                 write_u64(con, i as u64 + 1);
                 con.write(b"] Done ").ok();
                 con.write(&job.name[..job.name_len]).ok();
                 con.write(b"\n").ok();
-                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                    .ok();
                 job.active = false;
             }
         }
@@ -61,16 +68,20 @@ fn write_u64(con: &ConsoleClient, val: u64) {
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     con.write(&buf[i + 1..]).ok();
 }
 
 pub fn cmd_help(con: &ConsoleClient) {
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD)
+        .ok();
     con.write(b"Built-in commands:\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 
     let cmds: &[(&[u8], &[u8])] = &[
         (b"help", b"Show this help"),
@@ -96,22 +107,29 @@ pub fn cmd_help(con: &ConsoleClient) {
     ];
 
     for (name, desc) in cmds {
-        con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"  ").ok();
         con.write(name).ok();
         // Pad to 16 chars
         let pad = if name.len() < 16 { 16 - name.len() } else { 1 };
-        for _ in 0..pad { con.write(b" ").ok(); }
-        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), 0).ok();
+        for _ in 0..pad {
+            con.write(b" ").ok();
+        }
+        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(desc).ok();
         con.write(b"\n").ok();
     }
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 }
 
 pub fn cmd_echo(con: &ConsoleClient, args: &[[u8; 64]], lens: &[usize]) {
     for (i, len) in lens.iter().enumerate() {
-        if i > 0 { con.write(b" ").ok(); }
+        if i > 0 {
+            con.write(b" ").ok();
+        }
         con.write(&args[i][..*len]).ok();
     }
     con.write(b"\n").ok();
@@ -148,7 +166,11 @@ pub fn cmd_cd(path: &[u8]) {
 pub fn cmd_ls(con: &ConsoleClient, path: &[u8]) {
     let dir = if path.is_empty() {
         let cwd = super::get_cwd();
-        if cwd == b"/" { b"/data/" as &[u8] } else { cwd }
+        if cwd == b"/" {
+            b"/data/" as &[u8]
+        } else {
+            cwd
+        }
     } else if path.starts_with(b"/") {
         path
     } else {
@@ -170,26 +192,32 @@ pub fn cmd_ls(con: &ConsoleClient, path: &[u8]) {
     match fs::readdir(&prefix[..prefix_len], 0, &mut names, &mut name_lens) {
         Ok(count) => {
             if count == 0 {
-                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM)
+                    .ok();
                 con.write(b"(empty)\n").ok();
-                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                    .ok();
                 return;
             }
             for i in 0..count as usize {
                 let name = &names[i][..name_lens[i] as usize];
-                con.style(Rgb::new(0x55, 0xFF, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+                con.style(Rgb::new(0x55, 0xFF, 0xFF), Rgb::new(0, 0, 0), 0)
+                    .ok();
                 con.write(b"  ").ok();
                 con.write(name).ok();
                 con.write(b"\n").ok();
             }
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"ls: cannot list '").ok();
             con.write(&prefix[..prefix_len]).ok();
             con.write(b"'\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
     }
 }
@@ -205,7 +233,9 @@ pub fn cmd_cat(con: &ConsoleClient, path: &[u8]) {
             loop {
                 match fs::read(fd, &mut buf) {
                     Ok(0) => break,
-                    Ok(n) => { con.write(&buf[..n]).ok(); }
+                    Ok(n) => {
+                        con.write(&buf[..n]).ok();
+                    }
                     Err(_) => break,
                 }
             }
@@ -213,11 +243,13 @@ pub fn cmd_cat(con: &ConsoleClient, path: &[u8]) {
             con.write(b"\n").ok();
         }
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"cat: no such file: ").ok();
             con.write(full_path).ok();
             con.write(b"\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
     }
 }
@@ -236,19 +268,23 @@ pub fn cmd_stat(con: &ConsoleClient, path: &[u8]) {
             con.write(b" bytes\n").ok();
         }
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"stat: not found: ").ok();
             con.write(full_path).ok();
             con.write(b"\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
     }
 }
 
 pub fn cmd_ps(con: &ConsoleClient) {
-    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), STYLE_BOLD)
+        .ok();
     con.write(b"  PID  NAME\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 
     let count = libsynthos::programs::count();
     for i in 0..count {
@@ -258,16 +294,20 @@ pub fn cmd_ps(con: &ConsoleClient) {
         con.write(b"  ").ok();
         write_u64(con, i);
         let pad = if i < 10 { 4 } else { 3 };
-        for _ in 0..pad { con.write(b" ").ok(); }
+        for _ in 0..pad {
+            con.write(b" ").ok();
+        }
         con.write(&name[..name_len]).ok();
         con.write(b"\n").ok();
     }
 }
 
 pub fn cmd_info(con: &ConsoleClient) {
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD)
+        .ok();
     con.write(b"SynthOS").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b" Research Microkernel\n").ok();
 
     con.write(b"  PID: ").ok();
@@ -301,32 +341,40 @@ pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
     let file_size = match fs::stat(&path[..full_len]) {
         Ok((size, _)) => size as usize,
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"run: not found: ").ok();
             con.write(&path[..full_len]).ok();
             con.write(b"\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             return;
         }
     };
 
     if file_size == 0 || file_size > (LOAD_BUF_PAGES as usize * 4096) {
-        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"run: file too large\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
         return;
     }
 
     let pages_needed = ((file_size + 4095) / 4096) as u64;
     let load_vaddr = unsafe { LOAD_BUF_NEXT };
-    unsafe { LOAD_BUF_NEXT += pages_needed * 4096; }
+    unsafe {
+        LOAD_BUF_NEXT += pages_needed * 4096;
+    }
 
     let (cap_idx, phys) = match memory::shm_create(load_vaddr, pages_needed) {
         Ok(r) => r,
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"run: memory allocation failed\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             return;
         }
     };
@@ -334,9 +382,11 @@ pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
     let fd = match fs::open(&path[..full_len], fs::O_RDONLY) {
         Ok(fd) => fd,
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"run: open failed\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             return;
         }
     };
@@ -345,30 +395,34 @@ pub fn cmd_run(con: &ConsoleClient, name: &[u8]) {
         Ok(n) => n,
         Err(_) => {
             fs::close(fd).ok();
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"run: read failed\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             return;
         }
     };
     fs::close(fd).ok();
 
-    let data = unsafe {
-        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
-    };
+    let data = unsafe { core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read) };
     match process::spawn_data(data) {
         Ok(pid) => {
             register_job(pid.as_u64(), name);
-            con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"Started PID ").ok();
             write_u64(con, pid.as_u64());
             con.write(b"\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"run: spawn failed\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
     }
 }
@@ -390,9 +444,11 @@ pub fn cmd_whoami(con: &ConsoleClient) {
 pub fn cmd_logout(con: &ConsoleClient) {
     let session_id = libsynthos::process::get_session().unwrap_or(0);
     if session_id == 0 {
-        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"Not in a session\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
         return;
     }
     con.write(b"Logging out...\n").ok();
@@ -410,7 +466,8 @@ pub fn cmd_jobs(con: &ConsoleClient) {
         for (i, job) in JOBS.iter().enumerate() {
             if job.active {
                 let alive = process::is_alive(job.pid);
-                con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+                con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0)
+                    .ok();
                 con.write(b"  [").ok();
                 write_u64(con, i as u64 + 1);
                 con.write(b"] PID ").ok();
@@ -418,31 +475,38 @@ pub fn cmd_jobs(con: &ConsoleClient) {
                 con.write(b"  ").ok();
                 con.write(&job.name[..job.name_len]).ok();
                 if alive {
-                    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+                    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0)
+                        .ok();
                     con.write(b"  Running").ok();
                 } else {
-                    con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+                    con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM)
+                        .ok();
                     con.write(b"  Done").ok();
                 }
                 con.write(b"\n").ok();
-                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+                con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                    .ok();
                 any = true;
             }
         }
     }
     if !any {
-        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+        con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM)
+            .ok();
         con.write(b"  No jobs\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
     }
 }
 
 pub fn cmd_wait(con: &ConsoleClient, pid_str: &[u8]) {
     let pid = parse_u64(pid_str);
     if pid == 0 {
-        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"wait: invalid PID\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
         return;
     }
     if !process::is_alive(pid) {
@@ -465,14 +529,18 @@ pub fn cmd_wait(con: &ConsoleClient, pid_str: &[u8]) {
 pub fn cmd_kill(con: &ConsoleClient, pid_str: &[u8]) {
     let pid = parse_u64(pid_str);
     if pid == 0 {
-        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"kill: invalid PID\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
         return;
     }
-    con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b"kill: not yet implemented (no SYS_KILL)\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 }
 
 pub fn check_completed_jobs(con: &ConsoleClient) {
@@ -488,15 +556,19 @@ pub fn cmd_elevate(con: &ConsoleClient) {
     con.write(b"admin password: ").ok();
     let mut password = [0u8; 32];
     let pass_len = read_password(con, &mut password);
-    if pass_len == 0 { return; }
+    if pass_len == 0 {
+        return;
+    }
 
     // Verify via credential store
     let creds_pid = match libsynthos::services::lookup(b"creds") {
         Ok(pid) => pid,
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"Credential store not available\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             return;
         }
     };
@@ -508,21 +580,24 @@ pub fn cmd_elevate(con: &ConsoleClient) {
     verify_msg[2..2 + admin_name.len()].copy_from_slice(admin_name);
     let pass_offset = 2 + admin_name.len();
     verify_msg[pass_offset] = pass_len as u8;
-    verify_msg[pass_offset + 1..pass_offset + 1 + pass_len]
-        .copy_from_slice(&password[..pass_len]);
+    verify_msg[pass_offset + 1..pass_offset + 1 + pass_len].copy_from_slice(&password[..pass_len]);
 
     let creds = libsynthos::ProcessId::new(creds_pid);
     match libsynthos::ipc::call(creds, &verify_msg[..pass_offset + 1 + pass_len]) {
         Ok(reply) if reply.data[0] == 0 => {
             super::set_elevated(true);
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD)
+                .ok();
             con.write(b"Elevated to admin\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
         _ => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"Authentication failed\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
         }
     }
 }
@@ -533,17 +608,21 @@ pub fn cmd_drop(con: &ConsoleClient) {
         return;
     }
     super::set_elevated(false);
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b"Dropped to normal privileges\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 }
 
 pub fn cmd_sandbox(con: &ConsoleClient, name: &[u8]) {
-    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0x55, 0xAA, 0xFF), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b"Sandboxed: ").ok();
     con.write(name).ok();
     con.write(b"\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
     cmd_run(con, name);
 }
 
@@ -552,7 +631,10 @@ fn read_password(con: &ConsoleClient, buf: &mut [u8]) -> usize {
     loop {
         let key = match con.read_key() {
             Ok(Some(ev)) if ev.pressed => ev,
-            _ => { process::yield_now(); continue; }
+            _ => {
+                process::yield_now();
+                continue;
+            }
         };
         if key.ascii == 0x0D {
             con.write(b"\n").ok();

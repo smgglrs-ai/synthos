@@ -8,8 +8,8 @@
 /// 2. SYS_EXIT to terminate cleanly
 
 // Syscall numbers (must match catalyst/src/syscall/numbers.rs)
-const SYS_EXIT: u64 = 0x00;  // Process termination
-const SYS_DEBUG_PRINT: u64 = 0xF0;  // Debug output
+const SYS_EXIT: u64 = 0x00; // Process termination
+const SYS_DEBUG_PRINT: u64 = 0xF0; // Debug output
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {

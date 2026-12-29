@@ -59,8 +59,13 @@ pub extern "C" fn _start() -> ! {
     }
 
     // Spawn + configure the overrunner.
-    if !spawn_configured(ROLE_OVERRUNNER, OVERRUNNER.0, OVERRUNNER.1, &mut children, &mut n_children)
-    {
+    if !spawn_configured(
+        ROLE_OVERRUNNER,
+        OVERRUNNER.0,
+        OVERRUNNER.1,
+        &mut children,
+        &mut n_children,
+    ) {
         process::debug_print(b"RT_TEST_FAIL spawn\n").ok();
         process::exit(1);
     }

@@ -268,7 +268,12 @@ impl SurfaceEntry {
             display_height: 0,
             z_order: 0,
             opacity: 255,
-            input_region: DamageRect { x: 0, y: 0, w: 0, h: 0 },
+            input_region: DamageRect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
             committed: false,
         }
     }

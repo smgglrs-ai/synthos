@@ -52,8 +52,7 @@ impl PciDevice {
 
     #[allow(dead_code)]
     pub fn is_virtio_blk(&self) -> bool {
-        self.vendor_id == 0x1AF4
-            && (self.device_id == 0x1001 || self.device_id == 0x1042)
+        self.vendor_id == 0x1AF4 && (self.device_id == 0x1001 || self.device_id == 0x1042)
     }
 
     /// Decode a BAR value into (base_address, is_mmio, is_64bit).

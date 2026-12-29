@@ -1,7 +1,7 @@
 //! Render target — abstracts framebuffer vs compositor surface
 
-use libsynthos::framebuffer::Framebuffer;
 use crate::surface::ConsoleSurface;
+use libsynthos::framebuffer::Framebuffer;
 
 pub enum RenderTarget {
     Direct(Framebuffer),

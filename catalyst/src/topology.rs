@@ -148,7 +148,11 @@ pub fn init() {
         // one slow CPU in EACH cell at -smp 4 — the class-aware
         // first-fit has both classes to choose from.
         for c in 0..MAX_CPUS {
-            let (class, cap) = if c < 2 { (0u8, CAP_SCALE) } else { (1u8, CAP_SCALE / 2) };
+            let (class, cap) = if c < 2 {
+                (0u8, CAP_SCALE)
+            } else {
+                (1u8, CAP_SCALE / 2)
+            };
             CLASS[c].store(class as u32, Ordering::Relaxed);
             CAPACITY[c].store(cap, Ordering::Relaxed);
         }
@@ -222,7 +226,8 @@ fn finalize() {
         }
         if !types[..n_types].contains(&t) {
             types[n_types] = t;
-            n_types += 1 }
+            n_types += 1
+        }
     }
     if n_types == 0 {
         // Uniform world: single class, reference capacity. This is

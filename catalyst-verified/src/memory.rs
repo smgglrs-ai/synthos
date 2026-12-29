@@ -129,11 +129,17 @@ impl Permissions {
     /// Execute permission
     pub const EXECUTE: Permissions = Permissions { bits: 1 << 2 };
     /// Read + Write
-    pub const READ_WRITE: Permissions = Permissions { bits: (1 << 0) | (1 << 1) };
+    pub const READ_WRITE: Permissions = Permissions {
+        bits: (1 << 0) | (1 << 1),
+    };
     /// Read + Execute
-    pub const READ_EXECUTE: Permissions = Permissions { bits: (1 << 0) | (1 << 2) };
+    pub const READ_EXECUTE: Permissions = Permissions {
+        bits: (1 << 0) | (1 << 2),
+    };
     /// All permissions
-    pub const ALL: Permissions = Permissions { bits: (1 << 0) | (1 << 1) | (1 << 2) };
+    pub const ALL: Permissions = Permissions {
+        bits: (1 << 0) | (1 << 1) | (1 << 2),
+    };
 
     /// Create permissions from bits
     pub const fn from_bits(bits: u8) -> Self {
@@ -215,8 +221,8 @@ mod verification {
     #[kani::proof]
     fn verify_phys_addr_to_page_frame() {
         let addr: usize = kani::any();
-        kani::assume(addr % PAGE_SIZE == 0);  // Only page-aligned addresses
-        kani::assume(addr < usize::MAX / 2);  // Prevent overflow
+        kani::assume(addr % PAGE_SIZE == 0); // Only page-aligned addresses
+        kani::assume(addr < usize::MAX / 2); // Prevent overflow
 
         let phys = PhysAddr::new(addr);
         let frame = phys.to_page_frame();
@@ -229,7 +235,7 @@ mod verification {
     #[kani::proof]
     fn verify_phys_addr_alignment() {
         let addr: usize = kani::any();
-        kani::assume(addr < usize::MAX - PAGE_SIZE);  // Prevent overflow
+        kani::assume(addr < usize::MAX - PAGE_SIZE); // Prevent overflow
 
         let phys = PhysAddr::new(addr);
         let aligned_down = phys.align_down();
@@ -273,7 +279,7 @@ mod verification {
     #[kani::proof]
     fn verify_page_frame_to_phys_addr() {
         let frame_num: usize = kani::any();
-        kani::assume(frame_num < usize::MAX / PAGE_SIZE);  // Prevent overflow
+        kani::assume(frame_num < usize::MAX / PAGE_SIZE); // Prevent overflow
 
         let frame = PageFrame::new(frame_num);
         let phys = frame.to_phys_addr();
@@ -333,15 +339,11 @@ mod verification {
         let size: usize = kani::any();
         let test_addr: usize = kani::any();
 
-        kani::assume(base_addr % PAGE_SIZE == 0);  // Page-aligned
-        kani::assume(size > 0 && size <= 1024 * PAGE_SIZE);  // Reasonable size
-        kani::assume(base_addr <= usize::MAX - size);  // No overflow
+        kani::assume(base_addr % PAGE_SIZE == 0); // Page-aligned
+        kani::assume(size > 0 && size <= 1024 * PAGE_SIZE); // Reasonable size
+        kani::assume(base_addr <= usize::MAX - size); // No overflow
 
-        let region = MemoryRegion::new(
-            PhysAddr::new(base_addr),
-            size,
-            Permissions::READ_WRITE
-        );
+        let region = MemoryRegion::new(PhysAddr::new(base_addr), size, Permissions::READ_WRITE);
 
         let addr = PhysAddr::new(test_addr);
 
@@ -368,17 +370,9 @@ mod verification {
         kani::assume(base1 <= usize::MAX - size1);
         kani::assume(base2 <= usize::MAX - size2);
 
-        let region1 = MemoryRegion::new(
-            PhysAddr::new(base1),
-            size1,
-            Permissions::READ
-        );
+        let region1 = MemoryRegion::new(PhysAddr::new(base1), size1, Permissions::READ);
 
-        let region2 = MemoryRegion::new(
-            PhysAddr::new(base2),
-            size2,
-            Permissions::WRITE
-        );
+        let region2 = MemoryRegion::new(PhysAddr::new(base2), size2, Permissions::WRITE);
 
         // Overlap is symmetric
         assert_eq!(region1.overlaps(region2), region2.overlaps(region1));
@@ -397,25 +391,17 @@ mod verification {
     fn verify_memory_region_isolation() {
         let base1: usize = kani::any();
         let base2: usize = kani::any();
-        let size: usize = PAGE_SIZE;  // Fixed size for simplicity
+        let size: usize = PAGE_SIZE; // Fixed size for simplicity
 
         kani::assume(base1 % PAGE_SIZE == 0);
         kani::assume(base2 % PAGE_SIZE == 0);
-        kani::assume(base1 != base2);  // Different bases
+        kani::assume(base1 != base2); // Different bases
         kani::assume(base1 < usize::MAX - size);
         kani::assume(base2 < usize::MAX - size);
 
-        let region1 = MemoryRegion::new(
-            PhysAddr::new(base1),
-            size,
-            Permissions::READ
-        );
+        let region1 = MemoryRegion::new(PhysAddr::new(base1), size, Permissions::READ);
 
-        let region2 = MemoryRegion::new(
-            PhysAddr::new(base2),
-            size,
-            Permissions::WRITE
-        );
+        let region2 = MemoryRegion::new(PhysAddr::new(base2), size, Permissions::WRITE);
 
         // If bases are at least one page apart, regions don't overlap
         if base1 + size <= base2 || base2 + size <= base1 {
@@ -464,17 +450,9 @@ mod verification {
         kani::assume(base1 <= usize::MAX - size1);
         kani::assume(base2 <= usize::MAX - size2);
 
-        let region1 = MemoryRegion::new(
-            PhysAddr::new(base1),
-            size1,
-            Permissions::READ
-        );
+        let region1 = MemoryRegion::new(PhysAddr::new(base1), size1, Permissions::READ);
 
-        let region2 = MemoryRegion::new(
-            PhysAddr::new(base2),
-            size2,
-            Permissions::WRITE
-        );
+        let region2 = MemoryRegion::new(PhysAddr::new(base2), size2, Permissions::WRITE);
 
         // Overlap must be symmetric: A overlaps B ⟺ B overlaps A
         assert_eq!(region1.overlaps(region2), region2.overlaps(region1));

@@ -13,14 +13,14 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, print, process, services};
 
 use fips203::ml_kem_768;
 use fips203::traits::{Decaps, KeyGen, SerDes};
 
-use aes_gcm::{Aes256Gcm, KeyInit};
 use aes_gcm::aead::AeadInPlace;
+use aes_gcm::{Aes256Gcm, KeyInit};
 
 const CTP_CMD_FRAME: u8 = 0x30;
 
@@ -53,13 +53,17 @@ struct RdtscRng;
 impl rand_core::RngCore for RdtscRng {
     fn next_u32(&mut self) -> u32 {
         let lo: u32;
-        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") _); }
+        unsafe {
+            core::arch::asm!("rdtsc", out("eax") lo, out("edx") _);
+        }
         lo
     }
     fn next_u64(&mut self) -> u64 {
         let lo: u32;
         let hi: u32;
-        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi); }
+        unsafe {
+            core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi);
+        }
         (hi as u64) << 32 | lo as u64
     }
     fn fill_bytes(&mut self, dest: &mut [u8]) {
@@ -278,7 +282,10 @@ pub extern "C" fn _start() -> ! {
         msg[4..4 + chunk].copy_from_slice(&ek_bytes[offset..offset + chunk]);
         match ipc::call(ctp_pid, &msg[..4 + chunk]) {
             Ok(reply) if reply.data[0] == 0x00 => {}
-            _ => { send_ok = false; break; }
+            _ => {
+                send_ok = false;
+                break;
+            }
         }
         offset += chunk;
     }
@@ -329,27 +336,25 @@ pub extern "C" fn _start() -> ! {
         // Decapsulate to get shared secret
         let ct = ml_kem_768::CipherText::try_from_bytes(ct_bytes);
         match ct {
-            Ok(ct) => {
-                match dk.try_decaps(&ct) {
-                    Ok(ss) => {
-                        let ss_bytes = ss.into_bytes();
-                        let nonzero = ss_bytes.iter().any(|&b| b != 0);
-                        if nonzero {
-                            print::str(b" OK (shared secret derived, ");
-                            print::u64(ss_bytes.len() as u64);
-                            print::str(b" bytes)\n");
-                            passed += 1;
-                        } else {
-                            print::str(b" FAIL (zero shared secret)\n");
-                            failed += 1;
-                        }
-                    }
-                    Err(_) => {
-                        print::str(b" FAIL (decaps failed)\n");
+            Ok(ct) => match dk.try_decaps(&ct) {
+                Ok(ss) => {
+                    let ss_bytes = ss.into_bytes();
+                    let nonzero = ss_bytes.iter().any(|&b| b != 0);
+                    if nonzero {
+                        print::str(b" OK (shared secret derived, ");
+                        print::u64(ss_bytes.len() as u64);
+                        print::str(b" bytes)\n");
+                        passed += 1;
+                    } else {
+                        print::str(b" FAIL (zero shared secret)\n");
                         failed += 1;
                     }
                 }
-            }
+                Err(_) => {
+                    print::str(b" FAIL (decaps failed)\n");
+                    failed += 1;
+                }
+            },
             Err(_) => {
                 print::str(b" FAIL (invalid ciphertext)\n");
                 failed += 1;
@@ -428,25 +433,39 @@ pub extern "C" fn _start() -> ! {
                             let mut rnonce = [0u8; 12];
                             rnonce[..8].copy_from_slice(&1u64.to_le_bytes());
                             match cipher.decrypt_in_place_detached(
-                                aes_gcm::Nonce::from_slice(&rnonce), &[], &mut rplain[..rct_len],
-                                aes_gcm::Tag::from_slice(&rtag)
+                                aes_gcm::Nonce::from_slice(&rnonce),
+                                &[],
+                                &mut rplain[..rct_len],
+                                aes_gcm::Tag::from_slice(&rtag),
                             ) {
                                 Ok(()) if rplain[0] == CTRL_TOKEN_ACCEPT => {
                                     print::str(b" OK (encrypted session established)\n");
                                     passed += 1;
                                 }
-                                Ok(_) => { print::str(b" FAIL (token rejected)\n"); failed += 1; }
-                                Err(_) => { print::str(b" FAIL (decrypt)\n"); failed += 1; }
+                                Ok(_) => {
+                                    print::str(b" FAIL (token rejected)\n");
+                                    failed += 1;
+                                }
+                                Err(_) => {
+                                    print::str(b" FAIL (decrypt)\n");
+                                    failed += 1;
+                                }
                             }
                         } else {
                             print::str(b" FAIL (not encrypted reply)\n");
                             failed += 1;
                         }
                     }
-                    Err(_) => { print::str(b" FAIL (IPC)\n"); failed += 1; }
+                    Err(_) => {
+                        print::str(b" FAIL (IPC)\n");
+                        failed += 1;
+                    }
                 }
             }
-            Err(_) => { print::str(b" FAIL (encrypt)\n"); failed += 1; }
+            Err(_) => {
+                print::str(b" FAIL (encrypt)\n");
+                failed += 1;
+            }
         }
     } else {
         print::str(b" SKIP\n");
@@ -471,5 +490,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"ctp_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

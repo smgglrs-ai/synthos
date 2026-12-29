@@ -35,7 +35,8 @@ impl ParsedBinary {
         for section in &self.sections {
             // BSS sections are NOBITS - they have no data in the file
             // The section_size represents the runtime allocation size, not file data
-            if section.section_type == 0x13 {  // SectionType::Bss = 0x13
+            if section.section_type == 0x13 {
+                // SectionType::Bss = 0x13
                 continue;
             }
 

@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, fs};
+use libsynthos::{fs, process};
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
@@ -17,12 +17,17 @@ fn print_str(s: &[u8]) {
 fn print_u64(val: u64) {
     let mut buf = [b'0'; 20];
     let mut v = val;
-    if v == 0 { process::debug_print(b"0").ok(); return; }
+    if v == 0 {
+        process::debug_print(b"0").ok();
+        return;
+    }
     let mut i = 19;
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     process::debug_print(&buf[i + 1..]).ok();
@@ -39,29 +44,50 @@ fn run_stress() -> (u32, u32) {
         let name = [b'/', b'd', b'a', b't', b'a', b'/', b's', b'0' + i];
         let data = [b'S', b't', b'r', b'e', b's', b's', b'0' + i];
 
-        if fs::create(&name, &data).is_err() { ok = false; break; }
+        if fs::create(&name, &data).is_err() {
+            ok = false;
+            break;
+        }
 
         let fd = match fs::open(&name, fs::O_RDONLY) {
             Ok(fd) => fd,
-            Err(_) => { ok = false; break; }
+            Err(_) => {
+                ok = false;
+                break;
+            }
         };
 
         let mut rb = [0u8; 16];
         match fs::read(fd, &mut rb) {
             Ok(n) if n == 7 && rb[..7] == data => {}
-            _ => { ok = false; fs::close(fd).ok(); break; }
+            _ => {
+                ok = false;
+                fs::close(fd).ok();
+                break;
+            }
         }
         fs::close(fd).ok();
 
         match fs::stat(&name) {
             Ok((size, _)) if size == 7 => {}
-            _ => { ok = false; break; }
+            _ => {
+                ok = false;
+                break;
+            }
         }
 
-        if fs::delete(&name).is_err() { ok = false; break; }
+        if fs::delete(&name).is_err() {
+            ok = false;
+            break;
+        }
     }
-    if ok { print_str(b" OK\n"); passed += 1; }
-    else  { print_str(b" FAIL\n"); failed += 1; }
+    if ok {
+        print_str(b" OK\n");
+        passed += 1;
+    } else {
+        print_str(b" FAIL\n");
+        failed += 1;
+    }
 
     // Round 2: interleaved creates and deletes
     print_str(b"  Round 2: interleaved create/delete...");
@@ -69,17 +95,37 @@ fn run_stress() -> (u32, u32) {
     for i in 0u8..3 {
         let n1 = [b'/', b'd', b'a', b't', b'a', b'/', b'a', b'0' + i];
         let n2 = [b'/', b'd', b'a', b't', b'a', b'/', b'b', b'0' + i];
-        if fs::create(&n1, &[b'A', b'0' + i]).is_err() { ok = false; break; }
-        if fs::create(&n2, &[b'B', b'0' + i]).is_err() { ok = false; break; }
-        if fs::delete(&n1).is_err() { ok = false; break; }
+        if fs::create(&n1, &[b'A', b'0' + i]).is_err() {
+            ok = false;
+            break;
+        }
+        if fs::create(&n2, &[b'B', b'0' + i]).is_err() {
+            ok = false;
+            break;
+        }
+        if fs::delete(&n1).is_err() {
+            ok = false;
+            break;
+        }
         match fs::stat(&n2) {
             Ok((2, _)) => {}
-            _ => { ok = false; break; }
+            _ => {
+                ok = false;
+                break;
+            }
         }
-        if fs::delete(&n2).is_err() { ok = false; break; }
+        if fs::delete(&n2).is_err() {
+            ok = false;
+            break;
+        }
     }
-    if ok { print_str(b" OK\n"); passed += 1; }
-    else  { print_str(b" FAIL\n"); failed += 1; }
+    if ok {
+        print_str(b" OK\n");
+        passed += 1;
+    } else {
+        print_str(b" FAIL\n");
+        failed += 1;
+    }
 
     // Round 3: repeated create-delete cycle on same name
     print_str(b"  Round 3: overwrite cycle...");
@@ -88,26 +134,43 @@ fn run_stress() -> (u32, u32) {
     for i in 0u8..4 {
         let data = [b'V', b'0' + i];
         fs::delete(name).ok();
-        if fs::create(name, &data).is_err() { ok = false; break; }
+        if fs::create(name, &data).is_err() {
+            ok = false;
+            break;
+        }
         let fd = match fs::open(name, fs::O_RDONLY) {
             Ok(fd) => fd,
-            Err(_) => { ok = false; break; }
+            Err(_) => {
+                ok = false;
+                break;
+            }
         };
         let mut rb = [0u8; 8];
         match fs::read(fd, &mut rb) {
             Ok(2) if rb[0] == b'V' && rb[1] == b'0' + i => {}
-            _ => { ok = false; fs::close(fd).ok(); break; }
+            _ => {
+                ok = false;
+                fs::close(fd).ok();
+                break;
+            }
         }
         fs::close(fd).ok();
     }
     fs::delete(name).ok();
-    if ok { print_str(b" OK\n"); passed += 1; }
-    else  { print_str(b" FAIL\n"); failed += 1; }
+    if ok {
+        print_str(b" OK\n");
+        passed += 1;
+    } else {
+        print_str(b" FAIL\n");
+        failed += 1;
+    }
 
     // Round 4: isolation — no crash from concurrent access
     print_str(b"  Round 4: isolation check...");
     match fs::open(b"/data/hello.txt", fs::O_RDONLY) {
-        Ok(fd) => { fs::close(fd).ok(); }
+        Ok(fd) => {
+            fs::close(fd).ok();
+        }
         Err(_) => {}
     }
     print_str(b" OK\n");
@@ -142,5 +205,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print_str(b"[FS_STRESS] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

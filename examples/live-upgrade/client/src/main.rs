@@ -62,8 +62,8 @@ fn print_u64(prefix: &[u8], v: u64) {
 pub extern "C" fn _start() -> ! {
     print(b"[LUCLIENT] starting ping traffic\n");
 
-    let mut seq: u64 = 0;      // successful pings so far
-    let mut retries: u64 = 0;  // stale/error re-resolutions
+    let mut seq: u64 = 0; // successful pings so far
+    let mut retries: u64 = 0; // stale/error re-resolutions
     let mut stale: u64 = 0;
     let mut errors: u64 = 0;
     let mut saw_v1 = false;
@@ -94,8 +94,14 @@ pub extern "C" fn _start() -> ! {
             match ipc::call(ProcessId::new(pid), &req) {
                 Ok(rep) if rep.data[0] == CMD_PING => {
                     let counter = u64::from_le_bytes([
-                        rep.data[1], rep.data[2], rep.data[3], rep.data[4],
-                        rep.data[5], rep.data[6], rep.data[7], rep.data[8],
+                        rep.data[1],
+                        rep.data[2],
+                        rep.data[3],
+                        rep.data[4],
+                        rep.data[5],
+                        rep.data[6],
+                        rep.data[7],
+                        rep.data[8],
                     ]);
                     let version = rep.data[9];
 

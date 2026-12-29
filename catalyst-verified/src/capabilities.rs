@@ -317,11 +317,7 @@ mod verification {
     /// Verify that capability derivation never grants more permissions
     #[kani::proof]
     fn verify_capability_derivation_safety() {
-        let region = MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::READ_WRITE,
-        );
+        let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::READ_WRITE);
         let owner = ProcessId::new(kani::any());
         let new_owner = ProcessId::new(kani::any());
 
@@ -342,12 +338,7 @@ mod verification {
         let size = PAGE_SIZE;
         let region = MemoryRegion::new(base_addr, size, Permissions::READ);
 
-        let cap = MemoryCapability::new(
-            region,
-            ProcessId::new(1),
-            Permissions::READ,
-            1,
-        );
+        let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::READ, 1);
 
         // Address within region should be covered
         let inside_addr = PhysAddr::new(0x1000 + PAGE_SIZE / 2);
@@ -361,11 +352,7 @@ mod verification {
     /// Verify that allows_operation checks ownership
     #[kani::proof]
     fn verify_capability_ownership() {
-        let region = MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::READ_WRITE,
-        );
+        let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::READ_WRITE);
 
         let owner = ProcessId::new(42);
         let non_owner = ProcessId::new(99);
@@ -382,19 +369,10 @@ mod verification {
     /// Verify that derived capabilities preserve delegation chain ID
     #[kani::proof]
     fn verify_capability_delegation_chain() {
-        let region = MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::ALL,
-        );
+        let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::ALL);
 
         let original_id = 12345u64;
-        let cap = MemoryCapability::new(
-            region,
-            ProcessId::new(1),
-            Permissions::ALL,
-            original_id,
-        );
+        let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::ALL, original_id);
 
         // Derive a restricted capability
         let derived = cap.derive(Permissions::READ, ProcessId::new(2));
@@ -422,12 +400,7 @@ mod verification {
         let owner = ProcessId::new(42);
         let non_owner = ProcessId::new(99);
 
-        let cap = MemoryCapability::new(
-            region,
-            owner,
-            Permissions::from_bits(granted_perms),
-            1,
-        );
+        let cap = MemoryCapability::new(region, owner, Permissions::from_bits(granted_perms), 1);
 
         // Test owner with all permission combinations
         let allows_owner = cap.allows_operation(owner, Permissions::from_bits(required_perms));
@@ -447,7 +420,7 @@ mod verification {
     #[kani::proof]
     fn verify_capability_derivation_chain_depth_3() {
         let parent_perms: u8 = kani::any();
-        kani::assume(parent_perms <= 7);  // Valid permission bits (READ=1, WRITE=2, EXEC=4)
+        kani::assume(parent_perms <= 7); // Valid permission bits (READ=1, WRITE=2, EXEC=4)
 
         let child_perms: u8 = kani::any();
         kani::assume(child_perms <= 7);
@@ -459,13 +432,13 @@ mod verification {
         let region = MemoryRegion::new(
             PhysAddr::new(0x1000),
             PAGE_SIZE,
-            Permissions::from_bits(parent_perms)
+            Permissions::from_bits(parent_perms),
         );
         let parent = MemoryCapability::new(
             region,
             ProcessId::new(1),
             Permissions::from_bits(parent_perms),
-            1  // generation
+            1, // generation
         );
 
         // Try to derive child
@@ -474,7 +447,9 @@ mod verification {
             assert_eq!(child_perms & parent_perms, child_perms);
 
             // Try to derive grandchild
-            if let Some(grandchild) = child.derive(Permissions::from_bits(grandchild_perms), ProcessId::new(3)) {
+            if let Some(grandchild) =
+                child.derive(Permissions::from_bits(grandchild_perms), ProcessId::new(3))
+            {
                 // Grandchild permissions must be subset of both child and parent
                 assert_eq!(grandchild_perms & child_perms, grandchild_perms);
                 assert_eq!(grandchild_perms & parent_perms, grandchild_perms);
@@ -518,15 +493,11 @@ mod verification {
         let region_size: usize = kani::any();
         let test_addr: usize = kani::any();
 
-        kani::assume(region_start % PAGE_SIZE == 0);  // Page-aligned
-        kani::assume(region_size > 0 && region_size <= 16 * PAGE_SIZE);  // Reasonable size
-        kani::assume(region_start <= usize::MAX - region_size);  // No overflow
+        kani::assume(region_start % PAGE_SIZE == 0); // Page-aligned
+        kani::assume(region_size > 0 && region_size <= 16 * PAGE_SIZE); // Reasonable size
+        kani::assume(region_start <= usize::MAX - region_size); // No overflow
 
-        let region = MemoryRegion::new(
-            PhysAddr::new(region_start),
-            region_size,
-            Permissions::READ
-        );
+        let region = MemoryRegion::new(PhysAddr::new(region_start), region_size, Permissions::READ);
 
         let addr = PhysAddr::new(test_addr);
 
@@ -557,18 +528,9 @@ mod verification {
     /// Verify zero-permission capability denies all operations
     #[kani::proof]
     fn verify_zero_permissions_denies_all() {
-        let region = MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::NONE
-        );
+        let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::NONE);
 
-        let cap = MemoryCapability::new(
-            region,
-            ProcessId::new(1),
-            Permissions::NONE,
-            1
-        );
+        let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::NONE, 1);
 
         // Zero permissions should deny READ, WRITE, EXECUTE
         assert!(!cap.permissions.is_readable());
@@ -578,8 +540,12 @@ mod verification {
         // Cannot derive any permissions from zero-permission capability
         assert!(cap.derive(Permissions::READ, ProcessId::new(2)).is_none());
         assert!(cap.derive(Permissions::WRITE, ProcessId::new(2)).is_none());
-        assert!(cap.derive(Permissions::EXECUTE, ProcessId::new(2)).is_none());
-        assert!(cap.derive(Permissions::READ_WRITE, ProcessId::new(2)).is_none());
+        assert!(cap
+            .derive(Permissions::EXECUTE, ProcessId::new(2))
+            .is_none());
+        assert!(cap
+            .derive(Permissions::READ_WRITE, ProcessId::new(2))
+            .is_none());
     }
 
     /// Verify address coverage is independent of permissions
@@ -598,17 +564,9 @@ mod verification {
         kani::assume(perm2 <= 7);
 
         // Create two capabilities with same region but different permissions
-        let region1 = MemoryRegion::new(
-            PhysAddr::new(base),
-            size,
-            Permissions::from_bits(perm1)
-        );
+        let region1 = MemoryRegion::new(PhysAddr::new(base), size, Permissions::from_bits(perm1));
 
-        let region2 = MemoryRegion::new(
-            PhysAddr::new(base),
-            size,
-            Permissions::from_bits(perm2)
-        );
+        let region2 = MemoryRegion::new(PhysAddr::new(base), size, Permissions::from_bits(perm2));
 
         let addr = PhysAddr::new(test_addr);
 

@@ -1,9 +1,9 @@
 //! Memory allocation for kernel sections
 
 use alloc::vec::Vec;
-use uefi::mem::memory_map::{MemoryMap as _, MemoryType};
-use uefi::boot::AllocateType;
 use polymer_format::{SectionTableEntry, SectionType};
+use uefi::boot::AllocateType;
+use uefi::mem::memory_map::{MemoryMap as _, MemoryType};
 
 pub use interfaces::boot_info::{BootInfo, KernelAddresses, MemoryRegion, MemoryRegionKind};
 
@@ -25,8 +25,8 @@ pub fn load_sections(
     let mut loaded = Vec::new();
 
     for section in sections {
-        let section_type = SectionType::from_u32(section.section_type)
-            .ok_or("Unknown section type")?;
+        let section_type =
+            SectionType::from_u32(section.section_type).ok_or("Unknown section type")?;
 
         match section_type {
             SectionType::Code | SectionType::RoData | SectionType::Data | SectionType::Bss => {
@@ -52,19 +52,26 @@ fn load_section(
     let total_span = page_offset + size;
     let pages = total_span.div_ceil(PAGE_SIZE);
 
-    log::info!("  Loading {:?} section: {} bytes ({} pages), vaddr={:#x}", section_type, size, pages, section.virtual_addr);
-
-    let base_ptr = uefi::boot::allocate_pages(
-        AllocateType::AnyPages,
-        MemoryType::LOADER_DATA,
+    log::info!(
+        "  Loading {:?} section: {} bytes ({} pages), vaddr={:#x}",
+        section_type,
+        size,
         pages,
-    )
-    .map_err(|_| "Failed to allocate memory pages")?;
+        section.virtual_addr
+    );
+
+    let base_ptr =
+        uefi::boot::allocate_pages(AllocateType::AnyPages, MemoryType::LOADER_DATA, pages)
+            .map_err(|_| "Failed to allocate memory pages")?;
 
     let base_addr = base_ptr.as_ptr() as u64;
     let page_offset = (section.virtual_addr & 0xFFF) as usize;
 
-    log::info!("    Allocated at: {:#x} (will copy data at offset +{:#x})", base_addr, page_offset);
+    log::info!(
+        "    Allocated at: {:#x} (will copy data at offset +{:#x})",
+        base_addr,
+        page_offset
+    );
 
     if section_type != SectionType::Bss {
         let section_data = get_section_data(section, binary_data)?;
@@ -120,13 +127,13 @@ pub fn create_boot_info(
 ) -> u64 {
     use crate::serial;
 
-    let boot_info_addr = uefi::boot::allocate_pages(
-        AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1,
-    ).expect("alloc BootInfo");
+    let boot_info_addr =
+        uefi::boot::allocate_pages(AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1)
+            .expect("alloc BootInfo");
 
-    let regions_addr = uefi::boot::allocate_pages(
-        AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1,
-    ).expect("alloc regions");
+    let regions_addr =
+        uefi::boot::allocate_pages(AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, 1)
+            .expect("alloc regions");
 
     let bi_ptr = boot_info_addr.as_ptr() as u64;
 
@@ -139,11 +146,12 @@ pub fn create_boot_info(
     let max_regions = PAGE_SIZE / core::mem::size_of::<MemoryRegion>();
     let mut region_count: usize = 0;
 
-    let memory_map = uefi::boot::memory_map(MemoryType::ACPI_RECLAIM)
-        .expect("get memory map");
+    let memory_map = uefi::boot::memory_map(MemoryType::ACPI_RECLAIM).expect("get memory map");
 
     for descriptor in memory_map.entries() {
-        if region_count >= max_regions { break; }
+        if region_count >= max_regions {
+            break;
+        }
 
         let start = descriptor.phys_start;
         let end = start + descriptor.page_count * 4096;
@@ -153,21 +161,33 @@ pub fn create_boot_info(
             | MemoryType::BOOT_SERVICES_CODE
             | MemoryType::BOOT_SERVICES_DATA => MemoryRegionKind::Usable,
             MemoryType::LOADER_CODE | MemoryType::LOADER_DATA => MemoryRegionKind::Bootloader,
-            MemoryType::ACPI_RECLAIM | MemoryType::ACPI_NON_VOLATILE => MemoryRegionKind::AcpiTables,
-            MemoryType::RUNTIME_SERVICES_CODE | MemoryType::RUNTIME_SERVICES_DATA => MemoryRegionKind::UefiRuntime,
+            MemoryType::ACPI_RECLAIM | MemoryType::ACPI_NON_VOLATILE => {
+                MemoryRegionKind::AcpiTables
+            }
+            MemoryType::RUNTIME_SERVICES_CODE | MemoryType::RUNTIME_SERVICES_DATA => {
+                MemoryRegionKind::UefiRuntime
+            }
             _ => MemoryRegionKind::Unusable,
         };
 
-        if end <= 0x100000 && kind == MemoryRegionKind::Usable { continue; }
+        if end <= 0x100000 && kind == MemoryRegionKind::Usable {
+            continue;
+        }
 
-        unsafe { *regions_ptr.add(region_count) = MemoryRegion { start, end, kind }; }
+        unsafe {
+            *regions_ptr.add(region_count) = MemoryRegion { start, end, kind };
+        }
         region_count += 1;
     }
 
     // Ensure at least one usable region
     if region_count == 0 {
         unsafe {
-            *regions_ptr = MemoryRegion { start: 0x100000, end: 0x8000000, kind: MemoryRegionKind::Usable };
+            *regions_ptr = MemoryRegion {
+                start: 0x100000,
+                end: 0x8000000,
+                kind: MemoryRegionKind::Usable,
+            };
         }
         region_count = 1;
     }
@@ -196,10 +216,14 @@ pub fn create_boot_info(
     let bitmap_pages = (bitmap_bytes + 4095) / 4096;
     let total_pages = struct_pages + bitmap_pages;
     let allocator_addr = uefi::boot::allocate_pages(
-        AllocateType::AnyPages, MemoryType::ACPI_RECLAIM, total_pages,
-    ).expect("alloc frame allocator");
+        AllocateType::AnyPages,
+        MemoryType::ACPI_RECLAIM,
+        total_pages,
+    )
+    .expect("alloc frame allocator");
 
-    let allocator_ptr = allocator_addr.as_ptr() as *mut catalyst_verified::DynamicPageFrameAllocator;
+    let allocator_ptr =
+        allocator_addr.as_ptr() as *mut catalyst_verified::DynamicPageFrameAllocator;
     let bitmap_ptr = (allocator_addr.as_ptr() as usize + struct_pages * 4096) as *mut u64;
     unsafe {
         core::ptr::write_bytes(allocator_ptr, 0, 1);
@@ -212,12 +236,16 @@ pub fn create_boot_info(
     serial::write_str("\n");
 
     // Compute kernel address bounds
-    let (virt_min, phys_min, phys_max) = sections.iter().fold(
-        (u64::MAX, u64::MAX, 0u64),
-        |(v_min, p_min, p_max), s| {
-            (v_min.min(s.virtual_addr), p_min.min(s.base_addr), p_max.max(s.base_addr + s.size as u64))
-        }
-    );
+    let (virt_min, phys_min, phys_max) =
+        sections
+            .iter()
+            .fold((u64::MAX, u64::MAX, 0u64), |(v_min, p_min, p_max), s| {
+                (
+                    v_min.min(s.virtual_addr),
+                    p_min.min(s.base_addr),
+                    p_max.max(s.base_addr + s.size as u64),
+                )
+            });
 
     // Write BootInfo directly to allocated memory
     unsafe {
@@ -225,7 +253,9 @@ pub fn create_boot_info(
         core::ptr::write_bytes(bi, 0, 1);
         (*bi).physical_memory_offset = Some(0);
         (*bi).memory_regions = interfaces::boot_info::MemoryRegions::from_raw(
-            regions_ptr as *const MemoryRegion, region_count);
+            regions_ptr as *const MemoryRegion,
+            region_count,
+        );
         (*bi).frame_allocator_addr = allocator_ptr as u64;
         (*bi).frame_base_addr = region_start;
         (*bi).kernel_addr = KernelAddresses {
@@ -263,11 +293,7 @@ pub fn load_user_program_binary(program_data: &[u8]) -> Result<(u64, u64), &'sta
 
     let phys_addr = program_addr.as_ptr() as u64;
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            program_data.as_ptr(),
-            program_addr.as_ptr(),
-            program_size,
-        );
+        core::ptr::copy_nonoverlapping(program_data.as_ptr(), program_addr.as_ptr(), program_size);
     }
 
     Ok((phys_addr, program_size as u64))

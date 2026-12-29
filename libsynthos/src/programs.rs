@@ -19,7 +19,9 @@ pub fn name(index: u64, buf: &mut [u8; 16]) -> Result<usize, SyscallError> {
             INFO_PROGRAM_NAME,
             index,
             buf.as_mut_ptr() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
     if ret < 0xFFFF_FFFF_FFFF_FFF0 {
@@ -38,7 +40,9 @@ pub fn manifest(index: u64, buf: &mut [u8; 700]) -> usize {
             INFO_PROGRAM_MANIFEST,
             index,
             buf.as_mut_ptr() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
     if ret < 0xFFFF_FFFF_FFFF_FFF0 {

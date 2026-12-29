@@ -9,8 +9,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print, fs, memory};
 use libsynthos::console::{ConsoleClient, Rgb, STYLE_BOLD, STYLE_DIM};
+use libsynthos::{fs, ipc, memory, print, process, services};
 
 const CMD_VERIFY: u8 = 0x01;
 const CMD_CREATE_SESSION: u8 = 0x10;
@@ -29,7 +29,10 @@ pub extern "C" fn _start() -> ! {
     let mut con_opt: Option<ConsoleClient> = None;
     for _ in 0..5000 {
         match ConsoleClient::connect() {
-            Ok(c) => { con_opt = Some(c); break; }
+            Ok(c) => {
+                con_opt = Some(c);
+                break;
+            }
             Err(_) => process::yield_now(),
         }
     }
@@ -54,7 +57,10 @@ pub extern "C" fn _start() -> ! {
     let mut creds_pid = 0u64;
     for _ in 0..5000 {
         match services::lookup(b"creds") {
-            Ok(pid) => { creds_pid = pid; break; }
+            Ok(pid) => {
+                creds_pid = pid;
+                break;
+            }
             Err(_) => process::yield_now(),
         }
     }
@@ -67,7 +73,10 @@ pub extern "C" fn _start() -> ! {
     let mut policy_pid = 0u64;
     for _ in 0..5000 {
         match services::lookup(b"policy") {
-            Ok(pid) => { policy_pid = pid; break; }
+            Ok(pid) => {
+                policy_pid = pid;
+                break;
+            }
             Err(_) => process::yield_now(),
         }
     }
@@ -86,16 +95,20 @@ pub extern "C" fn _start() -> ! {
 fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     con.clear().ok();
 
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD).ok();
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), STYLE_BOLD)
+        .ok();
     con.write(b"SynthOS").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b" v0.1\n\n").ok();
 
     // Read username
     con.write(b"login: ").ok();
     let mut username = [0u8; MAX_INPUT];
     let name_len = read_line(con, &mut username, true);
-    if name_len == 0 { return; }
+    if name_len == 0 {
+        return;
+    }
 
     // Read password
     con.write(b"password: ").ok();
@@ -109,31 +122,33 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     verify_msg[2..2 + name_len].copy_from_slice(&username[..name_len]);
     let pass_offset = 2 + name_len;
     verify_msg[pass_offset] = pass_len as u8;
-    verify_msg[pass_offset + 1..pass_offset + 1 + pass_len]
-        .copy_from_slice(&password[..pass_len]);
+    verify_msg[pass_offset + 1..pass_offset + 1 + pass_len].copy_from_slice(&password[..pass_len]);
 
     let creds = libsynthos::ProcessId::new(creds_pid);
     let reply = match ipc::call(creds, &verify_msg[..pass_offset + 1 + pass_len]) {
         Ok(r) => r,
         Err(_) => {
-            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+                .ok();
             con.write(b"Authentication error\n").ok();
-            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+            con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+                .ok();
             wait_seconds(2);
             return;
         }
     };
 
     if reply.data[0] != 0 {
-        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xFF, 0x55, 0x55), Rgb::new(0, 0, 0), 0)
+            .ok();
         con.write(b"Authentication failed.\n").ok();
-        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+        con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+            .ok();
         wait_seconds(2);
         return;
     }
 
-    let security_label = u64::from_le_bytes(
-        reply.data[1..9].try_into().unwrap_or([0; 8]));
+    let security_label = u64::from_le_bytes(reply.data[1..9].try_into().unwrap_or([0; 8]));
 
     // Create session via PolicyServer
     let policy = libsynthos::ProcessId::new(policy_pid);
@@ -150,8 +165,7 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
         return;
     }
 
-    let session_id = u64::from_le_bytes(
-        session_reply.data[1..9].try_into().unwrap_or([0; 8]));
+    let session_id = u64::from_le_bytes(session_reply.data[1..9].try_into().unwrap_or([0; 8]));
 
     // Find and spawn shell — try boot programs first, fall back to disk
     let shell = match spawn_shell() {
@@ -170,13 +184,15 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     ipc::call(policy, &set_msg).ok();
 
     con.write(b"\n").ok();
-    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0x55, 0xFF, 0x55), Rgb::new(0, 0, 0), 0)
+        .ok();
     con.write(b"Welcome, ").ok();
     con.write(&username[..name_len]).ok();
     con.write(b". Session ").ok();
     write_u64(con, session_id);
     con.write(b"\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 
     print::str(b"[LOGIN] Session ");
     print::u64(session_id);
@@ -215,20 +231,20 @@ fn login_loop(con: &ConsoleClient, creds_pid: u64, policy_pid: u64) {
     let term_reply = ipc::call(policy, &term_msg);
 
     let killed = match term_reply {
-        Ok(r) if r.data[0] == 0 => {
-            u64::from_le_bytes(r.data[1..9].try_into().unwrap_or([0; 8]))
-        }
+        Ok(r) if r.data[0] == 0 => u64::from_le_bytes(r.data[1..9].try_into().unwrap_or([0; 8])),
         _ => 0,
     };
 
     con.clear().ok();
-    con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM).ok();
+    con.style(Rgb::new(0x88, 0x88, 0x88), Rgb::new(0, 0, 0), STYLE_DIM)
+        .ok();
     con.write(b"Session ").ok();
     write_u64(con, session_id);
     con.write(b" ended (").ok();
     write_u64(con, killed);
     con.write(b" processes terminated)\n\n").ok();
-    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0).ok();
+    con.style(Rgb::new(0xAA, 0xAA, 0xAA), Rgb::new(0, 0, 0), 0)
+        .ok();
 
     print::str(b"[LOGIN] Session ");
     print::u64(session_id);
@@ -260,23 +276,28 @@ fn spawn_shell() -> Option<libsynthos::ProcessId> {
         Err(_) => return None,
     };
     let pages = ((file_size + 4095) / 4096) as u64;
-    if pages > SHELL_LOAD_PAGES { return None; }
+    if pages > SHELL_LOAD_PAGES {
+        return None;
+    }
 
     let load_vaddr = unsafe { SHELL_LOAD_NEXT };
-    unsafe { SHELL_LOAD_NEXT += pages * 4096; }
+    unsafe {
+        SHELL_LOAD_NEXT += pages * 4096;
+    }
 
     let (cap_idx, phys) = memory::shm_create(load_vaddr, pages).ok()?;
 
     let fd = fs::open(path, fs::O_RDONLY).ok()?;
     let bytes_read = match fs::read_into(fd, phys, cap_idx, file_size as u32) {
         Ok(n) => n,
-        Err(_) => { fs::close(fd).ok(); return None; }
+        Err(_) => {
+            fs::close(fd).ok();
+            return None;
+        }
     };
     fs::close(fd).ok();
 
-    let data = unsafe {
-        core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read)
-    };
+    let data = unsafe { core::slice::from_raw_parts(load_vaddr as *const u8, bytes_read) };
     process::spawn_data(data).ok()
 }
 
@@ -339,12 +360,17 @@ fn wait_seconds(n: u32) {
 fn write_u64(con: &ConsoleClient, val: u64) {
     let mut buf = [b'0'; 20];
     let mut v = val;
-    if v == 0 { con.write(b"0").ok(); return; }
+    if v == 0 {
+        con.write(b"0").ok();
+        return;
+    }
     let mut i = 19;
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     con.write(&buf[i + 1..]).ok();
@@ -353,5 +379,7 @@ fn write_u64(con: &ConsoleClient, val: u64) {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[LOGIN] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, io};
+use libsynthos::{io, process};
 
 const COM1_DATA: u16 = 0x3F8;
 const COM1_LSR: u16 = 0x3FD;
@@ -53,5 +53,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SERIAL-DRV] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

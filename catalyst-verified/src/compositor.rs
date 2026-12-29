@@ -569,7 +569,12 @@ pub struct Pixel {
 
 impl Pixel {
     pub const fn transparent() -> Self {
-        Pixel { r: 0, g: 0, b: 0, a: 0 }
+        Pixel {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 0,
+        }
     }
 
     pub const fn opaque(r: u8, g: u8, b: u8) -> Self {
@@ -593,10 +598,7 @@ pub enum CompError {
 
 /// Blend trait — per-pixel compositing operation.
 pub trait Blend {
-    fn composite_scanline(
-        src: &[Pixel],
-        dst: &mut [Pixel],
-    ) -> Result<(), CompError>;
+    fn composite_scanline(src: &[Pixel], dst: &mut [Pixel]) -> Result<(), CompError>;
 }
 
 /// Compose trait — full scene composition.
@@ -620,8 +622,7 @@ impl Blend for CpuCompositor {
         }
         for i in 0..src.len() {
             let (r, g, b) = alpha_blend_pixel(
-                src[i].r, src[i].g, src[i].b, src[i].a,
-                dst[i].r, dst[i].g, dst[i].b,
+                src[i].r, src[i].g, src[i].b, src[i].a, dst[i].r, dst[i].g, dst[i].b,
             );
             dst[i] = Pixel { r, g, b, a: 255 };
         }
@@ -672,10 +673,11 @@ impl Compose for CpuCompositor {
             let layer = &layers[li];
             let pixels = layer_data[li];
 
-            if out_w == 0 || out_h == 0 { continue; }
-            let clip = clip_surface_to_output(
-                layer.x, layer.y, layer.width, layer.height, out_w, out_h,
-            );
+            if out_w == 0 || out_h == 0 {
+                continue;
+            }
+            let clip =
+                clip_surface_to_output(layer.x, layer.y, layer.width, layer.height, out_w, out_h);
             let (src_x, src_y, dst_x, dst_y, clip_w, clip_h) = match clip {
                 Some(c) => c,
                 None => continue,
@@ -691,14 +693,13 @@ impl Compose for CpuCompositor {
                     let src_idx = sy * layer.width as usize + sx;
                     let dst_idx = dy * out_w as usize + dx;
 
-                    if src_idx >= pixels.len() || dst_idx >= out_len { continue; }
+                    if src_idx >= pixels.len() || dst_idx >= out_len {
+                        continue;
+                    }
 
                     let sp = pixels[src_idx];
                     let dp = output[dst_idx];
-                    let (r, g, b) = alpha_blend_pixel(
-                        sp.r, sp.g, sp.b, sp.a,
-                        dp.r, dp.g, dp.b,
-                    );
+                    let (r, g, b) = alpha_blend_pixel(sp.r, sp.g, sp.b, sp.a, dp.r, dp.g, dp.b);
                     output[dst_idx] = Pixel { r, g, b, a: 255 };
                 }
             }
@@ -834,7 +835,7 @@ mod verification {
         assert!(result.is_some());
         let (_src_x, _src_y, _dst_x, _dst_y, w, h) = result.unwrap();
         assert_eq!(w, 120); // 1920 - 1800
-        assert_eq!(h, 80);  // 1080 - 1000
+        assert_eq!(h, 80); // 1080 - 1000
     }
 
     #[kani::proof]
@@ -871,10 +872,10 @@ mod verification {
     #[kani::proof]
     fn verify_format_has_alpha_correct() {
         assert!(!format_has_alpha(0x00)); // XRGB
-        assert!(format_has_alpha(0x01));  // ARGB
+        assert!(format_has_alpha(0x01)); // ARGB
         assert!(!format_has_alpha(0x02)); // XBGR
-        assert!(format_has_alpha(0x03));  // R10G10B10A2
-        assert!(format_has_alpha(0x04));  // R16G16B16A16F
+        assert!(format_has_alpha(0x03)); // R10G10B10A2
+        assert!(format_has_alpha(0x04)); // R16G16B16A16F
     }
 
     // --- Algebraic property harnesses ---
@@ -921,7 +922,13 @@ mod verification {
         let bg = [Pixel::opaque(0, 0, 0); 4];
         let mut output = [Pixel::transparent(); 4];
         let transparent_pixels = [Pixel::transparent(); 4];
-        let layers = [LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 0 }];
+        let layers = [LayerRef {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+            z_order: 0,
+        }];
         let data: [&[Pixel]; 1] = [&transparent_pixels];
         let result = CpuCompositor::compose_layers(&layers, &data, &mut output, 2, 2);
         assert!(result.is_ok());
@@ -939,8 +946,20 @@ mod verification {
         let red = [Pixel::opaque(255, 0, 0); 4];
         let blue = [Pixel::opaque(0, 0, 255); 4];
         let layers = [
-            LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 0 },
-            LayerRef { x: 0, y: 0, width: 2, height: 2, z_order: 1 },
+            LayerRef {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+                z_order: 0,
+            },
+            LayerRef {
+                x: 0,
+                y: 0,
+                width: 2,
+                height: 2,
+                z_order: 1,
+            },
         ];
         let data: [&[Pixel]; 2] = [&red, &blue];
         let result = CpuCompositor::compose_layers(&layers, &data, &mut output, 2, 2);

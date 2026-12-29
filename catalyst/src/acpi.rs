@@ -16,7 +16,11 @@ pub struct CpuInfo {
 
 impl CpuInfo {
     const fn empty() -> Self {
-        CpuInfo { apic_id: 0, processor_id: 0, enabled: false }
+        CpuInfo {
+            apic_id: 0,
+            processor_id: 0,
+            enabled: false,
+        }
     }
 }
 
@@ -81,7 +85,11 @@ pub fn init(rsdp_addr: u64) {
         // Default: assume 1 CPU (BSP only)
         unsafe {
             ACPI_INFO.cpu_count = 1;
-            ACPI_INFO.cpus[0] = CpuInfo { apic_id: 0, processor_id: 0, enabled: true };
+            ACPI_INFO.cpus[0] = CpuInfo {
+                apic_id: 0,
+                processor_id: 0,
+                enabled: true,
+            };
         }
         return;
     }
@@ -92,7 +100,9 @@ pub fn init(rsdp_addr: u64) {
 
     // SYNTHOS-080 slice (m): ACPI tables are physical — parse through
     // the kernel's phys window, not the identity map.
-    unsafe { parse_rsdp(crate::paging::phys_to_virt(rsdp_addr as usize) as u64); }
+    unsafe {
+        parse_rsdp(crate::paging::phys_to_virt(rsdp_addr as usize) as u64);
+    }
 
     log_info!("ACPI: Found ");
     crate::kprint::print_u64(unsafe { ACPI_INFO.cpu_count } as u64);
@@ -143,7 +153,11 @@ unsafe fn parse_rsdp(rsdp_addr: u64) {
     if &rsdp.signature != b"RSD PTR " {
         log_info!("ACPI: Invalid RSDP signature\n\r");
         ACPI_INFO.cpu_count = 1;
-        ACPI_INFO.cpus[0] = CpuInfo { apic_id: 0, processor_id: 0, enabled: true };
+        ACPI_INFO.cpus[0] = CpuInfo {
+            apic_id: 0,
+            processor_id: 0,
+            enabled: true,
+        };
         return;
     }
 
@@ -165,7 +179,9 @@ unsafe fn parse_rsdp(rsdp_addr: u64) {
 
 unsafe fn parse_rsdt(rsdt_addr: u64) {
     let header = &*(rsdt_addr as *const AcpiSdtHeader);
-    if &header.signature != b"RSDT" { return; }
+    if &header.signature != b"RSDT" {
+        return;
+    }
 
     let entries_start = rsdt_addr + core::mem::size_of::<AcpiSdtHeader>() as u64;
     let entries_len = (header.length as usize - core::mem::size_of::<AcpiSdtHeader>()) / 4;
@@ -179,7 +195,9 @@ unsafe fn parse_rsdt(rsdt_addr: u64) {
 
 unsafe fn parse_xsdt(xsdt_addr: u64) {
     let header = &*(xsdt_addr as *const AcpiSdtHeader);
-    if &header.signature != b"XSDT" { return; }
+    if &header.signature != b"XSDT" {
+        return;
+    }
 
     let entries_start = xsdt_addr + core::mem::size_of::<AcpiSdtHeader>() as u64;
     let entries_len = (header.length as usize - core::mem::size_of::<AcpiSdtHeader>()) / 8;
@@ -192,7 +210,9 @@ unsafe fn parse_xsdt(xsdt_addr: u64) {
 }
 
 unsafe fn try_parse_madt(table_addr: u64) {
-    if table_addr == 0 { return; }
+    if table_addr == 0 {
+        return;
+    }
     let header = &*(table_addr as *const AcpiSdtHeader);
     if &header.signature == b"APIC" {
         parse_madt(table_addr);
@@ -210,7 +230,9 @@ unsafe fn parse_madt(madt_addr: u64) {
     while offset + 2 <= entries_end {
         let entry_type = *(offset as *const u8);
         let entry_len = *((offset + 1) as *const u8);
-        if entry_len < 2 { break; }
+        if entry_len < 2 {
+            break;
+        }
 
         match entry_type {
             0 => {
@@ -245,6 +267,10 @@ unsafe fn parse_madt(madt_addr: u64) {
 
     if ACPI_INFO.cpu_count == 0 {
         ACPI_INFO.cpu_count = 1;
-        ACPI_INFO.cpus[0] = CpuInfo { apic_id: 0, processor_id: 0, enabled: true };
+        ACPI_INFO.cpus[0] = CpuInfo {
+            apic_id: 0,
+            processor_id: 0,
+            enabled: true,
+        };
     }
 }

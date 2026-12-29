@@ -17,10 +17,12 @@ const INFO_GET_SECURITY_LABEL: u64 = 0x35;
 const INFO_GET_POLICY_SERVER_PID: u64 = 0x38;
 
 pub fn register_policy_server() -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_REGISTER_POLICY_SERVER, 0, 0, 0, 0, 0)
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_REGISTER_POLICY_SERVER, 0, 0, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn set_manifest(target_pid: u64, manifest: &[u8; 700]) -> Result<(), SyscallError> {
@@ -30,10 +32,16 @@ pub fn set_manifest(target_pid: u64, manifest: &[u8; 700]) -> Result<(), Syscall
             INFO_SET_MANIFEST,
             target_pid,
             manifest.as_ptr() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn get_manifest(target_pid: u64, buf: &mut [u8; 700]) -> Result<(), SyscallError> {
@@ -43,29 +51,57 @@ pub fn get_manifest(target_pid: u64, buf: &mut [u8; 700]) -> Result<(), SyscallE
             INFO_GET_MANIFEST,
             target_pid,
             buf.as_mut_ptr() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn resume_process(target_pid: u64) -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_RESUME_PROCESS, target_pid, 0, 0, 0, 0)
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_RESUME_PROCESS, target_pid, 0, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn set_security_label(target_pid: u64, label: u64) -> Result<(), SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_SET_SECURITY_LABEL, target_pid, label, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_SET_SECURITY_LABEL,
+            target_pid,
+            label,
+            0,
+            0,
+            0,
+        )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn get_security_label(target_pid: u64) -> Result<u64, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_GET_SECURITY_LABEL, target_pid, 0, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_GET_SECURITY_LABEL,
+            target_pid,
+            0,
+            0,
+            0,
+            0,
+        )
     };
     match SyscallError::from_raw(ret) {
         Some(e) => Err(e),
@@ -94,7 +130,11 @@ pub struct SessionRecord {
 
 impl SessionRecord {
     pub const fn empty() -> Self {
-        SessionRecord { id: 0, creator: 0, active: false }
+        SessionRecord {
+            id: 0,
+            creator: 0,
+            active: false,
+        }
     }
 }
 
@@ -107,7 +147,11 @@ pub struct SessionMember {
 
 impl SessionMember {
     pub const fn empty() -> Self {
-        SessionMember { pid: 0, session_id: 0, active: false }
+        SessionMember {
+            pid: 0,
+            session_id: 0,
+            active: false,
+        }
     }
 }
 
@@ -141,7 +185,11 @@ impl SessionTable {
             if !self.sessions[i].active {
                 let id = self.next_id;
                 self.next_id = if id == u64::MAX { 1 } else { id + 1 };
-                self.sessions[i] = SessionRecord { id, creator, active: true };
+                self.sessions[i] = SessionRecord {
+                    id,
+                    creator,
+                    active: true,
+                };
                 return Some(id);
             }
             i += 1;
@@ -181,7 +229,11 @@ impl SessionTable {
         i = 0;
         while i < MAX_MEMBERS {
             if !self.members[i].active {
-                self.members[i] = SessionMember { pid, session_id, active: true };
+                self.members[i] = SessionMember {
+                    pid,
+                    session_id,
+                    active: true,
+                };
                 return true;
             }
             i += 1;
@@ -359,8 +411,7 @@ mod session_verification {
         let sender: u64 = kani::any();
         let registered = Some(ProcessId::new(policy_pid));
         assert!(is_policy_sender(registered, ProcessId::new(policy_pid)));
-        assert!(is_policy_sender(registered, ProcessId::new(sender))
-            == (sender == policy_pid));
+        assert!(is_policy_sender(registered, ProcessId::new(sender)) == (sender == policy_pid));
     }
 }
 
@@ -373,9 +424,7 @@ mod session_verification {
 /// squatted, while this value is set only by the privileged
 /// `register_policy_server` syscall and cleared on policy-server exit.
 pub fn server_pid() -> Option<ProcessId> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_GET_POLICY_SERVER_PID, 0, 0, 0, 0, 0)
-    };
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_GET_POLICY_SERVER_PID, 0, 0, 0, 0, 0) };
     if ret == 0 || ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         None
     } else {
@@ -402,16 +451,16 @@ pub fn is_server(sender: ProcessId) -> bool {
 }
 
 pub fn set_session(target_pid: u64, session_id: u64) -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, 0x61, target_pid, session_id, 0, 0, 0)
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, 0x61, target_pid, session_id, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn terminate_session(session_id: u64) -> Result<u64, SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, 0x62, session_id, 0, 0, 0, 0)
-    };
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, 0x62, session_id, 0, 0, 0, 0) };
     match SyscallError::from_raw(ret) {
         Some(e) => Err(e),
         None => Ok(ret),

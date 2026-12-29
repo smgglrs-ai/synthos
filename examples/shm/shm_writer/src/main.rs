@@ -4,14 +4,16 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, shm, services, ProcessId};
+use libsynthos::{ipc, process, services, shm, ProcessId};
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     process::debug_print(b"[SHM-W] Starting shared memory writer\n").ok();
 
     // Wait for shm_server to register
-    for _ in 0..3 { process::yield_now(); }
+    for _ in 0..3 {
+        process::yield_now();
+    }
 
     // Create a 1-page shared memory region
     let handle = match shm::shm_create(1) {
@@ -26,7 +28,7 @@ pub extern "C" fn _start() -> ! {
 
     // Register early so the reader can find us while we attach
     match services::register(b"shm_writer") {
-        Ok(()) => {},
+        Ok(()) => {}
         Err(_) => {
             process::debug_print(b"[SHM-W] FAIL: register\n").ok();
             process::exit(1);
@@ -65,7 +67,7 @@ pub extern "C" fn _start() -> ! {
     let reader = ProcessId::new(msg.from);
     let hb = handle.to_le_bytes();
     match ipc::reply(reader, &hb) {
-        Ok(()) => {},
+        Ok(()) => {}
         Err(_) => {
             process::debug_print(b"[SHM-W] FAIL: reply handle\n").ok();
             process::exit(1);
@@ -86,5 +88,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SHM-W] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

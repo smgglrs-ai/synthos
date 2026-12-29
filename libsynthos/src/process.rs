@@ -1,6 +1,8 @@
 //! Process management syscall wrappers
 
-use crate::syscall::{invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_YIELD, SYS_SPAWN, SYS_SPAWN_DATA};
+use crate::syscall::{
+    invoke, SYS_DEBUG_PRINT, SYS_EXIT, SYS_GETPID, SYS_SLEEP, SYS_SPAWN, SYS_SPAWN_DATA, SYS_YIELD,
+};
 use crate::types::{ProcessId, SyscallError};
 
 /// Exit the current process
@@ -62,9 +64,7 @@ pub fn sleep(ticks: u64) {
 /// Get the monotonic tick count (~10 Hz). Each tick is approximately 100ms.
 pub fn get_time() -> u64 {
     const SYS_GET_TIME: u64 = 0xF1;
-    unsafe {
-        invoke(SYS_GET_TIME, 0, 0, 0, 0, 0, 0)
-    }
+    unsafe { invoke(SYS_GET_TIME, 0, 0, 0, 0, 0, 0) }
 }
 
 /// Get the current process ID
@@ -81,9 +81,7 @@ pub fn get_time() -> u64 {
 /// let my_pid = process::getpid();
 /// ```
 pub fn getpid() -> ProcessId {
-    let pid = unsafe {
-        invoke(SYS_GETPID, 0, 0, 0, 0, 0, 0)
-    };
+    let pid = unsafe { invoke(SYS_GETPID, 0, 0, 0, 0, 0, 0) };
 
     ProcessId::new(pid)
 }
@@ -145,9 +143,7 @@ pub fn debug_print(msg: &[u8]) -> Result<(), SyscallError> {
 /// # Returns
 /// The PID of the newly created process.
 pub fn spawn(program_index: u64) -> Result<ProcessId, SyscallError> {
-    let ret = unsafe {
-        invoke(SYS_SPAWN, program_index, 0, 0, 0, 0, 0)
-    };
+    let ret = unsafe { invoke(SYS_SPAWN, program_index, 0, 0, 0, 0, 0) };
     if ret < 0xFFFF_FFFF_FFFF_FFF0 {
         Ok(ProcessId::new(ret))
     } else {
@@ -162,9 +158,7 @@ pub fn spawn(program_index: u64) -> Result<ProcessId, SyscallError> {
 pub fn set_console(console_pid: u64) -> Result<(), SyscallError> {
     const SYS_GET_INFO: u64 = 0xF2;
     const INFO_SET_CONSOLE: u64 = 0x60;
-    let ret = unsafe {
-        invoke(SYS_GET_INFO, INFO_SET_CONSOLE, console_pid, 0, 0, 0, 0)
-    };
+    let ret = unsafe { invoke(SYS_GET_INFO, INFO_SET_CONSOLE, console_pid, 0, 0, 0, 0) };
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
         None => Ok(()),
@@ -184,7 +178,15 @@ pub fn get_session() -> Result<u64, SyscallError> {
 /// Spawn a process from a .poly binary in the caller's memory.
 pub fn spawn_data(data: &[u8]) -> Result<ProcessId, SyscallError> {
     let ret = unsafe {
-        invoke(SYS_SPAWN_DATA, data.as_ptr() as u64, data.len() as u64, 0, 0, 0, 0)
+        invoke(
+            SYS_SPAWN_DATA,
+            data.as_ptr() as u64,
+            data.len() as u64,
+            0,
+            0,
+            0,
+            0,
+        )
     };
     if ret < 0xFFFF_FFFF_FFFF_FFF0 {
         Ok(ProcessId::new(ret))
@@ -195,9 +197,7 @@ pub fn spawn_data(data: &[u8]) -> Result<ProcessId, SyscallError> {
 
 pub fn is_alive(pid: u64) -> bool {
     const SYS_GET_INFO: u64 = 0xF2;
-    let ret = unsafe {
-        invoke(SYS_GET_INFO, 0x36, pid, 0, 0, 0, 0)
-    };
+    let ret = unsafe { invoke(SYS_GET_INFO, 0x36, pid, 0, 0, 0, 0) };
     ret == 1
 }
 
@@ -211,9 +211,7 @@ pub fn is_alive(pid: u64) -> bool {
 pub fn system_idle() -> bool {
     const SYS_GET_INFO: u64 = 0xF2;
     const INFO_IS_SYSTEM_IDLE: u64 = 0x37;
-    let ret = unsafe {
-        invoke(SYS_GET_INFO, INFO_IS_SYSTEM_IDLE, 0, 0, 0, 0, 0)
-    };
+    let ret = unsafe { invoke(SYS_GET_INFO, INFO_IS_SYSTEM_IDLE, 0, 0, 0, 0, 0) };
     ret == 1
 }
 
@@ -270,7 +268,7 @@ mod verification {
     /// Property: debug_print validates message length
     #[kani::proof]
     fn verify_debug_print_length_validation() {
-        let oversized = [0u8; 5000];  // > 4096 max
+        let oversized = [0u8; 5000]; // > 4096 max
         let result = debug_print(&oversized);
         assert!(matches!(result, Err(SyscallError::InvalidArgument)));
     }

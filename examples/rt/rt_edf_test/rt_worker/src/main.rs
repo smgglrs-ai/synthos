@@ -90,9 +90,17 @@ pub extern "C" fn _start() -> ! {
     let wcet = le_u64(&msg.data[9..17]);
     // SYNTHOS-088: the pin request (0xFF default for old-style
     // 17-byte configs — first-fit).
-    let pin = if msg.data.len() > 17 { msg.data[17] as u64 } else { 0xFF };
+    let pin = if msg.data.len() > 17 {
+        msg.data[17] as u64
+    } else {
+        0xFF
+    };
     // SYNTHOS-083: the class mask (0 = any class).
-    let mask = if msg.data.len() > 18 { msg.data[18] as u64 } else { 0 };
+    let mask = if msg.data.len() > 18 {
+        msg.data[18] as u64
+    } else {
+        0
+    };
     // SYNTHOS-086 slice (e): the parent's pid (the DONE-handshake
     // fix — is_alive is unsound for exited children: their PIDs
     // get REUSED by later spawns (the d2 bug class; observed: the
@@ -222,7 +230,11 @@ fn expect_reject(period: u64, wcet: u64, pin: u64, mask: u64, parent: ProcessId)
         }
         Err(e) => {
             process::debug_print(b"RT_HETERO_FAIL_SLOW wrong_error=").ok();
-            print_u64(match e { rt::RtError::InvalidArgument => 1, rt::RtError::PermissionDenied => 2, _ => 3 });
+            print_u64(match e {
+                rt::RtError::InvalidArgument => 1,
+                rt::RtError::PermissionDenied => 2,
+                _ => 3,
+            });
             process::debug_print(b"\n").ok();
         }
         Ok(()) => {

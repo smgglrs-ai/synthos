@@ -31,7 +31,6 @@
 //! (verus-verified/src/admission.rs) proves closure soundness and
 //! monotonicity unbounded.
 
-
 /// Maximum guarantee properties per version contract.
 pub const MAX_PROPS: usize = 8;
 /// Maximum properties per dependent assumption.
@@ -231,7 +230,10 @@ mod verification {
         let old = vc(1, 1, 1);
         let mut new = vc(2, 1, 1);
         new.service_tag = tag(b"other0!!");
-        let d = DependentAssumption { dependent: prop(b"client"), assumes: [None; MAX_ASSUME_PROPS] };
+        let d = DependentAssumption {
+            dependent: prop(b"client"),
+            assumes: [None; MAX_ASSUME_PROPS],
+        };
         let deps = [d];
         let decision = admit_patch(&old, &new, &deps);
         assert!(!decision.is_admit());

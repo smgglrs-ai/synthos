@@ -11,7 +11,6 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::prelude::*;
 
-
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
@@ -20,7 +19,6 @@ mod consts {
     /// Secondary PIC offset (8 vectors above primary)
     pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -306,8 +304,8 @@ pub fn verify_timer_regularity(intervals: &[u64]) -> (result: bool)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum InterruptIndex {
-    Timer = 32,      // PIC_1_OFFSET
-    Keyboard = 33,   // PIC_1_OFFSET + 1
+    Timer = 32,    // PIC_1_OFFSET
+    Keyboard = 33, // PIC_1_OFFSET + 1
 }
 
 impl InterruptIndex {
@@ -325,7 +323,6 @@ impl InterruptIndex {
 // ============================================================================
 // KANI VERIFICATION HARNESSES
 // ============================================================================
-
 
 #[allow(dead_code)]
 #[cfg(kani)]

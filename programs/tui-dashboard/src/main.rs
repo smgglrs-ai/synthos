@@ -6,10 +6,10 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print, services, ipc, memory, capabilities, programs};
 use libsynthos::display::{DisplayClient, SurfaceId, PIXEL_FORMAT_XRGB8888};
-use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::types::ProcessId;
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{capabilities, ipc, memory, print, process, programs, services};
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 const RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
@@ -40,7 +40,9 @@ static mut GLYPH_H: usize = 0;
 
 fn put_pixel(x: u32, y: u32, r: u8, g: u8, b: u8) {
     let (w, h, stride, ptr) = unsafe { (WIDTH, HEIGHT, STRIDE, BUF_PTR) };
-    if x >= w || y >= h { return; }
+    if x >= w || y >= h {
+        return;
+    }
     let off = (y as usize) * (stride as usize) + (x as usize) * 4;
     unsafe {
         core::ptr::write_volatile(ptr.add(off), b);
@@ -113,7 +115,10 @@ pub extern "C" fn _start() -> ! {
 
     let gw = get_raster_width(FONT_WEIGHT, RASTER_HEIGHT);
     let gh = RASTER_HEIGHT.val();
-    unsafe { GLYPH_W = gw; GLYPH_H = gh; }
+    unsafe {
+        GLYPH_W = gw;
+        GLYPH_H = gh;
+    }
 
     let display = match DisplayClient::connect() {
         Ok(d) => d,
@@ -134,7 +139,11 @@ pub extern "C" fn _start() -> ! {
     let mut w = info.width;
     let mut h = info.height;
     let stride = w * 4;
-    unsafe { WIDTH = w; HEIGHT = h; STRIDE = stride; }
+    unsafe {
+        WIDTH = w;
+        HEIGHT = h;
+        STRIDE = stride;
+    }
 
     print::str(b"[DASH] Display: ");
     print::u64(w as u64);
@@ -148,7 +157,9 @@ pub extern "C" fn _start() -> ! {
         print::str(b"[DASH] shm_create failed\n");
         process::exit(1);
     });
-    unsafe { BUF_PTR = SHM_VADDR as *mut u8; }
+    unsafe {
+        BUF_PTR = SHM_VADDR as *mut u8;
+    }
 
     let granted_idx = capabilities::grant(cap_idx as u64, display.pid()).unwrap_or_else(|_| {
         print::str(b"[DASH] cap grant failed\n");
@@ -160,7 +171,16 @@ pub extern "C" fn _start() -> ! {
         process::exit(1);
     });
 
-    display.set_buffer(surface, granted_idx, w as u16, h as u16, stride as u16, PIXEL_FORMAT_XRGB8888).ok();
+    display
+        .set_buffer(
+            surface,
+            granted_idx,
+            w as u16,
+            h as u16,
+            stride as u16,
+            PIXEL_FORMAT_XRGB8888,
+        )
+        .ok();
     display.set_transform(surface, 0, 0, w, h, 10).ok();
 
     render_dashboard(w, h);
@@ -175,7 +195,10 @@ pub extern "C" fn _start() -> ! {
     loop {
         match libsynthos::wait_events::wait(&sources, WaitMode::Deterministic) {
             Ok(_event) => {}
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         }
 
         if let Ok(msg) = ipc::try_receive() {
@@ -186,7 +209,10 @@ pub extern "C" fn _start() -> ! {
                 if msg.data[0] == CMD_CONFIGURE && msg.len >= 5 {
                     w = u16::from_le_bytes([msg.data[1], msg.data[2]]) as u32;
                     h = u16::from_le_bytes([msg.data[3], msg.data[4]]) as u32;
-                    unsafe { WIDTH = w; HEIGHT = h; }
+                    unsafe {
+                        WIDTH = w;
+                        HEIGHT = h;
+                    }
                     render_dashboard(w, h);
                     display.damage_full(surface, w as u16, h as u16).ok();
                     display.commit(surface).ok();
@@ -194,7 +220,9 @@ pub extern "C" fn _start() -> ! {
                 }
                 match msg.data[1] {
                     b'\t' => {
-                        unsafe { ACTIVE_PANEL = (ACTIVE_PANEL + 1) % PANEL_COUNT; }
+                        unsafe {
+                            ACTIVE_PANEL = (ACTIVE_PANEL + 1) % PANEL_COUNT;
+                        }
                         render_dashboard(w, h);
                         display.damage_full(surface, w as u16, h as u16).ok();
                         display.commit(surface).ok();
@@ -228,20 +256,38 @@ fn render_dashboard(w: u32, h: u32) {
 
     // Title bar
     fill_rect(0, 0, w, title_h, TITLE_BG.0, TITLE_BG.1, TITLE_BG.2);
-    draw_str(b"SynthOS Dashboard", 2 * gw, 2, (0xFF, 0xFF, 0xFF), TITLE_BG);
+    draw_str(
+        b"SynthOS Dashboard",
+        2 * gw,
+        2,
+        (0xFF, 0xFF, 0xFF),
+        TITLE_BG,
+    );
 
     // Panel tabs
     let tab_y = title_h;
     let tab_names: [&[u8]; PANEL_COUNT] = [b" Processes ", b" Services ", b" About "];
     let mut tx = 0u32;
     for i in 0..PANEL_COUNT {
-        let bg = if i == panel { (0x33, 0x33, 0x33) } else { (0x22, 0x22, 0x22) };
+        let bg = if i == panel {
+            (0x33, 0x33, 0x33)
+        } else {
+            (0x22, 0x22, 0x22)
+        };
         let fg = if i == panel { (0xFF, 0xFF, 0xFF) } else { DIM };
         let tab_w = tab_names[i].len() as u32 * gw;
         fill_rect(tx, tab_y, tab_w, tab_h, bg.0, bg.1, bg.2);
         draw_str(tab_names[i], tx, tab_y + 1, fg, bg);
         if i == panel {
-            fill_rect(tx, tab_y + tab_h - 2, tab_w, 2, ACCENT.0, ACCENT.1, ACCENT.2);
+            fill_rect(
+                tx,
+                tab_y + tab_h - 2,
+                tab_w,
+                2,
+                ACCENT.0,
+                ACCENT.1,
+                ACCENT.2,
+            );
         }
         tx += tab_w;
     }
@@ -258,8 +304,22 @@ fn render_dashboard(w: u32, h: u32) {
 
     // Status bar
     let status_y = h - status_h;
-    fill_rect(0, status_y, w, status_h, STATUS_BG.0, STATUS_BG.1, STATUS_BG.2);
-    draw_str(b"Tab: switch  R: refresh  Q: quit", gw, status_y + 2, DIM, STATUS_BG);
+    fill_rect(
+        0,
+        status_y,
+        w,
+        status_h,
+        STATUS_BG.0,
+        STATUS_BG.1,
+        STATUS_BG.2,
+    );
+    draw_str(
+        b"Tab: switch  R: refresh  Q: quit",
+        gw,
+        status_y + 2,
+        DIM,
+        STATUS_BG,
+    );
 }
 
 fn render_process_panel(w: u32, _h: u32, y: u32, gw: u32, gh: u32) {
@@ -269,7 +329,9 @@ fn render_process_panel(w: u32, _h: u32, y: u32, gw: u32, gh: u32) {
 
     let mut row_y = sep_y + 4;
     for pid in 1..32u64 {
-        if !process::is_alive(pid) { continue; }
+        if !process::is_alive(pid) {
+            continue;
+        }
         let x = 2 * gw;
         let used = draw_u64(pid, x, row_y, FG, BG);
 
@@ -290,7 +352,9 @@ fn render_process_panel(w: u32, _h: u32, y: u32, gw: u32, gh: u32) {
         }
 
         row_y += gh;
-        if row_y + gh >= unsafe { HEIGHT } - 20 { break; }
+        if row_y + gh >= unsafe { HEIGHT } - 20 {
+            break;
+        }
     }
 }
 
@@ -300,9 +364,8 @@ fn render_services_panel(w: u32, y: u32, gw: u32, gh: u32) {
     fill_rect(2 * gw, sep_y, w - 4 * gw, 1, DIM.0, DIM.1, DIM.2);
 
     let svc_names: [&[u8]; 10] = [
-        b"gpu0", b"display", b"input", b"console",
-        b"blk0", b"net0", b"fs", b"policy",
-        b"ctp", b"login",
+        b"gpu0", b"display", b"input", b"console", b"blk0", b"net0", b"fs", b"policy", b"ctp",
+        b"login",
     ];
     let mut row_y = sep_y + 4;
     for name in &svc_names {
@@ -314,7 +377,13 @@ fn render_services_panel(w: u32, y: u32, gw: u32, gh: u32) {
             Ok(pid) => {
                 draw_str(b"UP (pid ", status_x, row_y, (0x55, 0xFF, 0x55), BG);
                 let offset = draw_u64(pid, status_x + 8 * gw, row_y, (0x55, 0xFF, 0x55), BG);
-                draw_char(b')', status_x + 8 * gw + offset, row_y, (0x55, 0xFF, 0x55), BG);
+                draw_char(
+                    b')',
+                    status_x + 8 * gw + offset,
+                    row_y,
+                    (0x55, 0xFF, 0x55),
+                    BG,
+                );
             }
             Err(_) => {
                 draw_str(b"---", status_x, row_y, DIM, BG);
@@ -343,7 +412,13 @@ fn render_about_panel(_w: u32, y: u32, gw: u32, gh: u32) {
 
     draw_str(b"Display pipeline:", x, row_y, (0xFF, 0xCC, 0x00), BG);
     row_y += gh;
-    draw_str(b"  compositor -> gpu-driver -> virtio-gpu-gl", x, row_y, DIM, BG);
+    draw_str(
+        b"  compositor -> gpu-driver -> virtio-gpu-gl",
+        x,
+        row_y,
+        DIM,
+        BG,
+    );
     row_y += gh;
     draw_str(b"  Format: XRGB8888 (BGRX byte order)", x, row_y, DIM, BG);
     row_y += gh;

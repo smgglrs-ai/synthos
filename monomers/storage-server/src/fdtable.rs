@@ -78,12 +78,20 @@ impl FdTable {
 
     pub fn get(&self, fd_idx: u8) -> Option<&OpenFile> {
         let f = self.fds.get(fd_idx as usize)?;
-        if f.active { Some(f) } else { None }
+        if f.active {
+            Some(f)
+        } else {
+            None
+        }
     }
 
     pub fn get_mut(&mut self, fd_idx: u8) -> Option<&mut OpenFile> {
         let f = self.fds.get_mut(fd_idx as usize)?;
-        if f.active { Some(f) } else { None }
+        if f.active {
+            Some(f)
+        } else {
+            None
+        }
     }
 
     pub fn close(&mut self, fd_idx: u8) -> bool {

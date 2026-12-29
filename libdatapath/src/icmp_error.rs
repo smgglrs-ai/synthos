@@ -163,10 +163,14 @@ pub fn build_icmp_error(
     out_buf[23] = 1;
     out_buf[24] = 0x00;
     out_buf[25] = 0x00;
-    out_buf[26] = our_ip[0]; out_buf[27] = our_ip[1];
-    out_buf[28] = our_ip[2]; out_buf[29] = our_ip[3];
-    out_buf[30] = original[26]; out_buf[31] = original[27];
-    out_buf[32] = original[28]; out_buf[33] = original[29];
+    out_buf[26] = our_ip[0];
+    out_buf[27] = our_ip[1];
+    out_buf[28] = our_ip[2];
+    out_buf[29] = our_ip[3];
+    out_buf[30] = original[26];
+    out_buf[31] = original[27];
+    out_buf[32] = original[28];
+    out_buf[33] = original[29];
 
     let ip_csum = ip_checksum(&out_buf[14..34]);
     out_buf[24] = (ip_csum >> 8) as u8;
@@ -214,34 +218,59 @@ mod verification {
     fn make_test_frame() -> [u8; 64] {
         let mut frame = [0u8; 64];
         // Dst MAC
-        frame[0] = 0xAA; frame[1] = 0xBB; frame[2] = 0xCC;
-        frame[3] = 0xDD; frame[4] = 0xEE; frame[5] = 0xFF;
+        frame[0] = 0xAA;
+        frame[1] = 0xBB;
+        frame[2] = 0xCC;
+        frame[3] = 0xDD;
+        frame[4] = 0xEE;
+        frame[5] = 0xFF;
         // Src MAC
-        frame[6] = 0x11; frame[7] = 0x22; frame[8] = 0x33;
-        frame[9] = 0x44; frame[10] = 0x55; frame[11] = 0x66;
+        frame[6] = 0x11;
+        frame[7] = 0x22;
+        frame[8] = 0x33;
+        frame[9] = 0x44;
+        frame[10] = 0x55;
+        frame[11] = 0x66;
         // Ethertype IPv4
-        frame[12] = 0x08; frame[13] = 0x00;
+        frame[12] = 0x08;
+        frame[13] = 0x00;
         // IPv4: version=4, IHL=5
         frame[14] = 0x45;
         frame[15] = 0x00;
         // Total length = 50
-        frame[16] = 0x00; frame[17] = 50;
+        frame[16] = 0x00;
+        frame[17] = 50;
         // ID
-        frame[18] = 0x00; frame[19] = 0x01;
+        frame[18] = 0x00;
+        frame[19] = 0x01;
         // Flags + fragment offset
-        frame[20] = 0x00; frame[21] = 0x00;
+        frame[20] = 0x00;
+        frame[21] = 0x00;
         // TTL=1, protocol=6 (TCP)
-        frame[22] = 0x01; frame[23] = 0x06;
+        frame[22] = 0x01;
+        frame[23] = 0x06;
         // Checksum placeholder
-        frame[24] = 0x00; frame[25] = 0x00;
+        frame[24] = 0x00;
+        frame[25] = 0x00;
         // Src IP: 10.0.0.1
-        frame[26] = 10; frame[27] = 0; frame[28] = 0; frame[29] = 1;
+        frame[26] = 10;
+        frame[27] = 0;
+        frame[28] = 0;
+        frame[29] = 1;
         // Dst IP: 10.0.0.2
-        frame[30] = 10; frame[31] = 0; frame[32] = 0; frame[33] = 2;
+        frame[30] = 10;
+        frame[31] = 0;
+        frame[32] = 0;
+        frame[33] = 2;
         // TCP src port, dst port, seq
-        frame[34] = 0xC0; frame[35] = 0x01;
-        frame[36] = 0x00; frame[37] = 0x50;
-        frame[38] = 0x00; frame[39] = 0x00; frame[40] = 0x00; frame[41] = 0x01;
+        frame[34] = 0xC0;
+        frame[35] = 0x01;
+        frame[36] = 0x00;
+        frame[37] = 0x50;
+        frame[38] = 0x00;
+        frame[39] = 0x00;
+        frame[40] = 0x00;
+        frame[41] = 0x01;
         frame
     }
 
@@ -254,8 +283,8 @@ mod verification {
 
         let result = build_icmp_error(&frame, IcmpError::DestUnreachable(0), &our_ip, &mut out);
         assert!(result == Some(70));
-        assert!(out[34] == 3);  // ICMP type
-        assert!(out[35] == 0);  // ICMP code
+        assert!(out[34] == 3); // ICMP type
+        assert!(out[35] == 0); // ICMP code
 
         // Verify ICMP checksum: sum of entire ICMP section should fold to 0
         let check = ip_checksum(&out[34..70]);

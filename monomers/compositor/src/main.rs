@@ -13,10 +13,10 @@
 
 mod boot_logo;
 
-use libsynthos::{process, ipc, services, print, memory, capabilities};
-use libsynthos::types::ProcessId;
 use libsynthos::framebuffer::Framebuffer;
+use libsynthos::types::ProcessId;
 use libsynthos::untyped::UntypedRegion;
+use libsynthos::{capabilities, ipc, memory, print, process, services};
 
 const GPU_CMD_GET_DISPLAY_INFO: u8 = 1;
 const GPU_CMD_FLUSH: u8 = 3;
@@ -107,15 +107,29 @@ impl Surface {
     const fn free() -> Self {
         Surface {
             state: SurfaceState::Free,
-            id: 0, owner_pid: 0,
-            shm_handle: 0, shm_vaddr: 0,
-            buf_width: 0, buf_height: 0, buf_stride: 0,
+            id: 0,
+            owner_pid: 0,
+            shm_handle: 0,
+            shm_vaddr: 0,
+            buf_width: 0,
+            buf_height: 0,
+            buf_stride: 0,
             pixel_format: 0,
-            x: 0, y: 0, display_w: 0, display_h: 0,
-            z_order: 0, opacity: 255,
+            x: 0,
+            y: 0,
+            display_w: 0,
+            display_h: 0,
+            z_order: 0,
+            opacity: 255,
             committed: false,
-            damage_x: 0, damage_y: 0, damage_w: 0, damage_h: 0,
-            input_x: 0, input_y: 0, input_w: 0, input_h: 0,
+            damage_x: 0,
+            damage_y: 0,
+            damage_w: 0,
+            damage_h: 0,
+            input_x: 0,
+            input_y: 0,
+            input_w: 0,
+            input_h: 0,
         }
     }
 }
@@ -241,7 +255,7 @@ fn alloc_surface(owner_pid: u64) -> Option<(usize, u32)> {
         // Table full — grow and retry
         if grow_surface_table() {
             let i = SURFACE_CAP - 1; // at least one new slot
-            // Find the first new free slot
+                                     // Find the first new free slot
             for j in 0..SURFACE_CAP {
                 if (*SURFACE_PTR.add(j)).state == SurfaceState::Free {
                     let id = NEXT_ID;
@@ -261,26 +275,45 @@ fn alloc_surface(owner_pid: u64) -> Option<(usize, u32)> {
 
 fn notify_focus(surface_id: u32, owner_pid: u64) {
     let router = unsafe { INPUT_ROUTER_PID };
-    if router == 0 { return; }
+    if router == 0 {
+        return;
+    }
     let sid = surface_id.to_le_bytes();
     let pid_bytes = owner_pid.to_le_bytes();
     let msg = [
         CMD_INPUT_SET_FOCUS,
-        sid[0], sid[1], sid[2], sid[3],
-        pid_bytes[0], pid_bytes[1], pid_bytes[2], pid_bytes[3],
-        pid_bytes[4], pid_bytes[5], pid_bytes[6], pid_bytes[7],
+        sid[0],
+        sid[1],
+        sid[2],
+        sid[3],
+        pid_bytes[0],
+        pid_bytes[1],
+        pid_bytes[2],
+        pid_bytes[3],
+        pid_bytes[4],
+        pid_bytes[5],
+        pid_bytes[6],
+        pid_bytes[7],
     ];
     ipc::send(ProcessId::new(router), &msg).ok();
 }
 
 fn alpha_blend_channel(src: u8, dst: u8, src_alpha: u8) -> u8 {
-    if src_alpha == 255 { return src; }
-    if src_alpha == 0 { return dst; }
+    if src_alpha == 255 {
+        return src;
+    }
+    if src_alpha == 0 {
+        return dst;
+    }
     let s = src as u16;
     let d = dst as u16;
     let inv_a = 255 - src_alpha as u16;
     let result = s + ((d * inv_a + 128) >> 8);
-    if result > 255 { 255 } else { result as u8 }
+    if result > 255 {
+        255
+    } else {
+        result as u8
+    }
 }
 
 /// Decode a pixel from any supported format into (r, g, b, a) as u8.
@@ -308,7 +341,12 @@ fn decode_pixel(region: &UntypedRegion, off: usize, fmt: u8) -> (u8, u8, u8, u8)
             let g10 = ((packed >> 10) & 0x3FF) as u16;
             let b10 = ((packed >> 20) & 0x3FF) as u16;
             let a2 = ((packed >> 30) & 0x3) as u8;
-            ((r10 >> 2) as u8, (g10 >> 2) as u8, (b10 >> 2) as u8, a2 * 85)
+            (
+                (r10 >> 2) as u8,
+                (g10 >> 2) as u8,
+                (b10 >> 2) as u8,
+                a2 * 85,
+            )
         }
         0x04 => {
             // R16G16B16A16F: 4 × f16
@@ -333,7 +371,9 @@ fn f16_to_u8(bits: u16) -> u8 {
     let sign = (bits >> 15) & 1;
     let exp = (bits >> 10) & 0x1F;
     let frac = bits & 0x3FF;
-    if sign != 0 { return 0; } // negative → 0
+    if sign != 0 {
+        return 0;
+    } // negative → 0
     if exp == 0 {
         // Subnormal or zero — close enough to 0
         return 0;
@@ -345,22 +385,30 @@ fn f16_to_u8(bits: u16) -> u8 {
     // f16 value = 2^(exp-15) * (1 + frac/1024)
     // We want val * 255, clamped to [0, 255]
     let biased = exp as i16 - 15;
-    if biased >= 1 { return 255; } // >= 2.0 → clamp
-    if biased < -8 { return 0; }   // very small
-    // For exp giving [0.0, 1.0]: biased in [-15, 0]
-    // mantissa = 1024 + frac (in 1.10 fixed point, range [1024, 2047])
+    if biased >= 1 {
+        return 255;
+    } // >= 2.0 → clamp
+    if biased < -8 {
+        return 0;
+    } // very small
+      // For exp giving [0.0, 1.0]: biased in [-15, 0]
+      // mantissa = 1024 + frac (in 1.10 fixed point, range [1024, 2047])
     let mantissa = 1024u32 + frac as u32;
     // val = mantissa * 2^(biased-10) (since mantissa is 1.10 fixed)
     // u8 = val * 255
     let shift = 10 - biased; // shift is in [10, 25]
     let result = (mantissa * 255) >> shift as u32;
-    if result > 255 { 255 } else { result as u8 }
+    if result > 255 {
+        255
+    } else {
+        result as u8
+    }
 }
 
 fn bytes_per_pixel(fmt: u8) -> usize {
     match fmt {
         0x04 => 8, // R16G16B16A16F
-        _    => 4, // all 32-bit formats
+        _ => 4,    // all 32-bit formats
     }
 }
 
@@ -376,18 +424,46 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
     let src = unsafe { UntypedRegion::new(surface.shm_vaddr as usize, src_size) };
 
     // Clip surface to framebuffer bounds
-    let sx_start = if surface.x < 0 { (-surface.x) as u32 } else { 0 };
-    let sy_start = if surface.y < 0 { (-surface.y) as u32 } else { 0 };
-    let dx_start = if surface.x < 0 { 0u32 } else { surface.x as u32 };
-    let dy_start = if surface.y < 0 { 0u32 } else { surface.y as u32 };
+    let sx_start = if surface.x < 0 {
+        (-surface.x) as u32
+    } else {
+        0
+    };
+    let sy_start = if surface.y < 0 {
+        (-surface.y) as u32
+    } else {
+        0
+    };
+    let dx_start = if surface.x < 0 {
+        0u32
+    } else {
+        surface.x as u32
+    };
+    let dy_start = if surface.y < 0 {
+        0u32
+    } else {
+        surface.y as u32
+    };
 
-    if dx_start >= fb_w || dy_start >= fb_h { return; }
-    if sx_start >= surface.buf_width as u32 || sy_start >= surface.buf_height as u32 { return; }
+    if dx_start >= fb_w || dy_start >= fb_h {
+        return;
+    }
+    if sx_start >= surface.buf_width as u32 || sy_start >= surface.buf_height as u32 {
+        return;
+    }
 
     // Effective render size: display dimensions (from set_transform) if set,
     // otherwise the full buffer dimensions
-    let render_w = if surface.display_w > 0 { surface.display_w } else { surface.buf_width as u32 };
-    let render_h = if surface.display_h > 0 { surface.display_h } else { surface.buf_height as u32 };
+    let render_w = if surface.display_w > 0 {
+        surface.display_w
+    } else {
+        surface.buf_width as u32
+    };
+    let render_h = if surface.display_h > 0 {
+        surface.display_h
+    } else {
+        surface.buf_height as u32
+    };
 
     let copy_w = (surface.buf_width as u32 - sx_start)
         .min(render_w - sx_start)
@@ -396,7 +472,9 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
         .min(render_h - sy_start)
         .min(fb_h - dy_start);
 
-    if copy_w == 0 || copy_h == 0 { return; }
+    if copy_w == 0 || copy_h == 0 {
+        return;
+    }
 
     let is_bgr = target.is_bgr;
     let fmt = surface.pixel_format;
@@ -432,13 +510,25 @@ fn compose_surface(surface: &Surface, target: &ComposeTarget) {
                 let dg: u8 = target.region.read_val(dst_off + 1);
                 let dr: u8 = target.region.read_val(dst_off + 2);
                 if is_bgr {
-                    target.region.write_val(dst_off, alpha_blend_channel(sb, db, alpha));
-                    target.region.write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
-                    target.region.write_val(dst_off + 2, alpha_blend_channel(sr, dr, alpha));
+                    target
+                        .region
+                        .write_val(dst_off, alpha_blend_channel(sb, db, alpha));
+                    target
+                        .region
+                        .write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
+                    target
+                        .region
+                        .write_val(dst_off + 2, alpha_blend_channel(sr, dr, alpha));
                 } else {
-                    target.region.write_val(dst_off, alpha_blend_channel(sr, dr, alpha));
-                    target.region.write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
-                    target.region.write_val(dst_off + 2, alpha_blend_channel(sb, db, alpha));
+                    target
+                        .region
+                        .write_val(dst_off, alpha_blend_channel(sr, dr, alpha));
+                    target
+                        .region
+                        .write_val(dst_off + 1, alpha_blend_channel(sg, dg, alpha));
+                    target
+                        .region
+                        .write_val(dst_off + 2, alpha_blend_channel(sb, db, alpha));
                 }
             }
         }
@@ -453,7 +543,9 @@ fn compose_all(target: &ComposeTarget) {
         ensure_z_sort_capacity(SURFACE_CAP);
 
         for i in 0..SURFACE_CAP {
-            if (*SURFACE_PTR.add(i)).state == SurfaceState::Active && (*SURFACE_PTR.add(i)).shm_vaddr != 0 {
+            if (*SURFACE_PTR.add(i)).state == SurfaceState::Active
+                && (*SURFACE_PTR.add(i)).shm_vaddr != 0
+            {
                 let z = (*SURFACE_PTR.add(i)).z_order;
                 let mut pos = z_count;
                 while pos > 0 && (*Z_SORT_PTR.add(pos - 1)).0 > z {
@@ -494,7 +586,9 @@ fn compose_all(target: &ComposeTarget) {
     // Send FRAME_DONE to committed clients
     unsafe {
         for i in 0..SURFACE_CAP {
-            if (*SURFACE_PTR.add(i)).committed && (*SURFACE_PTR.add(i)).state == SurfaceState::Active {
+            if (*SURFACE_PTR.add(i)).committed
+                && (*SURFACE_PTR.add(i)).state == SurfaceState::Active
+            {
                 let owner = ProcessId::new((*SURFACE_PTR.add(i)).owner_pid);
                 let sid = (*SURFACE_PTR.add(i)).id.to_le_bytes();
                 let done = [CMD_FRAME_DONE, sid[0], sid[1], sid[2], sid[3]];
@@ -527,16 +621,27 @@ fn draw_boot_splash(target: &ComposeTarget) {
         let oy = if fb_h > lh { (fb_h - lh) / 2 } else { 0 };
 
         for row in 0..lh {
-            if oy + row >= fb_h { break; }
+            if oy + row >= fb_h {
+                break;
+            }
             for col in 0..lw {
-                if ox + col >= fb_w { break; }
+                if ox + col >= fb_w {
+                    break;
+                }
                 let src_off = (row * lw + col) * 4;
                 let sa = logo[src_off + 3];
-                if sa == 0 { continue; }
+                if sa == 0 {
+                    continue;
+                }
 
                 let dst_byte = ((oy + row) * stride_px + (ox + col)) * 4;
                 if sa == 255 {
-                    let pixel = u32::from_le_bytes([logo[src_off], logo[src_off+1], logo[src_off+2], 0xFF]);
+                    let pixel = u32::from_le_bytes([
+                        logo[src_off],
+                        logo[src_off + 1],
+                        logo[src_off + 2],
+                        0xFF,
+                    ]);
                     target.region.write_val(dst_byte, pixel);
                 } else {
                     let dst: u32 = target.region.read_val(dst_byte);
@@ -546,9 +651,10 @@ fn draw_boot_splash(target: &ComposeTarget) {
                     let a = sa as u16;
                     let inv = 255 - a;
                     let ob = ((logo[src_off] as u16 * a + db as u16 * inv + 128) >> 8) as u8;
-                    let og = ((logo[src_off+1] as u16 * a + dg as u16 * inv + 128) >> 8) as u8;
-                    let or_ = ((logo[src_off+2] as u16 * a + dr as u16 * inv + 128) >> 8) as u8;
-                    let pixel = (ob as u32) | ((og as u32) << 8) | ((or_ as u32) << 16) | 0xFF000000;
+                    let og = ((logo[src_off + 1] as u16 * a + dg as u16 * inv + 128) >> 8) as u8;
+                    let or_ = ((logo[src_off + 2] as u16 * a + dr as u16 * inv + 128) >> 8) as u8;
+                    let pixel =
+                        (ob as u32) | ((og as u32) << 8) | ((or_ as u32) << 16) | 0xFF000000;
                     target.region.write_val(dst_byte, pixel);
                 }
             }
@@ -604,13 +710,39 @@ pub extern "C" fn _start() -> ! {
             if reply.data[0] == 0 {
                 let cap_idx = reply.data[1] as u64;
                 let paddr = u64::from_le_bytes([
-                    reply.data[2], reply.data[3], reply.data[4], reply.data[5],
-                    reply.data[6], reply.data[7], reply.data[8], reply.data[9],
+                    reply.data[2],
+                    reply.data[3],
+                    reply.data[4],
+                    reply.data[5],
+                    reply.data[6],
+                    reply.data[7],
+                    reply.data[8],
+                    reply.data[9],
                 ]);
-                let gpu_w = u32::from_le_bytes([reply.data[10], reply.data[11], reply.data[12], reply.data[13]]);
-                let gpu_h = u32::from_le_bytes([reply.data[14], reply.data[15], reply.data[16], reply.data[17]]);
-                let gpu_rid = u32::from_le_bytes([reply.data[22], reply.data[23], reply.data[24], reply.data[25]]);
-                let gpu_pages = u32::from_le_bytes([reply.data[26], reply.data[27], reply.data[28], reply.data[29]]);
+                let gpu_w = u32::from_le_bytes([
+                    reply.data[10],
+                    reply.data[11],
+                    reply.data[12],
+                    reply.data[13],
+                ]);
+                let gpu_h = u32::from_le_bytes([
+                    reply.data[14],
+                    reply.data[15],
+                    reply.data[16],
+                    reply.data[17],
+                ]);
+                let gpu_rid = u32::from_le_bytes([
+                    reply.data[22],
+                    reply.data[23],
+                    reply.data[24],
+                    reply.data[25],
+                ]);
+                let gpu_pages = u32::from_le_bytes([
+                    reply.data[26],
+                    reply.data[27],
+                    reply.data[28],
+                    reply.data[29],
+                ]);
 
                 let mut mapped = true;
                 for p in 0..gpu_pages as u64 {
@@ -619,7 +751,9 @@ pub extern "C" fn _start() -> ! {
                         paddr / 4096 + p,
                         0x8000000000000007,
                         cap_idx,
-                    ).is_err() {
+                    )
+                    .is_err()
+                    {
                         mapped = false;
                         break;
                     }
@@ -681,7 +815,9 @@ pub extern "C" fn _start() -> ! {
     // Look up input-router (optional)
     match services::lookup(b"input") {
         Ok(pid) => {
-            unsafe { INPUT_ROUTER_PID = pid; }
+            unsafe {
+                INPUT_ROUTER_PID = pid;
+            }
             print::str(b"[COMPOSITOR] Input router connected\n");
         }
         Err(_) => {
@@ -700,25 +836,26 @@ pub extern "C" fn _start() -> ! {
     loop {
         let msg = match ipc::receive() {
             Ok(m) => m,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         let caller = ProcessId::new(msg.from);
         let mut reply = [0u8; 16];
 
         match msg.data[0] {
-            CMD_SURFACE_CREATE => {
-                match alloc_surface(msg.from) {
-                    Some((_idx, id)) => {
-                        reply[0] = RSP_OK;
-                        reply[1..5].copy_from_slice(&id.to_le_bytes());
-                        ipc::reply(caller, &reply[..5]).ok();
-                    }
-                    None => {
-                        ipc::reply(caller, &[RSP_OUT_OF_SURFACES]).ok();
-                    }
+            CMD_SURFACE_CREATE => match alloc_surface(msg.from) {
+                Some((_idx, id)) => {
+                    reply[0] = RSP_OK;
+                    reply[1..5].copy_from_slice(&id.to_le_bytes());
+                    ipc::reply(caller, &reply[..5]).ok();
                 }
-            }
+                None => {
+                    ipc::reply(caller, &[RSP_OUT_OF_SURFACES]).ok();
+                }
+            },
 
             CMD_SURFACE_DESTROY => {
                 let id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
@@ -733,7 +870,9 @@ pub extern "C" fn _start() -> ! {
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -741,7 +880,12 @@ pub extern "C" fn _start() -> ! {
                 let id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
                 match find_surface(id) {
                     Some(idx) => {
-                        let shm_handle = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+                        let shm_handle = u32::from_le_bytes([
+                            msg.data[5],
+                            msg.data[6],
+                            msg.data[7],
+                            msg.data[8],
+                        ]);
                         let width = u16::from_le_bytes([msg.data[9], msg.data[10]]);
                         let height = u16::from_le_bytes([msg.data[11], msg.data[12]]);
                         let stride = u16::from_le_bytes([msg.data[13], msg.data[14]]);
@@ -749,14 +893,21 @@ pub extern "C" fn _start() -> ! {
 
                         // Get physical address of the granted SHM capability
                         let mut cap_info = capabilities::CapabilityInfo {
-                            base_addr: 0, size: 0, permissions: 0, owner: 0, capability_id: 0,
+                            base_addr: 0,
+                            size: 0,
+                            permissions: 0,
+                            owner: 0,
+                            capability_id: 0,
                         };
-                        let cap_ok = capabilities::identify(shm_handle as u64, &mut cap_info).is_ok();
+                        let cap_ok =
+                            capabilities::identify(shm_handle as u64, &mut cap_info).is_ok();
                         let phys = cap_info.base_addr;
 
                         let pages = ((stride as u64 * height as u64) + 4095) / 4096;
                         let vaddr = unsafe { NEXT_SHM_VADDR };
-                        unsafe { NEXT_SHM_VADDR += pages * 4096; }
+                        unsafe {
+                            NEXT_SHM_VADDR += pages * 4096;
+                        }
 
                         let mut mapped = cap_ok;
                         if mapped {
@@ -766,7 +917,9 @@ pub extern "C" fn _start() -> ! {
                                     phys / 4096 + p,
                                     0x8000000000000007,
                                     shm_handle as u64,
-                                ).is_err() {
+                                )
+                                .is_err()
+                                {
                                     mapped = false;
                                     break;
                                 }
@@ -790,7 +943,9 @@ pub extern "C" fn _start() -> ! {
                             ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
                         }
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -799,15 +954,42 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            (*SURFACE_PTR.add(idx)).x = i32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-                            (*SURFACE_PTR.add(idx)).y = i32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
-                            (*SURFACE_PTR.add(idx)).display_w = u32::from_le_bytes([msg.data[13], msg.data[14], msg.data[15], msg.data[16]]);
-                            (*SURFACE_PTR.add(idx)).display_h = u32::from_le_bytes([msg.data[17], msg.data[18], msg.data[19], msg.data[20]]);
-                            (*SURFACE_PTR.add(idx)).z_order = i32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
+                            (*SURFACE_PTR.add(idx)).x = i32::from_le_bytes([
+                                msg.data[5],
+                                msg.data[6],
+                                msg.data[7],
+                                msg.data[8],
+                            ]);
+                            (*SURFACE_PTR.add(idx)).y = i32::from_le_bytes([
+                                msg.data[9],
+                                msg.data[10],
+                                msg.data[11],
+                                msg.data[12],
+                            ]);
+                            (*SURFACE_PTR.add(idx)).display_w = u32::from_le_bytes([
+                                msg.data[13],
+                                msg.data[14],
+                                msg.data[15],
+                                msg.data[16],
+                            ]);
+                            (*SURFACE_PTR.add(idx)).display_h = u32::from_le_bytes([
+                                msg.data[17],
+                                msg.data[18],
+                                msg.data[19],
+                                msg.data[20],
+                            ]);
+                            (*SURFACE_PTR.add(idx)).z_order = i32::from_le_bytes([
+                                msg.data[21],
+                                msg.data[22],
+                                msg.data[23],
+                                msg.data[24],
+                            ]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -815,10 +997,14 @@ pub extern "C" fn _start() -> ! {
                 let id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
                 match find_surface(id) {
                     Some(idx) => {
-                        unsafe { (*SURFACE_PTR.add(idx)).opacity = msg.data[5]; }
+                        unsafe {
+                            (*SURFACE_PTR.add(idx)).opacity = msg.data[5];
+                        }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -827,14 +1013,20 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            (*SURFACE_PTR.add(idx)).damage_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
-                            (*SURFACE_PTR.add(idx)).damage_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
-                            (*SURFACE_PTR.add(idx)).damage_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                            (*SURFACE_PTR.add(idx)).damage_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).damage_x =
+                                u16::from_le_bytes([msg.data[5], msg.data[6]]);
+                            (*SURFACE_PTR.add(idx)).damage_y =
+                                u16::from_le_bytes([msg.data[7], msg.data[8]]);
+                            (*SURFACE_PTR.add(idx)).damage_w =
+                                u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                            (*SURFACE_PTR.add(idx)).damage_h =
+                                u16::from_le_bytes([msg.data[11], msg.data[12]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -861,7 +1053,9 @@ pub extern "C" fn _start() -> ! {
                             }
                         }
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -870,14 +1064,20 @@ pub extern "C" fn _start() -> ! {
                 match find_surface(id) {
                     Some(idx) => {
                         unsafe {
-                            (*SURFACE_PTR.add(idx)).input_x = u16::from_le_bytes([msg.data[5], msg.data[6]]);
-                            (*SURFACE_PTR.add(idx)).input_y = u16::from_le_bytes([msg.data[7], msg.data[8]]);
-                            (*SURFACE_PTR.add(idx)).input_w = u16::from_le_bytes([msg.data[9], msg.data[10]]);
-                            (*SURFACE_PTR.add(idx)).input_h = u16::from_le_bytes([msg.data[11], msg.data[12]]);
+                            (*SURFACE_PTR.add(idx)).input_x =
+                                u16::from_le_bytes([msg.data[5], msg.data[6]]);
+                            (*SURFACE_PTR.add(idx)).input_y =
+                                u16::from_le_bytes([msg.data[7], msg.data[8]]);
+                            (*SURFACE_PTR.add(idx)).input_w =
+                                u16::from_le_bytes([msg.data[9], msg.data[10]]);
+                            (*SURFACE_PTR.add(idx)).input_h =
+                                u16::from_le_bytes([msg.data[11], msg.data[12]]);
                         }
                         ipc::reply(caller, &[RSP_OK]).ok();
                     }
-                    None => { ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[RSP_INVALID_SURFACE]).ok();
+                    }
                 }
             }
 
@@ -905,18 +1105,30 @@ pub extern "C" fn _start() -> ! {
                             let sy = (*SURFACE_PTR.add(i)).y;
                             let dw = (*SURFACE_PTR.add(i)).display_w;
                             let dh = (*SURFACE_PTR.add(i)).display_h;
-                            let sw = if dw > 0 { dw as i32 } else { (*SURFACE_PTR.add(i)).buf_width as i32 };
-                            let sh = if dh > 0 { dh as i32 } else { (*SURFACE_PTR.add(i)).buf_height as i32 };
-                            if (hx as i32) >= sx && (hx as i32) < sx + sw
-                                && (hy as i32) >= sy && (hy as i32) < sy + sh
+                            let sw = if dw > 0 {
+                                dw as i32
+                            } else {
+                                (*SURFACE_PTR.add(i)).buf_width as i32
+                            };
+                            let sh = if dh > 0 {
+                                dh as i32
+                            } else {
+                                (*SURFACE_PTR.add(i)).buf_height as i32
+                            };
+                            if (hx as i32) >= sx
+                                && (hx as i32) < sx + sw
+                                && (hy as i32) >= sy
+                                && (hy as i32) < sy + sh
                             {
-                                if hit_sid == 0 || (*SURFACE_PTR.add(i)).z_order > {
-                                    let prev = find_surface(hit_sid);
-                                    match prev {
-                                        Some(p) => (*SURFACE_PTR.add(p)).z_order,
-                                        None => i32::MIN,
+                                if hit_sid == 0
+                                    || (*SURFACE_PTR.add(i)).z_order > {
+                                        let prev = find_surface(hit_sid);
+                                        match prev {
+                                            Some(p) => (*SURFACE_PTR.add(p)).z_order,
+                                            None => i32::MIN,
+                                        }
                                     }
-                                } {
+                                {
                                     hit_sid = (*SURFACE_PTR.add(i)).id;
                                     hit_pid = (*SURFACE_PTR.add(i)).owner_pid;
                                 }
@@ -939,8 +1151,14 @@ pub extern "C" fn _start() -> ! {
             CMD_LIST_SURFACES => {
                 // [CMD, owner_pid:u64 LE] → [RSP_OK, count, sid1:u32, sid2:u32, ...]
                 let owner = u64::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                    msg.data[1],
+                    msg.data[2],
+                    msg.data[3],
+                    msg.data[4],
+                    msg.data[5],
+                    msg.data[6],
+                    msg.data[7],
+                    msg.data[8],
                 ]);
                 let mut reply_buf = [0u8; 62];
                 reply_buf[0] = RSP_OK;
@@ -951,7 +1169,9 @@ pub extern "C" fn _start() -> ! {
                         if (*SURFACE_PTR.add(i)).state != SurfaceState::Free
                             && (*SURFACE_PTR.add(i)).owner_pid == owner
                         {
-                            if off + 4 > reply_buf.len() { break; }
+                            if off + 4 > reply_buf.len() {
+                                break;
+                            }
                             let sid = (*SURFACE_PTR.add(i)).id;
                             reply_buf[off..off + 4].copy_from_slice(&sid.to_le_bytes());
                             off += 4;
@@ -973,5 +1193,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[COMPOSITOR] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

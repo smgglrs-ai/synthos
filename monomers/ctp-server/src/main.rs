@@ -11,8 +11,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, print, process, services};
 
 use fips203::ml_kem_768;
 use fips203::traits::{Encaps, SerDes};
@@ -23,21 +23,25 @@ use fips204::traits::{SerDes as DsaSerDes, Verifier};
 const MLDSA44_SIG_SIZE: usize = 2420;
 const MLDSA44_PUBKEY_SIZE: usize = 1312;
 
-use aes_gcm::{Aes256Gcm, KeyInit};
 use aes_gcm::aead::AeadInPlace;
+use aes_gcm::{Aes256Gcm, KeyInit};
 
 struct RdtscRng;
 
 impl rand_core::RngCore for RdtscRng {
     fn next_u32(&mut self) -> u32 {
         let lo: u32;
-        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") _); }
+        unsafe {
+            core::arch::asm!("rdtsc", out("eax") lo, out("edx") _);
+        }
         lo
     }
     fn next_u64(&mut self) -> u64 {
         let lo: u32;
         let hi: u32;
-        unsafe { core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi); }
+        unsafe {
+            core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi);
+        }
         (hi as u64) << 32 | lo as u64
     }
     fn fill_bytes(&mut self, dest: &mut [u8]) {
@@ -145,7 +149,9 @@ impl Connection {
 
     fn has_service(&self, name: &[u8]) -> bool {
         let name_len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-        if name_len == 0 { return false; }
+        if name_len == 0 {
+            return false;
+        }
         for i in 0..self.service_count as usize {
             let svc = &self.services[i];
             let svc_len = svc.iter().position(|&b| b == 0).unwrap_or(16);
@@ -161,7 +167,8 @@ const MAX_CONNECTIONS: usize = 4;
 static mut CONNECTIONS: [Connection; MAX_CONNECTIONS] = [Connection::empty(); MAX_CONNECTIONS];
 
 // Buffer for receiving ML-KEM encapsulation key (1184 bytes, one per connection)
-static mut EK_BUFFERS: [[u8; MLKEM768_EK_SIZE]; MAX_CONNECTIONS] = [[0; MLKEM768_EK_SIZE]; MAX_CONNECTIONS];
+static mut EK_BUFFERS: [[u8; MLKEM768_EK_SIZE]; MAX_CONNECTIONS] =
+    [[0; MLKEM768_EK_SIZE]; MAX_CONNECTIONS];
 static mut EK_RECEIVED: [usize; MAX_CONNECTIONS] = [0; MAX_CONNECTIONS];
 
 fn find_connection(pid: u64) -> Option<usize> {
@@ -189,13 +196,17 @@ fn alloc_connection(pid: u64) -> Option<usize> {
 }
 
 fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usize {
-    if payload.is_empty() { return 0; }
+    if payload.is_empty() {
+        return 0;
+    }
     let msg_type = payload[0];
 
     unsafe {
         match (CONNECTIONS[conn_idx].state, msg_type) {
             (ConnState::AwaitHello, CTRL_HELLO) => {
-                if payload.len() < 35 { return 0; }
+                if payload.len() < 35 {
+                    return 0;
+                }
                 let version = u16::from_le_bytes([payload[1], payload[2]]);
                 if version != CTP_VERSION {
                     reply[0] = CTRL_TOKEN_REJECT;
@@ -235,7 +246,8 @@ fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usiz
                     let message = &token_data[..token_body_len];
                     let sig_bytes = &token_data[token_body_len..token_body_len + MLDSA44_SIG_SIZE];
 
-                    static PUBKEY_BYTES: &[u8; MLDSA44_PUBKEY_SIZE] = include_bytes!("../token_verify.pub");
+                    static PUBKEY_BYTES: &[u8; MLDSA44_PUBKEY_SIZE] =
+                        include_bytes!("../token_verify.pub");
                     let pk = match ml_dsa_44::PublicKey::try_from_bytes(*PUBKEY_BYTES) {
                         Ok(pk) => pk,
                         Err(_) => {
@@ -263,19 +275,26 @@ fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usiz
                     print::str(b"[CTP] Token signature verified (ML-DSA-44)\n");
                 }
 
-                CONNECTIONS[conn_idx].subject.copy_from_slice(&token_data[0..MAX_TOKEN_SUBJECT]);
+                CONNECTIONS[conn_idx]
+                    .subject
+                    .copy_from_slice(&token_data[0..MAX_TOKEN_SUBJECT]);
                 CONNECTIONS[conn_idx].service_count = svc_count;
                 let svc_start = MAX_TOKEN_SUBJECT + 1;
                 for i in 0..svc_count as usize {
                     let off = svc_start + i * 16;
                     if off + 16 <= token_data.len() {
-                        CONNECTIONS[conn_idx].services[i].copy_from_slice(&token_data[off..off + 16]);
+                        CONNECTIONS[conn_idx].services[i]
+                            .copy_from_slice(&token_data[off..off + 16]);
                     }
                 }
 
                 CONNECTIONS[conn_idx].state = ConnState::Established;
 
-                let subj_len = CONNECTIONS[conn_idx].subject.iter().position(|&b| b == 0).unwrap_or(MAX_TOKEN_SUBJECT);
+                let subj_len = CONNECTIONS[conn_idx]
+                    .subject
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(MAX_TOKEN_SUBJECT);
                 print::str(b"[CTP] Session established: ");
                 process::debug_print(&CONNECTIONS[conn_idx].subject[..subj_len]).ok();
                 print::str(b" (");
@@ -303,7 +322,9 @@ fn handle_control(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usiz
 }
 
 fn handle_ipc(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usize {
-    if payload.is_empty() { return 0; }
+    if payload.is_empty() {
+        return 0;
+    }
     let msg_type = payload[0];
 
     unsafe {
@@ -316,7 +337,9 @@ fn handle_ipc(conn_idx: usize, payload: &[u8], reply: &mut [u8; 48]) -> usize {
         match msg_type {
             IPC_REQUEST => {
                 // payload: [type(1), target_service(16), ipc_data...]
-                if payload.len() < 17 { return 0; }
+                if payload.len() < 17 {
+                    return 0;
+                }
                 let target_svc = &payload[1..17];
                 let ipc_data = &payload[17..];
 
@@ -413,7 +436,10 @@ pub extern "C" fn _start() -> ! {
     loop {
         let msg = match ipc::receive() {
             Ok(m) => m,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         // TCP notification handler
@@ -422,29 +448,46 @@ pub extern "C" fn _start() -> ! {
                 // Drain TCP data
                 loop {
                     let slen = unsafe { TCP_STREAM_LEN };
-                    if slen >= TCP_BUF_SIZE - 48 { break; }
+                    if slen >= TCP_BUF_SIZE - 48 {
+                        break;
+                    }
                     if let Ok(r) = ipc::call(np, &[NET_CMD_TCP_READ, tcp_socket_idx]) {
-                        if r.data[0] != 0 || r.data[1] == 0 { break; }
+                        if r.data[0] != 0 || r.data[1] == 0 {
+                            break;
+                        }
                         let n = r.data[1] as usize;
                         let copy = n.min(TCP_BUF_SIZE - slen);
                         unsafe {
                             TCP_STREAM_BUF[slen..slen + copy].copy_from_slice(&r.data[2..2 + copy]);
                             TCP_STREAM_LEN += copy;
                         }
-                    } else { break; }
+                    } else {
+                        break;
+                    }
                 }
                 // Frame parsing: extract and process complete frames
                 loop {
                     let slen = unsafe { TCP_STREAM_LEN };
-                    if slen < 3 { break; }
-                    let frame_len = unsafe { u16::from_le_bytes([TCP_STREAM_BUF[0], TCP_STREAM_BUF[1]]) as usize };
+                    if slen < 3 {
+                        break;
+                    }
+                    let frame_len = unsafe {
+                        u16::from_le_bytes([TCP_STREAM_BUF[0], TCP_STREAM_BUF[1]]) as usize
+                    };
                     let total = 2 + frame_len;
-                    if slen < total { break; }
+                    if slen < total {
+                        break;
+                    }
                     let channel = unsafe { TCP_STREAM_BUF[2] };
                     let payload_len = frame_len - 1;
                     let conn_idx = match find_connection(0xFFFF_FFFF_FFFF_FFFE) {
                         Some(i) => i,
-                        None => match alloc_connection(0xFFFF_FFFF_FFFF_FFFE) { Some(i) => i, None => { break; } }
+                        None => match alloc_connection(0xFFFF_FFFF_FFFF_FFFE) {
+                            Some(i) => i,
+                            None => {
+                                break;
+                            }
+                        },
                     };
                     let mut rb = [0u8; 48];
                     let rl = unsafe {
@@ -452,17 +495,24 @@ pub extern "C" fn _start() -> ! {
                         match channel {
                             CHANNEL_CONTROL => handle_control(conn_idx, p, &mut rb),
                             CHANNEL_IPC => handle_ipc(conn_idx, p, &mut rb),
-                            _ => { rb[0] = 0xFF; 1 }
+                            _ => {
+                                rb[0] = 0xFF;
+                                1
+                            }
                         }
                     };
                     unsafe {
                         let rem = TCP_STREAM_LEN - total;
-                        for i in 0..rem { TCP_STREAM_BUF[i] = TCP_STREAM_BUF[total + i]; }
+                        for i in 0..rem {
+                            TCP_STREAM_BUF[i] = TCP_STREAM_BUF[total + i];
+                        }
                         TCP_STREAM_LEN = rem;
                     }
                     if rl > 0 {
                         let mut tr = [0u8; 54];
-                        tr[0] = NET_CMD_TCP_WRITE; tr[1] = tcp_socket_idx; tr[2] = (rl + 2) as u8;
+                        tr[0] = NET_CMD_TCP_WRITE;
+                        tr[1] = tcp_socket_idx;
+                        tr[2] = (rl + 2) as u8;
                         tr[3..5].copy_from_slice(&(rl as u16).to_le_bytes());
                         tr[5..5 + rl].copy_from_slice(&rb[..rl]);
                         ipc::call(np, &tr[..5 + rl]).ok();
@@ -473,8 +523,9 @@ pub extern "C" fn _start() -> ! {
             continue;
         }
 
-        unsafe { PENDING_MSG = Some(msg); }
-
+        unsafe {
+            PENDING_MSG = Some(msg);
+        }
 
         let msg = match unsafe { PENDING_MSG.take() } {
             Some(m) => m,
@@ -483,7 +534,10 @@ pub extern "C" fn _start() -> ! {
 
         let caller = ProcessId::new(msg.from);
         let len = (msg.len as usize).min(64);
-        if len < 2 { ipc::reply(caller, &[0xFF]).ok(); continue; }
+        if len < 2 {
+            ipc::reply(caller, &[0xFF]).ok();
+            continue;
+        }
 
         // Handle key exchange chunks (outside framing)
         if msg.data[0] == CTP_CMD_KEY_CHUNK {
@@ -519,7 +573,9 @@ pub extern "C" fn _start() -> ! {
                             let (ss, ct) = ek.try_encaps_with_rng(&mut RdtscRng).unwrap();
                             let ss_bytes = ss.into_bytes();
                             unsafe {
-                                CONNECTIONS[conn_id].shared_secret.copy_from_slice(&ss_bytes);
+                                CONNECTIONS[conn_id]
+                                    .shared_secret
+                                    .copy_from_slice(&ss_bytes);
                                 CONNECTIONS[conn_id].encrypted = true;
                             }
                             print::str(b"[CTP] Key exchange complete, sending ciphertext\n");
@@ -533,7 +589,8 @@ pub extern "C" fn _start() -> ! {
                                 ct_msg[0] = CTP_CMD_CT_CHUNK;
                                 ct_msg[1] = conn_id as u8;
                                 ct_msg[2..4].copy_from_slice(&(offset as u16).to_le_bytes());
-                                ct_msg[4..4 + chunk].copy_from_slice(&ct_bytes[offset..offset + chunk]);
+                                ct_msg[4..4 + chunk]
+                                    .copy_from_slice(&ct_bytes[offset..offset + chunk]);
                                 ipc::reply(caller, &ct_msg[..4 + chunk]).ok();
 
                                 // For subsequent chunks, wait for client's ACK
@@ -563,7 +620,10 @@ pub extern "C" fn _start() -> ! {
         if msg.data[0] == CTP_CMD_ENCRYPTED_FRAME {
             let conn_idx = match find_connection(msg.from) {
                 Some(i) => i,
-                None => { ipc::reply(caller, &[0xFF]).ok(); continue; }
+                None => {
+                    ipc::reply(caller, &[0xFF]).ok();
+                    continue;
+                }
             };
             let conn = unsafe { &mut CONNECTIONS[conn_idx] };
             if !conn.encrypted || conn.shared_secret == [0u8; 32] {
@@ -599,7 +659,10 @@ pub extern "C" fn _start() -> ! {
                     let reply_len = match channel {
                         CHANNEL_CONTROL => handle_control(conn_idx, payload, &mut reply),
                         CHANNEL_IPC => handle_ipc(conn_idx, payload, &mut reply),
-                        _ => { reply[0] = 0xFF; 1 }
+                        _ => {
+                            reply[0] = 0xFF;
+                            1
+                        }
                     };
 
                     // Encrypt reply
@@ -610,13 +673,16 @@ pub extern "C" fn _start() -> ! {
                         reply_nonce[..8].copy_from_slice(&conn.nonce_counter.to_le_bytes());
                         conn.nonce_counter += 1;
                         let nonce = aes_gcm::Nonce::from_slice(&reply_nonce);
-                        match cipher.encrypt_in_place_detached(nonce, &[], &mut reply[..reply_len]) {
+                        match cipher.encrypt_in_place_detached(nonce, &[], &mut reply[..reply_len])
+                        {
                             Ok(reply_tag) => {
                                 enc_reply[1..17].copy_from_slice(&reply_tag);
                                 enc_reply[17..17 + reply_len].copy_from_slice(&reply[..reply_len]);
                                 ipc::reply(caller, &enc_reply[..17 + reply_len]).ok();
                             }
-                            Err(_) => { ipc::reply(caller, &[0xFF]).ok(); }
+                            Err(_) => {
+                                ipc::reply(caller, &[0xFF]).ok();
+                            }
                         }
                     } else {
                         ipc::reply(caller, &[0x00]).ok();
@@ -648,7 +714,7 @@ pub extern "C" fn _start() -> ! {
                     ipc::reply(caller, &[0xFF]).ok();
                     continue;
                 }
-            }
+            },
         };
 
         let mut reply = [0u8; 48];
@@ -672,5 +738,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[CTP] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

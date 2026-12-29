@@ -371,11 +371,7 @@ pub fn alloc_area() -> Option<u64> {
         for i in 0..(PAGE_BYTES / 8) {
             core::ptr::write_volatile(dst.add(i), 0);
         }
-        core::ptr::copy_nonoverlapping(
-            (&raw const TEMPLATE) as *const u8,
-            base as *mut u8,
-            size,
-        );
+        core::ptr::copy_nonoverlapping((&raw const TEMPLATE) as *const u8, base as *mut u8, size);
     }
     AREAS_ALLOCATED.fetch_add(1, Ordering::Relaxed);
     Some(base)
@@ -437,7 +433,7 @@ pub fn perform_fp_switch(
         Some(area) => {
             unsafe { restore_area(area as usize) };
             RESTORE_COUNT.fetch_add(1, Ordering::Relaxed);
-        },
+        }
         // Unreachable: spawn refuses to register a process without
         // an area and migration allocates a fallback — but degrade
         // loudly (do NOT run the new process on the old owner's
@@ -447,7 +443,7 @@ pub fn perform_fp_switch(
             log_error!("FPU: process ");
             crate::kprint::print_u64(new_owner);
             log_error!(" has no area — FP state NOT restored\n\r");
-        },
+        }
     }
     crate::per_cpu::set_fp_owner(new_owner);
 }

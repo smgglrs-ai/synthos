@@ -204,7 +204,11 @@ impl VmaList {
     }
 
     pub fn add_compat(
-        &mut self, start: u64, end: u64, vma_type: VmaType, max_pages: u16,
+        &mut self,
+        start: u64,
+        end: u64,
+        vma_type: VmaType,
+        max_pages: u16,
     ) -> Result<(), &'static str> {
         if start >= end {
             return Err("invalid VMA range");
@@ -216,7 +220,6 @@ impl VmaList {
         }
     }
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -249,7 +252,12 @@ mod verification {
     fn verify_vma_capacity() {
         let mut list = VmaList::new();
         for i in 0..MAX_VMAS_PER_PROCESS {
-            let r = list.add(i as u64 * 0x10000, (i as u64 + 1) * 0x10000, VmaType::Anonymous, 4);
+            let r = list.add(
+                i as u64 * 0x10000,
+                (i as u64 + 1) * 0x10000,
+                VmaType::Anonymous,
+                4,
+            );
             assert!(r);
         }
         assert!(list.active_count() == MAX_VMAS_PER_PROCESS);

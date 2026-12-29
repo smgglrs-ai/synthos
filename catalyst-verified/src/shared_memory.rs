@@ -359,8 +359,8 @@ impl Default for ShmManager {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::memory::{PhysAddr, Permissions, MemoryRegion};
     use crate::capabilities::MemoryCapability;
+    use crate::memory::{MemoryRegion, Permissions, PhysAddr};
     use crate::types::ProcessId;
 
     /// SHM_CREATE: single-page region is fully covered by capability.
@@ -375,7 +375,12 @@ mod verification {
             PAGE_SIZE,
             Permissions::READ_WRITE,
         );
-        let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::READ_WRITE, phys_base);
+        let cap = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::READ_WRITE,
+            phys_base,
+        );
         assert!(cap.covers_address(PhysAddr::new(phys_base as usize)));
     }
 
@@ -391,7 +396,12 @@ mod verification {
             4 * PAGE_SIZE,
             Permissions::READ_WRITE,
         );
-        let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::READ_WRITE, phys_base);
+        let cap = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::READ_WRITE,
+            phys_base,
+        );
 
         assert!(cap.covers_address(PhysAddr::new(phys_base as usize)));
         assert!(cap.covers_address(PhysAddr::new(phys_base as usize + PAGE_SIZE)));
@@ -417,7 +427,10 @@ mod verification {
         match source.derive(derive_perms, target) {
             Some(derived) => {
                 // Derived permissions must be subset of source
-                assert!((derived.permissions.bits() & source_perms.bits()) == derived.permissions.bits());
+                assert!(
+                    (derived.permissions.bits() & source_perms.bits())
+                        == derived.permissions.bits()
+                );
                 // Derived must have the requested permissions
                 assert!(derived.permissions.bits() == derive_perms.bits());
                 // Region must be preserved
@@ -503,8 +516,17 @@ mod verification {
         let num_pages: usize = kani::any();
         kani::assume(num_pages >= 1 && num_pages <= 4);
 
-        let region = MemoryRegion::new(PhysAddr::new(base), num_pages * PAGE_SIZE, Permissions::READ_WRITE);
-        let source = MemoryCapability::new(region, ProcessId::new(1), Permissions::READ_WRITE, base as u64);
+        let region = MemoryRegion::new(
+            PhysAddr::new(base),
+            num_pages * PAGE_SIZE,
+            Permissions::READ_WRITE,
+        );
+        let source = MemoryCapability::new(
+            region,
+            ProcessId::new(1),
+            Permissions::READ_WRITE,
+            base as u64,
+        );
 
         if let Some(derived) = source.derive(Permissions::READ, ProcessId::new(2)) {
             assert!(derived.region.base.as_usize() == base);

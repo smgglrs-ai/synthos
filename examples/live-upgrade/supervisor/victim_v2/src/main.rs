@@ -53,8 +53,7 @@ fn blob_counter(data: &[u8; 64]) -> Option<u64> {
         return None;
     }
     Some(u64::from_le_bytes([
-        data[18], data[19], data[20], data[21],
-        data[22], data[23], data[24], data[25],
+        data[18], data[19], data[20], data[21], data[22], data[23], data[24], data[25],
     ]))
 }
 
@@ -71,7 +70,9 @@ pub extern "C" fn _start() -> ! {
         if msg.data[0] == CMD_RESTORE {
             match blob_counter(&msg.data) {
                 Some(counter) => {
-                    unsafe { COUNTER = counter; }
+                    unsafe {
+                        COUNTER = counter;
+                    }
                     let mut d = [0u8; 64];
                     d[0] = CMD_RESTORE;
                     d[1..9].copy_from_slice(&counter.to_le_bytes());

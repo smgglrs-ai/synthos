@@ -69,7 +69,10 @@ impl UntypedRegion {
 
     /// Read bytes from the region into a buffer.
     pub fn read_bytes(&self, offset: usize, buf: &mut [u8]) {
-        assert!(offset + buf.len() <= self.len, "UntypedRegion::read_bytes OOB");
+        assert!(
+            offset + buf.len() <= self.len,
+            "UntypedRegion::read_bytes OOB"
+        );
         for (i, b) in buf.iter_mut().enumerate() {
             *b = unsafe { core::ptr::read_volatile((self.base + offset + i) as *const u8) };
         }
@@ -77,7 +80,10 @@ impl UntypedRegion {
 
     /// Write bytes from a buffer into the region.
     pub fn write_bytes(&self, offset: usize, buf: &[u8]) {
-        assert!(offset + buf.len() <= self.len, "UntypedRegion::write_bytes OOB");
+        assert!(
+            offset + buf.len() <= self.len,
+            "UntypedRegion::write_bytes OOB"
+        );
         for (i, &b) in buf.iter().enumerate() {
             unsafe { core::ptr::write_volatile((self.base + offset + i) as *mut u8, b) };
         }

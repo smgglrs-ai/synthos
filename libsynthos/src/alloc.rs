@@ -180,7 +180,12 @@ impl SizeClassAllocator {
                 SizeClassPool::new(2048),
                 SizeClassPool::new(4096),
             ],
-            large_allocs: [const { LargeAlloc { vaddr: 0, num_pages: 0 } }; MAX_LARGE_ALLOCS],
+            large_allocs: [const {
+                LargeAlloc {
+                    vaddr: 0,
+                    num_pages: 0,
+                }
+            }; MAX_LARGE_ALLOCS],
             num_large: 0,
             cap_idx: 0,
             next_page_vaddr: HEAP_START,
@@ -242,9 +247,7 @@ pub fn heap_alloc(size: usize, align: usize) -> *mut u8 {
 
                 core::ptr::null_mut()
             }
-            None => {
-                alloc_large(effective_size)
-            }
+            None => alloc_large(effective_size),
         }
     }
 }
@@ -288,7 +291,8 @@ unsafe fn alloc_large(size: usize) -> *mut u8 {
             Ok(_) => {}
             Err(_) => {
                 for j in 0..i {
-                    let _ = memory::unmap_page((base_vaddr + j * PAGE_SIZE) as u64, ALLOCATOR.cap_idx);
+                    let _ =
+                        memory::unmap_page((base_vaddr + j * PAGE_SIZE) as u64, ALLOCATOR.cap_idx);
                 }
                 return core::ptr::null_mut();
             }

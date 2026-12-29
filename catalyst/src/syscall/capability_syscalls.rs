@@ -28,7 +28,9 @@ const MAX_CAPABILITIES_PER_PROCESS: u64 = crate::ipc::MAX_CAPABILITIES_PER_PROCE
 pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u64 {
     crate::serial_println!(
         "SYS_CAP_DERIVE: source_cap_idx={}, new_perms={:#x}, target_pid={}",
-        source_cap_idx, new_perms, target_pid
+        source_cap_idx,
+        new_perms,
+        target_pid
     );
 
     // Get current PID
@@ -44,7 +46,8 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
     if source_cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
         crate::serial_println!(
             "SYS_CAP_DERIVE: Invalid cap_idx {} (max {})",
-            source_cap_idx, MAX_CAPABILITIES_PER_PROCESS
+            source_cap_idx,
+            MAX_CAPABILITIES_PER_PROCESS
         );
         return ERR_INVALID_ARGUMENT;
     }
@@ -82,7 +85,8 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
         None => {
             crate::serial_println!(
                 "SYS_CAP_DERIVE: Cannot derive - permissions {:#x} exceed source permissions {:#x}",
-                new_perms, source_cap.permissions.bits()
+                new_perms,
+                source_cap.permissions.bits()
             );
             return ERR_PERMISSION_DENIED;
         }
@@ -121,7 +125,11 @@ pub fn sys_cap_derive(source_cap_idx: u64, new_perms: u64, target_pid: u64) -> u
 /// - Validates cap_idx bounds
 /// - Only owner can grant capabilities they possess
 pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
-    crate::serial_println!("SYS_CAP_GRANT: target_pid={}, cap_idx={}", target_pid, cap_idx);
+    crate::serial_println!(
+        "SYS_CAP_GRANT: target_pid={}, cap_idx={}",
+        target_pid,
+        cap_idx
+    );
 
     // Get current PID
     let granter = match crate::scheduler::current() {
@@ -151,7 +159,8 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
     if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
         crate::serial_println!(
             "SYS_CAP_GRANT: Invalid cap_idx {} (max {})",
-            cap_idx, MAX_CAPABILITIES_PER_PROCESS
+            cap_idx,
+            MAX_CAPABILITIES_PER_PROCESS
         );
         return ERR_INVALID_ARGUMENT;
     }
@@ -160,7 +169,10 @@ pub fn sys_cap_grant(target_pid: u64, cap_idx: u64) -> u64 {
     let source_cap = match crate::ipc::get_capability(granter, cap_idx as usize) {
         Ok(cap) => cap,
         Err(_) => {
-            crate::serial_println!("SYS_CAP_GRANT: Failed to get capability at index {}", cap_idx);
+            crate::serial_println!(
+                "SYS_CAP_GRANT: Failed to get capability at index {}",
+                cap_idx
+            );
             return ERR_INVALID_CAPABILITY;
         }
     };
@@ -217,7 +229,7 @@ pub fn sys_cap_revoke(cap_id: u64) -> u64 {
     match crate::ipc::revoke_capability(owner, cap_id) {
         Ok(()) => {
             crate::serial_println!("SYS_CAP_REVOKE: Successfully revoked capability {}", cap_id);
-            0  // Success
+            0 // Success
         }
         Err(_) => {
             crate::serial_println!("SYS_CAP_REVOKE: Failed to revoke capability {}", cap_id);
@@ -241,7 +253,11 @@ pub fn sys_cap_revoke(cap_id: u64) -> u64 {
 /// - Validates user pointer (non-null, aligned, in user address space)
 /// - Only returns info for capabilities owned by current process
 pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
-    crate::serial_println!("SYS_CAP_IDENTIFY: cap_idx={}, info_ptr={:#x}", cap_idx, info_ptr);
+    crate::serial_println!(
+        "SYS_CAP_IDENTIFY: cap_idx={}, info_ptr={:#x}",
+        cap_idx,
+        info_ptr
+    );
 
     // Validate user pointer
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
@@ -280,7 +296,8 @@ pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
     if cap_idx >= MAX_CAPABILITIES_PER_PROCESS {
         crate::serial_println!(
             "SYS_CAP_IDENTIFY: Invalid cap_idx {} (max {})",
-            cap_idx, MAX_CAPABILITIES_PER_PROCESS
+            cap_idx,
+            MAX_CAPABILITIES_PER_PROCESS
         );
         return ERR_INVALID_ARGUMENT;
     }
@@ -311,7 +328,7 @@ pub fn sys_cap_identify(cap_idx: u64, info_ptr: u64) -> u64 {
     }
 
     crate::serial_println!("SYS_CAP_IDENTIFY: Successfully returned capability info");
-    0  // Success
+    0 // Success
 }
 
 // ============================================================================
@@ -436,7 +453,7 @@ mod verification {
 
         let info_ptr: u64 = kani::any();
         kani::assume(info_ptr > 0 && info_ptr < 0x0000_8000_0000_0000);
-        kani::assume(info_ptr % 8 != 0);  // Misaligned
+        kani::assume(info_ptr % 8 != 0); // Misaligned
 
         let result = sys_cap_identify(cap_idx, info_ptr);
 
@@ -453,7 +470,7 @@ mod verification {
         kani::assume(cap_idx < MAX_CAPABILITIES_PER_PROCESS);
 
         let info_ptr: u64 = kani::any();
-        kani::assume(info_ptr >= 0x0000_8000_0000_0000);  // Kernel space
+        kani::assume(info_ptr >= 0x0000_8000_0000_0000); // Kernel space
 
         let result = sys_cap_identify(cap_idx, info_ptr);
 

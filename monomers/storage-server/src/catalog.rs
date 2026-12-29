@@ -5,8 +5,7 @@
 //! stored in leaf entries for collision resolution.
 
 use crate::blkio::BlockIO;
-use crate::format::{BTreeNodeHeader, BLOCK_SIZE,
-                    CATALOG_FLAG_INLINE, CATALOG_ENTRY_INLINE_MAX};
+use crate::format::{BTreeNodeHeader, BLOCK_SIZE, CATALOG_ENTRY_INLINE_MAX, CATALOG_FLAG_INLINE};
 
 const HEADER_SIZE: usize = core::mem::size_of::<BTreeNodeHeader>();
 
@@ -61,7 +60,8 @@ impl CatalogEntry {
         off += 8;
         buf[off] = self.name_len;
         off += 1;
-        buf[off..off + self.name_len as usize].copy_from_slice(&self.name[..self.name_len as usize]);
+        buf[off..off + self.name_len as usize]
+            .copy_from_slice(&self.name[..self.name_len as usize]);
         off += self.name_len as usize;
         buf[off..off + 2].copy_from_slice(&self.flags.to_le_bytes());
         off += 2;
@@ -92,7 +92,8 @@ impl CatalogEntry {
         if off + entry.name_len as usize > buf.len() {
             return None;
         }
-        entry.name[..entry.name_len as usize].copy_from_slice(&buf[off..off + entry.name_len as usize]);
+        entry.name[..entry.name_len as usize]
+            .copy_from_slice(&buf[off..off + entry.name_len as usize]);
         off += entry.name_len as usize;
         entry.flags = u16::from_le_bytes(buf[off..off + 2].try_into().ok()?);
         off += 2;
@@ -121,13 +122,15 @@ impl CatalogEntry {
 /// Writes: count(1) + [name_len(1) + name(N)]...
 /// Returns the number of bytes written.
 pub fn list_prefix_into(
-    bio: &BlockIO, root_lba: u64, prefix: &[u8], skip: u8, buf: &mut [u8],
+    bio: &BlockIO,
+    root_lba: u64,
+    prefix: &[u8],
+    skip: u8,
+    buf: &mut [u8],
 ) -> Result<usize, &'static str> {
     bio.read_block(root_lba)?;
 
-    let header = unsafe {
-        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-    };
+    let header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
     if !header.is_valid() {
         return Err("corrupt B-tree node");
     }
@@ -138,13 +141,14 @@ pub fn list_prefix_into(
     let mut write_off = 1usize; // leave byte 0 for count
 
     for _ in 0..header.count {
-        let entry_buf = unsafe {
-            core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
-        };
+        let entry_buf =
+            unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off) };
         match CatalogEntry::read_from(entry_buf) {
             Some((entry, consumed)) => {
                 let name = &entry.name[..entry.name_len as usize];
-                if prefix.is_empty() || (name.len() >= prefix.len() && &name[..prefix.len()] == prefix) {
+                if prefix.is_empty()
+                    || (name.len() >= prefix.len() && &name[..prefix.len()] == prefix)
+                {
                     if skipped < skip {
                         skipped += 1;
                     } else if write_off + 1 + entry.name_len as usize <= buf.len() {
@@ -179,16 +183,18 @@ pub fn name_hash(name: &[u8]) -> u64 {
 
 /// Look up a file by name in the catalog B-tree.
 /// Returns the catalog entry if found.
-pub fn lookup(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<CatalogEntry>, &'static str> {
+pub fn lookup(
+    bio: &BlockIO,
+    root_lba: u64,
+    name: &[u8],
+) -> Result<Option<CatalogEntry>, &'static str> {
     let target_hash = name_hash(name);
     let mut current_lba = root_lba;
 
     loop {
         bio.read_block(current_lba)?;
 
-        let header = unsafe {
-            core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-        };
+        let header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
 
         if !header.is_valid() {
             return Err("corrupt B-tree node");
@@ -198,9 +204,8 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
             // Leaf node — scan entries
             let mut off = HEADER_SIZE;
             for _ in 0..header.count {
-                let buf = unsafe {
-                    core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
-                };
+                let buf =
+                    unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off) };
                 match CatalogEntry::read_from(buf) {
                     Some((entry, consumed)) => {
                         if entry.name_hash == target_hash
@@ -248,14 +253,16 @@ pub fn lookup(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
 
 /// Remove a file from the catalog B-tree leaf by name.
 /// Returns the removed entry if found (caller needs the hash for blob GC).
-pub fn remove(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<CatalogEntry>, &'static str> {
+pub fn remove(
+    bio: &BlockIO,
+    root_lba: u64,
+    name: &[u8],
+) -> Result<Option<CatalogEntry>, &'static str> {
     let target_hash = name_hash(name);
 
     bio.read_block(root_lba)?;
 
-    let mut header = unsafe {
-        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-    };
+    let mut header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
 
     if !header.is_valid() || header.level != 0 {
         return Err("can only remove from leaf");
@@ -263,9 +270,7 @@ pub fn remove(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
 
     let mut off = HEADER_SIZE;
     for i in 0..header.count as usize {
-        let buf = unsafe {
-            core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
-        };
+        let buf = unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off) };
         match CatalogEntry::read_from(buf) {
             Some((entry, consumed)) => {
                 if entry.name_hash == target_hash
@@ -300,11 +305,7 @@ pub fn remove(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
                     }
                     // Zero the freed tail
                     unsafe {
-                        core::ptr::write_bytes(
-                            bio.io_buf_mut().add(off + shift_len),
-                            0,
-                            consumed,
-                        );
+                        core::ptr::write_bytes(bio.io_buf_mut().add(off + shift_len), 0, consumed);
                     }
 
                     header.count -= 1;
@@ -329,9 +330,7 @@ pub fn remove(bio: &BlockIO, root_lba: u64, name: &[u8]) -> Result<Option<Catalo
 pub fn insert(bio: &BlockIO, root_lba: u64, entry: &CatalogEntry) -> Result<(), &'static str> {
     bio.read_block(root_lba)?;
 
-    let mut header = unsafe {
-        core::ptr::read(bio.io_buf() as *const BTreeNodeHeader)
-    };
+    let mut header = unsafe { core::ptr::read(bio.io_buf() as *const BTreeNodeHeader) };
 
     if !header.is_valid() || header.level != 0 {
         return Err("can only insert into leaf");
@@ -343,9 +342,7 @@ pub fn insert(bio: &BlockIO, root_lba: u64, entry: &CatalogEntry) -> Result<(), 
     let mut found_spot = false;
 
     for _ in 0..header.count {
-        let buf = unsafe {
-            core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off)
-        };
+        let buf = unsafe { core::slice::from_raw_parts(bio.io_buf().add(off), BLOCK_SIZE - off) };
         match CatalogEntry::read_from(buf) {
             Some((existing, consumed)) => {
                 if !found_spot && entry.name_hash <= existing.name_hash {
@@ -380,9 +377,8 @@ pub fn insert(bio: &BlockIO, root_lba: u64, entry: &CatalogEntry) -> Result<(), 
     }
 
     // Write entry
-    let buf = unsafe {
-        core::slice::from_raw_parts_mut(bio.io_buf_mut().add(insert_at), entry_size)
-    };
+    let buf =
+        unsafe { core::slice::from_raw_parts_mut(bio.io_buf_mut().add(insert_at), entry_size) };
     entry.write_to(buf);
 
     // Update header

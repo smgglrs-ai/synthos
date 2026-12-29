@@ -22,10 +22,16 @@ pub fn register(name: &[u8]) -> Result<(), SyscallError> {
             INFO_REGISTER_SERVICE,
             name.as_ptr() as u64,
             name.len() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 pub fn lookup(name: &[u8]) -> Result<u64, SyscallError> {
@@ -35,10 +41,16 @@ pub fn lookup(name: &[u8]) -> Result<u64, SyscallError> {
             INFO_LOOKUP_SERVICE,
             name.as_ptr() as u64,
             name.len() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
-    if ret < 0xFFFF_FFFF_FFFF_FFF0 { Ok(ret) } else { Err(SyscallError::from_code(ret)) }
+    if ret < 0xFFFF_FFFF_FFFF_FFF0 {
+        Ok(ret)
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 /// Transfer ownership of a registered service name to a new PID
@@ -60,10 +72,15 @@ pub fn transfer(name: &[u8], new_pid: u64) -> Result<(), SyscallError> {
             name.as_ptr() as u64,
             name.len() as u64,
             new_pid,
-            0, 0,
+            0,
+            0,
         )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 /// Stage a SIGNED kernel .poly image for the next cell rotation
@@ -84,10 +101,16 @@ pub fn stage_cell_image(data: &[u8]) -> Result<(), SyscallError> {
             INFO_STAGE_CELL_IMAGE,
             data.as_ptr() as u64,
             data.len() as u64,
-            0, 0, 0,
+            0,
+            0,
+            0,
         )
     };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 /// Migrate a process out of cell 0 into the shared migration
@@ -103,15 +126,12 @@ pub fn stage_cell_image(data: &[u8]) -> Result<(), SyscallError> {
 /// no saved context (never blocked), or the caller is not
 /// running on the authority cell.
 pub fn migrate_process(pid: u64) -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(
-            SYS_GET_INFO,
-            INFO_MIGRATE_PROCESS,
-            pid,
-            0, 0, 0, 0,
-        )
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_MIGRATE_PROCESS, pid, 0, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 /// Rotate cell 1 onto the previously staged (patched) kernel
@@ -123,14 +143,12 @@ pub fn migrate_process(pid: u64) -> Result<(), SyscallError> {
 /// Returns error if no image is staged or the rotation fails
 /// (no quiesce ack / replacement never comes online).
 pub fn rotate_cell() -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(
-            SYS_GET_INFO,
-            INFO_ROTATE_CELL,
-            0, 0, 0, 0, 0,
-        )
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_ROTATE_CELL, 0, 0, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }
 
 /// Register the caller as the live-patch control-plane authority
@@ -143,12 +161,11 @@ pub fn rotate_cell() -> Result<(), SyscallError> {
 /// Returns error if another process already holds the authority
 /// (fail-closed: the incumbent keeps it).
 pub fn register_patch_authority() -> Result<(), SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(
-            SYS_GET_INFO,
-            INFO_REGISTER_PATCH_AUTHORITY,
-            0, 0, 0, 0, 0,
-        )
-    };
-    if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+    let ret =
+        unsafe { syscall::invoke(SYS_GET_INFO, INFO_REGISTER_PATCH_AUTHORITY, 0, 0, 0, 0, 0) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::from_code(ret))
+    }
 }

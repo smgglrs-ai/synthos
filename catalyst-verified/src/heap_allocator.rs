@@ -12,7 +12,6 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
@@ -21,7 +20,6 @@ mod consts {
     pub const MAX_HEAP_PAGES: usize = 64;
     pub const MAX_HEAP_SIZE: usize = 64 * 4096;
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -188,7 +186,6 @@ impl BumpAllocator {
     }
 }
 
-
 #[allow(dead_code)]
 #[cfg(kani)]
 mod verification {
@@ -250,7 +247,10 @@ mod verification {
     fn verify_null_on_zero_size() {
         let mut alloc = BumpAllocator::new();
         alloc.init();
-        assert!(alloc.alloc(0, 1).is_none(), "zero-size allocation must return None");
+        assert!(
+            alloc.alloc(0, 1).is_none(),
+            "zero-size allocation must return None"
+        );
     }
 
     #[kani::proof]

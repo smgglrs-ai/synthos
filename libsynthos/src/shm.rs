@@ -29,7 +29,13 @@ struct ShmAttachment {
 
 impl ShmAttachment {
     const fn empty() -> Self {
-        ShmAttachment { handle: 0, vaddr: 0, num_pages: 0, cap_idx: 0, active: false }
+        ShmAttachment {
+            handle: 0,
+            vaddr: 0,
+            num_pages: 0,
+            cap_idx: 0,
+            active: false,
+        }
     }
 }
 
@@ -73,7 +79,10 @@ pub fn shm_attach(handle: u32, perms: u8) -> Result<*mut u8, SyscallError> {
     req[0] = CMD_ATTACH;
     req[1] = perms;
     let hb = handle.to_le_bytes();
-    req[4] = hb[0]; req[5] = hb[1]; req[6] = hb[2]; req[7] = hb[3];
+    req[4] = hb[0];
+    req[5] = hb[1];
+    req[6] = hb[2];
+    req[7] = hb[3];
 
     let reply = rpc(server, &req)?;
     if reply.data[0] != 0 {
@@ -82,9 +91,8 @@ pub fn shm_attach(handle: u32, perms: u8) -> Result<*mut u8, SyscallError> {
 
     let num_pages = reply.data[1] as usize;
     let cap_idx = reply.data[2] as usize;
-    let phys_page = u32::from_le_bytes([
-        reply.data[4], reply.data[5], reply.data[6], reply.data[7],
-    ]);
+    let phys_page =
+        u32::from_le_bytes([reply.data[4], reply.data[5], reply.data[6], reply.data[7]]);
 
     let vaddr = unsafe { NEXT_SHM_VADDR };
     let flags: u64 = 0x8000_0000_0000_0007;
@@ -99,7 +107,13 @@ pub fn shm_attach(handle: u32, perms: u8) -> Result<*mut u8, SyscallError> {
         NEXT_SHM_VADDR += num_pages * PAGE_SIZE;
         for slot in ATTACHMENTS.iter_mut() {
             if !slot.active {
-                *slot = ShmAttachment { handle, vaddr, num_pages, cap_idx, active: true };
+                *slot = ShmAttachment {
+                    handle,
+                    vaddr,
+                    num_pages,
+                    cap_idx,
+                    active: true,
+                };
                 break;
             }
         }
@@ -129,9 +143,14 @@ pub fn shm_detach(handle: u32) -> Result<(), SyscallError> {
     let mut req = [0u8; 8];
     req[0] = CMD_DETACH;
     let hb = handle.to_le_bytes();
-    req[4] = hb[0]; req[5] = hb[1]; req[6] = hb[2]; req[7] = hb[3];
+    req[4] = hb[0];
+    req[5] = hb[1];
+    req[6] = hb[2];
+    req[7] = hb[3];
     let reply = rpc(server, &req)?;
-    if reply.data[0] != 0 { return Err(SyscallError::OutOfResources); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::OutOfResources);
+    }
     Ok(())
 }
 
@@ -140,8 +159,13 @@ pub fn shm_destroy(handle: u32) -> Result<(), SyscallError> {
     let mut req = [0u8; 8];
     req[0] = CMD_DESTROY;
     let hb = handle.to_le_bytes();
-    req[4] = hb[0]; req[5] = hb[1]; req[6] = hb[2]; req[7] = hb[3];
+    req[4] = hb[0];
+    req[5] = hb[1];
+    req[6] = hb[2];
+    req[7] = hb[3];
     let reply = rpc(server, &req)?;
-    if reply.data[0] != 0 { return Err(SyscallError::OutOfResources); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::OutOfResources);
+    }
     Ok(())
 }

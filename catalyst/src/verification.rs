@@ -108,11 +108,7 @@ fn verify_ipc_shared_memory_page_alignment() {
     // IPC allocates exactly one page for shared memory
     let size = PAGE_SIZE;
 
-    let region = MemoryRegion::new(
-        PhysAddr::new(base_addr),
-        size,
-        Permissions::READ_WRITE,
-    );
+    let region = MemoryRegion::new(PhysAddr::new(base_addr), size, Permissions::READ_WRITE);
 
     // Property: Base address is page-aligned
     assert!(region.base.as_usize() % PAGE_SIZE == 0);
@@ -133,16 +129,14 @@ fn verify_ipc_shared_memory_page_alignment() {
 /// - Derived permissions are subset of parent permissions
 #[kani::proof]
 fn verify_ipc_capability_permissions() {
-    use catalyst_verified::{MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE};
+    use catalyst_verified::{
+        MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE,
+    };
 
     let sender = ProcessId::new(1);
     let receiver = ProcessId::new(2);
 
-    let region = MemoryRegion::new(
-        PhysAddr::new(0x1000),
-        PAGE_SIZE,
-        Permissions::READ_WRITE,
-    );
+    let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::READ_WRITE);
 
     // Sender capability (full permissions)
     let sender_cap = MemoryCapability::new(
@@ -218,10 +212,10 @@ fn verify_timer_interrupt_scheduler_atomicity() {
 
     // Property: State value is well-defined
     assert!(
-        process_state == ProcessState::Runnable ||
-        process_state == ProcessState::Running ||
-        process_state == ProcessState::Blocked ||
-        process_state == ProcessState::Dead
+        process_state == ProcessState::Runnable
+            || process_state == ProcessState::Running
+            || process_state == ProcessState::Blocked
+            || process_state == ProcessState::Dead
     );
 
     // Property: State helper methods are consistent
@@ -315,7 +309,9 @@ fn verify_paging_capability_permission_mapping() {
 /// 4. Capability IDs are preserved through the workflow
 #[kani::proof]
 fn verify_end_to_end_shared_memory_workflow() {
-    use catalyst_verified::{MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE};
+    use catalyst_verified::{
+        MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE,
+    };
 
     let sender = ProcessId::new(1);
     let receiver = ProcessId::new(2);
@@ -329,11 +325,7 @@ fn verify_end_to_end_shared_memory_workflow() {
     let phys_addr = PhysAddr::new(frame_addr);
 
     // Step 2: IPC creates memory region
-    let region = MemoryRegion::new(
-        phys_addr,
-        PAGE_SIZE,
-        Permissions::READ_WRITE,
-    );
+    let region = MemoryRegion::new(phys_addr, PAGE_SIZE, Permissions::READ_WRITE);
 
     // Property: Region base matches allocated frame
     assert!(region.base.as_usize() == frame_addr);
@@ -343,12 +335,7 @@ fn verify_end_to_end_shared_memory_workflow() {
     let cap_id: u64 = kani::any();
     kani::assume(cap_id > 0 && cap_id <= 1000);
 
-    let sender_cap = MemoryCapability::new(
-        region,
-        sender,
-        Permissions::READ_WRITE,
-        cap_id,
-    );
+    let sender_cap = MemoryCapability::new(region, sender, Permissions::READ_WRITE, cap_id);
 
     // Step 4: IPC derives receiver capability
     if let Some(receiver_cap) = sender_cap.derive(Permissions::READ, receiver) {
@@ -462,25 +449,18 @@ fn verify_end_to_end_multi_page_allocation_safety() {
 /// multiple levels of capability derivation.
 #[kani::proof]
 fn verify_end_to_end_capability_derivation_chain() {
-    use catalyst_verified::{MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE};
+    use catalyst_verified::{
+        MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE,
+    };
 
     // Original capability with full permissions
     let owner = ProcessId::new(1);
     let delegate1 = ProcessId::new(2);
     let delegate2 = ProcessId::new(3);
 
-    let region = MemoryRegion::new(
-        PhysAddr::new(0x1000),
-        PAGE_SIZE,
-        Permissions::READ_WRITE,
-    );
+    let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::READ_WRITE);
 
-    let root_cap = MemoryCapability::new(
-        region,
-        owner,
-        Permissions::READ_WRITE,
-        1,
-    );
+    let root_cap = MemoryCapability::new(region, owner, Permissions::READ_WRITE, 1);
 
     // First derivation: READ_WRITE → READ
     if let Some(child_cap) = root_cap.derive(Permissions::READ, delegate1) {
@@ -674,14 +654,14 @@ fn verify_interrupt_handler_memory_access_bounds() {
 
     // Assume interrupt handler only accesses kernel regions
     kani::assume(
-        (access_addr >= KERNEL_CODE_START && access_addr < KERNEL_CODE_END) ||
-        (access_addr >= KERNEL_DATA_START && access_addr < KERNEL_DATA_END)
+        (access_addr >= KERNEL_CODE_START && access_addr < KERNEL_CODE_END)
+            || (access_addr >= KERNEL_DATA_START && access_addr < KERNEL_DATA_END),
     );
 
     // Property: Access is within kernel bounds
     assert!(
-        (access_addr >= KERNEL_CODE_START && access_addr < KERNEL_CODE_END) ||
-        (access_addr >= KERNEL_DATA_START && access_addr < KERNEL_DATA_END)
+        (access_addr >= KERNEL_CODE_START && access_addr < KERNEL_CODE_END)
+            || (access_addr >= KERNEL_DATA_START && access_addr < KERNEL_DATA_END)
     );
 
     // Property: Access is not in null page (< 4KB)
@@ -752,9 +732,9 @@ fn verify_ipc_error_queue_overflow() {
 /// Verifies that when all frames are allocated, the allocator returns
 /// None rather than panicking or returning invalid addresses.
 #[kani::proof]
-#[kani::unwind(5)]  // TEST_FRAMES (4) + 1 for safety
+#[kani::unwind(5)] // TEST_FRAMES (4) + 1 for safety
 fn verify_memory_error_out_of_memory() {
-    use catalyst_verified::{PageFrameAllocator, PageFrame, PAGE_SIZE};
+    use catalyst_verified::{PageFrame, PageFrameAllocator, PAGE_SIZE};
 
     // Small allocator for tractability (4 frames)
     const TEST_FRAMES: usize = 4;
@@ -777,9 +757,9 @@ fn verify_memory_error_out_of_memory() {
 ///
 /// Verifies that freeing the same frame twice is detected and handled safely.
 #[kani::proof]
-#[kani::unwind(17)]  // 16 frames + 1 for safety
+#[kani::unwind(17)] // 16 frames + 1 for safety
 fn verify_memory_error_double_free() {
-    use catalyst_verified::{PageFrameAllocator, PageFrame, PAGE_SIZE};
+    use catalyst_verified::{PageFrame, PageFrameAllocator, PAGE_SIZE};
 
     let mut allocator = PageFrameAllocator::new(16);
 
@@ -840,7 +820,9 @@ fn verify_paging_error_invalid_virtual_address() {
 /// capability permissions is rejected.
 #[kani::proof]
 fn verify_paging_error_permission_violation() {
-    use catalyst_verified::{MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE};
+    use catalyst_verified::{
+        MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE,
+    };
 
     let owner = ProcessId::new(1);
     let region = MemoryRegion::new(
@@ -866,7 +848,7 @@ fn verify_paging_error_permission_violation() {
 /// Verifies that fragmentation (alternating alloc/free pattern) doesn't
 /// cause the allocator to lose track of available frames.
 #[kani::proof]
-#[kani::unwind(5)]  // TEST_FRAMES (4) + 1 for safety
+#[kani::unwind(5)] // TEST_FRAMES (4) + 1 for safety
 fn verify_memory_error_fragmentation() {
     use catalyst_verified::PageFrameAllocator;
 
@@ -1012,7 +994,7 @@ fn verify_paging_error_virtual_address_overflow() {
 /// or corrupt message queues.
 #[kani::proof]
 fn verify_ipc_error_send_to_self() {
-    use catalyst_verified::{ProcessId, Message, Capability};
+    use catalyst_verified::{Capability, Message, ProcessId};
 
     let self_pid = ProcessId::new(1);
 
@@ -1066,7 +1048,10 @@ fn verify_ipc_error_revocation_during_inflight() {
     assert!(result.is_err());
 
     // Property: Error type is CapabilityNotFound (revoked)
-    assert!(matches!(result, Err(crate::ipc::IpcError::CapabilityNotFound)));
+    assert!(matches!(
+        result,
+        Err(crate::ipc::IpcError::CapabilityNotFound)
+    ));
 }
 
 /// Property: IPC handles cascading message queue failures
@@ -1333,9 +1318,9 @@ fn verify_edge_case_quantum_zero() {
 #[kani::proof]
 fn verify_exception_division_by_zero() {
     let dividend: u32 = kani::any();
-    kani::assume(dividend < 65536);  // Constrain to u16 range for tractability
+    kani::assume(dividend < 65536); // Constrain to u16 range for tractability
     let divisor: u32 = kani::any();
-    kani::assume(divisor < 65536);   // Reduces state space from 2^64 to 2^32
+    kani::assume(divisor < 65536); // Reduces state space from 2^64 to 2^32
 
     // Property: Division by zero is undefined
     if divisor == 0 {
@@ -1419,7 +1404,7 @@ fn verify_exception_stack_overflow_detection() {
 fn verify_end_to_end_syscall_ipc_workflow() {
     use crate::ipc::IpcSystem;
     use catalyst_verified::ProcessState;
-    use catalyst_verified::{ProcessId, Message};
+    use catalyst_verified::{Message, ProcessId};
 
     // === STEP 1: User process in Ring 3 ===
     let user_pid = ProcessId::new(1);

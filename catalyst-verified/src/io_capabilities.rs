@@ -14,14 +14,12 @@ use vstd::array::ArrayAdditionalSpecFns;
 
 use crate::types::ProcessId;
 
-
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
     pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
     pub const MAX_PROCESSES: usize = 256;
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -249,7 +247,12 @@ proof fn lemma_grant_failure_noop(
 
 impl IoCapabilityTable {
     /// Grant an I/O port range to a process (ProcessId API).
-    pub fn grant_pid(&mut self, pid: ProcessId, port_start: u16, port_end: u16) -> Result<(), IoCapError> {
+    pub fn grant_pid(
+        &mut self,
+        pid: ProcessId,
+        port_start: u16,
+        port_end: u16,
+    ) -> Result<(), IoCapError> {
         let idx = pid.as_u64() as usize;
         if idx >= MAX_PROCESSES {
             return Err(IoCapError::ProcessNotFound);
@@ -274,7 +277,12 @@ impl IoCapabilityTable {
     }
 
     /// Validate I/O access (ProcessId API, returns Result).
-    pub fn validate_io_access_pid(&self, pid: ProcessId, port: u64, size: u64) -> Result<(), IoCapError> {
+    pub fn validate_io_access_pid(
+        &self,
+        pid: ProcessId,
+        port: u64,
+        size: u64,
+    ) -> Result<(), IoCapError> {
         let idx = pid.as_u64() as usize;
         if idx >= MAX_PROCESSES {
             return Err(IoCapError::ProcessNotFound);
@@ -292,7 +300,6 @@ impl Default for IoCapabilityTable {
         Self::new()
     }
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -337,7 +344,10 @@ mod verification {
         let pid1 = ProcessId::new(1);
         let pid2 = ProcessId::new(2);
         let _ = table.grant_pid(pid1, 0x3F8, 0x3FF);
-        assert!(!table.has_capability_pid(pid2, 0x3F8), "other process must not have access");
+        assert!(
+            !table.has_capability_pid(pid2, 0x3F8),
+            "other process must not have access"
+        );
     }
 
     #[kani::proof]

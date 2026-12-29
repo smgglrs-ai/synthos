@@ -91,9 +91,7 @@ impl CellProtocolState {
 /// same code structure as before: send/receive/mint take no
 /// other lock while holding it).
 fn state() -> &'static mut CellProtocolState {
-    unsafe {
-        &mut *(crate::shared_region::channels_state_ptr() as *mut CellProtocolState)
-    }
+    unsafe { &mut *(crate::shared_region::channels_state_ptr() as *mut CellProtocolState) }
 }
 
 /// Initialize the shared protocol state (BSP, once, after
@@ -289,13 +287,19 @@ pub fn replay_carried() -> usize {
     let mut replayed = 0usize;
     unsafe {
         for i in 0..CARRIED_COUNT {
-            let Some((ch, msg)) = CARRIED[i] else { continue };
+            let Some((ch, msg)) = CARRIED[i] else {
+                continue;
+            };
             if ch >= st.caps.len() || !st.caps[ch].valid {
                 continue; // channel not re-minted: drop (the re-mint defines the epoch's topology)
             }
             let sender = st.caps[ch].sender_cell as usize;
             let seq = st.next_seq[sender];
-            let fresh = CellMessage { kind: msg.kind, seq, payload: msg.payload };
+            let fresh = CellMessage {
+                kind: msg.kind,
+                seq,
+                payload: msg.payload,
+            };
             if st.rings[ch].enqueue(fresh) {
                 st.next_seq[sender] = seq + 1;
                 replayed += 1;
@@ -328,13 +332,25 @@ mod verification {
         // authority check passes.
         // Build a state with minted caps and an occupied ring.
         let mut st = CellProtocolState::new();
-        st.caps[0] = ChannelCap { valid: true, sender_cell: 0, receiver_cell: 1 };
-        st.caps[1] = ChannelCap { valid: true, sender_cell: 1, receiver_cell: 0 };
+        st.caps[0] = ChannelCap {
+            valid: true,
+            sender_cell: 0,
+            receiver_cell: 1,
+        };
+        st.caps[1] = ChannelCap {
+            valid: true,
+            sender_cell: 1,
+            receiver_cell: 0,
+        };
         st.next_seq[0] = 42;
         st.next_seq[1] = 7;
         // One in-flight message on the replies channel (the
         // drain-proof shape: sent by cell 1, not yet received).
-        let inflight = CellMessage { kind: KIND_ECHO, seq: 7, payload: 0x0D2A_1E12 };
+        let inflight = CellMessage {
+            kind: KIND_ECHO,
+            seq: 7,
+            payload: 0x0D2A_1E12,
+        };
         assert!(st.rings[CH_REPLIES].enqueue(inflight));
 
         // The reset body (mirrors reset_channels' locked section,
@@ -357,7 +373,11 @@ mod verification {
             }
         }
         for ch in 0..st.caps.len() {
-            st.caps[ch] = ChannelCap { valid: false, sender_cell: 0, receiver_cell: 0 };
+            st.caps[ch] = ChannelCap {
+                valid: false,
+                sender_cell: 0,
+                receiver_cell: 0,
+            };
             st.rings[ch] = CellRing::new();
         }
         for c in 0..crate::cells::MAX_CELLS {
@@ -376,16 +396,26 @@ mod verification {
 
         // The replay body (mirrors replay_carried's locked
         // section) after re-minting the same topology.
-        st.caps[CH_REPLIES] = ChannelCap { valid: true, sender_cell: 1, receiver_cell: 0 };
+        st.caps[CH_REPLIES] = ChannelCap {
+            valid: true,
+            sender_cell: 1,
+            receiver_cell: 0,
+        };
         let mut replayed = 0usize;
         for i in 0..carried_count {
-            let Some((ch, msg)) = carried[i] else { continue };
+            let Some((ch, msg)) = carried[i] else {
+                continue;
+            };
             if ch >= st.caps.len() || !st.caps[ch].valid {
                 continue;
             }
             let sender = st.caps[ch].sender_cell as usize;
             let seq = st.next_seq[sender];
-            let fresh = CellMessage { kind: msg.kind, seq, payload: msg.payload };
+            let fresh = CellMessage {
+                kind: msg.kind,
+                seq,
+                payload: msg.payload,
+            };
             if st.rings[ch].enqueue(fresh) {
                 st.next_seq[sender] = seq + 1;
                 replayed += 1;

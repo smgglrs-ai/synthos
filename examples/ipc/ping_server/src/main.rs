@@ -99,7 +99,7 @@ fn print_u64(mut n: u64) {
 
     // Reverse and print
     for j in (0..i).rev() {
-        process::debug_print(&buf[j..j+1]).ok();
+        process::debug_print(&buf[j..j + 1]).ok();
     }
 }
 

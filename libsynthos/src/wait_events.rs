@@ -22,14 +22,22 @@ pub struct EventSource {
 impl EventSource {
     /// Wait for any IPC message.
     pub fn ipc(priority: u8) -> Self {
-        Self { kind: 1, priority, param_bytes: [0; 6] }
+        Self {
+            kind: 1,
+            priority,
+            param_bytes: [0; 6],
+        }
     }
 
     /// Wait for an IRQ on a specific vector.
     pub fn irq(vector: u8, priority: u8) -> Self {
         let mut param_bytes = [0u8; 6];
         param_bytes[0] = vector;
-        Self { kind: 2, priority, param_bytes }
+        Self {
+            kind: 2,
+            priority,
+            param_bytes,
+        }
     }
 }
 

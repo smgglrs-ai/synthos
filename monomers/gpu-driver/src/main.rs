@@ -7,13 +7,15 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, pci, print, irq, capabilities};
-use libsynthos::virtio::{VirtioDevice, SplitQueue,
-    STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK};
-use libsynthos::wait_events::{EventSource, WaitMode};
 use libsynthos::dma::DmaBuffer;
-use libsynthos::untyped::Pod;
 use libsynthos::types::ProcessId;
+use libsynthos::untyped::Pod;
+use libsynthos::virtio::{
+    SplitQueue, VirtioDevice, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK,
+    STATUS_FEATURES_OK,
+};
+use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{capabilities, ipc, irq, pci, print, process, services};
 
 const VIRTIO_VENDOR: u16 = 0x1AF4;
 const VIRTIO_GPU_DEVICE: u16 = 0x1050;
@@ -112,54 +114,90 @@ unsafe impl Pod for VirtioGpuCtrlHdr {}
 
 impl VirtioGpuCtrlHdr {
     const fn new(type_: u32) -> Self {
-        VirtioGpuCtrlHdr { type_, flags: 0, fence_id: 0, ctx_id: 0, _padding: 0 }
+        VirtioGpuCtrlHdr {
+            type_,
+            flags: 0,
+            fence_id: 0,
+            ctx_id: 0,
+            _padding: 0,
+        }
     }
     const fn with_ctx(type_: u32, ctx_id: u32) -> Self {
-        VirtioGpuCtrlHdr { type_, flags: 0, fence_id: 0, ctx_id, _padding: 0 }
+        VirtioGpuCtrlHdr {
+            type_,
+            flags: 0,
+            fence_id: 0,
+            ctx_id,
+            _padding: 0,
+        }
     }
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VirtioGpuRect { x: u32, y: u32, width: u32, height: u32 }
+struct VirtioGpuRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
 unsafe impl Pod for VirtioGpuRect {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VirtioGpuDisplayOne { r: VirtioGpuRect, enabled: u32, flags: u32 }
+struct VirtioGpuDisplayOne {
+    r: VirtioGpuRect,
+    enabled: u32,
+    flags: u32,
+}
 unsafe impl Pod for VirtioGpuDisplayOne {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct VirtioGpuRespDisplayInfo { hdr: VirtioGpuCtrlHdr, pmodes: [VirtioGpuDisplayOne; 16] }
+struct VirtioGpuRespDisplayInfo {
+    hdr: VirtioGpuCtrlHdr,
+    pmodes: [VirtioGpuDisplayOne; 16],
+}
 unsafe impl Pod for VirtioGpuRespDisplayInfo {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuResourceCreate2d {
-    hdr: VirtioGpuCtrlHdr, resource_id: u32, format: u32, width: u32, height: u32,
+    hdr: VirtioGpuCtrlHdr,
+    resource_id: u32,
+    format: u32,
+    width: u32,
+    height: u32,
 }
 unsafe impl Pod for VirtioGpuResourceCreate2d {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuTransferToHost2d {
-    hdr: VirtioGpuCtrlHdr, r: VirtioGpuRect, offset: u64, resource_id: u32, _padding: u32,
+    hdr: VirtioGpuCtrlHdr,
+    r: VirtioGpuRect,
+    offset: u64,
+    resource_id: u32,
+    _padding: u32,
 }
 unsafe impl Pod for VirtioGpuTransferToHost2d {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuSetScanout {
-    hdr: VirtioGpuCtrlHdr, r: VirtioGpuRect,
-    scanout_id: u32, resource_id: u32,
+    hdr: VirtioGpuCtrlHdr,
+    r: VirtioGpuRect,
+    scanout_id: u32,
+    resource_id: u32,
 }
 unsafe impl Pod for VirtioGpuSetScanout {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuMemEntry {
-    addr: u64, length: u32, _padding: u32,
+    addr: u64,
+    length: u32,
+    _padding: u32,
 }
 unsafe impl Pod for VirtioGpuMemEntry {}
 
@@ -167,14 +205,18 @@ unsafe impl Pod for VirtioGpuMemEntry {}
 #[derive(Clone, Copy)]
 struct VirtioGpuResourceAttachBacking {
     hdr: VirtioGpuCtrlHdr,
-    resource_id: u32, nr_entries: u32,
+    resource_id: u32,
+    nr_entries: u32,
 }
 unsafe impl Pod for VirtioGpuResourceAttachBacking {}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuResourceFlush {
-    hdr: VirtioGpuCtrlHdr, r: VirtioGpuRect, resource_id: u32, _padding: u32,
+    hdr: VirtioGpuCtrlHdr,
+    r: VirtioGpuRect,
+    resource_id: u32,
+    _padding: u32,
 }
 unsafe impl Pod for VirtioGpuResourceFlush {}
 
@@ -254,8 +296,12 @@ unsafe impl Pod for VirtioGpuResourceCreate3d {}
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct VirtioGpuBox {
-    x: u32, y: u32, z: u32,
-    w: u32, h: u32, d: u32,
+    x: u32,
+    y: u32,
+    z: u32,
+    w: u32,
+    h: u32,
+    d: u32,
 }
 unsafe impl Pod for VirtioGpuBox {}
 
@@ -314,7 +360,11 @@ struct GpuContext {
 
 impl GpuContext {
     const fn empty() -> Self {
-        GpuContext { in_use: false, ctx_id: 0, owner_pid: 0 }
+        GpuContext {
+            in_use: false,
+            ctx_id: 0,
+            owner_pid: 0,
+        }
     }
 }
 
@@ -334,7 +384,13 @@ struct GpuResource {
 
 impl GpuResource {
     const fn empty() -> Self {
-        GpuResource { in_use: false, resource_id: 0, owner_pid: 0, is_3d: false, format: 0 }
+        GpuResource {
+            in_use: false,
+            resource_id: 0,
+            owner_pid: 0,
+            is_3d: false,
+            format: 0,
+        }
     }
 }
 
@@ -366,7 +422,9 @@ pub extern "C" fn _start() -> ! {
     dev.set_status(STATUS_ACKNOWLEDGE);
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER);
     let accepted = dev.negotiate_features(VIRTIO_GPU_F_VIRGL);
-    unsafe { VIRGL_ENABLED = (accepted & VIRTIO_GPU_F_VIRGL) != 0; }
+    unsafe {
+        VIRGL_ENABLED = (accepted & VIRTIO_GPU_F_VIRGL) != 0;
+    }
     dev.set_status(STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK);
 
     if dev.status() & STATUS_FEATURES_OK == 0 {
@@ -406,22 +464,38 @@ pub extern "C" fn _start() -> ! {
     // The guest drives the resolution via SET_SCANOUT — the host window
     // resizes to match. GET_DISPLAY_INFO only tells us if a display is
     // connected. Default to 1920x1080; future: read from boot config.
-    unsafe { DISPLAY_WIDTH = 1920; DISPLAY_HEIGHT = 1080; }
+    unsafe {
+        DISPLAY_WIDTH = 1920;
+        DISPLAY_HEIGHT = 1080;
+    }
     print::str(b"[GPU] Display: 1920x1080\n");
 
     // Set up scanout: create resource, attach backing, set scanout
     let (dw, dh) = unsafe { (DISPLAY_WIDTH, DISPLAY_HEIGHT) };
     if dw > 0 && dh > 0 {
-        let rid = unsafe { let id = NEXT_RESOURCE_ID; NEXT_RESOURCE_ID += 1; id };
+        let rid = unsafe {
+            let id = NEXT_RESOURCE_ID;
+            NEXT_RESOURCE_ID += 1;
+            id
+        };
 
         // 1. CREATE_RESOURCE_2D
         let create = VirtioGpuResourceCreate2d {
             hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
-            resource_id: rid, format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, width: dw, height: dh,
+            resource_id: rid,
+            format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM,
+            width: dw,
+            height: dh,
         };
         cmd_buf.write_val(0, create);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuResourceCreate2d>(), 24);
+        send_cmd(
+            &dev,
+            &mut controlq,
+            &cmd_buf,
+            &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceCreate2d>(),
+            24,
+        );
         let r: VirtioGpuCtrlHdr = resp_buf.read_val(0);
         if r.type_ == VIRTIO_GPU_RESP_OK_NODATA {
             print::str(b"[GPU] Resource created (id=");
@@ -433,11 +507,10 @@ pub extern "C" fn _start() -> ! {
         let fb_size = dw as u64 * dh as u64 * 4;
         let fb_pages = ((fb_size + 4095) / 4096) as u64;
         let fb_vaddr: u64 = 0x240_0000;
-        let fb_buf = DmaBuffer::allocate(fb_vaddr, fb_pages)
-            .unwrap_or_else(|_| {
-                print::str(b"[GPU] FAIL: fb alloc\n");
-                process::exit(1);
-            });
+        let fb_buf = DmaBuffer::allocate(fb_vaddr, fb_pages).unwrap_or_else(|_| {
+            print::str(b"[GPU] FAIL: fb alloc\n");
+            process::exit(1);
+        });
         fb_buf.zero();
 
         unsafe {
@@ -450,15 +523,28 @@ pub extern "C" fn _start() -> ! {
         // Write attach_backing header + mem entry into cmd buffer
         let attach = VirtioGpuResourceAttachBacking {
             hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING),
-            resource_id: rid, nr_entries: 1,
+            resource_id: rid,
+            nr_entries: 1,
         };
         cmd_buf.write_val(0, attach);
         let entry = VirtioGpuMemEntry {
-            addr: fb_buf.paddr(), length: fb_size as u32, _padding: 0,
+            addr: fb_buf.paddr(),
+            length: fb_size as u32,
+            _padding: 0,
         };
-        cmd_buf.write_val(core::mem::size_of::<VirtioGpuResourceAttachBacking>(), entry);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuResourceAttachBacking>() + core::mem::size_of::<VirtioGpuMemEntry>(), 24);
+        cmd_buf.write_val(
+            core::mem::size_of::<VirtioGpuResourceAttachBacking>(),
+            entry,
+        );
+        send_cmd(
+            &dev,
+            &mut controlq,
+            &cmd_buf,
+            &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceAttachBacking>()
+                + core::mem::size_of::<VirtioGpuMemEntry>(),
+            24,
+        );
         let r2: VirtioGpuCtrlHdr = resp_buf.read_val(0);
         if r2.type_ == VIRTIO_GPU_RESP_OK_NODATA {
             print::str(b"[GPU] Backing attached\n");
@@ -467,12 +553,24 @@ pub extern "C" fn _start() -> ! {
         // 3. SET_SCANOUT
         let scanout = VirtioGpuSetScanout {
             hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_SET_SCANOUT),
-            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
-            scanout_id: 0, resource_id: rid,
+            r: VirtioGpuRect {
+                x: 0,
+                y: 0,
+                width: dw,
+                height: dh,
+            },
+            scanout_id: 0,
+            resource_id: rid,
         };
         cmd_buf.write_val(0, scanout);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuSetScanout>(), 24);
+        send_cmd(
+            &dev,
+            &mut controlq,
+            &cmd_buf,
+            &resp_buf,
+            core::mem::size_of::<VirtioGpuSetScanout>(),
+            24,
+        );
         let r3: VirtioGpuCtrlHdr = resp_buf.read_val(0);
         if r3.type_ == VIRTIO_GPU_RESP_OK_NODATA {
             print::str(b"[GPU] Scanout set\n");
@@ -481,21 +579,46 @@ pub extern "C" fn _start() -> ! {
         // 4. Initial TRANSFER + FLUSH (black screen)
         let transfer = VirtioGpuTransferToHost2d {
             hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
-            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
-            offset: 0, resource_id: rid, _padding: 0,
+            r: VirtioGpuRect {
+                x: 0,
+                y: 0,
+                width: dw,
+                height: dh,
+            },
+            offset: 0,
+            resource_id: rid,
+            _padding: 0,
         };
         cmd_buf.write_val(0, transfer);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuTransferToHost2d>(), 24);
+        send_cmd(
+            &dev,
+            &mut controlq,
+            &cmd_buf,
+            &resp_buf,
+            core::mem::size_of::<VirtioGpuTransferToHost2d>(),
+            24,
+        );
 
         let flush = VirtioGpuResourceFlush {
             hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
-            r: VirtioGpuRect { x: 0, y: 0, width: dw, height: dh },
-            resource_id: rid, _padding: 0,
+            r: VirtioGpuRect {
+                x: 0,
+                y: 0,
+                width: dw,
+                height: dh,
+            },
+            resource_id: rid,
+            _padding: 0,
         };
         cmd_buf.write_val(0, flush);
-        send_cmd(&dev, &mut controlq, &cmd_buf, &resp_buf,
-            core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
+        send_cmd(
+            &dev,
+            &mut controlq,
+            &cmd_buf,
+            &resp_buf,
+            core::mem::size_of::<VirtioGpuResourceFlush>(),
+            24,
+        );
 
         print::str(b"[GPU] Scanout active\n");
     }
@@ -515,10 +638,14 @@ pub extern "C" fn _start() -> ! {
 
     loop {
         let event = match libsynthos::wait_events::wait(
-            &sources[..source_count], WaitMode::Deterministic
+            &sources[..source_count],
+            WaitMode::Deterministic,
         ) {
             Ok(e) => e,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         if event.is_irq() {
@@ -542,12 +669,16 @@ fn send_cmd(
 ) {
     resp_buf.zero();
     controlq.add_buf_chain(
-        cmd_buf.paddr(), cmd_size as u32,
-        resp_buf.paddr(), resp_size as u32,
+        cmd_buf.paddr(),
+        cmd_size as u32,
+        resp_buf.paddr(),
+        resp_size as u32,
     );
     dev.notify_queue(0);
     for _ in 0..1_000_000u32 {
-        if controlq.poll_used().is_some() { break; }
+        if controlq.poll_used().is_some() {
+            break;
+        }
         core::hint::spin_loop();
     }
 }
@@ -560,7 +691,14 @@ fn get_display_info(
 ) {
     let hdr = VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_GET_DISPLAY_INFO);
     cmd_buf.write_val(0, hdr);
-    send_cmd(dev, controlq, cmd_buf, resp_buf, 24, core::mem::size_of::<VirtioGpuRespDisplayInfo>());
+    send_cmd(
+        dev,
+        controlq,
+        cmd_buf,
+        resp_buf,
+        24,
+        core::mem::size_of::<VirtioGpuRespDisplayInfo>(),
+    );
     let resp: VirtioGpuRespDisplayInfo = resp_buf.read_val(0);
     if resp.hdr.type_ == VIRTIO_GPU_RESP_OK_DISPLAY_INFO && resp.pmodes[0].enabled != 0 {
         unsafe {
@@ -583,9 +721,14 @@ fn query_capsets(
             _padding: 0,
         };
         cmd_buf.write_val(0, info_cmd);
-        send_cmd(dev, controlq, cmd_buf, resp_buf,
+        send_cmd(
+            dev,
+            controlq,
+            cmd_buf,
+            resp_buf,
             core::mem::size_of::<VirtioGpuGetCapsetInfo>(),
-            core::mem::size_of::<VirtioGpuRespCapsetInfo>());
+            core::mem::size_of::<VirtioGpuRespCapsetInfo>(),
+        );
         let resp: VirtioGpuRespCapsetInfo = resp_buf.read_val(0);
         if resp.hdr.type_ != VIRTIO_GPU_RESP_OK_CAPSET_INFO || resp.capset_id == 0 {
             break;
@@ -614,9 +757,14 @@ fn query_capsets(
                 capset_version: resp.capset_max_version,
             };
             cmd_buf.write_val(0, get_cmd);
-            send_cmd(dev, controlq, cmd_buf, resp_buf,
+            send_cmd(
+                dev,
+                controlq,
+                cmd_buf,
+                resp_buf,
                 core::mem::size_of::<VirtioGpuGetCapset>(),
-                24 + fetch_size); // hdr + capset data
+                24 + fetch_size,
+            ); // hdr + capset data
             let resp_hdr: VirtioGpuCtrlHdr = resp_buf.read_val(0);
             if resp_hdr.type_ == VIRTIO_GPU_RESP_OK_CAPSET {
                 let mut data = [0u8; MAX_CAPSET_DATA];
@@ -644,13 +792,18 @@ fn send_cmd_submit(
 ) {
     resp_buf.zero();
     controlq.add_buf_chain_3(
-        cmd_buf.paddr(), core::mem::size_of::<VirtioGpuCmdSubmit>() as u32,
-        data_paddr, data_size,
-        resp_buf.paddr(), 24,
+        cmd_buf.paddr(),
+        core::mem::size_of::<VirtioGpuCmdSubmit>() as u32,
+        data_paddr,
+        data_size,
+        resp_buf.paddr(),
+        24,
     );
     dev.notify_queue(0);
     for _ in 0..1_000_000u32 {
-        if controlq.poll_used().is_some() { break; }
+        if controlq.poll_used().is_some() {
+            break;
+        }
         core::hint::spin_loop();
     }
 }
@@ -658,7 +811,8 @@ fn send_cmd_submit(
 fn find_context(ctx_id: u32, owner: u64) -> Option<usize> {
     unsafe {
         for i in 0..MAX_CONTEXTS {
-            if CONTEXTS[i].in_use && CONTEXTS[i].ctx_id == ctx_id && CONTEXTS[i].owner_pid == owner {
+            if CONTEXTS[i].in_use && CONTEXTS[i].ctx_id == ctx_id && CONTEXTS[i].owner_pid == owner
+            {
                 return Some(i);
             }
         }
@@ -691,14 +845,27 @@ fn handle_ipc(
         GPU_CMD_CREATE_RESOURCE => {
             let w = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
             let h = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-            let rid = unsafe { let id = NEXT_RESOURCE_ID; NEXT_RESOURCE_ID += 1; id };
+            let rid = unsafe {
+                let id = NEXT_RESOURCE_ID;
+                NEXT_RESOURCE_ID += 1;
+                id
+            };
             let create = VirtioGpuResourceCreate2d {
                 hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D),
-                resource_id: rid, format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, width: w, height: h,
+                resource_id: rid,
+                format: VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM,
+                width: w,
+                height: h,
             };
             cmd_buf.write_val(0, create);
-            send_cmd(dev, controlq, cmd_buf, resp_buf,
-                core::mem::size_of::<VirtioGpuResourceCreate2d>(), 24);
+            send_cmd(
+                dev,
+                controlq,
+                cmd_buf,
+                resp_buf,
+                core::mem::size_of::<VirtioGpuResourceCreate2d>(),
+                24,
+            );
             let resp_hdr: VirtioGpuCtrlHdr = resp_buf.read_val(0);
             if resp_hdr.type_ != VIRTIO_GPU_RESP_OK_NODATA {
                 ipc::reply(caller, &[1]).ok();
@@ -715,17 +882,36 @@ fn handle_ipc(
             let h = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
             let flush = VirtioGpuResourceFlush {
                 hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_FLUSH),
-                r: VirtioGpuRect { x: 0, y: 0, width: w, height: h },
-                resource_id: rid, _padding: 0,
+                r: VirtioGpuRect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+                resource_id: rid,
+                _padding: 0,
             };
             cmd_buf.write_val(0, flush);
-            send_cmd(dev, controlq, cmd_buf, resp_buf,
-                core::mem::size_of::<VirtioGpuResourceFlush>(), 24);
+            send_cmd(
+                dev,
+                controlq,
+                cmd_buf,
+                resp_buf,
+                core::mem::size_of::<VirtioGpuResourceFlush>(),
+                24,
+            );
             ipc::reply(caller, &[0]).ok();
         }
         GPU_CMD_MAP_FRAMEBUFFER => {
             let (cap_idx, paddr, pages, rid, w, h) = unsafe {
-                (FB_CAP_IDX, FB_PADDR, FB_PAGES, FB_RESOURCE_ID, DISPLAY_WIDTH, DISPLAY_HEIGHT)
+                (
+                    FB_CAP_IDX,
+                    FB_PADDR,
+                    FB_PAGES,
+                    FB_RESOURCE_ID,
+                    DISPLAY_WIDTH,
+                    DISPLAY_HEIGHT,
+                )
             };
             if rid == 0 {
                 ipc::reply(caller, &[1]).ok();
@@ -760,12 +946,25 @@ fn handle_ipc(
             let h = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
             let transfer = VirtioGpuTransferToHost2d {
                 hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D),
-                r: VirtioGpuRect { x: 0, y: 0, width: w, height: h },
-                offset: 0, resource_id: rid, _padding: 0,
+                r: VirtioGpuRect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+                offset: 0,
+                resource_id: rid,
+                _padding: 0,
             };
             cmd_buf.write_val(0, transfer);
-            send_cmd(dev, controlq, cmd_buf, resp_buf,
-                core::mem::size_of::<VirtioGpuTransferToHost2d>(), 24);
+            send_cmd(
+                dev,
+                controlq,
+                cmd_buf,
+                resp_buf,
+                core::mem::size_of::<VirtioGpuTransferToHost2d>(),
+                24,
+            );
             ipc::reply(caller, &[0]).ok();
         }
         GPU_CMD_QUERY_3D => {
@@ -774,7 +973,6 @@ fn handle_ipc(
         }
 
         // --- Capset queries ---
-
         GPU_CMD_GET_CAPSET_INFO => {
             let index = msg.data[1] as usize;
             let count = unsafe { CAPSET_COUNT };
@@ -792,9 +990,11 @@ fn handle_ipc(
         GPU_CMD_GET_CAPSET => {
             // [11, capset_id:u32, version:u32, offset:u32]
             // Returns up to 56 bytes of capset data per call (reply = [0, total:u16, chunk_size:u16, data...])
-            let capset_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
+            let capset_id =
+                u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
             let _version = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-            let offset = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]) as usize;
+            let offset = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]])
+                as usize;
 
             let mut found_idx = None;
             let count = unsafe { CAPSET_COUNT };
@@ -805,7 +1005,9 @@ fn handle_ipc(
                 }
             }
             match found_idx {
-                None => { ipc::reply(caller, &[1]).ok(); }
+                None => {
+                    ipc::reply(caller, &[1]).ok();
+                }
                 Some(idx) => {
                     let total = unsafe { CAPSET_DATA_SIZES[idx] };
                     if offset >= total {
@@ -823,7 +1025,8 @@ fn handle_ipc(
                         reply[1..3].copy_from_slice(&(total as u16).to_le_bytes());
                         reply[3..5].copy_from_slice(&(chunk as u16).to_le_bytes());
                         unsafe {
-                            reply[5..5 + chunk].copy_from_slice(&CAPSET_DATA[idx][offset..offset + chunk]);
+                            reply[5..5 + chunk]
+                                .copy_from_slice(&CAPSET_DATA[idx][offset..offset + chunk]);
                         }
                         ipc::reply(caller, &reply[..5 + chunk]).ok();
                     }
@@ -832,12 +1035,12 @@ fn handle_ipc(
         }
 
         // --- 3D context lifecycle ---
-
         GPU_CMD_CTX_CREATE => {
             if !unsafe { VIRGL_ENABLED } {
                 ipc::reply(caller, &[1]).ok();
             } else {
-                let capset_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
+                let capset_id =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
                 // Find free context slot
                 let mut slot = None;
                 unsafe {
@@ -849,9 +1052,15 @@ fn handle_ipc(
                     }
                 }
                 match slot {
-                    None => { ipc::reply(caller, &[2]).ok(); }
+                    None => {
+                        ipc::reply(caller, &[2]).ok();
+                    }
                     Some(idx) => {
-                        let ctx_id = unsafe { let id = NEXT_CTX_ID; NEXT_CTX_ID += 1; id };
+                        let ctx_id = unsafe {
+                            let id = NEXT_CTX_ID;
+                            NEXT_CTX_ID += 1;
+                            id
+                        };
                         // Build debug name from PID
                         let mut debug_name = [0u8; 64];
                         debug_name[0] = b'p';
@@ -867,8 +1076,14 @@ fn handle_ipc(
                             debug_name,
                         };
                         cmd_buf.write_val(0, create);
-                        send_cmd(dev, controlq, cmd_buf, resp_buf,
-                            core::mem::size_of::<VirtioGpuCtxCreate>(), 24);
+                        send_cmd(
+                            dev,
+                            controlq,
+                            cmd_buf,
+                            resp_buf,
+                            core::mem::size_of::<VirtioGpuCtxCreate>(),
+                            24,
+                        );
                         let resp_hdr: VirtioGpuCtrlHdr = resp_buf.read_val(0);
                         if resp_hdr.type_ != VIRTIO_GPU_RESP_OK_NODATA {
                             ipc::reply(caller, &[3]).ok();
@@ -892,21 +1107,28 @@ fn handle_ipc(
         GPU_CMD_CTX_DESTROY => {
             let ctx_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
             match find_context(ctx_id, msg.from) {
-                None => { ipc::reply(caller, &[1]).ok(); }
+                None => {
+                    ipc::reply(caller, &[1]).ok();
+                }
                 Some(idx) => {
                     let hdr = VirtioGpuCtrlHdr::with_ctx(VIRTIO_GPU_CMD_CTX_DESTROY, ctx_id);
                     cmd_buf.write_val(0, hdr);
                     send_cmd(dev, controlq, cmd_buf, resp_buf, 24, 24);
-                    unsafe { CONTEXTS[idx] = GpuContext::empty(); }
+                    unsafe {
+                        CONTEXTS[idx] = GpuContext::empty();
+                    }
                     ipc::reply(caller, &[0]).ok();
                 }
             }
         }
         GPU_CMD_CTX_ATTACH_RESOURCE => {
             let ctx_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
-            let resource_id = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+            let resource_id =
+                u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
             match find_context(ctx_id, msg.from) {
-                None => { ipc::reply(caller, &[1]).ok(); }
+                None => {
+                    ipc::reply(caller, &[1]).ok();
+                }
                 Some(_) => {
                     let attach = VirtioGpuCtxResource {
                         hdr: VirtioGpuCtrlHdr::with_ctx(VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE, ctx_id),
@@ -914,17 +1136,26 @@ fn handle_ipc(
                         _padding: 0,
                     };
                     cmd_buf.write_val(0, attach);
-                    send_cmd(dev, controlq, cmd_buf, resp_buf,
-                        core::mem::size_of::<VirtioGpuCtxResource>(), 24);
+                    send_cmd(
+                        dev,
+                        controlq,
+                        cmd_buf,
+                        resp_buf,
+                        core::mem::size_of::<VirtioGpuCtxResource>(),
+                        24,
+                    );
                     ipc::reply(caller, &[0]).ok();
                 }
             }
         }
         GPU_CMD_CTX_DETACH_RESOURCE => {
             let ctx_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
-            let resource_id = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+            let resource_id =
+                u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
             match find_context(ctx_id, msg.from) {
-                None => { ipc::reply(caller, &[1]).ok(); }
+                None => {
+                    ipc::reply(caller, &[1]).ok();
+                }
                 Some(_) => {
                     let detach = VirtioGpuCtxResource {
                         hdr: VirtioGpuCtrlHdr::with_ctx(VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE, ctx_id),
@@ -932,40 +1163,74 @@ fn handle_ipc(
                         _padding: 0,
                     };
                     cmd_buf.write_val(0, detach);
-                    send_cmd(dev, controlq, cmd_buf, resp_buf,
-                        core::mem::size_of::<VirtioGpuCtxResource>(), 24);
+                    send_cmd(
+                        dev,
+                        controlq,
+                        cmd_buf,
+                        resp_buf,
+                        core::mem::size_of::<VirtioGpuCtxResource>(),
+                        24,
+                    );
                     ipc::reply(caller, &[0]).ok();
                 }
             }
         }
 
         // --- 3D resources ---
-
         GPU_CMD_CREATE_RESOURCE_3D => {
             if !unsafe { VIRGL_ENABLED } {
                 ipc::reply(caller, &[1]).ok();
             } else {
-                let target = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
-                let format = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-                let bind = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
-                let w = u32::from_le_bytes([msg.data[13], msg.data[14], msg.data[15], msg.data[16]]);
-                let h = u32::from_le_bytes([msg.data[17], msg.data[18], msg.data[19], msg.data[20]]);
-                let depth = u32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
-                let array_size = u32::from_le_bytes([msg.data[25], msg.data[26], msg.data[27], msg.data[28]]);
-                let last_level = u32::from_le_bytes([msg.data[29], msg.data[30], msg.data[31], msg.data[32]]);
-                let nr_samples = u32::from_le_bytes([msg.data[33], msg.data[34], msg.data[35], msg.data[36]]);
-                let flags = u32::from_le_bytes([msg.data[37], msg.data[38], msg.data[39], msg.data[40]]);
+                let target =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
+                let format =
+                    u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+                let bind =
+                    u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
+                let w =
+                    u32::from_le_bytes([msg.data[13], msg.data[14], msg.data[15], msg.data[16]]);
+                let h =
+                    u32::from_le_bytes([msg.data[17], msg.data[18], msg.data[19], msg.data[20]]);
+                let depth =
+                    u32::from_le_bytes([msg.data[21], msg.data[22], msg.data[23], msg.data[24]]);
+                let array_size =
+                    u32::from_le_bytes([msg.data[25], msg.data[26], msg.data[27], msg.data[28]]);
+                let last_level =
+                    u32::from_le_bytes([msg.data[29], msg.data[30], msg.data[31], msg.data[32]]);
+                let nr_samples =
+                    u32::from_le_bytes([msg.data[33], msg.data[34], msg.data[35], msg.data[36]]);
+                let flags =
+                    u32::from_le_bytes([msg.data[37], msg.data[38], msg.data[39], msg.data[40]]);
 
-                let rid = unsafe { let id = NEXT_RESOURCE_ID; NEXT_RESOURCE_ID += 1; id };
+                let rid = unsafe {
+                    let id = NEXT_RESOURCE_ID;
+                    NEXT_RESOURCE_ID += 1;
+                    id
+                };
                 let create = VirtioGpuResourceCreate3d {
                     hdr: VirtioGpuCtrlHdr::new(VIRTIO_GPU_CMD_RESOURCE_CREATE_3D),
-                    resource_id: rid, target, format, bind,
-                    width: w, height: h, depth, array_size,
-                    last_level, nr_samples, flags, _padding: 0,
+                    resource_id: rid,
+                    target,
+                    format,
+                    bind,
+                    width: w,
+                    height: h,
+                    depth,
+                    array_size,
+                    last_level,
+                    nr_samples,
+                    flags,
+                    _padding: 0,
                 };
                 cmd_buf.write_val(0, create);
-                send_cmd(dev, controlq, cmd_buf, resp_buf,
-                    core::mem::size_of::<VirtioGpuResourceCreate3d>(), 24);
+                send_cmd(
+                    dev,
+                    controlq,
+                    cmd_buf,
+                    resp_buf,
+                    core::mem::size_of::<VirtioGpuResourceCreate3d>(),
+                    24,
+                );
                 let resp_hdr: VirtioGpuCtrlHdr = resp_buf.read_val(0);
                 if resp_hdr.type_ != VIRTIO_GPU_RESP_OK_NODATA {
                     ipc::reply(caller, &[2]).ok();
@@ -994,17 +1259,21 @@ fn handle_ipc(
         }
 
         // --- Command submission ---
-
         GPU_CMD_SUBMIT_3D => {
             let ctx_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
             let cmd_cap = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
-            let cmd_size = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
+            let cmd_size =
+                u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
 
             if !unsafe { VIRGL_ENABLED } || find_context(ctx_id, msg.from).is_none() {
                 ipc::reply(caller, &[1]).ok();
             } else {
                 let mut cap_info = capabilities::CapabilityInfo {
-                    base_addr: 0, size: 0, permissions: 0, owner: 0, capability_id: 0,
+                    base_addr: 0,
+                    size: 0,
+                    permissions: 0,
+                    owner: 0,
+                    capability_id: 0,
                 };
                 if capabilities::identify(cmd_cap as u64, &mut cap_info).is_err() {
                     ipc::reply(caller, &[2]).ok();
@@ -1015,8 +1284,14 @@ fn handle_ipc(
                         _padding: 0,
                     };
                     cmd_buf.write_val(0, submit);
-                    send_cmd_submit(dev, controlq, cmd_buf,
-                        cap_info.base_addr, cmd_size, resp_buf);
+                    send_cmd_submit(
+                        dev,
+                        controlq,
+                        cmd_buf,
+                        cap_info.base_addr,
+                        cmd_size,
+                        resp_buf,
+                    );
                     let resp_hdr: VirtioGpuCtrlHdr = resp_buf.read_val(0);
                     if resp_hdr.type_ != VIRTIO_GPU_RESP_OK_NODATA {
                         ipc::reply(caller, &[3]).ok();
@@ -1028,10 +1303,10 @@ fn handle_ipc(
         }
 
         // --- 3D transfers ---
-
         GPU_CMD_TRANSFER_TO_HOST_3D | GPU_CMD_TRANSFER_FROM_HOST_3D => {
             let ctx_id = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
-            let resource_id = u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
+            let resource_id =
+                u32::from_le_bytes([msg.data[5], msg.data[6], msg.data[7], msg.data[8]]);
             let level = u32::from_le_bytes([msg.data[9], msg.data[10], msg.data[11], msg.data[12]]);
             let x = u32::from_le_bytes([msg.data[13], msg.data[14], msg.data[15], msg.data[16]]);
             let y = u32::from_le_bytes([msg.data[17], msg.data[18], msg.data[19], msg.data[20]]);
@@ -1039,10 +1314,14 @@ fn handle_ipc(
             let w = u32::from_le_bytes([msg.data[25], msg.data[26], msg.data[27], msg.data[28]]);
             let h = u32::from_le_bytes([msg.data[29], msg.data[30], msg.data[31], msg.data[32]]);
             let d = u32::from_le_bytes([msg.data[33], msg.data[34], msg.data[35], msg.data[36]]);
-            let stride = u32::from_le_bytes([msg.data[37], msg.data[38], msg.data[39], msg.data[40]]);
-            let layer_stride = u32::from_le_bytes([msg.data[41], msg.data[42], msg.data[43], msg.data[44]]);
-            let offset_lo = u32::from_le_bytes([msg.data[45], msg.data[46], msg.data[47], msg.data[48]]);
-            let offset_hi = u32::from_le_bytes([msg.data[49], msg.data[50], msg.data[51], msg.data[52]]);
+            let stride =
+                u32::from_le_bytes([msg.data[37], msg.data[38], msg.data[39], msg.data[40]]);
+            let layer_stride =
+                u32::from_le_bytes([msg.data[41], msg.data[42], msg.data[43], msg.data[44]]);
+            let offset_lo =
+                u32::from_le_bytes([msg.data[45], msg.data[46], msg.data[47], msg.data[48]]);
+            let offset_hi =
+                u32::from_le_bytes([msg.data[49], msg.data[50], msg.data[51], msg.data[52]]);
             let offset = (offset_hi as u64) << 32 | offset_lo as u64;
 
             if !unsafe { VIRGL_ENABLED } || find_context(ctx_id, msg.from).is_none() {
@@ -1063,8 +1342,14 @@ fn handle_ipc(
                     layer_stride,
                 };
                 cmd_buf.write_val(0, transfer);
-                send_cmd(dev, controlq, cmd_buf, resp_buf,
-                    core::mem::size_of::<VirtioGpuTransfer3d>(), 24);
+                send_cmd(
+                    dev,
+                    controlq,
+                    cmd_buf,
+                    resp_buf,
+                    core::mem::size_of::<VirtioGpuTransfer3d>(),
+                    24,
+                );
                 ipc::reply(caller, &[0]).ok();
             }
         }

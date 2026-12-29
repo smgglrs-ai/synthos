@@ -17,33 +17,28 @@ pub unsafe extern "C" fn switch_context(
         // Save old context if not null (RDI = old_context)
         "test rdi, rdi",
         "jz 2f",
-        
         // Set Some discriminant
         "mov byte ptr [rdi], 1",
         "lea rax, [rdi + 8]",
-        
         // Save RIP (return address)
         "mov r10, [rsp]",
         "mov [rax], r10",
-        
         // Save RSP
         "lea r10, [rsp + 8]",
         "mov [rax + 8], r10",
-        
         // Save RFLAGS
         "pushfq",
         "pop r10",
         "mov [rax + 16], r10",
         // Mark as kernel-mode context
         "mov byte ptr [rax + 80], 0",
-
         "2:",
         // Load new context (RSI = new_context)
-        "mov rax, [rsi]",      // Load RIP
-        "mov rsp, [rsi + 8]",  // Load RSP
-        "push qword ptr [rsi + 16]",  // Push RFLAGS
-        "popfq",               // Restore RFLAGS
-        "jmp rax",             // Jump to RIP
+        "mov rax, [rsi]",            // Load RIP
+        "mov rsp, [rsi + 8]",        // Load RSP
+        "push qword ptr [rsi + 16]", // Push RFLAGS
+        "popfq",                     // Restore RFLAGS
+        "jmp rax",                   // Jump to RIP
     )
 }
 
@@ -70,7 +65,6 @@ pub unsafe extern "C" fn resume_to_user(
         // Mark as kernel-mode context for correct resume path
         "mov byte ptr [rax + 80], 0",
         "2:",
-
         // Load new user-mode context via IRETQ
         // RSI = new_context: rip(0), rsp(8), rflags(16), rax(24),
         //   rbx(32), rbp(40), r12(48), r13(56), r14(64), r15(72)
@@ -82,41 +76,34 @@ pub unsafe extern "C" fn resume_to_user(
         "mov r13, [rsi + 56]",
         "mov r14, [rsi + 64]",
         "mov r15, [rsi + 72]",
-
         // Save rsi (context pointer) to r10 before loading temp values
         "mov r10, rsi",
-
         // Load IRETQ-needed values into temp registers
-        "mov rax, [r10 + 24]",    // RAX = syscall number or return value
-        "mov rcx, [r10]",         // RCX = user RIP (temp)
-        "mov rdx, [r10 + 8]",    // RDX = user RSP (temp)
-        "mov r8, [r10 + 16]",    // R8 = user RFLAGS (temp)
-
+        "mov rax, [r10 + 24]", // RAX = syscall number or return value
+        "mov rcx, [r10]",      // RCX = user RIP (temp)
+        "mov rdx, [r10 + 8]",  // RDX = user RSP (temp)
+        "mov r8, [r10 + 16]",  // R8 = user RFLAGS (temp)
         // Set user segment registers
         "mov r9, 0x2b",
         "mov ds, r9w",
         "mov es, r9w",
         "mov fs, r9w",
         "swapgs",
-
         // Build IRETQ frame: SS, RSP, RFLAGS, CS, RIP
         "push 0x2b",
         "push rdx",
         "push r8",
         "push 0x33",
         "push rcx",
-
         // Restore rdi/rsi from saved context for syscall re-execution
         "mov rdi, [r10 + 88]",
         "mov rsi, [r10 + 96]",
-
         // Restore RCX/R11 from the saved context (SYNTHOS-078: they hold
         // live user values across timer preemption; zeroing them corrupted
         // user loop state). The IRETQ frame was already pushed above, so
         // RCX is free to reload here.
         "mov rcx, [r10 + 136]",
         "mov r11, [r10 + 144]",
-
         // Restore RDX/R8/R9/R10 from the saved context (SYNTHOS-086
         // slice (a) finding — the 078 bug class extended to the
         // remaining caller-saved registers). The zeroing below
@@ -131,7 +118,6 @@ pub unsafe extern "C" fn resume_to_user(
         "mov r8, [r10 + 120]",
         "mov r9, [r10 + 128]",
         "mov r10, [r10 + 112]",
-
         "iretq",
     )
 }
@@ -151,35 +137,28 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov r13, [rdi + 56]",
         "mov r14, [rdi + 64]",
         "mov r15, [rdi + 72]",
-
         // Save rdi (context pointer) to r10 before we start using temp regs
         "mov r10, rdi",
-
-        "mov rax, [r10 + 24]",  // RAX = syscall number or return value
-        "mov rcx, [r10]",       // RCX = RIP (temp)
-        "mov rdx, [r10 + 8]",   // RDX = RSP (temp)
-        "mov r8, [r10 + 16]",   // R8 = RFLAGS (temp)
-
+        "mov rax, [r10 + 24]", // RAX = syscall number or return value
+        "mov rcx, [r10]",      // RCX = RIP (temp)
+        "mov rdx, [r10 + 8]",  // RDX = RSP (temp)
+        "mov r8, [r10 + 16]",  // R8 = RFLAGS (temp)
         "mov r9, 0x2b",
         "mov ds, r9w",
         "mov es, r9w",
         "mov fs, r9w",
         "swapgs",
-
         "push 0x2b",
         "push rdx",
         "push r8",
         "push 0x33",
         "push rcx",
-
         // Restore rdi from saved context (offset 88) for syscall re-execution
         "mov rdi, [r10 + 88]",
         "mov rsi, [r10 + 96]",
-
         // Restore RCX/R11 from the saved context (SYNTHOS-078)
         "mov rcx, [r10 + 136]",
         "mov r11, [r10 + 144]",
-
         // Restore RDX/R8/R9/R10 from the saved context (SYNTHOS-086
         // slice (a) — same fix as resume_to_user; see the comment
         // there. R10 holds the context pointer until last.)
@@ -187,7 +166,6 @@ pub unsafe extern "C" fn start_process(_context: &ProcessContext) -> ! {
         "mov r8, [r10 + 120]",
         "mov r9, [r10 + 128]",
         "mov r10, [r10 + 112]",
-
         "iretq",
     )
 }
@@ -240,7 +218,7 @@ mod verification {
         let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
-        
+
         assert!(ctx.rip > 0);
         assert_eq!(ctx.rip % 4, 0);
     }
@@ -252,7 +230,7 @@ mod verification {
         let stack_top = stack_base + PAGE_SIZE as u64;
         let stack = VirtAddr::new(stack_top as usize);
         let ctx = ProcessContext::new(entry, stack);
-        
+
         assert_eq!(ctx.rsp, stack_top);
         assert!(ctx.rsp >= stack_base);
     }
@@ -262,7 +240,7 @@ mod verification {
         let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
-        
+
         const IF_BIT: u64 = 1 << 9;
         assert_eq!(ctx.rflags & IF_BIT, IF_BIT);
     }
@@ -272,7 +250,7 @@ mod verification {
         let entry = VirtAddr::new(0x1000000);
         let stack = VirtAddr::new(0x7000_0000);
         let ctx = ProcessContext::new(entry, stack);
-        
+
         const RESERVED_BIT: u64 = 1 << 1;
         assert_eq!(ctx.rflags & RESERVED_BIT, RESERVED_BIT);
     }

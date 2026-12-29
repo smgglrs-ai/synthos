@@ -11,18 +11,18 @@ use crate::acpi::MAX_CPUS;
 #[derive(Debug)]
 #[repr(C)]
 pub struct PerCpuData {
-    pub syscall_stack_top: u64,  // offset 0: per-CPU syscall kernel stack (used in asm)
-    pub scratch_rsp: u64,        // offset 8: per-CPU scratch for user RSP (used in asm)
-    pub cpu_id: u8,              // offset 16
-    pub apic_id: u8,             // offset 17
-    pub preempt_disable: u8,     // offset 18: >0 suppresses timer preemption
-    pub kernel_stack_top: u64,   // offset 24 (aligned)
-    pub current_pid: u64,        // offset 32
-    pub initialized: bool,       // offset 40
-    pub cell_id: u8,             // offset 41 (SYNTHOS-085: cell of this CPU)
-    pub isr_depth: u8,           // offset 42 (089 line-atomicity: ISR-nesting
-                                 // depth — routes ISR-context serial prints
-                                 // to the per-CPU ISR line slot)
+    pub syscall_stack_top: u64, // offset 0: per-CPU syscall kernel stack (used in asm)
+    pub scratch_rsp: u64,       // offset 8: per-CPU scratch for user RSP (used in asm)
+    pub cpu_id: u8,             // offset 16
+    pub apic_id: u8,            // offset 17
+    pub preempt_disable: u8,    // offset 18: >0 suppresses timer preemption
+    pub kernel_stack_top: u64,  // offset 24 (aligned)
+    pub current_pid: u64,       // offset 32
+    pub initialized: bool,      // offset 40
+    pub cell_id: u8,            // offset 41 (SYNTHOS-085: cell of this CPU)
+    pub isr_depth: u8,          // offset 42 (089 line-atomicity: ISR-nesting
+    // depth — routes ISR-context serial prints
+    // to the per-CPU ISR line slot)
     /// SYNTHOS-092: the PID owning this CPU's live FPU/SIMD
     /// register file (0 = kernel/boot — the kernel never touches
     /// FP). Maintained ONLY by fpu::perform_fp_switch inside
@@ -32,7 +32,7 @@ pub struct PerCpuData {
     /// idle loop): the FP owner persists across block-then-idle
     /// so the file is saved on the NEXT dispatch even when the
     /// scheduler funnel was entered with old_pid == None.
-    pub fp_owner: u64,           // offset 48 (aligned)
+    pub fp_owner: u64, // offset 48 (aligned)
 }
 
 impl PerCpuData {
@@ -245,10 +245,7 @@ pub fn set_fp_owner(pid: u64) {
 /// touched by the running CPU's own interrupt handlers.
 pub fn isr_enter() {
     unsafe {
-        core::arch::asm!(
-            "inc byte ptr gs:[42]",
-            options(nostack, preserves_flags)
-        );
+        core::arch::asm!("inc byte ptr gs:[42]", options(nostack, preserves_flags));
     }
 }
 
@@ -257,10 +254,7 @@ pub fn isr_enter() {
 /// sys_exit_tail) — a diverged frame never runs its epilogue.
 pub fn isr_exit() {
     unsafe {
-        core::arch::asm!(
-            "dec byte ptr gs:[42]",
-            options(nostack, preserves_flags)
-        );
+        core::arch::asm!("dec byte ptr gs:[42]", options(nostack, preserves_flags));
     }
 }
 
@@ -353,10 +347,7 @@ pub fn take_idle_tail_masked() -> bool {
         );
         // clear-on-read: only the FIRST loop iteration (the one
         // entered from the preempt path) runs masked.
-        core::arch::asm!(
-            "mov byte ptr gs:[42], 0",
-            options(nostack, preserves_flags)
-        );
+        core::arch::asm!("mov byte ptr gs:[42], 0", options(nostack, preserves_flags));
     }
     v != 0
 }
@@ -374,19 +365,13 @@ pub fn set_syscall_stack_top(top: u64) {
 
 fn preempt_disable_raw() {
     unsafe {
-        core::arch::asm!(
-            "inc byte ptr gs:[18]",
-            options(nostack, preserves_flags)
-        );
+        core::arch::asm!("inc byte ptr gs:[18]", options(nostack, preserves_flags));
     }
 }
 
 fn preempt_enable_raw() {
     unsafe {
-        core::arch::asm!(
-            "dec byte ptr gs:[18]",
-            options(nostack, preserves_flags)
-        );
+        core::arch::asm!("dec byte ptr gs:[18]", options(nostack, preserves_flags));
     }
 }
 
@@ -473,7 +458,9 @@ impl InterruptGuard {
 impl Drop for InterruptGuard {
     fn drop(&mut self) {
         if self.rflags_before & (1 << 9) != 0 {
-            unsafe { core::arch::asm!("sti", options(nostack, preserves_flags)); }
+            unsafe {
+                core::arch::asm!("sti", options(nostack, preserves_flags));
+            }
         }
     }
 }
@@ -484,7 +471,9 @@ pub fn cpu_count() -> usize {
         let mut count = 0;
         #[allow(clippy::needless_range_loop)]
         for i in 0..MAX_CPUS {
-            if PER_CPU[i].initialized { count += 1; }
+            if PER_CPU[i].initialized {
+                count += 1;
+            }
         }
         count
     }

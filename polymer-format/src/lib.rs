@@ -18,8 +18,8 @@
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
-pub mod types;
 pub mod parser;
+pub mod types;
 
 #[cfg(kani)]
 mod verify;

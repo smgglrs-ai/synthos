@@ -4,8 +4,8 @@
 
 #[cfg(kani)]
 mod kani_harnesses {
-    use crate::types::*;
     use crate::parser::*;
+    use crate::types::*;
     use crate::ParseError;
 
     /// Verify header parsing doesn't panic on any input

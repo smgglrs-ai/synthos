@@ -20,14 +20,14 @@ pub struct ExtractedSections {
     /// Read-write initialized data (.data)
     pub data: Vec<u8>,
     pub data_vaddr: u64,
-    data_min_addr: u64,  // Minimum data virtual address
-    data_max_addr: u64,  // Maximum data virtual address (end)
+    data_min_addr: u64, // Minimum data virtual address
+    data_max_addr: u64, // Maximum data virtual address (end)
 
     /// Zero-initialized data size (.bss)
     pub bss_size: u64,
     pub bss_vaddr: u64,
-    bss_min_addr: u64,  // Minimum BSS virtual address
-    bss_max_addr: u64,  // Maximum BSS virtual address (end)
+    bss_min_addr: u64, // Minimum BSS virtual address
+    bss_max_addr: u64, // Maximum BSS virtual address (end)
 
     /// SYNTHOS-086 slice (c2b): the kernel's .cell_info section
     /// (the cell-rotation entry ABI) — carried as its OWN poly
@@ -47,8 +47,7 @@ pub struct ExtractedSections {
 
 /// Parse ELF object file and extract sections
 pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
-    let obj_file = object::File::parse(data)
-        .context("Failed to parse ELF object file")?;
+    let obj_file = object::File::parse(data).context("Failed to parse ELF object file")?;
 
     let mut sections = ExtractedSections::default();
     let mut section_map: HashMap<String, (u64, usize)> = HashMap::new(); // vaddr -> (base, size)
@@ -72,7 +71,11 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
         if section_name == ".cell_info" && !section_data.is_empty() {
             sections.cell_info = section_data.to_vec();
             sections.cell_info_vaddr = vaddr;
-            eprintln!("  [ELF] Found .cell_info section: {} bytes at {:#x}", section_data.len(), vaddr);
+            eprintln!(
+                "  [ELF] Found .cell_info section: {} bytes at {:#x}",
+                section_data.len(),
+                vaddr
+            );
             continue;
         }
 
@@ -84,7 +87,12 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                 }
                 section_map.insert(".text".to_string(), (vaddr, sections.code.len()));
                 sections.code.extend_from_slice(section_data);
-                eprintln!("  [ELF] Found {} section: {} bytes at {:#x}", section.name().unwrap_or("unknown"), section_data.len(), vaddr);
+                eprintln!(
+                    "  [ELF] Found {} section: {} bytes at {:#x}",
+                    section.name().unwrap_or("unknown"),
+                    section_data.len(),
+                    vaddr
+                );
             }
             SectionKind::Data => {
                 // Store data section info for later merging with gap handling
@@ -96,7 +104,11 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                     sections.data_max_addr = section_end;
                 }
                 data_sections.push((vaddr, section_data.to_vec()));
-                eprintln!("  [ELF] Found .data section: {} bytes at {:#x}", section_data.len(), vaddr);
+                eprintln!(
+                    "  [ELF] Found .data section: {} bytes at {:#x}",
+                    section_data.len(),
+                    vaddr
+                );
             }
             SectionKind::ReadOnlyData | SectionKind::ReadOnlyString => {
                 if sections.rodata.is_empty() {
@@ -104,7 +116,11 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                     section_map.insert(".rodata".to_string(), (vaddr, 0));
                 }
                 sections.rodata.extend_from_slice(section_data);
-                eprintln!("  [ELF] Found .rodata section: {} bytes at {:#x}", section_data.len(), vaddr);
+                eprintln!(
+                    "  [ELF] Found .rodata section: {} bytes at {:#x}",
+                    section_data.len(),
+                    vaddr
+                );
             }
             SectionKind::UninitializedData => {
                 let section_end = vaddr + section.size();
@@ -116,7 +132,11 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                     sections.bss_max_addr = section_end;
                 }
 
-                eprintln!("  [ELF] Found .bss section: {} bytes at {:#x}", section.size(), vaddr);
+                eprintln!(
+                    "  [ELF] Found .bss section: {} bytes at {:#x}",
+                    section.size(),
+                    vaddr
+                );
             }
             _ => {
                 // Track .data.rel.ro and similar sections that may need relocations
@@ -130,9 +150,18 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                         sections.data_max_addr = section_end;
                     }
                     data_sections.push((vaddr, section_data.to_vec()));
-                    eprintln!("  [ELF] Found {} section: {} bytes at {:#x}", section_name, section_data.len(), vaddr);
+                    eprintln!(
+                        "  [ELF] Found {} section: {} bytes at {:#x}",
+                        section_name,
+                        section_data.len(),
+                        vaddr
+                    );
                 } else if !section_data.is_empty() {
-                    eprintln!("  [ELF] Ignoring section '{}': {:?}", section_name, section.kind());
+                    eprintln!(
+                        "  [ELF] Ignoring section '{}': {:?}",
+                        section_name,
+                        section.kind()
+                    );
                 }
             }
         }
@@ -152,8 +181,10 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
             sections.data[offset..offset + data.len()].copy_from_slice(&data);
         }
 
-        eprintln!("  [ELF] Merged data sections: {:#x} to {:#x} = {} bytes",
-                  sections.data_min_addr, sections.data_max_addr, total_size);
+        eprintln!(
+            "  [ELF] Merged data sections: {:#x} to {:#x} = {} bytes",
+            sections.data_min_addr, sections.data_max_addr, total_size
+        );
         section_map.insert(".data".to_string(), (sections.data_min_addr, 0));
     }
 
@@ -162,8 +193,10 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
     if sections.bss_max_addr > 0 {
         sections.bss_vaddr = sections.bss_min_addr;
         sections.bss_size = sections.bss_max_addr - sections.bss_vaddr;
-        eprintln!("  [ELF] BSS span: {:#x} to {:#x} = {} bytes",
-                  sections.bss_vaddr, sections.bss_max_addr, sections.bss_size);
+        eprintln!(
+            "  [ELF] BSS span: {:#x} to {:#x} = {} bytes",
+            sections.bss_vaddr, sections.bss_max_addr, sections.bss_size
+        );
     }
 
     // Extract symbols
@@ -177,7 +210,10 @@ pub fn parse_elf_object(data: &[u8]) -> Result<ExtractedSections> {
                 if name == "_start" || name == "main" {
                     let offset = address.saturating_sub(*text_base);
                     sections.entry_point = Some(offset);
-                    eprintln!("  [ELF] Found entry point '{}' at vaddr {:#x} (offset {:#x})", name, address, offset);
+                    eprintln!(
+                        "  [ELF] Found entry point '{}' at vaddr {:#x} (offset {:#x})",
+                        name, address, offset
+                    );
                 }
             }
         }
@@ -242,7 +278,11 @@ fn apply_relocations(
             Err(_) => continue,
         };
 
-        eprintln!("    Processing {} ({} entries)", section_name, rela_data.len() / 24);
+        eprintln!(
+            "    Processing {} ({} entries)",
+            section_name,
+            rela_data.len() / 24
+        );
 
         // Each RELA entry is 24 bytes: offset (8), info (8), addend (8)
         for chunk in rela_data.chunks_exact(24) {
@@ -258,24 +298,32 @@ fn apply_relocations(
 
             // Calculate relocation value based on type
             let value = match reloc_type {
-                1 => {  // R_X86_64_64: S + A (direct 64-bit address)
+                1 => {
+                    // R_X86_64_64: S + A (direct 64-bit address)
                     (sym_addr as i64 + addend) as u64
                 }
-                8 => {  // R_X86_64_RELATIVE: B + A (base + addend)
-                    addend as u64  // Use addend directly (already has virtual address)
+                8 => {
+                    // R_X86_64_RELATIVE: B + A (base + addend)
+                    addend as u64 // Use addend directly (already has virtual address)
                 }
-                2 | 4 => {  // R_X86_64_PC32 / R_X86_64_PLT32: S + A - P
+                2 | 4 => {
+                    // R_X86_64_PC32 / R_X86_64_PLT32: S + A - P
                     let result = (sym_addr as i64 + addend - offset as i64) as i32;
-                    result as u32 as u64  // Sign-extend to 64 bits
+                    result as u32 as u64 // Sign-extend to 64 bits
                 }
-                10 => {  // R_X86_64_32: S + A (direct 32-bit zero-extended)
+                10 => {
+                    // R_X86_64_32: S + A (direct 32-bit zero-extended)
                     ((sym_addr as i64 + addend) as u32) as u64
                 }
-                11 => {  // R_X86_64_32S: S + A (direct 32-bit sign-extended)
+                11 => {
+                    // R_X86_64_32S: S + A (direct 32-bit sign-extended)
                     (sym_addr as i64 + addend) as i32 as u64
                 }
                 _ => {
-                    eprintln!("    Warning: Unsupported relocation type {} at offset {:#x}", reloc_type, offset);
+                    eprintln!(
+                        "    Warning: Unsupported relocation type {} at offset {:#x}",
+                        reloc_type, offset
+                    );
                     continue;
                 }
             };
@@ -286,10 +334,14 @@ fn apply_relocations(
                     if offset >= *text_base && offset < *text_base + sections.code.len() as u64 {
                         (&mut sections.code, *text_base)
                     } else if let Some((rodata_base, _)) = section_map.get(".rodata") {
-                        if offset >= *rodata_base && offset < *rodata_base + sections.rodata.len() as u64 {
+                        if offset >= *rodata_base
+                            && offset < *rodata_base + sections.rodata.len() as u64
+                        {
                             (&mut sections.rodata, *rodata_base)
                         } else if let Some((data_base, _)) = section_map.get(".data") {
-                            if offset >= *data_base && offset < *data_base + sections.data.len() as u64 {
+                            if offset >= *data_base
+                                && offset < *data_base + sections.data.len() as u64
+                            {
                                 (&mut sections.data, *data_base)
                             } else {
                                 continue; // Not in our sections
@@ -308,14 +360,16 @@ fn apply_relocations(
             // Apply the relocation
             let section_offset = (offset - section_base) as usize;
             match reloc_type {
-                1 | 8 => {  // 64-bit relocations
+                1 | 8 => {
+                    // 64-bit relocations
                     if section_offset + 8 <= section_data.len() {
                         let bytes = value.to_le_bytes();
                         section_data[section_offset..section_offset + 8].copy_from_slice(&bytes);
                         count += 1;
                     }
                 }
-                2 | 4 | 10 | 11 => {  // 32-bit relocations
+                2 | 4 | 10 | 11 => {
+                    // 32-bit relocations
                     if section_offset + 4 <= section_data.len() {
                         let bytes = (value as u32).to_le_bytes();
                         section_data[section_offset..section_offset + 4].copy_from_slice(&bytes);
@@ -380,11 +434,16 @@ fn scan_and_fix_unrelocated_addresses(sections: &mut ExtractedSections) -> Resul
     let code_base = sections.code_vaddr;
     for i in (0..sections.code.len()).step_by(8) {
         if i + 8 <= sections.code.len() {
-            let addr = u64::from_le_bytes(sections.code[i..i+8].try_into().unwrap());
+            let addr = u64::from_le_bytes(sections.code[i..i + 8].try_into().unwrap());
             if addr != 0 && is_unrelocated(addr) {
                 if let Some(fixed) = try_fix_address(addr) {
-                    eprintln!("      Code[{:#x}]: {:#x} → {:#x}", code_base + i as u64, addr, fixed);
-                    sections.code[i..i+8].copy_from_slice(&fixed.to_le_bytes());
+                    eprintln!(
+                        "      Code[{:#x}]: {:#x} → {:#x}",
+                        code_base + i as u64,
+                        addr,
+                        fixed
+                    );
+                    sections.code[i..i + 8].copy_from_slice(&fixed.to_le_bytes());
                     fixed_count += 1;
                 }
             }
@@ -396,11 +455,16 @@ fn scan_and_fix_unrelocated_addresses(sections: &mut ExtractedSections) -> Resul
     let rodata_base = sections.rodata_vaddr;
     for i in (0..sections.rodata.len()).step_by(8) {
         if i + 8 <= sections.rodata.len() {
-            let addr = u64::from_le_bytes(sections.rodata[i..i+8].try_into().unwrap());
+            let addr = u64::from_le_bytes(sections.rodata[i..i + 8].try_into().unwrap());
             if addr != 0 && is_unrelocated(addr) {
                 if let Some(fixed) = try_fix_address(addr) {
-                    eprintln!("      RoData[{:#x}]: {:#x} → {:#x}", rodata_base + i as u64, addr, fixed);
-                    sections.rodata[i..i+8].copy_from_slice(&fixed.to_le_bytes());
+                    eprintln!(
+                        "      RoData[{:#x}]: {:#x} → {:#x}",
+                        rodata_base + i as u64,
+                        addr,
+                        fixed
+                    );
+                    sections.rodata[i..i + 8].copy_from_slice(&fixed.to_le_bytes());
                     fixed_count += 1;
                 }
             }
@@ -412,11 +476,16 @@ fn scan_and_fix_unrelocated_addresses(sections: &mut ExtractedSections) -> Resul
     let data_base = sections.data_vaddr;
     for i in (0..sections.data.len()).step_by(8) {
         if i + 8 <= sections.data.len() {
-            let addr = u64::from_le_bytes(sections.data[i..i+8].try_into().unwrap());
+            let addr = u64::from_le_bytes(sections.data[i..i + 8].try_into().unwrap());
             if addr != 0 && is_unrelocated(addr) {
                 if let Some(fixed) = try_fix_address(addr) {
-                    eprintln!("      Data[{:#x}]: {:#x} → {:#x}", data_base + i as u64, addr, fixed);
-                    sections.data[i..i+8].copy_from_slice(&fixed.to_le_bytes());
+                    eprintln!(
+                        "      Data[{:#x}]: {:#x} → {:#x}",
+                        data_base + i as u64,
+                        addr,
+                        fixed
+                    );
+                    sections.data[i..i + 8].copy_from_slice(&fixed.to_le_bytes());
                     fixed_count += 1;
                 }
             }

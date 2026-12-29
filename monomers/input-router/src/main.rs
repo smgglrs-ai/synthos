@@ -13,8 +13,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, print, process, services};
 
 // IPC commands (from interfaces::input_event)
 const CMD_INPUT_REGISTER_DEVICE: u8 = 0x20;
@@ -45,7 +45,11 @@ struct Device {
 
 impl Device {
     const fn empty() -> Self {
-        Device { pid: 0, device_type: 0, active: false }
+        Device {
+            pid: 0,
+            device_type: 0,
+            active: false,
+        }
     }
 }
 
@@ -62,11 +66,16 @@ struct QueuedEvent {
 
 impl QueuedEvent {
     const fn empty() -> Self {
-        QueuedEvent { event_type: 0, data: [0; EVENT_SIZE], len: 0 }
+        QueuedEvent {
+            event_type: 0,
+            data: [0; EVENT_SIZE],
+            len: 0,
+        }
     }
 }
 
-static mut EVENT_QUEUE: [QueuedEvent; MAX_QUEUED_EVENTS] = [QueuedEvent::empty(); MAX_QUEUED_EVENTS];
+static mut EVENT_QUEUE: [QueuedEvent; MAX_QUEUED_EVENTS] =
+    [QueuedEvent::empty(); MAX_QUEUED_EVENTS];
 static mut QUEUE_HEAD: usize = 0;
 static mut QUEUE_TAIL: usize = 0;
 
@@ -104,7 +113,12 @@ struct Hotkey {
 
 impl Hotkey {
     const fn empty() -> Self {
-        Hotkey { keycode: 0, modifiers: 0, handler_pid: 0, active: false }
+        Hotkey {
+            keycode: 0,
+            modifiers: 0,
+            handler_pid: 0,
+            active: false,
+        }
     }
 }
 
@@ -121,14 +135,20 @@ fn register_device(pid: u64, device_type: u8) -> u8 {
             return 0xFF;
         }
         let id = DEVICE_COUNT;
-        DEVICES[id as usize] = Device { pid, device_type, active: true };
+        DEVICES[id as usize] = Device {
+            pid,
+            device_type,
+            active: true,
+        };
         DEVICE_COUNT += 1;
         id
     }
 }
 
 fn check_hotkey(keycode: u16, modifiers: u8, pressed: bool) -> Option<u64> {
-    if !pressed { return None; }
+    if !pressed {
+        return None;
+    }
     unsafe {
         for i in 0..MAX_HOTKEYS {
             if HOTKEYS[i].active
@@ -146,7 +166,12 @@ fn register_hotkey(keycode: u16, modifiers: u8, handler_pid: u64) -> u8 {
     unsafe {
         for i in 0..MAX_HOTKEYS {
             if !HOTKEYS[i].active {
-                HOTKEYS[i] = Hotkey { keycode, modifiers, handler_pid, active: true };
+                HOTKEYS[i] = Hotkey {
+                    keycode,
+                    modifiers,
+                    handler_pid,
+                    active: true,
+                };
                 return i as u8;
             }
         }
@@ -168,7 +193,10 @@ pub extern "C" fn _start() -> ! {
     loop {
         let msg = match ipc::receive() {
             Ok(m) => m,
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         };
 
         let caller = ProcessId::new(msg.from);
@@ -238,12 +266,17 @@ pub extern "C" fn _start() -> ! {
             CMD_INPUT_SET_FOCUS => {
                 // From compositor: [CMD, surface_id:u32 LE, owner_pid:u64 LE]
                 if msg.len >= 13 {
-                    let surface_id = u32::from_le_bytes([
-                        msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                    ]);
+                    let surface_id =
+                        u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
                     let owner_pid = u64::from_le_bytes([
-                        msg.data[5], msg.data[6], msg.data[7], msg.data[8],
-                        msg.data[9], msg.data[10], msg.data[11], msg.data[12],
+                        msg.data[5],
+                        msg.data[6],
+                        msg.data[7],
+                        msg.data[8],
+                        msg.data[9],
+                        msg.data[10],
+                        msg.data[11],
+                        msg.data[12],
                     ]);
                     unsafe {
                         FOCUS_SURFACE_ID = surface_id;
@@ -267,8 +300,14 @@ pub extern "C" fn _start() -> ! {
                     let keycode = u16::from_le_bytes([msg.data[1], msg.data[2]]);
                     let modifiers = msg.data[3];
                     let handler_pid = u64::from_le_bytes([
-                        msg.data[4], msg.data[5], msg.data[6], msg.data[7],
-                        msg.data[8], msg.data[9], msg.data[10], msg.data[11],
+                        msg.data[4],
+                        msg.data[5],
+                        msg.data[6],
+                        msg.data[7],
+                        msg.data[8],
+                        msg.data[9],
+                        msg.data[10],
+                        msg.data[11],
                     ]);
                     let hotkey_id = register_hotkey(keycode, modifiers, handler_pid);
                     if hotkey_id == 0xFF {
@@ -330,5 +369,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[INPUT] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

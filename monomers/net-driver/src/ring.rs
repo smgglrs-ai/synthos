@@ -65,7 +65,8 @@ impl ClientRing {
     pub fn read_tx_data(&self, buf: &mut [u8]) -> usize {
         let len = (self.tx_len() as usize).min(SLOT_MAX_DATA).min(buf.len());
         if len > 0 {
-            self.region.read_bytes(TX_SLOT_OFFSET + SLOT_DATA_OFFSET, &mut buf[..len]);
+            self.region
+                .read_bytes(TX_SLOT_OFFSET + SLOT_DATA_OFFSET, &mut buf[..len]);
         }
         len
     }
@@ -74,7 +75,8 @@ impl ClientRing {
         let len = data.len().min(SLOT_MAX_DATA);
         self.region.write_val::<u16>(RX_SLOT_OFFSET, len as u16);
         if len > 0 {
-            self.region.write_bytes(RX_SLOT_OFFSET + SLOT_DATA_OFFSET, &data[..len]);
+            self.region
+                .write_bytes(RX_SLOT_OFFSET + SLOT_DATA_OFFSET, &data[..len]);
         }
     }
 }

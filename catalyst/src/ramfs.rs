@@ -21,9 +21,13 @@ const MAX_FDS_PER_PROCESS: usize = 4;
 
 /// SYNTHOS-080 slice (b): runtime-length, sized at boot (init()).
 #[cfg(not(kani))]
-fn process_limit() -> usize { crate::system_limits::max_processes() }
+fn process_limit() -> usize {
+    crate::system_limits::max_processes()
+}
 #[cfg(kani)]
-fn process_limit() -> usize { 4 }
+fn process_limit() -> usize {
+    4
+}
 const PAGE_SIZE: usize = 4096;
 
 pub const O_RDONLY: u32 = 1;
@@ -123,7 +127,9 @@ impl RamFs {
         for p in 0..file.page_count {
             if file.data_pages[p] != 0 {
                 unsafe {
-                    crate::memory::free_frame(catalyst_verified::PhysAddr::new(file.data_pages[p] as usize));
+                    crate::memory::free_frame(catalyst_verified::PhysAddr::new(
+                        file.data_pages[p] as usize,
+                    ));
                 }
                 file.data_pages[p] = 0;
             }
@@ -138,7 +144,11 @@ impl RamFs {
             return 0;
         }
         let available = (file.size - offset) as usize;
-        let to_read = if buf.len() < available { buf.len() } else { available };
+        let to_read = if buf.len() < available {
+            buf.len()
+        } else {
+            available
+        };
         let mut done = 0;
         let mut off = offset as usize;
 
@@ -148,7 +158,11 @@ impl RamFs {
             let chunk = {
                 let remaining_in_page = PAGE_SIZE - page_off;
                 let remaining_total = to_read - done;
-                if remaining_in_page < remaining_total { remaining_in_page } else { remaining_total }
+                if remaining_in_page < remaining_total {
+                    remaining_in_page
+                } else {
+                    remaining_total
+                }
             };
 
             if page_idx >= MAX_PAGES_PER_FILE || file.data_pages[page_idx] == 0 {
@@ -178,8 +192,7 @@ impl RamFs {
 
         // Allocate pages as needed
         while file.page_count < pages_needed {
-            let frame = crate::memory::allocate_frame()
-                .map_err(|_| FsError::OutOfMemory)?;
+            let frame = crate::memory::allocate_frame().map_err(|_| FsError::OutOfMemory)?;
             // Zero the page
             unsafe {
                 core::ptr::write_bytes(frame.as_usize() as *mut u8, 0, PAGE_SIZE);
@@ -197,7 +210,11 @@ impl RamFs {
             let chunk = {
                 let remaining_in_page = PAGE_SIZE - page_off;
                 let remaining_total = data.len() - done;
-                if remaining_in_page < remaining_total { remaining_in_page } else { remaining_total }
+                if remaining_in_page < remaining_total {
+                    remaining_in_page
+                } else {
+                    remaining_total
+                }
             };
 
             let dst = file.data_pages[page_idx] as *mut u8;
@@ -250,20 +267,22 @@ pub(crate) struct FdTable {
 
 impl FdTable {
     pub(crate) const fn new() -> Self {
-        FdTable { pools: &mut [], entries: &mut [] }
+        FdTable {
+            pools: &mut [],
+            entries: &mut [],
+        }
     }
 
     fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
         const SLOT_SIZE: usize = core::mem::size_of::<FdEntry>();
         let pools: &'static mut [catalyst_verified::typed_pool::TypedPool] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("fd pool region exhausted")?;
+            crate::kernel_tables::alloc_slice(limit).ok_or("fd pool region exhausted")?;
         for pool in pools.iter_mut() {
             *pool = catalyst_verified::typed_pool::TypedPool::const_new(SLOT_SIZE);
         }
         let entries: &'static mut [FdEntry] =
             crate::kernel_tables::alloc_slice(limit * MAX_FDS_PER_PROCESS)
-            .ok_or("fd entry region exhausted")?;
+                .ok_or("fd entry region exhausted")?;
         self.pools = pools;
         self.entries = entries;
         Ok(())
@@ -276,13 +295,16 @@ impl FdTable {
 
     fn pid_index(pid: ProcessId) -> Option<usize> {
         let idx = pid.as_u64() as usize;
-        if idx < process_limit() { Some(idx) } else { None }
+        if idx < process_limit() {
+            Some(idx)
+        } else {
+            None
+        }
     }
 
     fn init_process(&mut self, pid: ProcessId) -> Result<(), FsError> {
         let pidx = Self::pid_index(pid).ok_or(FsError::InvalidArgument)?;
-        let frame = crate::memory::allocate_frame()
-            .map_err(|_| FsError::OutOfMemory)?;
+        let frame = crate::memory::allocate_frame().map_err(|_| FsError::OutOfMemory)?;
         self.pools[pidx].add_page(frame.as_usize() as u64);
         Ok(())
     }
@@ -297,9 +319,7 @@ impl FdTable {
         for page in pages.iter().take(count) {
             if *page != 0 {
                 unsafe {
-                    crate::memory::free_frame(
-                        catalyst_verified::PhysAddr::new(*page as usize)
-                    );
+                    crate::memory::free_frame(catalyst_verified::PhysAddr::new(*page as usize));
                 }
             }
         }
@@ -372,11 +392,13 @@ impl FdTable {
     }
 }
 
-
 pub fn init() {
     // SYNTHOS-080 slice (b): boot allocation of the runtime-length
     // FD tables (must run before the first process's init_process_fds).
-    cell().fd_table.lock().alloc_tables(process_limit())
+    cell()
+        .fd_table
+        .lock()
+        .alloc_tables(process_limit())
         .expect("ramfs: cannot allocate fd tables");
     log_info!("RamFS: Initialized (max ");
     crate::kprint::print_u64(MAX_FILES as u64);

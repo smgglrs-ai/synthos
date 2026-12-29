@@ -4,14 +4,16 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, shm, services, ProcessId};
+use libsynthos::{ipc, process, services, shm, ProcessId};
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
     process::debug_print(b"[SHM-R] Starting shared memory reader\n").ok();
 
     // Wait for shm_server and shm_writer to register
-    for _ in 0..5 { process::yield_now(); }
+    for _ in 0..5 {
+        process::yield_now();
+    }
 
     // Find the writer
     let writer_pid = match services::lookup(b"shm_writer") {
@@ -75,5 +77,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SHM-R] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

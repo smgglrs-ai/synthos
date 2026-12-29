@@ -108,7 +108,9 @@ impl FrameHeader {
     }
 
     pub fn encode(&self, buf: &mut [u8]) {
-        if buf.len() < CTP_FRAME_HEADER_SIZE { return; }
+        if buf.len() < CTP_FRAME_HEADER_SIZE {
+            return;
+        }
         buf[0..4].copy_from_slice(&self.length.to_le_bytes());
         buf[4] = self.channel;
     }
@@ -167,18 +169,32 @@ impl CapabilityToken {
         }
         let ts_start = svc_start + MAX_TOKEN_SERVICES * 16;
         token.issued_at = u64::from_le_bytes([
-            data[ts_start], data[ts_start+1], data[ts_start+2], data[ts_start+3],
-            data[ts_start+4], data[ts_start+5], data[ts_start+6], data[ts_start+7],
+            data[ts_start],
+            data[ts_start + 1],
+            data[ts_start + 2],
+            data[ts_start + 3],
+            data[ts_start + 4],
+            data[ts_start + 5],
+            data[ts_start + 6],
+            data[ts_start + 7],
         ]);
         token.expires_at = u64::from_le_bytes([
-            data[ts_start+8], data[ts_start+9], data[ts_start+10], data[ts_start+11],
-            data[ts_start+12], data[ts_start+13], data[ts_start+14], data[ts_start+15],
+            data[ts_start + 8],
+            data[ts_start + 9],
+            data[ts_start + 10],
+            data[ts_start + 11],
+            data[ts_start + 12],
+            data[ts_start + 13],
+            data[ts_start + 14],
+            data[ts_start + 15],
         ]);
         Some(token)
     }
 
     pub fn encode(&self, buf: &mut [u8]) {
-        if buf.len() < Self::WIRE_SIZE { return; }
+        if buf.len() < Self::WIRE_SIZE {
+            return;
+        }
         buf[0..MAX_TOKEN_SUBJECT].copy_from_slice(&self.subject);
         buf[MAX_TOKEN_SUBJECT] = self.service_count;
         let svc_start = MAX_TOKEN_SUBJECT + 1;
@@ -187,8 +203,8 @@ impl CapabilityToken {
             buf[off..off + 16].copy_from_slice(&self.services[i]);
         }
         let ts_start = svc_start + MAX_TOKEN_SERVICES * 16;
-        buf[ts_start..ts_start+8].copy_from_slice(&self.issued_at.to_le_bytes());
-        buf[ts_start+8..ts_start+16].copy_from_slice(&self.expires_at.to_le_bytes());
+        buf[ts_start..ts_start + 8].copy_from_slice(&self.issued_at.to_le_bytes());
+        buf[ts_start + 8..ts_start + 16].copy_from_slice(&self.expires_at.to_le_bytes());
     }
 
     pub fn has_service(&self, name: &[u8]) -> bool {
@@ -225,11 +241,16 @@ impl Hello {
         let version = u16::from_le_bytes([data[1], data[2]]);
         let mut client_random = [0u8; 32];
         client_random.copy_from_slice(&data[3..35]);
-        Some(Hello { version, client_random })
+        Some(Hello {
+            version,
+            client_random,
+        })
     }
 
     pub fn encode(&self, buf: &mut [u8]) {
-        if buf.len() < Self::WIRE_SIZE { return; }
+        if buf.len() < Self::WIRE_SIZE {
+            return;
+        }
         buf[0] = CTRL_HELLO;
         buf[1..3].copy_from_slice(&self.version.to_le_bytes());
         buf[3..35].copy_from_slice(&self.client_random);
@@ -253,11 +274,16 @@ impl HelloReply {
         let version = u16::from_le_bytes([data[1], data[2]]);
         let mut server_random = [0u8; 32];
         server_random.copy_from_slice(&data[3..35]);
-        Some(HelloReply { version, server_random })
+        Some(HelloReply {
+            version,
+            server_random,
+        })
     }
 
     pub fn encode(&self, buf: &mut [u8]) {
-        if buf.len() < Self::WIRE_SIZE { return; }
+        if buf.len() < Self::WIRE_SIZE {
+            return;
+        }
         buf[0] = CTRL_HELLO_REPLY;
         buf[1..3].copy_from_slice(&self.version.to_le_bytes());
         buf[3..35].copy_from_slice(&self.server_random);

@@ -27,8 +27,7 @@ unsafe impl GlobalAlloc for DummyAllocator {
         null_mut()
     }
 
-    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {
-    }
+    unsafe fn dealloc(&self, _ptr: *mut u8, _layout: Layout) {}
 }
 
 #[cfg(not(test))]
@@ -47,9 +46,9 @@ static ALLOCATOR: DummyAllocator = DummyAllocator;
 
 use core::panic::PanicInfo;
 
+mod boot;
 mod getrandom_impl;
-pub mod serial;
-mod boot;  // Custom bootloader handoff
+pub mod serial; // Custom bootloader handoff
 #[macro_use]
 pub mod kprint;
 mod memory;
@@ -57,39 +56,39 @@ mod paging;
 // mod process;
 mod ipc;
 // mod capabilities;
-mod scheduler;
-mod rt;  // SYNTHOS-082: hard real-time EDF core
-mod topology;  // SYNTHOS-083: CPU speed-class table (heterogeneous RT)
-mod context;  // Process context switching
-mod fpu;  // SYNTHOS-092: FPU/SIMD context save/restore
-mod loader;
-mod manifest;
-mod syscall;
-mod interrupts;  // Re-enabled for Phase 4D - kernel needs own IDT
-mod vma;
-mod ramfs;
 mod acpi;
-mod pci;
-mod msix;
+mod ap_trampoline;
+mod audit;
+mod cell_info; // SYNTHOS-086 slice (c2b): .cell_info entry ABI
+mod cell_protocol; // SYNTHOS-085 slice (c): inter-cell transport
+mod cells; // SYNTHOS-085: per-cell kernel state registry
+mod compiler_builtins;
+mod context; // Process context switching
+mod fpu; // SYNTHOS-092: FPU/SIMD context save/restore
+pub mod framebuffer;
+mod interrupts; // Re-enabled for Phase 4D - kernel needs own IDT
 mod kernel_tables;
-mod shared_region;  // SYNTHOS-086 slice (c2a): inter-cell shared state
-mod system_limits;
-mod per_cpu;
+mod kernel_tests;
+mod loader;
 #[allow(dead_code)]
 mod lock_order;
-mod smp;
-mod ap_trampoline;
-pub mod framebuffer;
+mod manifest;
+mod migration; // SYNTHOS-086 slice (c3): process migration across a rotation
+mod msix;
+mod pci;
+mod per_cpu;
 mod process_pools;
-mod cells;  // SYNTHOS-085: per-cell kernel state registry
-mod cell_protocol;  // SYNTHOS-085 slice (c): inter-cell transport
-mod cell_info;  // SYNTHOS-086 slice (c2b): .cell_info entry ABI
-mod rotation;  // SYNTHOS-086 slices (c1)/(c2c): cell rotation sequence
-mod migration;  // SYNTHOS-086 slice (c3): process migration across a rotation
+mod ramfs;
+mod rotation; // SYNTHOS-086 slices (c1)/(c2c): cell rotation sequence
+mod rt; // SYNTHOS-082: hard real-time EDF core
+mod scheduler;
+mod shared_region; // SYNTHOS-086 slice (c2a): inter-cell shared state
+mod smp;
+mod syscall;
+mod system_limits;
+mod topology; // SYNTHOS-083: CPU speed-class table (heterogeneous RT)
 mod trace;
-mod audit;
-mod compiler_builtins;
-mod kernel_tests;
+mod vma;
 
 #[cfg(kani)]
 mod verification;
@@ -106,7 +105,7 @@ mod coverage {
     // not be line-buffered (their embedded \n bytes would fragment the
     // stream into claim-protected line writes).
     use crate::serial::write_byte_raw as serial_write_byte;
-    use minicov::{CoverageWriter, CoverageWriteError};
+    use minicov::{CoverageWriteError, CoverageWriter};
 
     /// Maximum coverage buffer size (128 KB)
     const COVERAGE_BUF_SIZE: usize = 128 * 1024;
@@ -266,8 +265,12 @@ static mut BOOT_INFO: *const boot::BootInfo = core::ptr::null();
 
 /// Rust entry point with BootInfo in RDI (System V convention)
 unsafe extern "C" fn rust_entry(boot_info_ptr: u64) -> ! {
-    if boot_info_ptr == 0 || !boot_info_ptr.is_multiple_of(core::mem::align_of::<boot::BootInfo>() as u64) {
-        loop { core::arch::asm!("hlt"); }
+    if boot_info_ptr == 0
+        || !boot_info_ptr.is_multiple_of(core::mem::align_of::<boot::BootInfo>() as u64)
+    {
+        loop {
+            core::arch::asm!("hlt");
+        }
     }
 
     BOOT_INFO = boot_info_ptr as *const boot::BootInfo;
@@ -289,7 +292,9 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     system_limits::init(boot_info);
 
     let phys_mem_offset = boot_info.physical_memory_offset.unwrap_or(0);
-    unsafe { paging::init(x86_64::VirtAddr::new(phys_mem_offset)); }
+    unsafe {
+        paging::init(x86_64::VirtAddr::new(phys_mem_offset));
+    }
 
     // SYNTHOS-092: FPU/SIMD discipline — probe the save mechanism,
     // enable it on this CPU, size the per-process area, and capture
@@ -351,13 +356,13 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     per_cpu::init_bsp(bsp_apic_id);
 
     const KERNEL_STACK_PAGES: usize = 16;
-    let kernel_stack_bottom = memory::alloc_contiguous(KERNEL_STACK_PAGES)
-        .expect("Failed to allocate kernel stack");
+    let kernel_stack_bottom =
+        memory::alloc_contiguous(KERNEL_STACK_PAGES).expect("Failed to allocate kernel stack");
     let kernel_stack_top = kernel_stack_bottom.as_usize() + (KERNEL_STACK_PAGES * 4096);
 
     const FAULT_STACK_PAGES: usize = 4;
-    let fault_stack_bottom = memory::alloc_contiguous(FAULT_STACK_PAGES)
-        .expect("Failed to allocate fault stack");
+    let fault_stack_bottom =
+        memory::alloc_contiguous(FAULT_STACK_PAGES).expect("Failed to allocate fault stack");
     let fault_stack_top = fault_stack_bottom.as_usize() + (FAULT_STACK_PAGES * 4096);
 
     syscall::init_syscall_stack();
@@ -411,7 +416,12 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
     // cell-1 gauntlet block (ping / dark-cell stall / boot-time
     // rotation) is gated on cell 1 owning at least one CPU.
     if cells::cell_has_cpus(1)
-        && cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, 0xC0DE_Ce11).is_ok()
+        && cell_protocol::send(
+            cell_protocol::CH_COMMANDS,
+            cell_protocol::KIND_PING,
+            0xC0DE_Ce11,
+        )
+        .is_ok()
     {
         log_info!("CELL 0: ping sent over cell protocol\n\r");
         let mut echoed = false;
@@ -438,11 +448,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         // (simulated storm); the health monitor must declare the
         // stall, cell 0 must keep operating, and cell 1 must
         // recover with the channel intact.
-        let _ = cell_protocol::send(
-            cell_protocol::CH_COMMANDS,
-            cell_protocol::KIND_LOAD,
-            0,
-        );
+        let _ = cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_LOAD, 0);
         // Wait for the stall declaration (bounded; monitor
         // samples ~1/s, declares after ~3 samples). SYNTHOS-082:
         // each hlt wakes on a timer tick — at the new 100 Hz rate
@@ -465,21 +471,13 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
             // handler (the channel release only reaches the
             // polling core).
             shared_region::dark().store(0, core::sync::atomic::Ordering::Release);
-            let _ = cell_protocol::send(
-                cell_protocol::CH_COMMANDS,
-                cell_protocol::KIND_RELEASE,
-                0,
-            );
+            let _ = cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_RELEASE, 0);
         } else {
             log_info!("NOT DETECTED (monitor too slow?)\n\r");
             // Belt and braces: release regardless — never leave a
             // cell dark on a monitor miss.
             shared_region::dark().store(0, core::sync::atomic::Ordering::Release);
-            let _ = cell_protocol::send(
-                cell_protocol::CH_COMMANDS,
-                cell_protocol::KIND_RELEASE,
-                0,
-            );
+            let _ = cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_RELEASE, 0);
         }
         // Wait for recovery, then re-verify the channel.
         let mut recovered = false;
@@ -660,9 +658,7 @@ fn start_scheduler() -> ! {
     use catalyst_verified::SchedulerDecision;
 
     match scheduler::schedule() {
-        SchedulerDecision::SwitchTo(pid) => {
-            unsafe { scheduler::perform_context_switch(None, pid) }
-        }
+        SchedulerDecision::SwitchTo(pid) => unsafe { scheduler::perform_context_switch(None, pid) },
         _ => {
             // SYNTHOS-086 slice (e) — ROOT CAUSE of the recorded
             // -smp 3/4 boot instability (088 audit §10.8's "open
@@ -886,8 +882,6 @@ fn boot_migrate_migrant(boot_info: &'static boot::BootInfo) -> bool {
     log_error!("CELL 0: boot migration intake TIMEOUT (AP not polling?)\n\r");
     false
 }
-
-
 
 /// Panic handler - in a real kernel this would do more sophisticated error handling
 #[panic_handler]
@@ -1130,7 +1124,7 @@ mod main_harnesses {
         // _start moves RCX → RDI
 
         let boot_info_addr: u64 = kani::any();
-        kani::assume(boot_info_addr != 0);  // Valid pointer
+        kani::assume(boot_info_addr != 0); // Valid pointer
 
         // Simulate the mov rdi, rcx
         let rcx = boot_info_addr;
@@ -1180,7 +1174,7 @@ mod main_harnesses {
         // QEMU isa-debug-exit calculates: (value << 1) | 1
 
         let value: u32 = kani::any();
-        kani::assume(value <= 0x7FFFFFFF);  // Prevent overflow
+        kani::assume(value <= 0x7FFFFFFF); // Prevent overflow
 
         let qemu_code = (value << 1) | 1;
 
@@ -1210,7 +1204,7 @@ mod main_harnesses {
     fn verify_print_str_iteration() {
         // Simulating the while loop in print_str
         let len_u8: u8 = kani::any();
-        kani::assume(len_u8 <= 100);  // Bound for verification
+        kani::assume(len_u8 <= 100); // Bound for verification
         let len = len_u8 as usize;
 
         let mut i: usize = 0;
@@ -1221,7 +1215,9 @@ mod main_harnesses {
             i += 1;
 
             // Prevent infinite loop in verification
-            if count > 100 { break; }
+            if count > 100 {
+                break;
+            }
         }
 
         // Property: All bytes are visited exactly once

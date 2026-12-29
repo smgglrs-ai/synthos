@@ -43,12 +43,12 @@ impl Message {
 /// Syscall error codes (high-range values to avoid collision with data)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyscallError {
-    InvalidSyscall,      // 0xFFFF_FFFF_FFFF_FFFF
-    InvalidCapability,   // 0xFFFF_FFFF_FFFF_FFFE
-    PermissionDenied,    // 0xFFFF_FFFF_FFFF_FFFD
-    InvalidArgument,     // 0xFFFF_FFFF_FFFF_FFFC
-    OutOfResources,      // 0xFFFF_FFFF_FFFF_FFFB
-    ManifestDenied,      // 0xFFFF_FFFF_FFFF_FFFA
+    InvalidSyscall,    // 0xFFFF_FFFF_FFFF_FFFF
+    InvalidCapability, // 0xFFFF_FFFF_FFFF_FFFE
+    PermissionDenied,  // 0xFFFF_FFFF_FFFF_FFFD
+    InvalidArgument,   // 0xFFFF_FFFF_FFFF_FFFC
+    OutOfResources,    // 0xFFFF_FFFF_FFFF_FFFB
+    ManifestDenied,    // 0xFFFF_FFFF_FFFF_FFFA
     Unknown(u64),
 }
 
@@ -68,7 +68,7 @@ impl SyscallError {
             0xFFFF_FFFF_FFFF_FFFB => Some(SyscallError::OutOfResources),
             0xFFFF_FFFF_FFFF_FFFA => Some(SyscallError::ManifestDenied),
             v if v >= 0xFFFF_FFFF_FFFF_FFF0 => Some(SyscallError::Unknown(v)),
-            _ => None,  // Not an error
+            _ => None, // Not an error
         }
     }
 

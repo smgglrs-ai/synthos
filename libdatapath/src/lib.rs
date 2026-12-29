@@ -19,8 +19,8 @@
 
 pub mod arp;
 pub mod checksum_offload;
-pub mod conntrack;
 pub mod config;
+pub mod conntrack;
 pub mod fib;
 pub mod filter;
 pub mod graph;
@@ -33,11 +33,11 @@ pub mod mirror;
 pub mod nat;
 pub mod nat6;
 pub mod ndp;
-pub mod srv6;
 pub mod rate_limit;
 pub mod redirect;
 pub mod rewrite;
 pub mod router;
+pub mod srv6;
 pub mod vlan;
 pub mod vxlan;
 

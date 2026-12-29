@@ -14,7 +14,6 @@ use crate::types::ProcessId;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
-
 #[allow(dead_code)]
 #[cfg(not(kani))]
 mod consts {
@@ -24,7 +23,6 @@ mod consts {
     pub const MAX_PROCESSES: usize = 256;
     pub const MAX_DATA_SIZE: usize = 64;
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -349,7 +347,12 @@ impl Default for RamFsModel {
 
 impl RamFsModel {
     /// Open a file descriptor — public API delegating to verified core.
-    pub fn open_fd(&mut self, pid: ProcessId, file_index: usize, writable: bool) -> Result<usize, FsError> {
+    pub fn open_fd(
+        &mut self,
+        pid: ProcessId,
+        file_index: usize,
+        writable: bool,
+    ) -> Result<usize, FsError> {
         let pidx = pid.as_u64() as usize;
         if pidx >= MAX_PROCESSES {
             return Err(FsError::InvalidArgument);
@@ -428,7 +431,12 @@ impl RamFsModel {
         Ok(data.len())
     }
 
-    pub fn read_data(&mut self, pid: ProcessId, fd: usize, buf: &mut [u8]) -> Result<usize, FsError> {
+    pub fn read_data(
+        &mut self,
+        pid: ProcessId,
+        fd: usize,
+        buf: &mut [u8],
+    ) -> Result<usize, FsError> {
         let pidx = pid.as_u64() as usize;
         if pidx >= MAX_PROCESSES || fd >= MAX_FDS_PER_PROCESS {
             return Err(FsError::InvalidFd);
@@ -445,7 +453,11 @@ impl RamFsModel {
             return Ok(0);
         }
         let available = file.size - offset;
-        let to_read = if buf.len() < available { buf.len() } else { available };
+        let to_read = if buf.len() < available {
+            buf.len()
+        } else {
+            available
+        };
         buf[..to_read].copy_from_slice(&file.data[offset..offset + to_read]);
         self.fds[pidx][fd].offset += to_read;
         Ok(to_read)
@@ -455,7 +467,6 @@ impl RamFsModel {
         self.files.iter().filter(|f| f.active).count()
     }
 }
-
 
 #[allow(dead_code)]
 #[cfg(kani)]
@@ -495,7 +506,7 @@ mod verification {
         // rejected (also two creates) is the passing precedent.
         let names: [u8; 2] = [1, 2];
         for i in 0..2usize {
-            let r = fs.create_file(&names[i..i+1], ProcessId::new(1));
+            let r = fs.create_file(&names[i..i + 1], ProcessId::new(1));
             assert!(r.is_ok());
         }
         assert!(fs.file_count() == 2);
@@ -516,7 +527,10 @@ mod verification {
         assert!(fs.file_count() == MAX_FILES);
         let r = fs.create_file(&[b'Z'], ProcessId::new(1));
         assert!(r == Err(FsError::OutOfFiles));
-        assert!(fs.file_count() == MAX_FILES, "rejected create must not mutate the table");
+        assert!(
+            fs.file_count() == MAX_FILES,
+            "rejected create must not mutate the table"
+        );
     }
 
     #[kani::proof]

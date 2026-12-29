@@ -60,7 +60,7 @@ mod verification {
     /// without corruption or reordering.
     /// OPTIMIZATION: Use u8 for symbolic size to avoid state explosion (256 vs 2^64 states)
     #[kani::proof]
-    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
+    #[kani::unwind(9)] // MAX_SIZE (8) + 1 for safety
     fn verify_memcpy_correctness() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
@@ -109,7 +109,7 @@ mod verification {
     /// Verifies that memset correctly fills the entire buffer with
     /// the specified byte value.
     #[kani::proof]
-    #[kani::unwind(9)]  // MAX_SIZE (8) + 1 for safety
+    #[kani::unwind(9)] // MAX_SIZE (8) + 1 for safety
     fn verify_memset_fills_correctly() {
         const MAX_SIZE: usize = 8;
         let size_u8: u8 = kani::any();
@@ -182,19 +182,11 @@ mod verification {
 
         unsafe {
             // a[0] > b[0], so result should be positive
-            let result = memcmp(
-                a.as_ptr() as *const c_void,
-                b.as_ptr() as *const c_void,
-                2,
-            );
+            let result = memcmp(a.as_ptr() as *const c_void, b.as_ptr() as *const c_void, 2);
             assert!(result > 0);
 
             // b[0] < a[0], so result should be negative
-            let result2 = memcmp(
-                b.as_ptr() as *const c_void,
-                a.as_ptr() as *const c_void,
-                2,
-            );
+            let result2 = memcmp(b.as_ptr() as *const c_void, a.as_ptr() as *const c_void, 2);
             assert!(result2 < 0);
         }
     }
@@ -208,11 +200,7 @@ mod verification {
         let b: [u8; 1] = [99];
 
         unsafe {
-            let result = memcmp(
-                a.as_ptr() as *const c_void,
-                b.as_ptr() as *const c_void,
-                0,
-            );
+            let result = memcmp(a.as_ptr() as *const c_void, b.as_ptr() as *const c_void, 0);
             assert_eq!(result, 0);
         }
     }
@@ -254,7 +242,7 @@ mod verification {
             memcpy(
                 dst.as_mut_ptr() as *mut c_void,
                 src.as_ptr() as *const c_void,
-                0,  // Concrete size
+                0, // Concrete size
             );
         }
         // No bytes should be copied for size 0
@@ -274,7 +262,7 @@ mod verification {
             memcpy(
                 dst.as_mut_ptr() as *mut c_void,
                 src.as_ptr() as *const c_void,
-                1,  // Concrete size
+                1, // Concrete size
             );
         }
 
@@ -295,7 +283,7 @@ mod verification {
             memcpy(
                 dst.as_mut_ptr() as *mut c_void,
                 src.as_ptr() as *const c_void,
-                4,  // Concrete size
+                4, // Concrete size
             );
         }
 
@@ -318,7 +306,7 @@ mod verification {
             memcpy(
                 dst.as_mut_ptr() as *mut c_void,
                 src.as_ptr() as *const c_void,
-                8,  // Concrete size
+                8, // Concrete size
             );
         }
 

@@ -9,7 +9,11 @@ pub struct LineBuffer {
 
 impl LineBuffer {
     pub const fn new() -> Self {
-        Self { buf: [0; MAX_LINE], len: 0, cursor: 0 }
+        Self {
+            buf: [0; MAX_LINE],
+            len: 0,
+            cursor: 0,
+        }
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -29,7 +33,9 @@ impl LineBuffer {
     }
 
     pub fn insert(&mut self, ch: u8) -> bool {
-        if self.len >= MAX_LINE { return false; }
+        if self.len >= MAX_LINE {
+            return false;
+        }
         let mut i = self.len;
         while i > self.cursor {
             self.buf[i] = self.buf[i - 1];
@@ -42,7 +48,9 @@ impl LineBuffer {
     }
 
     pub fn backspace(&mut self) -> bool {
-        if self.cursor == 0 { return false; }
+        if self.cursor == 0 {
+            return false;
+        }
         self.cursor -= 1;
         let mut i = self.cursor;
         while i < self.len - 1 {
@@ -54,7 +62,9 @@ impl LineBuffer {
     }
 
     pub fn delete(&mut self) -> bool {
-        if self.cursor >= self.len { return false; }
+        if self.cursor >= self.len {
+            return false;
+        }
         let mut i = self.cursor;
         while i < self.len - 1 {
             self.buf[i] = self.buf[i + 1];
@@ -65,11 +75,21 @@ impl LineBuffer {
     }
 
     pub fn cursor_left(&mut self) -> bool {
-        if self.cursor > 0 { self.cursor -= 1; true } else { false }
+        if self.cursor > 0 {
+            self.cursor -= 1;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn cursor_right(&mut self) -> bool {
-        if self.cursor < self.len { self.cursor += 1; true } else { false }
+        if self.cursor < self.len {
+            self.cursor += 1;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -99,12 +119,16 @@ impl History {
         self.entries[self.write_pos][..n].copy_from_slice(&cmd[..n]);
         self.entry_lens[self.write_pos] = n;
         self.write_pos = (self.write_pos + 1) % HISTORY_SIZE;
-        if self.count < HISTORY_SIZE { self.count += 1; }
+        if self.count < HISTORY_SIZE {
+            self.count += 1;
+        }
         self.browsing = false;
     }
 
     pub fn prev(&mut self) -> Option<&[u8]> {
-        if self.count == 0 { return None; }
+        if self.count == 0 {
+            return None;
+        }
         if !self.browsing {
             self.browse_pos = if self.write_pos == 0 {
                 self.count - 1
@@ -133,7 +157,9 @@ impl History {
     }
 
     pub fn next(&mut self) -> Option<&[u8]> {
-        if !self.browsing { return None; }
+        if !self.browsing {
+            return None;
+        }
         let newest = if self.write_pos == 0 {
             self.count - 1
         } else {

@@ -9,9 +9,9 @@
 //!   synthfs-tool add <image> <name> <file>
 //!   synthfs-tool list <image>
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write, Seek, SeekFrom};
 use std::env;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::process;
 
 const BLOCK_SIZE: usize = 4096;
@@ -64,8 +64,11 @@ fn crc32(data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= byte as u32;
         for _ in 0..8 {
-            if crc & 1 != 0 { crc = (crc >> 1) ^ 0xEDB88320; }
-            else { crc >>= 1; }
+            if crc & 1 != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320;
+            } else {
+                crc >>= 1;
+            }
         }
     }
     !crc
@@ -125,8 +128,7 @@ fn cmd_create(image_path: &str, size_mb: u64) {
     let catalog_root = journal_start + journal_size;
     let blob_root = catalog_root + 1;
     let free_bitmap_start = blob_root + 1;
-    let free_bitmap_blocks = (total_blocks + (BLOCK_SIZE as u64 * 8) - 1)
-        / (BLOCK_SIZE as u64 * 8);
+    let free_bitmap_blocks = (total_blocks + (BLOCK_SIZE as u64 * 8) - 1) / (BLOCK_SIZE as u64 * 8);
     let data_pool_start = free_bitmap_start + free_bitmap_blocks;
 
     let mut sb = unsafe { std::mem::zeroed::<Superblock>() };
@@ -168,9 +170,15 @@ fn cmd_create(image_path: &str, size_mb: u64) {
     }
     write_block(&mut f, free_bitmap_start, &bitmap);
 
-    println!("Created {} ({} MB, {} blocks)", image_path, size_mb, total_blocks);
-    println!("  Data pool: LBA {} ({} free blocks)",
-             data_pool_start, total_blocks - data_pool_start);
+    println!(
+        "Created {} ({} MB, {} blocks)",
+        image_path, size_mb, total_blocks
+    );
+    println!(
+        "  Data pool: LBA {} ({} free blocks)",
+        data_pool_start,
+        total_blocks - data_pool_start
+    );
 }
 
 fn alloc_block(f: &mut File, sb: &Superblock) -> Option<u64> {
@@ -184,12 +192,18 @@ fn alloc_block(f: &mut File, sb: &Superblock) -> Option<u64> {
         let bit_base = bmap_idx * bits_per_block;
 
         for byte_off in 0..BLOCK_SIZE {
-            if bitmap[byte_off] == 0xFF { continue; }
+            if bitmap[byte_off] == 0xFF {
+                continue;
+            }
             for bit in 0..8u8 {
                 if bitmap[byte_off] & (1 << bit) == 0 {
                     let block_idx = bit_base + (byte_off as u64) * 8 + bit as u64;
-                    if block_idx < sb.data_pool_start_lba { continue; }
-                    if block_idx >= sb.total_blocks { return None; }
+                    if block_idx < sb.data_pool_start_lba {
+                        continue;
+                    }
+                    if block_idx >= sb.total_blocks {
+                        return None;
+                    }
                     bitmap[byte_off] |= 1 << bit;
                     write_block(f, bmap_lba, &bitmap);
                     return Some(block_idx);
@@ -201,7 +215,11 @@ fn alloc_block(f: &mut File, sb: &Superblock) -> Option<u64> {
 }
 
 fn cmd_add(image_path: &str, name: &str, file_path: &str) {
-    let mut f = OpenOptions::new().read(true).write(true).open(image_path).unwrap();
+    let mut f = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(image_path)
+        .unwrap();
     let mut sb = read_superblock(&mut f);
 
     if sb.magic != MAGIC {
@@ -211,7 +229,10 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
 
     // Read the file to add
     let mut content = Vec::new();
-    File::open(file_path).unwrap().read_to_end(&mut content).unwrap();
+    File::open(file_path)
+        .unwrap()
+        .read_to_end(&mut content)
+        .unwrap();
 
     let nhash = name_hash(name.as_bytes());
     let chash = content_hash(&content);
@@ -230,7 +251,9 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
             let mut entry_size = ENTRY_FIXED_OVERHEAD + nlen;
             if flags & CATALOG_FLAG_INLINE != 0 {
                 let inline_size = u64::from_le_bytes(
-                    cat_block[off + 9 + nlen + 2..off + 9 + nlen + 2 + 8].try_into().unwrap()
+                    cat_block[off + 9 + nlen + 2..off + 9 + nlen + 2 + 8]
+                        .try_into()
+                        .unwrap(),
                 ) as usize;
                 entry_size += inline_size;
             }
@@ -269,9 +292,9 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
         let blob_entry_size = 48; // hash(32) + lba(8) + size(4) + flags(4)
         let off = header_size + blob_count as usize * blob_entry_size;
 
-        blob_block[off..off+32].copy_from_slice(&chash);
-        blob_block[off+32..off+40].copy_from_slice(&disk_lba.to_le_bytes());
-        blob_block[off+40..off+44].copy_from_slice(&(content.len() as u32).to_le_bytes());
+        blob_block[off..off + 32].copy_from_slice(&chash);
+        blob_block[off + 32..off + 40].copy_from_slice(&disk_lba.to_le_bytes());
+        blob_block[off + 40..off + 44].copy_from_slice(&(content.len() as u32).to_le_bytes());
         // flags = 0 (already zero)
 
         let new_count = blob_count + 1;
@@ -294,7 +317,9 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
         let mut entry_size = ENTRY_FIXED_OVERHEAD + nlen;
         if flags & CATALOG_FLAG_INLINE != 0 {
             let inline_size = u64::from_le_bytes(
-                cat_block[off + 9 + nlen + 2..off + 9 + nlen + 2 + 8].try_into().unwrap()
+                cat_block[off + 9 + nlen + 2..off + 9 + nlen + 2 + 8]
+                    .try_into()
+                    .unwrap(),
             ) as usize;
             entry_size += inline_size;
         }
@@ -302,25 +327,25 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
     }
 
     // Write catalog entry
-    cat_block[off..off+8].copy_from_slice(&nhash.to_le_bytes());
+    cat_block[off..off + 8].copy_from_slice(&nhash.to_le_bytes());
     off += 8;
     cat_block[off] = name_len as u8;
     off += 1;
-    cat_block[off..off+name_len].copy_from_slice(&name_bytes[..name_len]);
+    cat_block[off..off + name_len].copy_from_slice(&name_bytes[..name_len]);
     off += name_len;
 
     let flags: u16 = if is_inline { CATALOG_FLAG_INLINE } else { 0 };
-    cat_block[off..off+2].copy_from_slice(&flags.to_le_bytes());
+    cat_block[off..off + 2].copy_from_slice(&flags.to_le_bytes());
     off += 2;
-    cat_block[off..off+8].copy_from_slice(&(content.len() as u64).to_le_bytes());
+    cat_block[off..off + 8].copy_from_slice(&(content.len() as u64).to_le_bytes());
     off += 8;
-    cat_block[off..off+8].copy_from_slice(&0u64.to_le_bytes()); // mtime
+    cat_block[off..off + 8].copy_from_slice(&0u64.to_le_bytes()); // mtime
     off += 8;
-    cat_block[off..off+32].copy_from_slice(&chash);
+    cat_block[off..off + 32].copy_from_slice(&chash);
     off += 32;
 
     if is_inline {
-        cat_block[off..off+content.len()].copy_from_slice(&content);
+        cat_block[off..off + content.len()].copy_from_slice(&content);
     }
 
     let new_count = cat_count + 1;
@@ -331,7 +356,11 @@ fn cmd_add(image_path: &str, name: &str, file_path: &str) {
     sb.next_seq += 1;
     write_superblock(&mut f, &mut sb);
 
-    let storage = if is_inline { "inline" } else { &format!("block {}", disk_lba) };
+    let storage = if is_inline {
+        "inline"
+    } else {
+        &format!("block {}", disk_lba)
+    };
     println!("  Added: {} ({} bytes, {})", name, content.len(), storage);
 }
 
@@ -344,9 +373,16 @@ fn cmd_list(image_path: &str) {
         process::exit(1);
     }
 
-    println!("SynthFS image: {} blocks ({} KB)", sb.total_blocks, sb.total_blocks * 4);
-    println!("  Data pool: LBA {} ({} free blocks)",
-             sb.data_pool_start_lba, sb.total_blocks - sb.data_pool_start_lba);
+    println!(
+        "SynthFS image: {} blocks ({} KB)",
+        sb.total_blocks,
+        sb.total_blocks * 4
+    );
+    println!(
+        "  Data pool: LBA {} ({} free blocks)",
+        sb.data_pool_start_lba,
+        sb.total_blocks - sb.data_pool_start_lba
+    );
     println!("  Mount count: {}", sb.mount_count);
     println!("  Seq: {}", sb.next_seq);
     println!();
@@ -358,15 +394,15 @@ fn cmd_list(image_path: &str) {
     let header_size = 16;
     let mut off = header_size;
     for _ in 0..count {
-        let _nhash = u64::from_le_bytes(cat_block[off..off+8].try_into().unwrap());
+        let _nhash = u64::from_le_bytes(cat_block[off..off + 8].try_into().unwrap());
         off += 8;
         let nlen = cat_block[off] as usize;
         off += 1;
-        let name = std::str::from_utf8(&cat_block[off..off+nlen]).unwrap_or("???");
+        let name = std::str::from_utf8(&cat_block[off..off + nlen]).unwrap_or("???");
         off += nlen;
-        let flags = u16::from_le_bytes([cat_block[off], cat_block[off+1]]);
+        let flags = u16::from_le_bytes([cat_block[off], cat_block[off + 1]]);
         off += 2;
-        let size = u64::from_le_bytes(cat_block[off..off+8].try_into().unwrap());
+        let size = u64::from_le_bytes(cat_block[off..off + 8].try_into().unwrap());
         off += 8;
         off += 8; // mtime
         off += 32; // content_hash

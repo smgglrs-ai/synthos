@@ -44,9 +44,7 @@ impl BitmapAllocator {
             bio.read_block(bmap_lba)?;
 
             for byte_off in 0..BLOCK_SIZE {
-                let byte_val = unsafe {
-                    core::ptr::read(bio.io_buf().add(byte_off))
-                };
+                let byte_val = unsafe { core::ptr::read(bio.io_buf().add(byte_off)) };
 
                 if byte_val == 0xFF {
                     continue; // all used
@@ -95,7 +93,9 @@ impl BitmapAllocator {
 
         let byte_val = unsafe { core::ptr::read(bio.io_buf().add(byte_off)) };
         let new_val = byte_val & !(1 << bit);
-        unsafe { core::ptr::write(bio.io_buf_mut().add(byte_off), new_val); }
+        unsafe {
+            core::ptr::write(bio.io_buf_mut().add(byte_off), new_val);
+        }
 
         bio.write_block(bmap_lba)?;
         Ok(())

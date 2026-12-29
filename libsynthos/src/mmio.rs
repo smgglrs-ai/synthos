@@ -59,7 +59,13 @@ impl MmioRegion {
     }
 
     /// Spin-poll a 32-bit register until `(val & mask) == expected` or timeout.
-    pub fn poll32(&self, offset: usize, mask: u32, expected: u32, max_iters: u32) -> Result<u32, ()> {
+    pub fn poll32(
+        &self,
+        offset: usize,
+        mask: u32,
+        expected: u32,
+        max_iters: u32,
+    ) -> Result<u32, ()> {
         for _ in 0..max_iters {
             let val = self.read32(offset);
             if (val & mask) == expected {

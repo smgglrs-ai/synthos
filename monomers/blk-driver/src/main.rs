@@ -8,8 +8,7 @@
 
 mod nvme;
 
-use libsynthos::{process, ipc, memory, services, pci, print};
-
+use libsynthos::{ipc, memory, pci, print, process, services};
 
 // NVMe PCI class
 const NVME_CLASS: u8 = 0x01;
@@ -64,12 +63,11 @@ pub extern "C" fn _start() -> ! {
 
         match cmd {
             BLK_CMD_READ => {
-                let sector = u32::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                ]) as u64;
+                let sector =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]) as u64;
 
                 if sector >= ctrl.capacity_blocks {
-                    ipc::reply(caller, &[0,0,0,0, 1,0,0,0]).ok();
+                    ipc::reply(caller, &[0, 0, 0, 0, 1, 0, 0, 0]).ok();
                     continue;
                 }
 
@@ -81,14 +79,13 @@ pub extern "C" fn _start() -> ! {
                         ipc::reply(caller, &reply_buf).ok();
                     }
                     Err(_) => {
-                        ipc::reply(caller, &[0,0,0,0, 1,0,0,0]).ok();
+                        ipc::reply(caller, &[0, 0, 0, 0, 1, 0, 0, 0]).ok();
                     }
                 }
             }
             BLK_CMD_WRITE => {
-                let sector = u32::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                ]) as u64;
+                let sector =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]) as u64;
                 let fill_byte = msg.data[5];
 
                 if sector >= ctrl.capacity_blocks {
@@ -116,9 +113,8 @@ pub extern "C" fn _start() -> ! {
                 ipc::reply(caller, &reply_buf).ok();
             }
             BLK_CMD_WRITE_ZEROES => {
-                let sector = u32::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                ]) as u64;
+                let sector =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]) as u64;
                 let count = u16::from_le_bytes([msg.data[5], msg.data[6]]);
 
                 match ctrl.write_zeroes_blocks(sector, count.max(1)) {
@@ -127,9 +123,8 @@ pub extern "C" fn _start() -> ! {
                 };
             }
             BLK_CMD_TRIM => {
-                let sector = u32::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                ]) as u64;
+                let sector =
+                    u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]) as u64;
                 let count = u16::from_le_bytes([msg.data[5], msg.data[6]]) as u32;
 
                 match ctrl.trim_blocks(sector, count.max(1)) {
@@ -139,8 +134,14 @@ pub extern "C" fn _start() -> ! {
             }
             BLK_CMD_DMA_READ => {
                 let lba = u64::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                    msg.data[1],
+                    msg.data[2],
+                    msg.data[3],
+                    msg.data[4],
+                    msg.data[5],
+                    msg.data[6],
+                    msg.data[7],
+                    msg.data[8],
                 ]);
                 let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
 
@@ -151,8 +152,14 @@ pub extern "C" fn _start() -> ! {
             }
             BLK_CMD_DMA_WRITE => {
                 let lba = u64::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                    msg.data[1],
+                    msg.data[2],
+                    msg.data[3],
+                    msg.data[4],
+                    msg.data[5],
+                    msg.data[6],
+                    msg.data[7],
+                    msg.data[8],
                 ]);
                 let count = u16::from_le_bytes([msg.data[9], msg.data[10]]);
 
@@ -187,5 +194,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[BLK] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

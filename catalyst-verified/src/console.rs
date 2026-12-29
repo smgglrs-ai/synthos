@@ -388,7 +388,11 @@ mod verification {
         kani::assume(count <= history_size);
         let next_write = (write_pos + 1) % history_size;
         assert!(next_write < history_size);
-        let new_count = if count < history_size { count + 1 } else { count };
+        let new_count = if count < history_size {
+            count + 1
+        } else {
+            count
+        };
         assert!(new_count <= history_size);
     }
 

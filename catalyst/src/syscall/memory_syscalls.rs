@@ -8,7 +8,7 @@
 
 use super::numbers::*;
 use catalyst_verified::{ProcessId, PAGE_SIZE};
-use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
 use x86_64::VirtAddr;
 
 #[cfg(kani)]
@@ -34,8 +34,13 @@ fn max_frames_per_process() -> usize {
 /// - ERR_PERMISSION_DENIED if capability lacks required permissions
 /// - ERR_OUT_OF_RESOURCES if page table or frame allocation fails
 pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) -> u64 {
-    crate::serial_println!("SYS_MAP: virt={:#x}, frame={}, flags={:#x}, cap_idx={}",
-        virt_addr, phys_frame_idx, flags, cap_idx);
+    crate::serial_println!(
+        "SYS_MAP: virt={:#x}, frame={}, flags={:#x}, cap_idx={}",
+        virt_addr,
+        phys_frame_idx,
+        flags,
+        cap_idx
+    );
 
     // Get current process ID
     let pid = match crate::scheduler::current() {
@@ -63,7 +68,10 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
     // workspace or the high MMIO regions — the identity range between
     // them is kernel-only (kernel stacks and frames live there).
     if !crate::paging::user_vaddr_valid(virt_addr) {
-        crate::serial_println!("SYS_MAP:Rejected kernel-identity-range vaddr {:#x}", virt_addr);
+        crate::serial_println!(
+            "SYS_MAP:Rejected kernel-identity-range vaddr {:#x}",
+            virt_addr
+        );
         return ERR_INVALID_ARGUMENT;
     }
 
@@ -116,8 +124,12 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
             pid,
         ) {
             Ok(()) => {
-                crate::serial_println!("SYS_MAP: Successfully mapped {:#x} -> frame {}", virt_addr, phys_frame_idx);
-                0  // Success
+                crate::serial_println!(
+                    "SYS_MAP: Successfully mapped {:#x} -> frame {}",
+                    virt_addr,
+                    phys_frame_idx
+                );
+                0 // Success
             }
             Err(crate::paging::PagingError::NoCapability) => {
                 crate::serial_println!("SYS_MAP: Capability doesn't cover frame");
@@ -127,8 +139,8 @@ pub fn sys_map(virt_addr: u64, phys_frame_idx: u64, flags: u64, cap_idx: u64) ->
                 crate::serial_println!("SYS_MAP: Insufficient permissions");
                 ERR_PERMISSION_DENIED
             }
-            Err(crate::paging::PagingError::MapFailed) |
-            Err(crate::paging::PagingError::FrameAllocFailed) => {
+            Err(crate::paging::PagingError::MapFailed)
+            | Err(crate::paging::PagingError::FrameAllocFailed) => {
                 crate::serial_println!("SYS_MAP: Resource allocation failed");
                 ERR_OUT_OF_RESOURCES
             }
@@ -153,8 +165,6 @@ fn sys_map_auto_allocate(
     capability: &catalyst_verified::MemoryCapability,
     pid: ProcessId,
 ) -> u64 {
-    
-
     // Check per-process frame limit
     let frame_count = crate::scheduler::get_allocated_frame_count(pid);
     #[cfg(kani)]
@@ -162,7 +172,10 @@ fn sys_map_auto_allocate(
     #[cfg(not(kani))]
     let limit = max_frames_per_process();
     if frame_count >= limit {
-        crate::serial_println!("SYS_MAP auto: Process {} exceeded frame limit", pid.as_u64());
+        crate::serial_println!(
+            "SYS_MAP auto: Process {} exceeded frame limit",
+            pid.as_u64()
+        );
         return ERR_OUT_OF_RESOURCES;
     }
 
@@ -183,9 +196,9 @@ fn sys_map_auto_allocate(
         }
     };
 
-    let frame = PhysFrame::<Size4KiB>::containing_address(
-        x86_64::PhysAddr::new(phys_addr.as_usize() as u64),
-    );
+    let frame = PhysFrame::<Size4KiB>::containing_address(x86_64::PhysAddr::new(
+        phys_addr.as_usize() as u64,
+    ));
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(virt_addr));
 
     // Map directly into process page tables (current CR3)
@@ -197,15 +210,18 @@ fn sys_map_auto_allocate(
                 let ptr = virt_addr as *mut u8;
                 core::ptr::write_bytes(ptr, 0, PAGE_SIZE);
 
-                crate::paging::tlb::flush_page(
-                    catalyst_verified::VirtAddr::new(virt_addr as usize),
-                );
+                crate::paging::tlb::flush_page(catalyst_verified::VirtAddr::new(
+                    virt_addr as usize,
+                ));
 
                 // Track allocation count
                 crate::scheduler::increment_allocated_frame_count(pid);
 
-                crate::serial_println!("SYS_MAP auto: Mapped {:#x} -> phys {:#x}",
-                    virt_addr, phys_addr.as_usize());
+                crate::serial_println!(
+                    "SYS_MAP auto: Mapped {:#x} -> phys {:#x}",
+                    virt_addr,
+                    phys_addr.as_usize()
+                );
 
                 // Return physical address so user-space knows which frame was allocated
                 phys_addr.as_usize() as u64
@@ -277,7 +293,7 @@ pub fn sys_unmap(virt_addr: u64, cap_idx: u64) -> u64 {
         match crate::paging::unmap_page_with_capability(page, &capability, pid) {
             Ok(()) => {
                 crate::serial_println!("SYS_UNMAP: Successfully unmapped {:#x}", virt_addr);
-                0  // Success
+                0 // Success
             }
             Err(crate::paging::PagingError::NoCapability) => {
                 crate::serial_println!("SYS_UNMAP: Capability doesn't cover mapped frame");
@@ -355,8 +371,11 @@ pub fn sys_grant(target_pid: u64, cap_idx: u64) -> u64 {
 
     match crate::ipc::grant_capability(target, granted_cap) {
         Ok(target_idx) => {
-            crate::serial_println!("SYS_GRANT: Granted capability at index {} to PID {}",
-                target_idx, target_pid);
+            crate::serial_println!(
+                "SYS_GRANT: Granted capability at index {} to PID {}",
+                target_idx,
+                target_pid
+            );
             target_idx as u64
         }
         Err(crate::ipc::IpcError::CapabilityTableFull) => {
@@ -395,7 +414,7 @@ pub fn sys_revoke(cap_id: u64) -> u64 {
     match crate::ipc::revoke_capability(owner, cap_id) {
         Ok(()) => {
             crate::serial_println!("SYS_REVOKE: Successfully revoked capability {}", cap_id);
-            0  // Success
+            0 // Success
         }
         Err(crate::ipc::IpcError::CapabilityNotFound) => {
             crate::serial_println!("SYS_REVOKE: Capability not found");
@@ -494,22 +513,26 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
         let page_phys = phys_base.as_usize() + i * PAGE_SIZE;
 
         let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_vaddr));
-        let frame = PhysFrame::<Size4KiB>::containing_address(
-            x86_64::PhysAddr::new(page_phys as u64),
-        );
+        let frame =
+            PhysFrame::<Size4KiB>::containing_address(x86_64::PhysAddr::new(page_phys as u64));
 
         unsafe {
             let mut allocator = crate::paging::CatalystFrameAllocator;
-            if let Err(e) = crate::paging::map_page_current_cr3(
-                page, frame, page_flags, &mut allocator,
-            ) {
-                crate::serial_println!("SYS_SHM_CREATE: map_page error at vaddr {:#x}: {:?} (page {} of {})", page_vaddr, e, i, num_pages);
+            if let Err(e) =
+                crate::paging::map_page_current_cr3(page, frame, page_flags, &mut allocator)
+            {
+                crate::serial_println!(
+                    "SYS_SHM_CREATE: map_page error at vaddr {:#x}: {:?} (page {} of {})",
+                    page_vaddr,
+                    e,
+                    i,
+                    num_pages
+                );
                 // Rollback: unmap already-mapped pages and free frames
                 for j in 0..i {
                     let rollback_vaddr = virt_addr + (j * PAGE_SIZE) as u64;
-                    let rollback_page = Page::<Size4KiB>::containing_address(
-                        VirtAddr::new(rollback_vaddr),
-                    );
+                    let rollback_page =
+                        Page::<Size4KiB>::containing_address(VirtAddr::new(rollback_vaddr));
                     let _ = crate::paging::unmap_page(rollback_page);
                 }
                 crate::memory::free_contiguous_frames(phys_base, num_pages as usize);
@@ -520,9 +543,7 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
             // Zero the page
             core::ptr::write_bytes(page_vaddr as *mut u8, 0, PAGE_SIZE);
 
-            crate::paging::tlb::flush_page(
-                catalyst_verified::VirtAddr::new(page_vaddr as usize),
-            );
+            crate::paging::tlb::flush_page(catalyst_verified::VirtAddr::new(page_vaddr as usize));
         }
     }
 
@@ -553,16 +574,22 @@ pub fn sys_shm_create(virt_addr: u64, num_pages: u64) -> u64 {
             for i in 0..num_pages as usize {
                 let page_vaddr = virt_addr + (i * PAGE_SIZE) as u64;
                 let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_vaddr));
-                unsafe { let _ = crate::paging::unmap_page(page); }
+                unsafe {
+                    let _ = crate::paging::unmap_page(page);
+                }
             }
-            unsafe { crate::memory::free_contiguous_frames(phys_base, num_pages as usize); }
+            unsafe {
+                crate::memory::free_contiguous_frames(phys_base, num_pages as usize);
+            }
             return ERR_OUT_OF_RESOURCES;
         }
     };
 
     crate::serial_println!(
         "SYS_SHM_CREATE: Created {} pages at phys {:#x}, cap_idx={}",
-        num_pages, phys_base.as_usize(), cap_idx
+        num_pages,
+        phys_base.as_usize(),
+        cap_idx
     );
 
     // Pack return value: cap_idx in upper 16 bits, phys_base in lower 48
@@ -727,7 +754,7 @@ mod verification {
     #[kani::proof]
     fn verify_alignment_logic() {
         let addr: u64 = kani::any();
-        kani::assume(addr < u64::MAX - PAGE_SIZE as u64);  // Prevent overflow
+        kani::assume(addr < u64::MAX - PAGE_SIZE as u64); // Prevent overflow
 
         let is_aligned = addr % PAGE_SIZE as u64 == 0;
 

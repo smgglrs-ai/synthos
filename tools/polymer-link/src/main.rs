@@ -103,7 +103,16 @@ fn main() -> Result<()> {
             heap_max,
             memory_limit,
         } => {
-            link_command(inputs, output, sign, sign_pubkey, manifest, stack_size, heap_max, memory_limit)?;
+            link_command(
+                inputs,
+                output,
+                sign,
+                sign_pubkey,
+                manifest,
+                stack_size,
+                heap_max,
+                memory_limit,
+            )?;
         }
         Commands::Keygen { pubkey, seckey } => {
             keygen_command(pubkey, seckey)?;
@@ -137,8 +146,8 @@ fn link_command(
     // Read all input files
     let mut object_files = Vec::new();
     for input in &inputs {
-        let data = fs::read(input)
-            .with_context(|| format!("Failed to read {}", input.display()))?;
+        let data =
+            fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
         eprintln!("  Input: {} ({} bytes)", input.display(), data.len());
         object_files.push(data);
     }
@@ -161,8 +170,7 @@ fn link_command(
         open_capabilities_max: 64,
     };
 
-    let mut polymer_builder = builder::PolymerBuilder::from_elf(&sections)
-        .resources(resources);
+    let mut polymer_builder = builder::PolymerBuilder::from_elf(&sections).resources(resources);
 
     // Embed manifest if provided
     if let Some(ref manifest_file) = manifest_path {
@@ -170,9 +178,10 @@ fn link_command(
         eprintln!("Embedding intent manifest: {}", manifest_file.display());
         let manifest_toml_str = fs::read_to_string(manifest_file)
             .with_context(|| format!("Failed to read manifest {}", manifest_file.display()))?;
-        let manifest_toml: format::ManifestToml = toml::from_str(&manifest_toml_str)
-            .with_context(|| "Failed to parse manifest TOML")?;
-        let manifest_data = manifest_toml.to_binary()
+        let manifest_toml: format::ManifestToml =
+            toml::from_str(&manifest_toml_str).with_context(|| "Failed to parse manifest TOML")?;
+        let manifest_data = manifest_toml
+            .to_binary()
             .map_err(|e| anyhow::anyhow!("Manifest error: {}", e))?;
         eprintln!("  IPC targets: {}", manifest_toml.ipc_targets.len());
         eprintln!("  Capability types: {}", manifest_toml.cap_types.len());
@@ -197,8 +206,12 @@ fn link_command(
             p.set_extension("pub");
             p
         });
-        let public_key = signing::load_public_key(&pubkey_path)
-            .with_context(|| format!("Public key required for signing. Expected at: {}", pubkey_path.display()))?;
+        let public_key = signing::load_public_key(&pubkey_path).with_context(|| {
+            format!(
+                "Public key required for signing. Expected at: {}",
+                pubkey_path.display()
+            )
+        })?;
 
         // Mark the header as signed BEFORE signing — the flag is
         // part of the signed content and is the kernel loader's
@@ -244,8 +257,14 @@ fn keygen_command(pubkey_path: PathBuf, seckey_path: PathBuf) -> Result<()> {
     eprintln!();
     eprintln!("✓ Keypair generated successfully!");
     eprintln!();
-    eprintln!("Keep the secret key file ({}) secure!", seckey_path.display());
-    eprintln!("The public key ({}) can be distributed.", pubkey_path.display());
+    eprintln!(
+        "Keep the secret key file ({}) secure!",
+        seckey_path.display()
+    );
+    eprintln!(
+        "The public key ({}) can be distributed.",
+        pubkey_path.display()
+    );
 
     Ok(())
 }
@@ -258,7 +277,11 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
 
     let public_key = signing::load_public_key(&pubkey_path)?;
 
-    eprintln!("  Binary: {} ({} bytes)", binary_path.display(), binary_data.len());
+    eprintln!(
+        "  Binary: {} ({} bytes)",
+        binary_path.display(),
+        binary_data.len()
+    );
     eprintln!("  Public key: {}", pubkey_path.display());
 
     // The signed binary format is: original_binary || signature || pubkey
@@ -267,8 +290,11 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
     let trailer_size = signing::MLDSA44_SIG_SIZE + signing::MLDSA44_PUBKEY_SIZE;
 
     if total <= trailer_size {
-        anyhow::bail!("Binary too small to contain a signature ({} bytes, need > {})",
-                     total, trailer_size);
+        anyhow::bail!(
+            "Binary too small to contain a signature ({} bytes, need > {})",
+            total,
+            trailer_size
+        );
     }
 
     let original_end = total - trailer_size;
@@ -279,7 +305,11 @@ fn verify_command(binary_path: PathBuf, pubkey_path: PathBuf) -> Result<()> {
     let signature = &binary_data[sig_start..sig_end];
 
     eprintln!("  Original binary: {} bytes", original_end);
-    eprintln!("  Signature: {} bytes (offset {:#x})", signing::MLDSA44_SIG_SIZE, sig_start);
+    eprintln!(
+        "  Signature: {} bytes (offset {:#x})",
+        signing::MLDSA44_SIG_SIZE,
+        sig_start
+    );
 
     match signing::verify_signature(original_binary, signature, &public_key)? {
         true => {
@@ -306,27 +336,47 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
         .with_context(|| format!("Failed to read {}", binary_path.display()))?;
 
     if binary_data.len() < HEADER_SIZE {
-        anyhow::bail!("File too small to contain valid Polymer header ({} bytes)", binary_data.len());
+        anyhow::bail!(
+            "File too small to contain valid Polymer header ({} bytes)",
+            binary_data.len()
+        );
     }
 
     // Parse header (little-endian)
     let mut offset = 0;
-    let magic = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-    let version_major = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
-    let version_minor = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
-    let format_flags = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
-    let arch_target = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
-    let section_count = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
-    let section_table_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-    let signature_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-    let entry_point_section = u16::from_le_bytes(binary_data[offset..offset+2].try_into().unwrap()); offset += 2;
+    let magic = u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+    offset += 8;
+    let version_major = u16::from_le_bytes(binary_data[offset..offset + 2].try_into().unwrap());
+    offset += 2;
+    let version_minor = u16::from_le_bytes(binary_data[offset..offset + 2].try_into().unwrap());
+    offset += 2;
+    let format_flags = u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
+    offset += 4;
+    let arch_target = u16::from_le_bytes(binary_data[offset..offset + 2].try_into().unwrap());
+    offset += 2;
+    let section_count = u16::from_le_bytes(binary_data[offset..offset + 2].try_into().unwrap());
+    offset += 2;
+    let section_table_offset =
+        u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+    offset += 8;
+    let signature_offset = u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+    offset += 8;
+    let entry_point_section =
+        u16::from_le_bytes(binary_data[offset..offset + 2].try_into().unwrap());
+    offset += 2;
     offset += 6; // padding
-    let entry_point_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-    let required_capabilities = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
+    let entry_point_offset =
+        u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+    offset += 8;
+    let required_capabilities =
+        u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
 
     if magic != format::POLYMER_MAGIC {
-        anyhow::bail!("Invalid magic number: 0x{:016x} (expected 0x{:016x})",
-            magic, format::POLYMER_MAGIC);
+        anyhow::bail!(
+            "Invalid magic number: 0x{:016x} (expected 0x{:016x})",
+            magic,
+            format::POLYMER_MAGIC
+        );
     }
 
     println!("=== HEADER ===");
@@ -334,15 +384,16 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
     println!("Version:               {}.{}", version_major, version_minor);
     println!("Format flags:          0x{:08x}", format_flags);
 
-    let arch = Architecture::from_u16(arch_target)
-        .unwrap_or(Architecture::Agnostic);
+    let arch = Architecture::from_u16(arch_target).unwrap_or(Architecture::Agnostic);
     println!("Architecture:          {:?} (0x{:04x})", arch, arch_target);
 
     println!("Section count:         {}", section_count);
     println!("Section table offset:  0x{:x}", section_table_offset);
     println!("Signature offset:      0x{:x}", signature_offset);
-    println!("Entry point:           section {}, offset 0x{:x}",
-        entry_point_section, entry_point_offset);
+    println!(
+        "Entry point:           section {}, offset 0x{:x}",
+        entry_point_section, entry_point_offset
+    );
     println!("Required capabilities: 0x{:08x}", required_capabilities);
     println!();
 
@@ -361,13 +412,21 @@ fn dump_command(binary_path: PathBuf) -> Result<()> {
 
         // Parse section entry (little-endian)
         let mut offset = entry_offset;
-        let section_type = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
-        let section_flags = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
-        let section_offset = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-        let section_size = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-        let virtual_addr = u64::from_le_bytes(binary_data[offset..offset+8].try_into().unwrap()); offset += 8;
-        let section_align = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap()); offset += 4;
-        let _section_name_offset = u32::from_le_bytes(binary_data[offset..offset+4].try_into().unwrap());
+        let section_type = u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
+        offset += 4;
+        let section_flags = u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
+        offset += 4;
+        let section_offset =
+            u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+        offset += 8;
+        let section_size = u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+        offset += 8;
+        let virtual_addr = u64::from_le_bytes(binary_data[offset..offset + 8].try_into().unwrap());
+        offset += 8;
+        let section_align = u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
+        offset += 4;
+        let _section_name_offset =
+            u32::from_le_bytes(binary_data[offset..offset + 4].try_into().unwrap());
 
         let section_type_str = SectionType::from_u32(section_type)
             .map(|st| format!("{:?}", st))
@@ -420,15 +479,24 @@ fn dump_manifest_section(data: &[u8]) {
     let svc_count = data[6] as usize;
 
     println!("  Manifest version: {}", version);
-    println!("  Flags:            0x{:04x}{}", flags,
-        if flags & 0x0001 != 0 { " (PRIVILEGED)" } else { "" });
+    println!(
+        "  Flags:            0x{:04x}{}",
+        flags,
+        if flags & 0x0001 != 0 {
+            " (PRIVILEGED)"
+        } else {
+            ""
+        }
+    );
     println!("  IPC targets:      {}", ipc_count);
     println!("  Capability types: {}", cap_count);
     println!("  Services:         {}", svc_count);
 
     let mut off = 8;
     for i in 0..ipc_count {
-        if off + 20 > data.len() { break; }
+        if off + 20 > data.len() {
+            break;
+        }
         let name = &data[off..off + 16];
         let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
         let name_str = core::str::from_utf8(&name[..name_len]).unwrap_or("<invalid>");
@@ -448,7 +516,9 @@ fn dump_manifest_section(data: &[u8]) {
     }
 
     for i in 0..cap_count {
-        if off + 4 > data.len() { break; }
+        if off + 4 > data.len() {
+            break;
+        }
         let ct = match data[off] {
             0x01 => "Memory",
             0x02 => "IoPort",
@@ -457,15 +527,29 @@ fn dump_manifest_section(data: &[u8]) {
         };
         let perms = data[off + 1];
         let mut pstr = String::new();
-        if perms & 0x01 != 0 { pstr.push('r'); }
-        if perms & 0x02 != 0 { pstr.push('w'); }
-        if perms & 0x04 != 0 { pstr.push('x'); }
-        println!("    Cap[{}]: type={} permissions={} max_count={}", i, ct, pstr, data[off + 2]);
+        if perms & 0x01 != 0 {
+            pstr.push('r');
+        }
+        if perms & 0x02 != 0 {
+            pstr.push('w');
+        }
+        if perms & 0x04 != 0 {
+            pstr.push('x');
+        }
+        println!(
+            "    Cap[{}]: type={} permissions={} max_count={}",
+            i,
+            ct,
+            pstr,
+            data[off + 2]
+        );
         off += 4;
     }
 
     for i in 0..svc_count {
-        if off + 16 > data.len() { break; }
+        if off + 16 > data.len() {
+            break;
+        }
         let name = &data[off..off + 16];
         let name_len = name.iter().position(|&b| b == 0).unwrap_or(16);
         let name_str = core::str::from_utf8(&name[..name_len]).unwrap_or("<invalid>");

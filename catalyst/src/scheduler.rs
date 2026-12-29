@@ -14,9 +14,11 @@
 //! with round-robin fairness enforced by aging. Priority inheritance
 //! becomes relevant if/when priority-based scheduling is added.
 
-use catalyst_verified::{ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE};
-use polymer_format::ProcessManifest;
+use catalyst_verified::{
+    ProcessId, ProcessState, SchedulerDecision, TimeQuantum, VirtAddr, PAGE_SIZE,
+};
 use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use polymer_format::ProcessManifest;
 
 /// SYNTHOS-080 slice (b): the process table, slot bitmap, and ready
 /// queue are RUNTIME-LENGTH — sized at boot from the effective limit
@@ -83,10 +85,22 @@ impl ProcessContext {
             rip: entry_point.as_usize() as u64,
             rsp: stack_top.as_usize() as u64,
             rflags: 0x202,
-            rax: 0, rbx: 0, rbp: 0, r12: 0, r13: 0, r14: 0, r15: 0,
+            rax: 0,
+            rbx: 0,
+            rbp: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
             user_mode: true,
-            rdi: 0, rsi: 0, rdx: 0, r10: 0, r8: 0, r9: 0,
-            rcx: 0, r11: 0,
+            rdi: 0,
+            rsi: 0,
+            rdx: 0,
+            r10: 0,
+            r8: 0,
+            r9: 0,
+            rcx: 0,
+            r11: 0,
         }
     }
 }
@@ -134,7 +148,11 @@ pub struct WaitEventSource {
 
 impl WaitEventSource {
     pub const fn empty() -> Self {
-        WaitEventSource { kind: WaitEventKind::None, priority: 0, param: 0 }
+        WaitEventSource {
+            kind: WaitEventKind::None,
+            priority: 0,
+            param: 0,
+        }
     }
 }
 
@@ -304,8 +322,8 @@ impl ProcessEntry {
 /// Matches TLA+ ready_queue variable
 struct ReadyQueue {
     processes: &'static mut [Option<ProcessId>],
-    head: usize,  // Next to dequeue
-    tail: usize,  // Next to enqueue
+    head: usize, // Next to dequeue
+    tail: usize, // Next to enqueue
     count: usize,
 }
 
@@ -326,8 +344,7 @@ impl ReadyQueue {
     #[cfg(any(test, kani))]
     fn with_capacity(limit: usize) -> Self {
         let mut q = ReadyQueue::new();
-        q.processes = crate::kernel_tables::alloc_slice(limit)
-            .expect("test queue allocation");
+        q.processes = crate::kernel_tables::alloc_slice(limit).expect("test queue allocation");
         q
     }
 
@@ -506,14 +523,11 @@ impl Scheduler {
     /// init(); the slices are immutable in length afterwards.
     fn alloc_tables(&mut self, limit: usize) -> Result<(), &'static str> {
         let processes: &'static mut [ProcessEntry] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("process table region exhausted")?;
+            crate::kernel_tables::alloc_slice(limit).ok_or("process table region exhausted")?;
         let slot_used: &'static mut [bool] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("process table region exhausted")?;
+            crate::kernel_tables::alloc_slice(limit).ok_or("process table region exhausted")?;
         let queue: &'static mut [Option<ProcessId>] =
-            crate::kernel_tables::alloc_slice(limit)
-            .ok_or("process table region exhausted")?;
+            crate::kernel_tables::alloc_slice(limit).ok_or("process table region exhausted")?;
         // SYNTHOS-082/088: one EDF slot PER PROCESS SLOT, PER CPU
         // (a partitioned queue per CPU; an RT task occupies its
         // table entry and at most one slot of exactly ONE
@@ -522,8 +536,7 @@ impl Scheduler {
         let mut i = 0;
         while i < self.rt_queues.len() {
             let rt_queue: &'static mut [Option<crate::rt::RtReady>] =
-                crate::kernel_tables::alloc_slice(limit)
-                .ok_or("process table region exhausted")?;
+                crate::kernel_tables::alloc_slice(limit).ok_or("process table region exhausted")?;
             self.rt_queues[i].attach(rt_queue);
             i += 1;
         }
@@ -614,7 +627,8 @@ impl Scheduler {
         self.processes[idx].active = true;
         self.processes[idx].cr3 = Some(cr3);
 
-        self.ready_queue.enqueue(pid)
+        self.ready_queue
+            .enqueue(pid)
             .map_err(|_| "Ready queue full")?;
 
         Ok(())
@@ -734,8 +748,7 @@ impl Scheduler {
         // cell tick — a sibling publishing too would double-count
         // the beat and skew the health monitor's stall window).
         if shared && crate::cells::id() != 0 {
-            crate::shared_region::heartbeat(crate::cells::id())
-                .fetch_add(1, Ordering::Relaxed);
+            crate::shared_region::heartbeat(crate::cells::id()).fetch_add(1, Ordering::Relaxed);
         }
         // SYNTHOS-082/088: hoisted RT fast-path guard (plain stack
         // state — concretely trackable; see rt_admitted_count).
@@ -774,7 +787,8 @@ impl Scheduler {
                         // the class-normalized effective wcet
                         // (== the declared wcet on uniform
                         // hardware — identical behavior).
-                        if !already_demoted && crate::rt::should_demote(rt.budget_used, rt.wcet_eff) {
+                        if !already_demoted && crate::rt::should_demote(rt.budget_used, rt.wcet_eff)
+                        {
                             rt.overruns = rt.overruns.saturating_add(1);
                             // Demoted for the rest of this period: the RT
                             // state stays (utilization still reserved) but
@@ -793,41 +807,46 @@ impl Scheduler {
         // call on self would conflict with the processes borrow).
         // SYNTHOS-088: designated-ticker only (shared state).
         if shared {
-        for entry in self.processes.iter_mut() {
-            if entry.active && entry.state == ProcessState::Blocked && entry.wake_tick > 0 && entry.wake_tick <= now {                entry.wake_tick = 0;
-                entry.state = ProcessState::Runnable;
-                // SYNTHOS-082: waking an RT task starts a NEW job only
-                // at/after the deadline (job boundary — see the
-                // sleep(0)-escape note in release_rt_job); an early
-                // wake RESUMES the current job (deadline/budget
-                // preserved, demotion held until rollover).
-                let rt_ready = has_rt && match entry.rt.as_mut() {
-                    Some(rt) => {
-                        if now >= rt.deadline {
-                            rt.deadline = now + rt.period;
-                            rt.budget_used = 0;
-                            entry.demoted_until_deadline = None;
-                        }
-                        true
+            for entry in self.processes.iter_mut() {
+                if entry.active
+                    && entry.state == ProcessState::Blocked
+                    && entry.wake_tick > 0
+                    && entry.wake_tick <= now
+                {
+                    entry.wake_tick = 0;
+                    entry.state = ProcessState::Runnable;
+                    // SYNTHOS-082: waking an RT task starts a NEW job only
+                    // at/after the deadline (job boundary — see the
+                    // sleep(0)-escape note in release_rt_job); an early
+                    // wake RESUMES the current job (deadline/budget
+                    // preserved, demotion held until rollover).
+                    let rt_ready = has_rt
+                        && match entry.rt.as_mut() {
+                            Some(rt) => {
+                                if now >= rt.deadline {
+                                    rt.deadline = now + rt.period;
+                                    rt.budget_used = 0;
+                                    entry.demoted_until_deadline = None;
+                                }
+                                true
+                            }
+                            None => false,
+                        };
+                    let pid = entry.pid;
+                    let demoted = entry.demoted_until_deadline.is_some();
+                    if rt_ready && !demoted {
+                        let deadline = entry.rt.as_ref().unwrap().deadline;
+                        // SYNTHOS-088: route to the OWNING CPU's queue —
+                        // a wake fired by this CPU's tick must land in
+                        // the queue the owner's schedule() drains (all
+                        // under the cell's scheduler lock).
+                        let owner = entry.rt_cpu as usize % crate::acpi::MAX_CPUS;
+                        let _ = self.rt_queues[owner].insert(crate::rt::RtReady { pid, deadline });
+                    } else {
+                        let _ = self.ready_queue.enqueue(pid);
                     }
-                    None => false,
-                };
-                let pid = entry.pid;
-                let demoted = entry.demoted_until_deadline.is_some();
-                if rt_ready && !demoted {
-                    let deadline = entry.rt.as_ref().unwrap().deadline;
-                    // SYNTHOS-088: route to the OWNING CPU's queue —
-                    // a wake fired by this CPU's tick must land in
-                    // the queue the owner's schedule() drains (all
-                    // under the cell's scheduler lock).
-                    let owner = entry.rt_cpu as usize % crate::acpi::MAX_CPUS;
-                    let _ = self.rt_queues[owner].insert(crate::rt::RtReady { pid, deadline });
-                } else {
-                    let _ = self.ready_queue.enqueue(pid);
                 }
             }
-        }
-
         }
         // SYNTHOS-082: demotion rollover — a demoted RT task is
         // re-released into the EDF queue when its period deadline
@@ -863,24 +882,23 @@ impl Scheduler {
         // only (shared state).
         let cur_is_rt = self.current_is_rt(cpu);
         if shared {
-        for entry in self.processes.iter_mut() {
-            if entry.active && entry.state == ProcessState::Runnable {
-                let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
-                if !running_on_any {
-                    entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
-                    // SYNTHOS-082: the aging boost may not preempt an
-                    // RT current — the EDF deadline order (and only
-                    // the demotion invariant) governs RT preemption.
-                    if entry.ticks_waiting >= AGING_THRESHOLD
-                        && self.per_cpu_quantum[cpu] > 1
-                        && !cur_is_rt
-                    {
-                        self.per_cpu_quantum[cpu] = 0;
+            for entry in self.processes.iter_mut() {
+                if entry.active && entry.state == ProcessState::Runnable {
+                    let running_on_any = self.per_cpu_current.contains(&Some(entry.pid));
+                    if !running_on_any {
+                        entry.ticks_waiting = entry.ticks_waiting.saturating_add(1);
+                        // SYNTHOS-082: the aging boost may not preempt an
+                        // RT current — the EDF deadline order (and only
+                        // the demotion invariant) governs RT preemption.
+                        if entry.ticks_waiting >= AGING_THRESHOLD
+                            && self.per_cpu_quantum[cpu] > 1
+                            && !cur_is_rt
+                        {
+                            self.per_cpu_quantum[cpu] = 0;
+                        }
                     }
                 }
             }
-        }
-
         }
         // Drain IRQ wakeup flags for processes blocked on wait_events.
         // SYNTHOS-088: designated-ticker only (shared state).
@@ -997,8 +1015,10 @@ impl Scheduler {
                 // normally-pinned task; the admit-while-running-
                 // elsewhere transient re-roots on next yield).
                 let owner = self.processes[idx2].rt_cpu as usize % crate::acpi::MAX_CPUS;
-                let _ = self.rt_queues[owner]
-                    .insert(crate::rt::RtReady { pid: current_pid, deadline });
+                let _ = self.rt_queues[owner].insert(crate::rt::RtReady {
+                    pid: current_pid,
+                    deadline,
+                });
             } else {
                 let _ = self.ready_queue.enqueue(current_pid);
             }
@@ -1046,7 +1066,8 @@ impl Scheduler {
                 .map_err(|_| "Ready queue full")?;
 
             log_trace!("unblocked PID ");
-            #[cfg(feature = "trace-log")] crate::kprint::print_u64(pid.as_u64());
+            #[cfg(feature = "trace-log")]
+            crate::kprint::print_u64(pid.as_u64());
             log_trace!("\n\r");
             Ok(())
         } else {
@@ -1056,7 +1077,12 @@ impl Scheduler {
 
     /// Unblock a process waiting on wait_events, if the event kind matches.
     /// Sets the fired result so the re-entering syscall knows what woke it.
-    pub fn unblock_for_event(&mut self, pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
+    pub fn unblock_for_event(
+        &mut self,
+        pid: ProcessId,
+        kind: WaitEventKind,
+        param: u64,
+    ) -> Result<(), &'static str> {
         if let Some(entry) = self.find_process(pid) {
             if !entry.state.is_blocked() {
                 return Ok(());
@@ -1079,7 +1105,8 @@ impl Scheduler {
             if !entry.waiting_on_events {
                 entry.state = ProcessState::Runnable;
                 self.release_rt_job(pid);
-                self.enqueue_ready_or_edf(pid).map_err(|_| "Ready queue full")?;
+                self.enqueue_ready_or_edf(pid)
+                    .map_err(|_| "Ready queue full")?;
                 return Ok(());
             }
 
@@ -1100,7 +1127,8 @@ impl Scheduler {
             entry.waiting_on_events = false;
             entry.state = ProcessState::Runnable;
             self.release_rt_job(pid);
-            self.enqueue_ready_or_edf(pid).map_err(|_| "Ready queue full")?;
+            self.enqueue_ready_or_edf(pid)
+                .map_err(|_| "Ready queue full")?;
             Ok(())
         } else {
             Err("Process not found")
@@ -1116,12 +1144,16 @@ impl Scheduler {
         // and drop the wakeups (unblock_for_event on this cell's
         // tables finds no such PID).
         for fwd in crate::interrupts::irq_forwards_iter() {
-            if crate::cells::device_owner(fwd.vector.load(core::sync::atomic::Ordering::Relaxed) as u8)
-                != crate::cells::id()
+            if crate::cells::device_owner(
+                fwd.vector.load(core::sync::atomic::Ordering::Relaxed) as u8
+            ) != crate::cells::id()
             {
                 continue; // not ours: leave the pending flag for the owner
             }
-            if fwd.wakeup_pending.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            if fwd
+                .wakeup_pending
+                .swap(false, core::sync::atomic::Ordering::AcqRel)
+            {
                 let pid = ProcessId::new(fwd.pid.load(core::sync::atomic::Ordering::Relaxed));
                 let vector = fwd.vector.load(core::sync::atomic::Ordering::Relaxed);
                 let _ = self.unblock_for_event(pid, WaitEventKind::Irq, vector as u64);
@@ -1160,7 +1192,10 @@ impl Scheduler {
             return false;
         }
         if self.current_is_rt(cpu) {
-            match (self.rt_queues[cpu].peek_earliest(), self.current_rt_deadline(cpu)) {
+            match (
+                self.rt_queues[cpu].peek_earliest(),
+                self.current_rt_deadline(cpu),
+            ) {
                 (Some(earliest), Some(cur_deadline)) => earliest.deadline < cur_deadline,
                 _ => false,
             }
@@ -1498,7 +1533,6 @@ static PENDING_TICKS: [AtomicU8; crate::acpi::MAX_CPUS] = {
     [INIT; crate::acpi::MAX_CPUS]
 };
 
-
 /// Initialize scheduler
 pub fn init() {
     log_info!("Scheduler: Initializing...\n\r");
@@ -1517,7 +1551,8 @@ pub fn init() {
     // process (PID 0)
     init_security_labels(crate::system_limits::max_processes());
     let mut sched = cell().scheduler.lock();
-    sched.alloc_tables(crate::system_limits::max_processes())
+    sched
+        .alloc_tables(crate::system_limits::max_processes())
         .expect("scheduler: cannot allocate process tables");
     let _ = sched.register_process(ProcessId::new(0), kernel_cr3);
     drop(sched); // Explicit drop to ensure lock is released
@@ -1555,7 +1590,9 @@ pub fn get_quantum_remaining() -> usize {
 /// on the spawning process's kernel stack, not the dead process's.
 pub fn reclaim_dead_slot(pid: ProcessId) {
     let idx = pid.as_u64() as usize;
-    if idx >= table_capacity() { return; }
+    if idx >= table_capacity() {
+        return;
+    }
 
     // Claim the stale resources under the lock: null them in the entry
     // BEFORE freeing, so a concurrent reclaim of the same slot (two
@@ -1569,7 +1606,12 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
 
         // Only reclaim if the slot is inactive (dead process) with stale resources
         if !entry.active {
-            let claimed = (entry.cr3, entry.kernel_stack_base, entry.stack_base, entry.xsave_area);
+            let claimed = (
+                entry.cr3,
+                entry.kernel_stack_base,
+                entry.stack_base,
+                entry.xsave_area,
+            );
             entry.cr3 = None;
             entry.kernel_stack_base = None;
             entry.kernel_stack_top = None;
@@ -1587,8 +1629,11 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
         for i in 0..STACK_MAX_PAGES as u64 {
             let page_addr = stack_region_top - ((i + 1) * 4096);
             let vaddr = VirtAddr::new(page_addr as usize);
-            if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) } {
-                unsafe { crate::memory::free_frame(phys); }
+            if let Ok(phys) = unsafe { crate::paging::translate_addr_with_cr3(vaddr, process_cr3) }
+            {
+                unsafe {
+                    crate::memory::free_frame(phys);
+                }
             }
         }
     }
@@ -1621,7 +1666,9 @@ pub fn reclaim_dead_slot(pid: ProcessId) {
     // against the page-fault killer's mark_dead -> context-switch
     // window predates this slice and is unchanged by it).
     if let Some(process_cr3) = old_cr3 {
-        unsafe { crate::paging::free_process_page_tables(process_cr3); }
+        unsafe {
+            crate::paging::free_process_page_tables(process_cr3);
+        }
     }
 }
 
@@ -1693,7 +1740,11 @@ pub fn unblock(pid: ProcessId) -> Result<(), &'static str> {
 }
 
 /// Unblock a process with event-kind awareness (for wait_events support)
-pub fn unblock_for_event(pid: ProcessId, kind: WaitEventKind, param: u64) -> Result<(), &'static str> {
+pub fn unblock_for_event(
+    pid: ProcessId,
+    kind: WaitEventKind,
+    param: u64,
+) -> Result<(), &'static str> {
     cell().scheduler.lock().unblock_for_event(pid, kind, param)
 }
 
@@ -1757,7 +1808,10 @@ pub fn rt_admit(
     pin: u8,
     class_mask: u64,
 ) -> Result<(), &'static str> {
-    cell().scheduler.lock().rt_admit(pid, period, wcet, pin, class_mask)
+    cell()
+        .scheduler
+        .lock()
+        .rt_admit(pid, period, wcet, pin, class_mask)
 }
 
 /// SYNTHOS-082: release a process's RT status.
@@ -1789,9 +1843,13 @@ pub fn sleep_current(ticks: u64) {
 
 /// Get process resources for cleanup (stack_base, cr3, kernel_stack_top)
 #[allow(clippy::type_complexity)]
-pub fn get_process_resources(pid: ProcessId) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>, Option<u64>)> {
+pub fn get_process_resources(
+    pid: ProcessId,
+) -> Option<(Option<VirtAddr>, Option<u64>, Option<u64>, Option<u64>)> {
     let mut sched = cell().scheduler.lock();
-    sched.find_process(pid).map(|e| (e.stack_base, e.cr3, e.kernel_stack_top, e.kernel_stack_base))
+    sched
+        .find_process(pid)
+        .map(|e| (e.stack_base, e.cr3, e.kernel_stack_top, e.kernel_stack_base))
 }
 
 /// Find the next available PID (not currently active)
@@ -1815,7 +1873,10 @@ pub fn allocate_pid() -> Option<ProcessId> {
 /// Get the number of frames auto-allocated by a process via SYS_MAP
 pub fn get_allocated_frame_count(pid: ProcessId) -> usize {
     let mut sched = cell().scheduler.lock();
-    sched.find_process(pid).map(|e| e.allocated_frames).unwrap_or(0)
+    sched
+        .find_process(pid)
+        .map(|e| e.allocated_frames)
+        .unwrap_or(0)
 }
 
 /// Increment the auto-allocated frame count for a process
@@ -1865,9 +1926,15 @@ pub fn only_idle_remain() -> bool {
             let mut found = None;
             for i in idx..table_capacity().min(sched.processes.len()) {
                 let e = &sched.processes[i];
-                if !e.active { continue; }
-                if e.pid.as_u64() == 0 || e.pid.as_u64() == 1 { continue; }
-                if e.state == ProcessState::Dead { continue; }
+                if !e.active {
+                    continue;
+                }
+                if e.pid.as_u64() == 0 || e.pid.as_u64() == 1 {
+                    continue;
+                }
+                if e.state == ProcessState::Dead {
+                    continue;
+                }
                 found = Some((i + 1, e.pid));
                 break;
             }
@@ -1922,7 +1989,10 @@ pub fn detach_for_migration(
     // RT hygiene (mark_dead's discipline): a migrating RT task
     // returns its utilization — the budget must not leak across
     // the rotation. (The gauntlet's migrant is not RT.)
-    let dead_task = sched.processes[idx].rt.take().map(|t| (t, sched.processes[idx].rt_cpu));
+    let dead_task = sched.processes[idx]
+        .rt
+        .take()
+        .map(|t| (t, sched.processes[idx].rt_cpu));
     if let Some((task, owner)) = dead_task {
         let owner = owner as usize % crate::acpi::MAX_CPUS;
         sched.rt_queues[owner].remove(pid);
@@ -1997,9 +2067,7 @@ pub fn detach_for_migration(
 /// hazard register_process already guards against), with
 /// console_pid zeroed (serial-only — the console service lives
 /// on cell 0; cross-cell IPC does not exist yet).
-pub fn register_migrated(
-    rec: &crate::shared_region::MigrationRecord,
-) -> Result<(), &'static str> {
+pub fn register_migrated(rec: &crate::shared_region::MigrationRecord) -> Result<(), &'static str> {
     let pid = ProcessId::new(rec.pid);
     let idx = pid.as_u64() as usize;
     if idx == 0 || idx >= table_capacity() {
@@ -2212,7 +2280,8 @@ impl SecurityLabels {
     }
 
     fn install(&self, labels: &mut [u64]) {
-        self.ptr.store(labels.as_mut_ptr() as usize, Ordering::Release);
+        self.ptr
+            .store(labels.as_mut_ptr() as usize, Ordering::Release);
         self.len.store(labels.len(), Ordering::Release);
     }
 
@@ -2318,7 +2387,11 @@ pub fn take_fired_event(pid: ProcessId) -> Option<(WaitEventResult, u64)> {
     let idx = pid.as_u64() as usize;
     if idx < table_capacity() && sched.processes[idx].active {
         let result_ptr = sched.processes[idx].wait_events.result_ptr;
-        sched.processes[idx].wait_events.fired.take().map(|r| (r, result_ptr))
+        sched.processes[idx]
+            .wait_events
+            .fired
+            .take()
+            .map(|r| (r, result_ptr))
     } else {
         None
     }
@@ -2390,7 +2463,9 @@ fn check_stack_guard_canary() {
         None => return,
     };
     let cpu = crate::per_cpu::current_cpu_id() as usize;
-    if cpu >= crate::acpi::MAX_CPUS { return; }
+    if cpu >= crate::acpi::MAX_CPUS {
+        return;
+    }
     let pid = match sched.per_cpu_current[cpu] {
         Some(pid) => pid,
         None => return,
@@ -2400,8 +2475,11 @@ fn check_stack_guard_canary() {
             let canary = unsafe { *(kstack_base as *const u64) };
             if canary != STACK_GUARD_CANARY {
                 drop(sched);
-                crate::serial_println!("KERNEL STACK OVERFLOW: PID {} guard canary corrupted at {:#x}",
-                    pid.as_u64(), kstack_base);
+                crate::serial_println!(
+                    "KERNEL STACK OVERFLOW: PID {} guard canary corrupted at {:#x}",
+                    pid.as_u64(),
+                    kstack_base
+                );
                 panic!("kernel stack overflow");
             }
         }
@@ -2556,7 +2634,11 @@ pub fn preempt_to_idle() -> ! {
             Some(p) => p.as_u64(),
             None => 0,
         };
-        crate::serial_println!("[DBG]PREEMPT cpu={} pid={}", crate::per_cpu::current_cpu_id(), c);
+        crate::serial_println!(
+            "[DBG]PREEMPT cpu={} pid={}",
+            crate::per_cpu::current_cpu_id(),
+            c
+        );
     }
     // (the preempt SAVE itself goes through update_context — its
     // [DBG]SAVECTX line carries the rip/rsp)
@@ -2677,11 +2759,18 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
         core::ptr::null_mut()
     };
 
-    let (new_context, new_cr3, new_kernel_stack, new_fp_area): (ProcessContext, u64, Option<u64>, Option<u64>) = if let Some(new_entry) = sched.find_process(new_pid) {
+    let (new_context, new_cr3, new_kernel_stack, new_fp_area): (
+        ProcessContext,
+        u64,
+        Option<u64>,
+        Option<u64>,
+    ) = if let Some(new_entry) = sched.find_process(new_pid) {
         if let Some(ctx) = new_entry.context {
             let cr3 = new_entry.cr3.unwrap_or_else(|| {
                 crate::print_str("ERROR: Process has no CR3!\n\r");
-                loop { core::hint::spin_loop(); }
+                loop {
+                    core::hint::spin_loop();
+                }
             });
             // Process has been scheduled before - resume from saved state
             (ctx, cr3, new_entry.kernel_stack_top, new_entry.xsave_area)
@@ -2689,11 +2778,15 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
             // Process has never been scheduled - this shouldn't happen
             // because allocate_user_stack sets the initial context
             crate::print_str("ERROR: Process has no context!\n\r");
-            loop { core::hint::spin_loop(); }
+            loop {
+                core::hint::spin_loop();
+            }
         }
     } else {
         crate::print_str("ERROR: Process not found in context switch!\n\r");
-        loop { core::hint::spin_loop(); }
+        loop {
+            core::hint::spin_loop();
+        }
     };
 
     // Release scheduler lock before context switch
@@ -2744,12 +2837,7 @@ pub unsafe fn perform_context_switch(old_pid: Option<ProcessId>, new_pid: Proces
     // before the naked dispatch asm: nothing between here and the
     // iretq/jmp touches the FP register file (the kernel target
     // disables all FP/SIMD codegen — see fpu.rs).
-    crate::fpu::perform_fp_switch(
-        old_fp_owner,
-        old_fp_area,
-        new_pid.as_u64(),
-        new_fp_area,
-    );
+    crate::fpu::perform_fp_switch(old_fp_owner, old_fp_area, new_pid.as_u64(), new_fp_area);
 
     // Perform the context switch (never returns)
     if new_context.user_mode {
@@ -2804,13 +2892,13 @@ pub unsafe fn preempt_current(int_frame: &x86_64::structures::idt::InterruptStac
 
     // Schedule next process — pass None as old_pid since we already saved context
     match schedule() {
-        SchedulerDecision::SwitchTo(new_pid) => {
-            perform_context_switch(None, new_pid)
-        }
+        SchedulerDecision::SwitchTo(new_pid) => perform_context_switch(None, new_pid),
         SchedulerDecision::Continue => {
             // No context switch needed - should not happen in preempt
             crate::print_str("ERROR: preempt_current with Continue decision!\n\r");
-            loop { core::hint::spin_loop(); }
+            loop {
+                core::hint::spin_loop();
+            }
         }
         SchedulerDecision::Idle => {
             // No runnable processes - halt until next interrupt
@@ -2852,9 +2940,8 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     let stack_base_addr = USER_STACK_BASE - (pid_val * STACK_REGION_SIZE);
     let stack_base = VirtAddr::new(stack_base_addr as usize);
 
-    let flags = PageTableFlags::PRESENT
-        | PageTableFlags::WRITABLE
-        | PageTableFlags::USER_ACCESSIBLE;
+    let flags =
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
 
     // Get process's CR3 so we can map stack into its page tables
     let mut sched = cell().scheduler.lock();
@@ -2863,7 +2950,7 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     } else {
         return Err("Process not found");
     };
-    drop(sched);  // Release lock before CR3 switch
+    drop(sched); // Release lock before CR3 switch
 
     // Save current CR3 (kernel's)
     let kernel_cr3: u64;
@@ -2891,18 +2978,18 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
     let mut map_result = Ok(());
     for i in 0..STACK_INITIAL_PAGES {
         let page_addr = stack_region_top - ((i as u64 + 1) * 4096);
-        let phys = memory::allocate_frame()
-            .map_err(|_| "Failed to allocate stack frame")?;
-        let frame = PhysFrame::<Size4KiB>::containing_address(
-            x86_64::PhysAddr::new(phys.as_usize() as u64)
-        );
-        let page = Page::<Size4KiB>::containing_address(
-            x86_64::VirtAddr::new(page_addr)
-        );
+        let phys = memory::allocate_frame().map_err(|_| "Failed to allocate stack frame")?;
+        let frame = PhysFrame::<Size4KiB>::containing_address(x86_64::PhysAddr::new(
+            phys.as_usize() as u64,
+        ));
+        let page = Page::<Size4KiB>::containing_address(x86_64::VirtAddr::new(page_addr));
         let r = unsafe {
             paging::map_page_current_cr3(page, frame, flags, &mut paging::CatalystFrameAllocator)
         };
-        if r.is_err() { map_result = r; break; }
+        if r.is_err() {
+            map_result = r;
+            break;
+        }
     }
 
     // Restore kernel CR3
@@ -2942,14 +3029,14 @@ pub fn allocate_user_stack(pid: ProcessId, entry_point: VirtAddr) -> Result<(), 
 
     // kernel_stack_base stores the allocation start (including guard) for cleanup
     let kernel_stack_base_addr = kernel_alloc_base;
-    let kernel_stack_top_addr = kernel_alloc_base + (KERNEL_STACK_TOTAL_PAGES as u64 * PAGE_SIZE as u64);
+    let kernel_stack_top_addr =
+        kernel_alloc_base + (KERNEL_STACK_TOTAL_PAGES as u64 * PAGE_SIZE as u64);
 
     // SYNTHOS-092: the per-process FPU/SIMD save area — one frame,
     // seeded with the canonical init state. Mandatory (fail closed:
     // without an area the process would silently share the live FP
     // register file — the exact bug this fixes).
-    let xsave_area = crate::fpu::alloc_area()
-        .ok_or("Failed to allocate FPU context area")?;
+    let xsave_area = crate::fpu::alloc_area().ok_or("Failed to allocate FPU context area")?;
 
     // Update scheduler entry with stack info and context
     let mut sched = cell().scheduler.lock();
@@ -3072,7 +3159,9 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Overrun -> demoted until the current deadline.
@@ -3109,10 +3198,7 @@ mod tests {
             sched.tick();
         }
         assert!(sched.processes[idx].demoted_until_deadline.is_none());
-        assert_eq!(
-            sched.processes[idx].rt.as_ref().unwrap().budget_used,
-            0
-        );
+        assert_eq!(sched.processes[idx].rt.as_ref().unwrap().budget_used, 0);
     }
 
     #[test]
@@ -3156,7 +3242,9 @@ mod tests {
         let rt = ProcessId::new(1);
         sched.register_process(rt, 0).unwrap();
 
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         let idx = rt.as_u64() as usize;
         let deadline = sched.processes[idx].rt.as_ref().unwrap().deadline;
 
@@ -3184,7 +3272,9 @@ mod tests {
         for _ in 0..105 {
             sched.tick();
         }
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         let fresh = sched.processes[idx].rt.as_ref().unwrap().deadline;
         assert!(fresh >= deadline + 100);
         assert_eq!(sched.processes[idx].rt_sporadic_until, 0);
@@ -3239,7 +3329,10 @@ mod tests {
         }
         assert!(sched.rt_admit(a, 100, 20, 2, 0).is_ok());
         assert_eq!(sched.processes[1].rt_cpu, 2);
-        assert_eq!(sched.rt_utilization_fp[0], crate::rt::task_utilization_fp(90, 100).unwrap());
+        assert_eq!(
+            sched.rt_utilization_fp[0],
+            crate::rt::task_utilization_fp(90, 100).unwrap()
+        );
         assert_eq!(sched.rt_utilization_fp[2], share_a);
 
         // Releasing b (long-lived, past its deadline) does NOT
@@ -3311,7 +3404,9 @@ mod tests {
         sched.register_process(p2, 0).unwrap();
 
         // p1: 50% utilization
-        assert!(sched.rt_admit(p1, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(p1, 100, 50, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         assert_eq!(sched.rt_utilization(), crate::rt::UTIL_SCALE / 2);
 
         // SYNTHOS-088 (partitioned): p2 at 50% does NOT fit CPU 0
@@ -3319,7 +3414,9 @@ mod tests {
         // cell's OTHER CPU — admitted, PINNED there. Host tests
         // run as CPU 0 = cell 0, whose sibling under the
         // interleaved 2x2 map is CPU 2 (rt_cpu == 2).
-        assert!(sched.rt_admit(p2, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(p2, 100, 50, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         assert_eq!(sched.processes[2].rt_cpu, 2);
 
         // The per-CELL total now sums both budgets (0.5 + 0.5).
@@ -3328,7 +3425,9 @@ mod tests {
         // A third 50% task fits NOWHERE in the cell — rejected.
         let p3 = ProcessId::new(3);
         sched.register_process(p3, 0).unwrap();
-        assert!(sched.rt_admit(p3, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_err());
+        assert!(sched
+            .rt_admit(p3, 100, 50, crate::rt::RT_PIN_AUTO, 0)
+            .is_err());
 
         // Explicit pin to a FULL budget is rejected even though the
         // OTHER CPU has room (no migration: the pin is the policy).
@@ -3347,10 +3446,18 @@ mod tests {
         assert!(sched.rt_admit(ProcessId::new(4), 100, 1, 1, 0).is_err());
 
         // Invalid parameters are rejected before the budget test.
-        assert!(sched.rt_admit(ProcessId::new(3), 0, 1, crate::rt::RT_PIN_AUTO, 0).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 0, crate::rt::RT_PIN_AUTO, 0).is_err());
-        assert!(sched.rt_admit(ProcessId::new(3), 100, 101, crate::rt::RT_PIN_AUTO, 0).is_err());
-        assert!(sched.rt_admit(ProcessId::new(5), 100, 1, crate::rt::RT_PIN_AUTO, 0).is_err()); // unknown pid
+        assert!(sched
+            .rt_admit(ProcessId::new(3), 0, 1, crate::rt::RT_PIN_AUTO, 0)
+            .is_err());
+        assert!(sched
+            .rt_admit(ProcessId::new(3), 100, 0, crate::rt::RT_PIN_AUTO, 0)
+            .is_err());
+        assert!(sched
+            .rt_admit(ProcessId::new(3), 100, 101, crate::rt::RT_PIN_AUTO, 0)
+            .is_err());
+        assert!(sched
+            .rt_admit(ProcessId::new(5), 100, 1, crate::rt::RT_PIN_AUTO, 0)
+            .is_err()); // unknown pid
 
         // Release returns the budget (p1's share to CPU 0's);
         // the cell total keeps p2 (0.5) + p3 (0.2).
@@ -3461,7 +3568,9 @@ mod tests {
 
         sched.register_process(rr, 0).unwrap();
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 50, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(rt, 100, 50, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
 
         // EDF strictly above RR: the RT task is picked first even
         // though rr was enqueued first.
@@ -3492,7 +3601,9 @@ mod tests {
         let rt = ProcessId::new(1);
 
         sched.register_process(rt, 0).unwrap();
-        assert!(sched.rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(rt, 100, 2, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(rt));
 
         // Two ticks: exactly at wcet — no demotion.
@@ -3528,13 +3639,17 @@ mod tests {
 
         sched.register_process(slow, 0).unwrap();
         sched.register_process(fast, 0).unwrap();
-        assert!(sched.rt_admit(slow, 200, 10, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(slow, 200, 10, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
 
         assert_eq!(sched.schedule(), SchedulerDecision::SwitchTo(slow));
 
         // A second RT task with an earlier deadline arrives: the
         // current task must yield (EDF order).
-        assert!(sched.rt_admit(fast, 50, 10, crate::rt::RT_PIN_AUTO, 0).is_ok());
+        assert!(sched
+            .rt_admit(fast, 50, 10, crate::rt::RT_PIN_AUTO, 0)
+            .is_ok());
         assert!(sched.should_yield());
 
         // Yield + reschedule hands the CPU to the earlier deadline.
@@ -3554,11 +3669,6 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::*;
-
-
-
-
-
 
     /// Property: ReadyQueue starts empty
     #[kani::proof]
@@ -3625,12 +3735,12 @@ mod verification {
         }
 
         // Remove half
-        for _ in 0..table_capacity()/2 {
+        for _ in 0..table_capacity() / 2 {
             assert!(queue.dequeue().is_some());
         }
 
         // Add more to force wraparound
-        for i in 0..table_capacity()/2 {
+        for i in 0..table_capacity() / 2 {
             assert!(queue.enqueue(ProcessId::new(100 + i as u64)).is_ok());
         }
 
@@ -3959,7 +4069,10 @@ mod verification {
         // Property: preemption fires exactly when a queued runnable
         // entry crosses the aging threshold against a preemptible
         // quantum — the round-robin anti-starvation guarantee.
-        assert_eq!(preempt, queued && waited.saturating_add(1) >= AGING_THRESHOLD && quantum > 1);
+        assert_eq!(
+            preempt,
+            queued && waited.saturating_add(1) >= AGING_THRESHOLD && quantum > 1
+        );
 
         // A minimal quantum (0 or 1) is never aged away: the last
         // tick of a quantum always completes.
@@ -4529,7 +4642,7 @@ mod verification {
         let entry = VirtAddr::new(0x400000);
         let stack = VirtAddr::new(0x7FFF_F000_0000);
         let ctx = ProcessContext::new(entry, stack);
-        let copied = ctx;  // Copy
+        let copied = ctx; // Copy
 
         assert_eq!(copied.rip, ctx.rip);
         assert_eq!(copied.rsp, ctx.rsp);
@@ -4559,7 +4672,7 @@ mod verification {
         let mut pe = ProcessEntry::new();
         pe.context = Some(ctx);
 
-        let copied = pe;  // Copy
+        let copied = pe; // Copy
         assert!(copied.context.is_some());
         assert_eq!(copied.context.unwrap().rip, ctx.rip);
     }

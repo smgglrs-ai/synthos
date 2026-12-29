@@ -52,7 +52,8 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     // Mandatory IFC: Bell-LaPadula no-write-down check
     if !crate::scheduler::check_ifc(sender, target) {
         crate::audit::ifc_denied(
-            sender.as_u64(), target.as_u64(),
+            sender.as_u64(),
+            target.as_u64(),
             crate::scheduler::get_security_label(sender),
             crate::scheduler::get_security_label(target),
         );
@@ -62,11 +63,7 @@ pub fn sys_send(target_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     let mut msg = Message::new(sender, target);
     if copy_len > 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                data_ptr as *const u8,
-                msg.data.as_mut_ptr(),
-                copy_len,
-            );
+            core::ptr::copy_nonoverlapping(data_ptr as *const u8, msg.data.as_mut_ptr(), copy_len);
         }
     }
     msg.len = copy_len;
@@ -118,7 +115,8 @@ pub fn sys_receive(msg_ptr: u64) -> u64 {
     };
 
     log_trace!("SYS_RCV: pid=");
-    #[cfg(feature = "trace-log")] crate::kprint::print_u64(receiver.as_u64());
+    #[cfg(feature = "trace-log")]
+    crate::kprint::print_u64(receiver.as_u64());
     log_trace!("\n\r");
 
     // SYNTHOS-088 (multi-AP cells): install the re-entry context
@@ -262,7 +260,6 @@ fn validate_user_buffer(ptr: u64, len: usize) -> Result<(), u64> {
 /// Note: This is a BLOCKING call. The caller will be descheduled until
 /// the target sends a reply via SYS_REPLY.
 pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -> u64 {
-
     let reply_msg_size = 24 + catalyst_verified::MAX_MESSAGE_SIZE;
     if let Err(e) = validate_user_pointer(reply_ptr, reply_msg_size) {
         return e;
@@ -287,7 +284,8 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
 
     if !crate::scheduler::check_ifc(caller, target) {
         crate::audit::ifc_denied(
-            caller.as_u64(), target.as_u64(),
+            caller.as_u64(),
+            target.as_u64(),
             crate::scheduler::get_security_label(caller),
             crate::scheduler::get_security_label(target),
         );
@@ -305,11 +303,7 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
     let mut msg = Message::new(caller, target);
     if copy_len > 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                data_ptr as *const u8,
-                msg.data.as_mut_ptr(),
-                copy_len,
-            );
+            core::ptr::copy_nonoverlapping(data_ptr as *const u8, msg.data.as_mut_ptr(), copy_len);
         }
     }
     msg.len = copy_len;
@@ -336,7 +330,9 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
             catalyst_verified::VirtAddr::new(0),
             catalyst_verified::VirtAddr::new(0),
         );
-        unsafe { super::handler::save_user_context_to(&mut ctx); }
+        unsafe {
+            super::handler::save_user_context_to(&mut ctx);
+        }
         ctx.rip -= 2;
         ctx.rax = 0x11; // SYS_RECEIVE
         ctx.rdi = reply_ptr;
@@ -356,7 +352,9 @@ pub fn sys_call(target_pid: u64, data_len: u64, data_ptr: u64, reply_ptr: u64) -
             catalyst_verified::VirtAddr::new(0),
             catalyst_verified::VirtAddr::new(0),
         );
-        unsafe { super::handler::save_user_context_to(&mut ctx); }
+        unsafe {
+            super::handler::save_user_context_to(&mut ctx);
+        }
         ctx.rip -= 2;
         ctx.rax = 0x11; // SYS_RECEIVE
         ctx.rdi = reply_ptr;
@@ -403,7 +401,8 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
 
     if !crate::scheduler::check_ifc(replier, caller) {
         crate::audit::ifc_denied(
-            replier.as_u64(), caller.as_u64(),
+            replier.as_u64(),
+            caller.as_u64(),
             crate::scheduler::get_security_label(replier),
             crate::scheduler::get_security_label(caller),
         );
@@ -421,11 +420,7 @@ pub fn sys_reply(caller_pid: u64, data_len: u64, data_ptr: u64) -> u64 {
     let mut msg = Message::new(replier, caller);
     if copy_len > 0 {
         unsafe {
-            core::ptr::copy_nonoverlapping(
-                data_ptr as *const u8,
-                msg.data.as_mut_ptr(),
-                copy_len,
-            );
+            core::ptr::copy_nonoverlapping(data_ptr as *const u8, msg.data.as_mut_ptr(), copy_len);
         }
     }
     msg.len = copy_len;
@@ -472,7 +467,7 @@ mod verification {
     #[kani::proof]
     fn verify_receive_validates_pointer() {
         let ptr: u64 = kani::any();
-        const MSG_SIZE: usize = 24 + 64;  // UserMessage size
+        const MSG_SIZE: usize = 24 + 64; // UserMessage size
 
         // Test validation logic directly
         let result = validate_user_pointer(ptr, MSG_SIZE);
@@ -501,7 +496,7 @@ mod verification {
     fn verify_user_pointer_validation() {
         let ptr: u64 = kani::any();
         let len: usize = kani::any();
-        kani::assume(len <= 4096);  // Reasonable message size
+        kani::assume(len <= 4096); // Reasonable message size
 
         let result = validate_user_pointer(ptr, len);
 
@@ -574,7 +569,7 @@ mod verification {
     fn verify_receive_no_kernel_leaks() {
         // Test all possible error code values
         let err_codes = [
-            0,  // Success
+            0, // Success
             ERR_INVALID_ARGUMENT,
             ERR_OUT_OF_RESOURCES,
             ERR_INVALID_CAPABILITY,

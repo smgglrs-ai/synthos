@@ -220,8 +220,14 @@ pub fn max_tier(nodes: &[GraphNode], count: usize) -> u8 {
 }
 
 fn name_eq(a: &[u8; MAX_SERVICE_NAME_LEN], b: &[u8; MAX_SERVICE_NAME_LEN]) -> bool {
-    let a_len = a.iter().position(|&c| c == 0).unwrap_or(MAX_SERVICE_NAME_LEN);
-    let b_len = b.iter().position(|&c| c == 0).unwrap_or(MAX_SERVICE_NAME_LEN);
+    let a_len = a
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(MAX_SERVICE_NAME_LEN);
+    let b_len = b
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(MAX_SERVICE_NAME_LEN);
     if a_len != b_len {
         return false;
     }
@@ -308,8 +314,7 @@ pub fn deps_ready(node: &GraphNode, nodes: &[GraphNode], count: usize) -> bool {
             let mut found = false;
             let mut p = 0;
             while p < count {
-                if !name_is_empty(&nodes[p].decl.provides)
-                    && name_eq(&nodes[p].decl.provides, req)
+                if !name_is_empty(&nodes[p].decl.provides) && name_eq(&nodes[p].decl.provides, req)
                 {
                     if nodes[p].ready {
                         found = true;

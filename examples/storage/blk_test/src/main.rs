@@ -3,7 +3,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, blk, services};
+use libsynthos::{blk, process, services};
 
 fn print_u64(val: u64) {
     let mut buf = [b'0'; 10];
@@ -116,5 +116,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[BLK-TEST] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

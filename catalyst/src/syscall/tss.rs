@@ -5,10 +5,10 @@
 //! interrupts) use a per-CPU kernel stack. Without this, two CPUs taking
 //! interrupts simultaneously would corrupt each other's stack frames.
 
-use x86_64::VirtAddr;
-use x86_64::structures::gdt::{GlobalDescriptorTable, Descriptor, SegmentSelector};
-use x86_64::structures::tss::TaskStateSegment;
 use crate::acpi::MAX_CPUS;
+use x86_64::structures::gdt::{Descriptor, GlobalDescriptorTable, SegmentSelector};
+use x86_64::structures::tss::TaskStateSegment;
+use x86_64::VirtAddr;
 
 /// Segment selectors (same layout for all CPUs, different GDT base)
 pub struct Selectors {

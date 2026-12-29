@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 /// Region bounds (must stay in sync with the paging layout and
 /// loader::polymer::USER_MIN_VADDR).
 pub const TABLES_BASE: usize = 0x1000000; // 16MB
-pub const TABLES_END: usize = 0x2000000;  // 32MB == USER_MIN_VADDR
+pub const TABLES_END: usize = 0x2000000; // 32MB == USER_MIN_VADDR
 
 /// SYNTHOS-085 slice (b): the region is split into per-cell
 /// grants. Cell 0 (the BSP cell, which hosts all user processes

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use ml_dsa::{MlDsa44, Generate, KeyInit, KeyExport, Keypair, Signer, Verifier, SignatureEncoding};
+use ml_dsa::{Generate, KeyExport, KeyInit, Keypair, MlDsa44, SignatureEncoding, Signer, Verifier};
 use std::fs;
 use std::path::Path;
 
@@ -35,7 +35,9 @@ pub fn set_signed_flag(binary: &mut Vec<u8>) -> Result<()> {
     }
     let mut flags = u32::from_le_bytes(
         binary[HEADER_FORMAT_FLAGS_OFFSET..HEADER_FORMAT_FLAGS_OFFSET + 4]
-            .try_into().unwrap());
+            .try_into()
+            .unwrap(),
+    );
     flags |= FORMAT_FLAG_SIGNED;
     binary[HEADER_FORMAT_FLAGS_OFFSET..HEADER_FORMAT_FLAGS_OFFSET + 4]
         .copy_from_slice(&flags.to_le_bytes());
@@ -47,8 +49,11 @@ pub fn sign_binary(binary_data: &[u8], secret_key: &MlDsa44SigningKey) -> Result
     let sig_bytes = sig.to_bytes();
 
     if sig_bytes.len() != MLDSA44_SIG_SIZE {
-        anyhow::bail!("Unexpected signature size: expected {}, got {}",
-                     MLDSA44_SIG_SIZE, sig_bytes.len());
+        anyhow::bail!(
+            "Unexpected signature size: expected {}, got {}",
+            MLDSA44_SIG_SIZE,
+            sig_bytes.len()
+        );
     }
 
     Ok(sig_bytes.to_vec())
@@ -60,8 +65,11 @@ pub fn verify_signature(
     public_key: &MlDsa44VerifyingKey,
 ) -> Result<bool> {
     if signature.len() != MLDSA44_SIG_SIZE {
-        anyhow::bail!("Invalid signature size: expected {}, got {}",
-                     MLDSA44_SIG_SIZE, signature.len());
+        anyhow::bail!(
+            "Invalid signature size: expected {}, got {}",
+            MLDSA44_SIG_SIZE,
+            signature.len()
+        );
     }
 
     let sig = MlDsa44Signature::try_from(signature)
@@ -79,15 +87,21 @@ pub fn save_keypair(
     public_key: &MlDsa44VerifyingKey,
     secret_key: &MlDsa44SigningKey,
 ) -> Result<()> {
-    fs::write(pubkey_path, public_key.to_bytes())
-        .context("Failed to write public key")?;
+    fs::write(pubkey_path, public_key.to_bytes()).context("Failed to write public key")?;
 
-    fs::write(seckey_path, secret_key.to_bytes())
-        .context("Failed to write secret key")?;
+    fs::write(seckey_path, secret_key.to_bytes()).context("Failed to write secret key")?;
 
     eprintln!("Saved keypair:");
-    eprintln!("  Public key:  {} ({} bytes)", pubkey_path.display(), MLDSA44_PUBKEY_SIZE);
-    eprintln!("  Secret key:  {} ({} bytes)", seckey_path.display(), MLDSA44_SEED_SIZE);
+    eprintln!(
+        "  Public key:  {} ({} bytes)",
+        pubkey_path.display(),
+        MLDSA44_PUBKEY_SIZE
+    );
+    eprintln!(
+        "  Secret key:  {} ({} bytes)",
+        seckey_path.display(),
+        MLDSA44_SEED_SIZE
+    );
 
     Ok(())
 }
@@ -97,11 +111,16 @@ pub fn load_secret_key(path: &Path) -> Result<MlDsa44SigningKey> {
         .with_context(|| format!("Failed to read secret key from {}", path.display()))?;
 
     if key_bytes.len() != MLDSA44_SEED_SIZE {
-        anyhow::bail!("Invalid secret key size: expected {}, got {}",
-                     MLDSA44_SEED_SIZE, key_bytes.len());
+        anyhow::bail!(
+            "Invalid secret key size: expected {}, got {}",
+            MLDSA44_SEED_SIZE,
+            key_bytes.len()
+        );
     }
 
-    let seed: ml_dsa::Seed = key_bytes.as_slice().try_into()
+    let seed: ml_dsa::Seed = key_bytes
+        .as_slice()
+        .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid seed length"))?;
     Ok(MlDsa44SigningKey::new(&seed))
 }
@@ -111,11 +130,16 @@ pub fn load_public_key(path: &Path) -> Result<MlDsa44VerifyingKey> {
         .with_context(|| format!("Failed to read public key from {}", path.display()))?;
 
     if key_bytes.len() != MLDSA44_PUBKEY_SIZE {
-        anyhow::bail!("Invalid public key size: expected {}, got {}",
-                     MLDSA44_PUBKEY_SIZE, key_bytes.len());
+        anyhow::bail!(
+            "Invalid public key size: expected {}, got {}",
+            MLDSA44_PUBKEY_SIZE,
+            key_bytes.len()
+        );
     }
 
-    let enc: ml_dsa::EncodedVerifyingKey<MlDsa44> = key_bytes.as_slice().try_into()
+    let enc: ml_dsa::EncodedVerifyingKey<MlDsa44> = key_bytes
+        .as_slice()
+        .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid public key length"))?;
     Ok(MlDsa44VerifyingKey::new(&enc))
 }

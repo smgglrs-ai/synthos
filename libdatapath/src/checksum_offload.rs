@@ -253,16 +253,40 @@ mod verification {
     #[kani::unwind(16)]
     fn verify_v6_pseudo_header_seed_equivalence() {
         let src: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let dst: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let len: u32 = kani::any();
         let nh: u8 = kani::any();
@@ -300,13 +324,28 @@ mod verification {
     fn verify_malformed_plans_rejected() {
         let frame = [0u8; 20];
         // Region past the end.
-        let bad = ChecksumPlan { css: 18, region_len: 10, cso: 20, seed: 0 };
+        let bad = ChecksumPlan {
+            css: 18,
+            region_len: 10,
+            cso: 20,
+            seed: 0,
+        };
         assert!(hardware_model(&frame, &bad).is_none());
         // Insert field outside the region.
-        let bad = ChecksumPlan { css: 10, region_len: 4, cso: 20, seed: 0 };
+        let bad = ChecksumPlan {
+            css: 10,
+            region_len: 4,
+            cso: 20,
+            seed: 0,
+        };
         assert!(hardware_model(&frame, &bad).is_none());
         // A valid one still works.
-        let ok = ChecksumPlan { css: 10, region_len: 8, cso: 12, seed: 0 };
+        let ok = ChecksumPlan {
+            css: 10,
+            region_len: 8,
+            cso: 12,
+            seed: 0,
+        };
         assert!(hardware_model(&frame, &ok).is_some());
     }
 
@@ -324,7 +363,12 @@ mod verification {
         frame[4] = kani::any();
         frame[5] = kani::any();
         frame[6] = kani::any();
-        let plan = ChecksumPlan { css: 0, region_len: 7, cso: 0, seed: 0 };
+        let plan = ChecksumPlan {
+            css: 0,
+            region_len: 7,
+            cso: 0,
+            seed: 0,
+        };
         let hw = hardware_model(&frame, &plan).unwrap();
         let sw = crate::ipv4::checksum(&frame[2..7]);
         assert!(hw == sw);

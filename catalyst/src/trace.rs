@@ -97,10 +97,17 @@ pub fn read_tsc() -> u64 {
 
 #[inline]
 pub fn record(
-    cpu: u8, pid: u64, syscall_num: u64,
-    arg1: u64, arg2: u64, arg3: u64,
-    arg4: u64, arg5: u64, arg6: u64,
-    result: u64, start_tsc: u64,
+    cpu: u8,
+    pid: u64,
+    syscall_num: u64,
+    arg1: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u64,
+    arg5: u64,
+    arg6: u64,
+    result: u64,
+    start_tsc: u64,
 ) {
     let m = mode();
     if m == 0 {
@@ -152,7 +159,11 @@ pub fn drain_to_serial() {
             continue;
         }
 
-        let count = if total_writes >= BUFFER_SIZE { BUFFER_SIZE } else { total_writes };
+        let count = if total_writes >= BUFFER_SIZE {
+            BUFFER_SIZE
+        } else {
+            total_writes
+        };
         let start = if total_writes >= BUFFER_SIZE {
             total_writes % BUFFER_SIZE
         } else {
@@ -356,7 +367,11 @@ mod verification {
         kani::assume(total_writes > 0);
         kani::assume(total_writes <= BUFFER_SIZE * 4);
 
-        let count = if total_writes >= BUFFER_SIZE { BUFFER_SIZE } else { total_writes };
+        let count = if total_writes >= BUFFER_SIZE {
+            BUFFER_SIZE
+        } else {
+            total_writes
+        };
         let start = if total_writes >= BUFFER_SIZE {
             total_writes % BUFFER_SIZE
         } else {

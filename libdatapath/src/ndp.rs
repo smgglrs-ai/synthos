@@ -11,8 +11,8 @@
 
 use crate::ipv4::ETH_HDR_LEN;
 use crate::ipv6::{
-    icmpv6_checksum, NEXT_HEADER_ICMP6, OFF_DST, OFF_HOP_LIMIT, OFF_NEXT_HEADER, OFF_SRC,
-    IP6_HDR_LEN,
+    icmpv6_checksum, IP6_HDR_LEN, NEXT_HEADER_ICMP6, OFF_DST, OFF_HOP_LIMIT, OFF_NEXT_HEADER,
+    OFF_SRC,
 };
 
 /// Minimum NS/NA frame: Ethernet + IPv6 + ICMPv6 (4 header + 4
@@ -129,7 +129,13 @@ pub fn checksum_valid(frame: &[u8]) -> bool {
     let body = &frame[ETH_HDR_LEN + IP6_HDR_LEN..];
     // The checksum field (body bytes 2..4) is included as transmitted;
     // a correct message sums to zero.
-    icmpv6_checksum(&info.src_ip, &info.dst_ip, body.len() as u32, NEXT_HEADER_ICMP6, body) == 0
+    icmpv6_checksum(
+        &info.src_ip,
+        &info.dst_ip,
+        body.len() as u32,
+        NEXT_HEADER_ICMP6,
+        body,
+    ) == 0
 }
 
 /// Parse an NS or NA message from an Ethernet frame.
@@ -379,21 +385,29 @@ mod verification {
 
     fn any16() -> [u8; 16] {
         [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ]
     }
 
     const OUR_MAC: [u8; 6] = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
-    const OUR_IP6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    ];
+    const OUR_IP6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
     const PEER_MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
-    const PEER_IP6: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-    ];
+    const PEER_IP6: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
 
     #[kani::proof]
     fn verify_learn_lookup_roundtrip() {
@@ -434,7 +448,11 @@ mod verification {
     }
 
     /// Build an NS frame from a peer asking for our address.
-    fn make_ns_frame(from_mac: &[u8; 6], from_ip: &[u8; 16], target: &[u8; 16]) -> [u8; NDP_FRAME_LEN] {
+    fn make_ns_frame(
+        from_mac: &[u8; 6],
+        from_ip: &[u8; 16],
+        target: &[u8; 16],
+    ) -> [u8; NDP_FRAME_LEN] {
         let group = solicited_node_multicast(target);
         let dst_mac = multicast_mac(&group);
         let mut frame = [0u8; NDP_FRAME_LEN];
@@ -555,7 +573,7 @@ mod verification {
         let mut frame = make_ns_frame(&PEER_MAC, &PEER_IP6, &OUR_IP6);
         let body = ETH_HDR_LEN + IP6_HDR_LEN;
         frame[body + 24] = 0xFF; // unknown option type: ignored
-        // Recompute the checksum after the edit.
+                                 // Recompute the checksum after the edit.
         let src = {
             let mut a = [0u8; 16];
             a.copy_from_slice(&frame[OFF_SRC..OFF_SRC + 16]);

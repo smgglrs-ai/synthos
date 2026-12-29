@@ -29,7 +29,7 @@
 //! port; identity is `(port, vid)`, so delete ignores the mode.
 
 use crate::fib::{Route, Route6, MAX_VRFS};
-use crate::nat::{NatDirection, NatRule, NaptRule};
+use crate::nat::{NaptRule, NatDirection, NatRule};
 use crate::vlan::{VlanMode, VlanRule};
 
 /// Control-plane command opcodes. The user-space client mirrors these
@@ -84,7 +84,10 @@ pub enum ConfigOp {
     VlanAdd(VlanRule),
     /// Identity is `(port, vid)`; the mode of the removed rule is
     /// irrelevant to the delete.
-    VlanDel { port: u8, vid: u16 },
+    VlanDel {
+        port: u8,
+        vid: u16,
+    },
     TunnelAdd(crate::ipip::TunnelRule),
     TunnelDel {
         network: [u8; 4],
@@ -94,7 +97,10 @@ pub enum ConfigOp {
     VxlanAdd(crate::vxlan::VxlanRule),
     /// Identity is `(vlan, vni)`; the endpoint of the removed rule is
     /// irrelevant to the delete.
-    VxlanDel { vlan: u16, vni: u32 },
+    VxlanDel {
+        vlan: u16,
+        vni: u32,
+    },
     Nat6Add(crate::nat6::Nat6Rule),
     Nat6Del(crate::nat6::Nat6Rule),
     Srv6SidAdd(crate::srv6::Srv6Sid),
@@ -763,19 +769,43 @@ mod verification {
     #[kani::unwind(17)]
     fn verify_decode_route6_roundtrip() {
         let network: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let prefix_len: u8 = kani::any();
         kani::assume(prefix_len <= 128);
         kani::assume(is_canonical_network6(&network, prefix_len));
         let next_hop: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let port: u8 = kani::any();
         let vrf: u8 = kani::any();
@@ -840,8 +870,16 @@ mod verification {
         kani::assume((vrf as usize) < MAX_VRFS);
 
         let data = [
-            network[0], network[1], network[2], network[3], prefix_len, endpoint[0],
-            endpoint[1], endpoint[2], endpoint[3], vrf,
+            network[0],
+            network[1],
+            network[2],
+            network[3],
+            prefix_len,
+            endpoint[0],
+            endpoint[1],
+            endpoint[2],
+            endpoint[3],
+            vrf,
         ];
         let rule = decode_tunnel(&data).unwrap();
         assert!(rule.network == network);
@@ -874,16 +912,40 @@ mod verification {
     #[kani::proof]
     fn verify_decode_nat6_roundtrip() {
         let old_ip6: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let new_ip6: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         kani::assume(old_ip6 != new_ip6);
         let direction_byte: u8 = kani::any();
@@ -923,10 +985,22 @@ mod verification {
     #[kani::proof]
     fn verify_decode_srv6_sid_roundtrip() {
         let sid: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let flavor: u8 = kani::any();
         let port: u8 = kani::any();

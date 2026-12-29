@@ -108,8 +108,7 @@ impl TunnelTable {
         let mut i = 0;
         while i < MAX_TUNNELS {
             if let Some(rule) = self.rules[i] {
-                if rule.vrf == vrf
-                    && crate::fib::prefix_matches(&rule.network, ip, rule.prefix_len)
+                if rule.vrf == vrf && crate::fib::prefix_matches(&rule.network, ip, rule.prefix_len)
                 {
                     return Some(rule);
                 }

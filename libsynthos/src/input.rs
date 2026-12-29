@@ -58,7 +58,9 @@ pub struct InputClient {
 impl InputClient {
     pub fn connect() -> Result<Self, SyscallError> {
         let pid = services::lookup(b"input")?;
-        Ok(InputClient { server_pid: ProcessId::new(pid) })
+        Ok(InputClient {
+            server_pid: ProcessId::new(pid),
+        })
     }
 
     pub fn read_event(&self) -> Result<Option<InputEvent>, SyscallError> {
@@ -110,7 +112,10 @@ impl InputDevice {
         if reply.data[0] != RSP_OK {
             return Err(SyscallError::from_code(0xFFFF_FFFF_FFFF_FFFC));
         }
-        Ok(InputDevice { router_pid: router, device_id: reply.data[1] })
+        Ok(InputDevice {
+            router_pid: router,
+            device_id: reply.data[1],
+        })
     }
 
     pub fn submit_key(&self, flags: u8, keycode: u16, modifiers: u8) {
@@ -120,9 +125,12 @@ impl InputDevice {
             self.device_id,
             INPUT_TYPE_KEY,
             flags,
-            kc[0], kc[1],
+            kc[0],
+            kc[1],
             modifiers,
-            0, 0, 0, // timestamp placeholder
+            0,
+            0,
+            0, // timestamp placeholder
         ];
         ipc::send(self.router_pid, &msg).ok();
     }
@@ -137,11 +145,16 @@ impl InputDevice {
             self.device_id,
             INPUT_TYPE_MOUSE,
             buttons,
-            dx_b[0], dx_b[1],
-            dy_b[0], dy_b[1],
-            sv[0], sv[1],
-            sh[0], sh[1],
-            0, 0, // timestamp placeholder
+            dx_b[0],
+            dx_b[1],
+            dy_b[0],
+            dy_b[1],
+            sv[0],
+            sv[1],
+            sh[0],
+            sh[1],
+            0,
+            0, // timestamp placeholder
         ];
         ipc::send(self.router_pid, &msg).ok();
     }
@@ -154,9 +167,18 @@ pub fn set_focus(surface_id: u32, owner_pid: u64) -> Result<(), SyscallError> {
     let opid = owner_pid.to_le_bytes();
     let msg = [
         CMD_INPUT_SET_FOCUS,
-        sid[0], sid[1], sid[2], sid[3],
-        opid[0], opid[1], opid[2], opid[3],
-        opid[4], opid[5], opid[6], opid[7],
+        sid[0],
+        sid[1],
+        sid[2],
+        sid[3],
+        opid[0],
+        opid[1],
+        opid[2],
+        opid[3],
+        opid[4],
+        opid[5],
+        opid[6],
+        opid[7],
     ];
     ipc::send(router, &msg).ok();
     Ok(())

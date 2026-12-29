@@ -4,8 +4,10 @@
 //! Checks process manifests before allowing IPC and capability operations.
 //! Processes without a manifest are unrestricted (backward compatibility).
 
-use polymer_format::{ProcessManifest, MANIFEST_FLAG_PRIVILEGED, MAX_MANIFEST_IPC_TARGETS, MAX_MANIFEST_CAP_TYPES};
 use catalyst_verified::ProcessId;
+use polymer_format::{
+    ProcessManifest, MANIFEST_FLAG_PRIVILEGED, MAX_MANIFEST_CAP_TYPES, MAX_MANIFEST_IPC_TARGETS,
+};
 
 /// Check if a process may send IPC to a target PID
 pub fn check_ipc_target(manifest: &ProcessManifest, target_pid: ProcessId) -> bool {
@@ -34,9 +36,7 @@ pub fn check_ipc_target(manifest: &ProcessManifest, target_pid: ProcessId) -> bo
 
         // By-name match: resolve service name to PID
         if entry.target_pid == 0 {
-            let name_len = entry.target_name.iter()
-                .position(|&b| b == 0)
-                .unwrap_or(16);
+            let name_len = entry.target_name.iter().position(|&b| b == 0).unwrap_or(16);
             if name_len > 0 {
                 if let Ok(resolved) = crate::ipc::lookup_service(&entry.target_name[..name_len]) {
                     if resolved.as_u64() == target {
@@ -111,7 +111,7 @@ pub fn check_cap_type(manifest: &ProcessManifest, cap_type: u8, requested_perms:
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use polymer_format::{ManifestIpcTarget, ManifestCapType};
+    use polymer_format::{ManifestCapType, ManifestIpcTarget};
 
     /// Property: Privileged flag bypasses all IPC target checks
     #[kani::proof]
@@ -242,12 +242,14 @@ mod verification {
         // label field was added with IFC; the old 8-byte harness was
         // stale and from_bytes correctly rejected it)
         let mut data = [0u8; 16];
-        data[0] = 1; data[1] = 0; // version = 1
-        data[2] = 0x01; data[3] = 0x00; // flags = PRIVILEGED
+        data[0] = 1;
+        data[1] = 0; // version = 1
+        data[2] = 0x01;
+        data[3] = 0x00; // flags = PRIVILEGED
         data[4] = 0; // ipc_target_count = 0
         data[5] = 0; // cap_type_count = 0
         data[6] = 0; // service_count = 0
-        // data[8..16] = security_label = 0 (unclassified)
+                     // data[8..16] = security_label = 0 (unclassified)
 
         let parsed = ProcessManifest::from_bytes(&data).unwrap();
         assert_eq!(parsed.version, 1);
@@ -265,9 +267,10 @@ mod verification {
         let mut data = [0u8; 36];
         data[0] = 1; // version
         data[4] = 1; // ipc_target_count = 1
-        // IPC target at offset 16: name=[0;16] (16..32),
-        // pid=42 LE (32..34), dir=0x03 (34)
-        data[32] = 42; data[33] = 0; // target_pid = 42
+                     // IPC target at offset 16: name=[0;16] (16..32),
+                     // pid=42 LE (32..34), dir=0x03 (34)
+        data[32] = 42;
+        data[33] = 0; // target_pid = 42
         data[34] = 0x03; // direction = BOTH
 
         let parsed = ProcessManifest::from_bytes(&data).unwrap();

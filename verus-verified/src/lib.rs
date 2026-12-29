@@ -14,11 +14,11 @@
 
 use vstd::prelude::*;
 
-pub mod memory;
+pub mod admission;
 pub mod allocator;
-pub mod compositor;
-pub mod tensor;
 pub mod cell_protocol;
+pub mod compositor;
+pub mod memory;
 pub mod rt_model;
 pub mod service_registry;
-pub mod admission;
+pub mod tensor;

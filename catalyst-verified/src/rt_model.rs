@@ -1638,4 +1638,3 @@ impl CellBudgets {
 
 
 } // verus!
-

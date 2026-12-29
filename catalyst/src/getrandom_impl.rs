@@ -7,7 +7,10 @@
 /// getrandom 0.3 custom backend entry point.
 /// Activated by `--cfg getrandom_backend="custom"` in .cargo/config.toml.
 #[no_mangle]
-unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom::Error> {
+unsafe extern "Rust" fn __getrandom_v03_custom(
+    dest: *mut u8,
+    len: usize,
+) -> Result<(), getrandom::Error> {
     let buf = core::slice::from_raw_parts_mut(dest, len);
 
     for chunk in buf.chunks_mut(8) {

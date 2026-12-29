@@ -100,7 +100,12 @@ pub fn get_capset_info(index: u8) -> Result<(u32, u32, u32), SyscallError> {
     }
     let id = u32::from_le_bytes([reply.data[1], reply.data[2], reply.data[3], reply.data[4]]);
     let ver = u32::from_le_bytes([reply.data[5], reply.data[6], reply.data[7], reply.data[8]]);
-    let size = u32::from_le_bytes([reply.data[9], reply.data[10], reply.data[11], reply.data[12]]);
+    let size = u32::from_le_bytes([
+        reply.data[9],
+        reply.data[10],
+        reply.data[11],
+        reply.data[12],
+    ]);
     Ok((id, ver, size))
 }
 
@@ -108,7 +113,9 @@ pub fn get_capset_info(index: u8) -> Result<(u32, u32, u32), SyscallError> {
 /// Returns (total_size, chunk_data_length, chunk_data).
 /// Call repeatedly with increasing offset until chunk_data_length is 0.
 pub fn get_capset_chunk(
-    capset_id: u32, version: u32, offset: u32,
+    capset_id: u32,
+    version: u32,
+    offset: u32,
     out: &mut [u8],
 ) -> Result<(u16, u16), SyscallError> {
     let server = get_server()?;
@@ -160,7 +167,9 @@ pub fn ctx_attach_resource(ctx_id: u32, resource_id: u32) -> Result<(), SyscallE
     buf[1..5].copy_from_slice(&ctx_id.to_le_bytes());
     buf[5..9].copy_from_slice(&resource_id.to_le_bytes());
     let reply = ipc::call(server, &buf)?;
-    if reply.data[0] != 0 { return Err(SyscallError::InvalidArgument); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(())
 }
 
@@ -171,7 +180,9 @@ pub fn ctx_detach_resource(ctx_id: u32, resource_id: u32) -> Result<(), SyscallE
     buf[1..5].copy_from_slice(&ctx_id.to_le_bytes());
     buf[5..9].copy_from_slice(&resource_id.to_le_bytes());
     let reply = ipc::call(server, &buf)?;
-    if reply.data[0] != 0 { return Err(SyscallError::InvalidArgument); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(())
 }
 
@@ -218,7 +229,9 @@ pub fn submit_3d(ctx_id: u32, cmd_cap: u32, cmd_size: u32) -> Result<(), Syscall
     buf[5..9].copy_from_slice(&cmd_cap.to_le_bytes());
     buf[9..13].copy_from_slice(&cmd_size.to_le_bytes());
     let reply = ipc::call(server, &buf)?;
-    if reply.data[0] != 0 { return Err(SyscallError::InvalidArgument); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(())
 }
 
@@ -256,7 +269,9 @@ pub fn transfer_to_host_3d(params: &Transfer3dParams) -> Result<(), SyscallError
     buf[45..49].copy_from_slice(&params.offset_lo.to_le_bytes());
     buf[49..53].copy_from_slice(&params.offset_hi.to_le_bytes());
     let reply = ipc::call(server, &buf)?;
-    if reply.data[0] != 0 { return Err(SyscallError::InvalidArgument); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(())
 }
 
@@ -278,6 +293,8 @@ pub fn transfer_from_host_3d(params: &Transfer3dParams) -> Result<(), SyscallErr
     buf[45..49].copy_from_slice(&params.offset_lo.to_le_bytes());
     buf[49..53].copy_from_slice(&params.offset_hi.to_le_bytes());
     let reply = ipc::call(server, &buf)?;
-    if reply.data[0] != 0 { return Err(SyscallError::InvalidArgument); }
+    if reply.data[0] != 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(())
 }

@@ -60,11 +60,7 @@ pub fn prefix_matches(network: &[u8; 4], ip: &[u8; 4], prefix_len: u8) -> bool {
         } else {
             prefix_len - bit_base
         };
-        let mask: u8 = if bits == 8 {
-            0xFF
-        } else {
-            !(0xFFu8 >> bits)
-        };
+        let mask: u8 = if bits == 8 { 0xFF } else { !(0xFFu8 >> bits) };
         if network[i] & mask != ip[i] & mask {
             return false;
         }
@@ -221,11 +217,7 @@ pub fn prefix_matches6(network: &[u8; 16], ip: &[u8; 16], prefix_len: u8) -> boo
         } else {
             prefix_len - bit_base
         };
-        let mask: u8 = if bits == 8 {
-            0xFF
-        } else {
-            !(0xFFu8 >> bits)
-        };
+        let mask: u8 = if bits == 8 { 0xFF } else { !(0xFFu8 >> bits) };
         if network[i] & mask != ip[i] & mask {
             return false;
         }
@@ -609,7 +601,13 @@ mod verification {
         assert!(!fib.add_route(route([10, 0, 0, 0], 8, [1, 1, 1, 1], 0, 255)));
         assert!(fib.route_count() == 0);
         // The highest in-range VRF is accepted.
-        assert!(fib.add_route(route([10, 0, 0, 0], 8, [1, 1, 1, 1], 0, (MAX_VRFS - 1) as u8)));
+        assert!(fib.add_route(route(
+            [10, 0, 0, 0],
+            8,
+            [1, 1, 1, 1],
+            0,
+            (MAX_VRFS - 1) as u8
+        )));
         assert!(fib.route_count() == 1);
     }
 
@@ -643,10 +641,22 @@ mod verification {
         assert!(!prefix_matches6(&net, &miss, 8));
         // /0 matches everything
         let ip: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         assert!(prefix_matches6(&[0; 16], &ip, 0));
         // /129 is invalid, matches nothing
@@ -714,10 +724,22 @@ mod verification {
         let mut fib = Fib6::new();
         assert!(fib.add_route(route6([0; 16], 0, any16(3), 0, 0)));
         let ip: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let hit = fib.lookup(&ip, 0).unwrap();
         assert!(hit.0 == any16(3) && hit.1 == 0);
@@ -788,10 +810,22 @@ mod verification {
         assert!(fib.add_route(route6([0; 16], 0, any16(2), 1, 1)));
 
         let ip: [u8; 16] = [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ];
         let hit0 = fib.lookup(&ip, 0).unwrap();
         assert!(hit0.0 == any16(1) && hit0.1 == 0);

@@ -6,9 +6,9 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print, ipc, memory, capabilities, services};
 use libsynthos::display::{DisplayClient, SurfaceId, PIXEL_FORMAT_XRGB8888};
 use libsynthos::wait_events::{EventSource, WaitMode};
+use libsynthos::{capabilities, ipc, memory, print, process, services};
 use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 const RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
@@ -34,7 +34,9 @@ fn put_pixel(x: u32, y: u32, color: u32) {
     let (w, stride, ptr) = unsafe { (BUF_W, BUF_STRIDE, BUF_PTR) };
     if x < w && y < unsafe { BUF_H } {
         let off = (y as usize * stride as usize / 4) + x as usize;
-        unsafe { core::ptr::write_volatile((ptr as *mut u32).add(off), color); }
+        unsafe {
+            core::ptr::write_volatile((ptr as *mut u32).add(off), color);
+        }
     }
 }
 
@@ -130,12 +132,17 @@ fn render(w: u32, h: u32) {
     draw_text(b"Services", x, y, ACCENT, BG_COLOR);
     y += gh + 2;
     let svc_names: &[&[u8]] = &[
-        b"policy", b"fs", b"input", b"display", b"kbd0", b"gpu0",
-        b"console", b"desktop", b"ctp",
+        b"policy", b"fs", b"input", b"display", b"kbd0", b"gpu0", b"console", b"desktop", b"ctp",
     ];
     for &svc in svc_names {
-        if y + gh > h { break; }
-        let status = if services::lookup(svc).is_ok() { b"UP" as &[u8] } else { b"--" };
+        if y + gh > h {
+            break;
+        }
+        let status = if services::lookup(svc).is_ok() {
+            b"UP" as &[u8]
+        } else {
+            b"--"
+        };
         let color = if status == b"UP" { ACCENT } else { DIM_FG };
         let mut line2 = [b' '; 40];
         line2[0] = b' ';
@@ -144,7 +151,9 @@ fn render(w: u32, h: u32) {
         line2[2..2 + slen].copy_from_slice(&svc[..slen]);
         let pad = 16;
         line2[pad] = status[0];
-        if status.len() > 1 { line2[pad + 1] = status[1]; }
+        if status.len() > 1 {
+            line2[pad + 1] = status[1];
+        }
         draw_text(&line2[..pad + status.len()], x, y, color, BG_COLOR);
         y += gh + 2;
     }
@@ -152,7 +161,9 @@ fn render(w: u32, h: u32) {
 
 fn u32_to_str(val: u32, buf: &mut [u8]) -> usize {
     if val == 0 {
-        if !buf.is_empty() { buf[0] = b'0'; }
+        if !buf.is_empty() {
+            buf[0] = b'0';
+        }
         return 1;
     }
     let mut tmp = [0u8; 10];
@@ -175,17 +186,25 @@ pub extern "C" fn _start() -> ! {
     print::str(b"[SYSINFO] Starting\n");
 
     let gw = get_raster_width(FONT_WEIGHT, RASTER_HEIGHT);
-    unsafe { GLYPH_W = gw; }
+    unsafe {
+        GLYPH_W = gw;
+    }
 
     let display = match DisplayClient::connect() {
         Ok(d) => d,
-        Err(_) => { print::str(b"[SYSINFO] No display\n"); process::exit(1); }
+        Err(_) => {
+            print::str(b"[SYSINFO] No display\n");
+            process::exit(1);
+        }
     };
     print::str(b"[SYSINFO] Display connected\n");
 
     let info = match display.get_display_info(0) {
         Ok(i) => i,
-        Err(_) => { print::str(b"[SYSINFO] No display info\n"); process::exit(1); }
+        Err(_) => {
+            print::str(b"[SYSINFO] No display info\n");
+            process::exit(1);
+        }
     };
 
     let w = info.width;
@@ -202,21 +221,40 @@ pub extern "C" fn _start() -> ! {
 
     let (cap_idx, _phys) = match memory::shm_create(SHM_VADDR, pages) {
         Ok(r) => r,
-        Err(_) => { print::str(b"[SYSINFO] shm_create fail\n"); process::exit(1); }
+        Err(_) => {
+            print::str(b"[SYSINFO] shm_create fail\n");
+            process::exit(1);
+        }
     };
     print::str(b"[SYSINFO] SHM created\n");
 
     let grant = match capabilities::grant(cap_idx as u64, display.pid()) {
         Ok(g) => g as u32,
-        Err(_) => { print::str(b"[SYSINFO] grant fail\n"); process::exit(1); }
+        Err(_) => {
+            print::str(b"[SYSINFO] grant fail\n");
+            process::exit(1);
+        }
     };
 
     let surface = match display.surface_create() {
         Ok(s) => s,
-        Err(_) => { print::str(b"[SYSINFO] surface_create fail\n"); process::exit(1); }
+        Err(_) => {
+            print::str(b"[SYSINFO] surface_create fail\n");
+            process::exit(1);
+        }
     };
 
-    if display.set_buffer(surface, grant, w as u16, h as u16, stride as u16, PIXEL_FORMAT_XRGB8888).is_err() {
+    if display
+        .set_buffer(
+            surface,
+            grant,
+            w as u16,
+            h as u16,
+            stride as u16,
+            PIXEL_FORMAT_XRGB8888,
+        )
+        .is_err()
+    {
         print::str(b"[SYSINFO] set_buffer fail\n");
         process::exit(1);
     }
@@ -240,7 +278,10 @@ pub extern "C" fn _start() -> ! {
     loop {
         match libsynthos::wait_events::wait(&sources, WaitMode::Deterministic) {
             Ok(_) => {}
-            Err(_) => { process::yield_now(); continue; }
+            Err(_) => {
+                process::yield_now();
+                continue;
+            }
         }
         if let Ok(Some(msg)) = ipc::try_receive() {
             if msg.data[0] == CMD_FRAME_DONE {
@@ -249,9 +290,14 @@ pub extern "C" fn _start() -> ! {
             if msg.data[0] == CMD_CONFIGURE && msg.len >= 5 {
                 let new_w = u16::from_le_bytes([msg.data[1], msg.data[2]]) as u32;
                 let new_h = u16::from_le_bytes([msg.data[3], msg.data[4]]) as u32;
-                unsafe { BUF_W = new_w; BUF_H = new_h; }
+                unsafe {
+                    BUF_W = new_w;
+                    BUF_H = new_h;
+                }
                 render(new_w, new_h);
-                display.damage_full(surface, new_w as u16, new_h as u16).ok();
+                display
+                    .damage_full(surface, new_w as u16, new_h as u16)
+                    .ok();
                 display.commit(surface).ok();
                 continue;
             }

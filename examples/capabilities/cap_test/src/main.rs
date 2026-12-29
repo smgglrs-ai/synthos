@@ -8,8 +8,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::process;
 use libsynthos::capabilities::{self, CapabilityInfo};
+use libsynthos::process;
 
 #[no_mangle]
 pub extern "C" fn _start() -> ! {
@@ -22,7 +22,11 @@ pub extern "C" fn _start() -> ! {
 
     // Step 1: Identify initial capability
     let mut info = CapabilityInfo {
-        base_addr: 0, size: 0, permissions: 0, owner: 0, capability_id: 0,
+        base_addr: 0,
+        size: 0,
+        permissions: 0,
+        owner: 0,
+        capability_id: 0,
     };
     match capabilities::identify(0, &mut info) {
         Ok(()) => {
@@ -90,12 +94,14 @@ fn print_u64(mut n: u64) {
         i += 1;
     }
     for j in (0..i).rev() {
-        process::debug_print(&buf[j..j+1]).ok();
+        process::debug_print(&buf[j..j + 1]).ok();
     }
 }
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[CAP-TEST] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

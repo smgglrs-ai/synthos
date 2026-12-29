@@ -50,7 +50,11 @@ fn derive_max_processes() -> usize {
         DEFAULT_MAX_PROCESSES
     } else {
         let derived = DEFAULT_MAX_PROCESSES + 32 * (gb - 1);
-        if derived > hard_max { hard_max } else { derived }
+        if derived > hard_max {
+            hard_max
+        } else {
+            derived
+        }
     }
 }
 
@@ -68,11 +72,22 @@ pub fn init(boot_info: &interfaces::boot_info::BootInfo) {
     let hard_max = hard_max_processes();
     let (limit, provenance) = if boot_info.max_processes > 0 {
         let requested = boot_info.max_processes as usize;
-        let clamped = if requested > hard_max { hard_max } else { requested };
+        let clamped = if requested > hard_max {
+            hard_max
+        } else {
+            requested
+        };
         (clamped, "overridden")
     } else {
         let derived = derive_max_processes();
-        (if derived > hard_max { hard_max } else { derived }, "derived from RAM")
+        (
+            if derived > hard_max {
+                hard_max
+            } else {
+                derived
+            },
+            "derived from RAM",
+        )
     };
     MAX_PROCESSES.store(limit, Ordering::Relaxed);
 
@@ -101,7 +116,11 @@ pub fn max_frames_per_process() -> usize {
 /// init() return the historical default (64).
 pub fn max_processes() -> usize {
     let limit = MAX_PROCESSES.load(Ordering::Relaxed);
-    if limit == 0 { DEFAULT_MAX_PROCESSES } else { limit }
+    if limit == 0 {
+        DEFAULT_MAX_PROCESSES
+    } else {
+        limit
+    }
 }
 
 #[cfg(test)]
@@ -120,7 +139,11 @@ mod tests {
             } else {
                 let d = DEFAULT_MAX_PROCESSES + 32 * (gb - 1);
                 let cap = hard_max_processes();
-                if d > cap { cap } else { d }
+                if d > cap {
+                    cap
+                } else {
+                    d
+                }
             };
             let _ = frames;
             assert!(derived <= hard_max_processes());

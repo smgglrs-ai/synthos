@@ -69,22 +69,18 @@ pub open spec fn well_formed_out(out: &Tensor2, a: &Tensor2) -> bool {
 /// accumulate over k ascending).
 ///
 /// Returns false (out untouched) on shape mismatch.
-pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
-{
+pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool {
     // Exec form of matmul_shapes_ok (spec fns are erased, not callable)
     if a.cols() != b.rows() || out.rows() != a.rows() || out.cols() != b.cols() {
         return false;
     }
     let mut i = 0usize;
-    while i < a.rows()
-    {
+    while i < a.rows() {
         let mut j = 0usize;
-        while j < b.cols()
-        {
+        while j < b.cols() {
             let mut acc = 0.0f32;
             let mut k = 0usize;
-            while k < a.cols()
-            {
+            while k < a.cols() {
                 let av = a.get(i, k).unwrap_or(0.0);
                 let bv = b.get(k, j).unwrap_or(0.0);
                 acc += av * bv;
@@ -103,19 +99,19 @@ pub fn matmul(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 // ============================================================================
 
 /// out = a + b. Returns false on shape mismatch (no partial writes).
-pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
-{
+pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool {
     // Exec form of elemwise_shapes_ok
-    if a.rows() != b.rows() || a.cols() != b.cols()
-        || out.rows() != a.rows() || out.cols() != a.cols() {
+    if a.rows() != b.rows()
+        || a.cols() != b.cols()
+        || out.rows() != a.rows()
+        || out.cols() != a.cols()
+    {
         return false;
     }
     let mut i = 0usize;
-    while i < a.rows()
-    {
+    while i < a.rows() {
         let mut j = 0usize;
-        while j < a.cols()
-        {
+        while j < a.cols() {
             let av = a.get(i, j).unwrap_or(0.0);
             let bv = b.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av + bv);
@@ -127,17 +123,14 @@ pub fn add(a: &Tensor2, b: &Tensor2, out: &mut Tensor2) -> bool
 }
 
 /// out = a * s.
-pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> bool
-{
+pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> bool {
     if a.rows() != out.rows() || a.cols() != out.cols() {
         return false;
     }
     let mut i = 0usize;
-    while i < a.rows()
-    {
+    while i < a.rows() {
         let mut j = 0usize;
-        while j < a.cols()
-        {
+        while j < a.cols() {
             let av = a.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av * s);
             j += 1;
@@ -149,19 +142,19 @@ pub fn scale(a: &Tensor2, s: f32, out: &mut Tensor2) -> bool
 
 /// out = a + s·b (axpy). The foundation the fused fast path will be
 /// checked against.
-pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> bool
-{
+pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> bool {
     // Exec form of elemwise_shapes_ok
-    if a.rows() != b.rows() || a.cols() != b.cols()
-        || out.rows() != a.rows() || out.cols() != a.cols() {
+    if a.rows() != b.rows()
+        || a.cols() != b.cols()
+        || out.rows() != a.rows()
+        || out.cols() != a.cols()
+    {
         return false;
     }
     let mut i = 0usize;
-    while i < a.rows()
-    {
+    while i < a.rows() {
         let mut j = 0usize;
-        while j < a.cols()
-        {
+        while j < a.cols() {
             let av = a.get(i, j).unwrap_or(0.0);
             let bv = b.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av + s * bv);
@@ -175,17 +168,14 @@ pub fn add_scaled(a: &Tensor2, s: f32, b: &Tensor2, out: &mut Tensor2) -> bool
 /// out = max(a, 0) elementwise. f32::max ignores NaN (returns the
 /// non-NaN operand), so relu(NaN) = 0 — a deliberate, documented
 /// choice: the executor must never propagate NaN from an activation.
-pub fn relu(a: &Tensor2, out: &mut Tensor2) -> bool
-{
+pub fn relu(a: &Tensor2, out: &mut Tensor2) -> bool {
     if a.rows() != out.rows() || a.cols() != out.cols() {
         return false;
     }
     let mut i = 0usize;
-    while i < a.rows()
-    {
+    while i < a.rows() {
         let mut j = 0usize;
-        while j < a.cols()
-        {
+        while j < a.cols() {
             let av = a.get(i, j).unwrap_or(0.0);
             let _ = out.set(i, j, av.max(0.0));
             j += 1;
@@ -206,8 +196,7 @@ pub fn relu(a: &Tensor2, out: &mut Tensor2) -> bool
 /// this slice float-only; the true int8 kernel lands with the fast
 /// path, where its bit-exact equivalence to this reference is the
 /// dual-pipeline proof obligation.
-pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> f32
-{
+pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> f32 {
     if !(scale > 0.0) {
         // Degenerate scale: return the zero point (documented
         // total-function behavior, never a panic)
@@ -216,7 +205,11 @@ pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> f32
     let y = x / scale;
     // core-safe round-half-away-from-zero (f32::round is std-only;
     // `as` casts saturate, so this never UBs even on Inf/NaN)
-    let r = if y >= 0.0 { (y + 0.5) as i64 as f32 } else { (y - 0.5) as i64 as f32 };
+    let r = if y >= 0.0 {
+        (y + 0.5) as i64 as f32
+    } else {
+        (y - 0.5) as i64 as f32
+    };
     let q = r + zero_point as f32;
     // Clamp to the int8 lattice
     if q < -128.0 {
@@ -229,8 +222,7 @@ pub fn quantize_i8(x: f32, scale: f32, zero_point: i32) -> f32
 }
 
 /// Inverse of quantize_i8: (q - zero_point) * scale.
-pub fn dequantize_i8(q: f32, scale: f32, zero_point: i32) -> f32
-{
+pub fn dequantize_i8(q: f32, scale: f32, zero_point: i32) -> f32 {
     (q - zero_point as f32) * scale
 }
 
@@ -247,8 +239,8 @@ mod verification {
     /// fully arbitrary values).
     fn any_finite_f32(mag: f32) -> f32 {
         let v: f32 = kani::any();
-        kani::assume(v == v);            // not NaN
-        kani::assume(v.abs() <= mag);    // bounded
+        kani::assume(v == v); // not NaN
+        kani::assume(v.abs() <= mag); // bounded
         v
     }
 
@@ -402,9 +394,9 @@ mod verification {
         // Lattice membership
         assert!(q >= -128.0 && q <= 127.0);
         assert!(q.fract() == 0.0); // quantized values are integral
-        // Roundtrip: |deq - x| <= scale/2 + slack, unless clamped
-        // (clamping only occurs for |x/scale + zp| beyond the lattice,
-        //  impossible for the assumed ranges)
+                                   // Roundtrip: |deq - x| <= scale/2 + slack, unless clamped
+                                   // (clamping only occurs for |x/scale + zp| beyond the lattice,
+                                   //  impossible for the assumed ranges)
         let deq = dequantize_i8(q, scale, zp);
         let bound = 0.5 * scale + 1e-3;
         assert!((deq - x).abs() <= bound);

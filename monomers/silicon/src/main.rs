@@ -47,21 +47,21 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, memory, capabilities};
-use libsynthos::types::ProcessId;
-use catalyst_verified::tensor::Tensor2;
 use catalyst_verified::operators;
 use catalyst_verified::operators_fast;
+use catalyst_verified::tensor::Tensor2;
+use libsynthos::types::ProcessId;
+use libsynthos::{capabilities, ipc, memory, process, services};
 
 // ---------------------------------------------------------------------------
 // Protocol constants
 // ---------------------------------------------------------------------------
 
-const CMD_SUBMIT: u8 = 1;       // complete task in one message
+const CMD_SUBMIT: u8 = 1; // complete task in one message
 const CMD_TENSOR_ALLOC: u8 = 3; // region tensor allocation
-const CMD_TENSOR_FREE: u8 = 4;  // region tensor release
-const CMD_MATMUL: u8 = 5;       // tiled region matmul
-const CMD_LINEAR_RELU: u8 = 6;  // fused linear layer + relu
+const CMD_TENSOR_FREE: u8 = 4; // region tensor release
+const CMD_MATMUL: u8 = 5; // tiled region matmul
+const CMD_LINEAR_RELU: u8 = 6; // fused linear layer + relu
 
 const OP_MATMUL22: u8 = 1;
 const OP_AXPY4: u8 = 2;
@@ -113,9 +113,7 @@ fn accel_matmul22_checked(a: &[[f32; 2]; 2], b: &[[f32; 2]; 2]) -> AccelResult {
             // std-only): on |v| <= 127, integer-valued floats
             // round-trip through i32 exactly; NaN fails the range
             // check via the comparison, and NaN != anything here
-            let int_ok = |v: f32| {
-                v >= -127.0 && v <= 127.0 && v == (v as i32) as f32
-            };
+            let int_ok = |v: f32| v >= -127.0 && v <= 127.0 && v == (v as i32) as f32;
             if !int_ok(av) || !int_ok(bv) {
                 return AccelResult::Unavailable;
             }
@@ -156,8 +154,10 @@ fn accel_matmul22_checked(a: &[[f32; 2]; 2], b: &[[f32; 2]; 2]) -> AccelResult {
     for i in 0..4 {
         let base = 4 + i * 4;
         res[i / 2][i % 2] = i32::from_le_bytes([
-            reply.data[base], reply.data[base + 1],
-            reply.data[base + 2], reply.data[base + 3],
+            reply.data[base],
+            reply.data[base + 1],
+            reply.data[base + 2],
+            reply.data[base + 3],
         ]);
     }
 
@@ -167,8 +167,11 @@ fn accel_matmul22_checked(a: &[[f32; 2]; 2], b: &[[f32; 2]; 2]) -> AccelResult {
         for c in 0..2 {
             let oracle = a[r][0] * b[0][c] + a[r][1] * b[1][c];
             if res[r][c] as f32 != oracle {
-                process::debug_print(b"[SILICON] ACCEL MISMATCH - using verified oracle
-").ok();
+                process::debug_print(
+                    b"[SILICON] ACCEL MISMATCH - using verified oracle
+",
+                )
+                .ok();
                 return AccelResult::Mismatch;
             }
         }
@@ -184,36 +187,50 @@ const SLOTS_PER_MSG: usize = 15;
 // ---------------------------------------------------------------------------
 
 static mut TASK_A: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut TASK_B: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut TASK_OUT: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
 // Vector-op buffers (elementwise ops over 8 values = 2x4 shape)
 // B-transpose buffer for the fast matmul (row-dot form needs B^T)
 static mut TASK_BT: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
 // Vector-op buffers (elementwise ops over 4 values = 2x2 shape)
 static mut VEC_A: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut VEC_B: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 static mut VEC_OUT: Tensor2 = Tensor2 {
-    rows: 2, cols: 2, stride: 2,
+    rows: 2,
+    cols: 2,
+    stride: 2,
     data: [0.0; catalyst_verified::tensor::MAX_TENSOR_ELEMS],
 };
 
@@ -230,7 +247,10 @@ fn read_f32(data: &[u8], slot: usize) -> Option<f32> {
         return None;
     }
     Some(f32::from_le_bytes([
-        data[base], data[base + 1], data[base + 2], data[base + 3],
+        data[base],
+        data[base + 1],
+        data[base + 2],
+        data[base + 3],
     ]))
 }
 
@@ -292,14 +312,8 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
                 // accelerated path is live and correct; if not, the
                 // oracle result stands. Either way the reply below
                 // carries the VERIFIED value.
-                let af = [
-                    [p.vals[0], p.vals[1]],
-                    [p.vals[2], p.vals[3]],
-                ];
-                let bf = [
-                    [p.vals[4], p.vals[5]],
-                    [p.vals[6], p.vals[7]],
-                ];
+                let af = [[p.vals[0], p.vals[1]], [p.vals[2], p.vals[3]]];
+                let bf = [[p.vals[4], p.vals[5]], [p.vals[6], p.vals[7]]];
                 let mut used_accel = false;
                 match accel_matmul22_checked(&af, &bf) {
                     AccelResult::Verified(res) => {
@@ -374,20 +388,29 @@ fn execute(op: u8, p: &Payload) -> Result<(usize, [f32; 15]), u8> {
 // ---------------------------------------------------------------------------
 
 struct TensorRegion {
-    handle: u32,      // monotonic handle (slots are reused on free,
-                      // so lookup must match by handle, not index)
+    handle: u32, // monotonic handle (slots are reused on free,
+    // so lookup must match by handle, not index)
     rows: usize,
     cols: usize,
     pages: usize,
-    phys_base: u64,   // physical base for capability derivation
-    vaddr: u64,       // server-side mapping
-    cap_idx: u64,     // server's region capability
+    phys_base: u64, // physical base for capability derivation
+    vaddr: u64,     // server-side mapping
+    cap_idx: u64,   // server's region capability
     active: bool,
 }
 
 impl TensorRegion {
     const fn empty() -> Self {
-        TensorRegion { handle: 0, rows: 0, cols: 0, pages: 0, phys_base: 0, vaddr: 0, cap_idx: 0, active: false }
+        TensorRegion {
+            handle: 0,
+            rows: 0,
+            cols: 0,
+            pages: 0,
+            phys_base: 0,
+            vaddr: 0,
+            cap_idx: 0,
+            active: false,
+        }
     }
 }
 
@@ -402,9 +425,7 @@ fn region(handle: u32) -> Option<usize> {
     // Match by stored handle: slots are reused after FREE, so the
     // handle-to-slot mapping is NOT handle-1 in general (the
     // region-tensor test frees its regions before MNIST allocates)
-    unsafe {
-        REGIONS.iter().position(|r| r.active && r.handle == handle)
-    }
+    unsafe { REGIONS.iter().position(|r| r.active && r.handle == handle) }
 }
 
 /// Read one f32 from a region (server-side mapping).
@@ -428,23 +449,35 @@ fn handle_tensor_alloc(client_pid: u64, rows: u16, cols: u16) -> [u8; 64] {
     }
     let elems = match (rows as u64).checked_mul(cols as u64) {
         Some(e) if e <= 16 * 1024 * 1024 => e, // sanity cap: 16M f32
-        _ => { reply[0] = STATUS_BAD_PAYLOAD; return reply; }
+        _ => {
+            reply[0] = STATUS_BAD_PAYLOAD;
+            return reply;
+        }
     };
     let pages = ((elems * 4) as usize + PAGE_SIZE - 1) / PAGE_SIZE;
 
     let slot = unsafe { REGIONS.iter().position(|r| !r.active) };
     let slot = match slot {
         Some(i) => i,
-        None => { reply[0] = STATUS_INTERNAL; return reply; }
+        None => {
+            reply[0] = STATUS_INTERNAL;
+            return reply;
+        }
     };
 
     let vaddr = unsafe { NEXT_VADDR };
     // Create the region: kernel maps it into us at vaddr
-    let (cap_idx, phys_base) = match memory::shm_create(vaddr, pages as u64).map(|(c, p)| (c as u64, p)) {
-        Ok(r) => r,
-        Err(_) => { reply[0] = STATUS_INTERNAL; return reply; }
-    };
-    unsafe { NEXT_VADDR += (pages as u64) * PAGE_SIZE as u64; }
+    let (cap_idx, phys_base) =
+        match memory::shm_create(vaddr, pages as u64).map(|(c, p)| (c as u64, p)) {
+            Ok(r) => r,
+            Err(_) => {
+                reply[0] = STATUS_INTERNAL;
+                return reply;
+            }
+        };
+    unsafe {
+        NEXT_VADDR += (pages as u64) * PAGE_SIZE as u64;
+    }
 
     let handle = unsafe {
         let h = NEXT_HANDLE;
@@ -453,8 +486,14 @@ fn handle_tensor_alloc(client_pid: u64, rows: u16, cols: u16) -> [u8; 64] {
     };
     unsafe {
         REGIONS[slot] = TensorRegion {
-            handle, rows, cols, pages,
-            phys_base, vaddr, cap_idx, active: true,
+            handle,
+            rows,
+            cols,
+            pages,
+            phys_base,
+            vaddr,
+            cap_idx,
+            active: true,
         };
     }
 
@@ -470,7 +509,9 @@ fn handle_tensor_alloc(client_pid: u64, rows: u16, cols: u16) -> [u8; 64] {
         Ok(idx) => idx,
         Err(_) => {
             // Roll back the region
-            unsafe { REGIONS[slot] = TensorRegion::empty(); }
+            unsafe {
+                REGIONS[slot] = TensorRegion::empty();
+            }
             reply[0] = STATUS_INTERNAL;
             return reply;
         }
@@ -501,8 +542,14 @@ fn handle_tensor_free(handle: u32) -> [u8; 64] {
 
 /// Load a region tile into a verified Tensor2.
 /// Tile covers rows r0..r0+tr, cols c0..c0+tc of the region.
-fn load_tile(r: &TensorRegion, r0: usize, c0: usize, tr: usize, tc: usize,
-             buf: &mut Tensor2) -> bool {
+fn load_tile(
+    r: &TensorRegion,
+    r0: usize,
+    c0: usize,
+    tr: usize,
+    tc: usize,
+    buf: &mut Tensor2,
+) -> bool {
     let mut t = match Tensor2::zeros(tr, tc) {
         Some(t) => t,
         None => return false,
@@ -544,13 +591,20 @@ fn handle_matmul(h_a: u32, h_b: u32, h_out: u32, m: u16, n: u16, k: u16) -> [u8;
     let (m, n, k) = (m as usize, n as usize, k as usize);
     let (ia, ib, io) = match (region(h_a), region(h_b), region(h_out)) {
         (Some(a), Some(b), Some(o)) => (a, b, o),
-        _ => { reply[0] = STATUS_BAD_PAYLOAD; return reply; }
+        _ => {
+            reply[0] = STATUS_BAD_PAYLOAD;
+            return reply;
+        }
     };
     unsafe {
         let (ra, rb, ro) = (&REGIONS[ia], &REGIONS[ib], &REGIONS[io]);
         // Shape validation against the allocated regions
-        if ra.rows != m || ra.cols != k || rb.rows != k || rb.cols != n
-            || ro.rows != m || ro.cols != n
+        if ra.rows != m
+            || ra.cols != k
+            || rb.rows != k
+            || rb.cols != n
+            || ro.rows != m
+            || ro.cols != n
         {
             reply[0] = STATUS_BAD_PAYLOAD;
             return reply;
@@ -569,7 +623,8 @@ fn handle_matmul(h_a: u32, h_b: u32, h_out: u32, m: u16, n: u16, k: u16) -> [u8;
                 let tn = core::cmp::min(TILE, n - j0);
                 // Accumulator for this output tile
                 if Tensor2::zeros(tm, tn).is_none() {
-                    reply[0] = STATUS_INTERNAL; return reply;
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
                 }
                 out_tile = Tensor2::zeros(tm, tn).unwrap();
                 let mut k0 = 0;
@@ -578,30 +633,36 @@ fn handle_matmul(h_a: u32, h_b: u32, h_out: u32, m: u16, n: u16, k: u16) -> [u8;
                     if !load_tile(ra, i0, k0, tm, tk, &mut a_tile)
                         || !load_tile(rb, k0, j0, tk, tn, &mut b_tile)
                     {
-                        reply[0] = STATUS_INTERNAL; return reply;
+                        reply[0] = STATUS_INTERNAL;
+                        return reply;
                     }
                     // Verified kernel: product tile
                     if Tensor2::zeros(tm, tn).is_none() {
-                        reply[0] = STATUS_INTERNAL; return reply;
+                        reply[0] = STATUS_INTERNAL;
+                        return reply;
                     }
                     acc_tile = Tensor2::zeros(tm, tn).unwrap();
                     if !operators_fast::matmul_blocked(&a_tile, &b_tile, &mut acc_tile) {
-                        reply[0] = STATUS_INTERNAL; return reply;
+                        reply[0] = STATUS_INTERNAL;
+                        return reply;
                     }
                     // Verified kernel: accumulate across k-tiles
                     // (no aliasing: accumulate into a swap buffer)
                     if Tensor2::zeros(tm, tn).is_none() {
-                        reply[0] = STATUS_INTERNAL; return reply;
+                        reply[0] = STATUS_INTERNAL;
+                        return reply;
                     }
                     let mut tmp = Tensor2::zeros(tm, tn).unwrap();
                     if !operators::add_scaled(&out_tile, 1.0, &acc_tile, &mut tmp) {
-                        reply[0] = STATUS_INTERNAL; return reply;
+                        reply[0] = STATUS_INTERNAL;
+                        return reply;
                     }
                     core::mem::swap(&mut out_tile, &mut tmp);
                     k0 += TILE;
                 }
                 if !store_tile(ro, i0, j0, &out_tile) {
-                    reply[0] = STATUS_INTERNAL; return reply;
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
                 }
                 j0 += TILE;
             }
@@ -615,21 +676,27 @@ fn handle_matmul(h_a: u32, h_b: u32, h_out: u32, m: u16, n: u16, k: u16) -> [u8;
 /// Fused linear layer over regions: out = relu(W·x + b),
 /// W: m×k, x: k×1, b: m×1, out: m×1. Built from the same tiled
 /// verified kernels.
-fn handle_linear_relu(h_w: u32, h_x: u32, h_b: u32, h_out: u32,
-                      m: u16, k: u16) -> [u8; 64] {
+fn handle_linear_relu(h_w: u32, h_x: u32, h_b: u32, h_out: u32, m: u16, k: u16) -> [u8; 64] {
     let mut reply = [0u8; 64];
     let (m, k) = (m as usize, k as usize);
     let (iw, ix, ib, io) = match (region(h_w), region(h_x), region(h_b), region(h_out)) {
         (Some(w), Some(x), Some(b), Some(o)) => (w, x, b, o),
         _ => {
             process::debug_print(b"[SILICON] linear-relu: bad handle\n").ok();
-            reply[0] = STATUS_BAD_PAYLOAD; return reply;
+            reply[0] = STATUS_BAD_PAYLOAD;
+            return reply;
         }
     };
     unsafe {
         let (rw, rx, rb, ro) = (&REGIONS[iw], &REGIONS[ix], &REGIONS[ib], &REGIONS[io]);
-        if rw.rows != m || rw.cols != k || rx.rows != k || rx.cols != 1
-            || rb.rows != m || rb.cols != 1 || ro.rows != m || ro.cols != 1
+        if rw.rows != m
+            || rw.cols != k
+            || rx.rows != k
+            || rx.cols != 1
+            || rb.rows != m
+            || rb.cols != 1
+            || ro.rows != m
+            || ro.cols != 1
         {
             process::debug_print(b"[SILICON] linear-relu: shape mismatch\n").ok();
             reply[0] = STATUS_BAD_PAYLOAD;
@@ -649,45 +716,67 @@ fn handle_linear_relu(h_w: u32, h_x: u32, h_b: u32, h_out: u32,
             let tm = core::cmp::min(TILE, m - i0);
             let mut k0 = 0;
             // y_strip accumulates W_strip · x over k tiles
-            if Tensor2::zeros(tm, 1).is_none() { reply[0] = STATUS_INTERNAL; return reply; }
+            if Tensor2::zeros(tm, 1).is_none() {
+                reply[0] = STATUS_INTERNAL;
+                return reply;
+            }
             let mut y_strip = Tensor2::zeros(tm, 1).unwrap();
             while k0 < k {
                 let tk = core::cmp::min(TILE, k - k0);
                 if !load_tile(rw, i0, k0, tm, tk, &mut w_tile)
                     || !load_tile(rx, k0, 0, tk, 1, &mut x_tile)
                 {
-                    reply[0] = STATUS_INTERNAL; return reply;
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
                 }
-                if Tensor2::zeros(tm, 1).is_none() { reply[0] = STATUS_INTERNAL; return reply; }
+                if Tensor2::zeros(tm, 1).is_none() {
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
+                }
                 prod = Tensor2::zeros(tm, 1).unwrap();
                 if !operators_fast::matmul_blocked(&w_tile, &x_tile, &mut prod) {
-                    reply[0] = STATUS_INTERNAL; return reply;
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
                 }
-                if Tensor2::zeros(tm, 1).is_none() { reply[0] = STATUS_INTERNAL; return reply; }
+                if Tensor2::zeros(tm, 1).is_none() {
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
+                }
                 let mut tmp = Tensor2::zeros(tm, 1).unwrap();
                 if !operators::add_scaled(&y_strip, 1.0, &prod, &mut tmp) {
-                    reply[0] = STATUS_INTERNAL; return reply;
+                    reply[0] = STATUS_INTERNAL;
+                    return reply;
                 }
                 core::mem::swap(&mut y_strip, &mut tmp);
                 k0 += TILE;
             }
             // + b, relu
             if !load_tile(rb, i0, 0, tm, 1, &mut bias) {
-                reply[0] = STATUS_INTERNAL; return reply;
+                reply[0] = STATUS_INTERNAL;
+                return reply;
             }
-            if Tensor2::zeros(tm, 1).is_none() { reply[0] = STATUS_INTERNAL; return reply; }
+            if Tensor2::zeros(tm, 1).is_none() {
+                reply[0] = STATUS_INTERNAL;
+                return reply;
+            }
             res = Tensor2::zeros(tm, 1).unwrap();
             if !operators::add_scaled(&y_strip, 1.0, &bias, &mut res) {
-                reply[0] = STATUS_INTERNAL; return reply;
+                reply[0] = STATUS_INTERNAL;
+                return reply;
             }
-            if Tensor2::zeros(tm, 1).is_none() { reply[0] = STATUS_INTERNAL; return reply; }
+            if Tensor2::zeros(tm, 1).is_none() {
+                reply[0] = STATUS_INTERNAL;
+                return reply;
+            }
             let mut rel = Tensor2::zeros(tm, 1).unwrap();
             if !operators::relu(&res, &mut rel) {
-                reply[0] = STATUS_INTERNAL; return reply;
+                reply[0] = STATUS_INTERNAL;
+                return reply;
             }
             core::mem::swap(&mut res, &mut rel);
             if !store_tile(ro, i0, 0, &res) {
-                reply[0] = STATUS_INTERNAL; return reply;
+                reply[0] = STATUS_INTERNAL;
+                return reply;
             }
             i0 += TILE;
         }
@@ -740,23 +829,43 @@ pub extern "C" fn _start() -> ! {
                     handle_tensor_alloc(msg.from, rows, cols)
                 }
                 CMD_TENSOR_FREE => {
-                    let h = u32::from_le_bytes([msg.data[4], msg.data[5], msg.data[6], msg.data[7]]);
+                    let h =
+                        u32::from_le_bytes([msg.data[4], msg.data[5], msg.data[6], msg.data[7]]);
                     handle_tensor_free(h)
                 }
                 CMD_MATMUL => {
-                    let ha = u32::from_le_bytes([msg.data[2], msg.data[3], msg.data[4], msg.data[5]]);
-                    let hb = u32::from_le_bytes([msg.data[6], msg.data[7], msg.data[8], msg.data[9]]);
-                    let ho = u32::from_le_bytes([msg.data[10], msg.data[11], msg.data[12], msg.data[13]]);
+                    let ha =
+                        u32::from_le_bytes([msg.data[2], msg.data[3], msg.data[4], msg.data[5]]);
+                    let hb =
+                        u32::from_le_bytes([msg.data[6], msg.data[7], msg.data[8], msg.data[9]]);
+                    let ho = u32::from_le_bytes([
+                        msg.data[10],
+                        msg.data[11],
+                        msg.data[12],
+                        msg.data[13],
+                    ]);
                     let m = u16::from_le_bytes([msg.data[14], msg.data[15]]);
                     let n = u16::from_le_bytes([msg.data[16], msg.data[17]]);
                     let k = u16::from_le_bytes([msg.data[18], msg.data[19]]);
                     handle_matmul(ha, hb, ho, m, n, k)
                 }
                 CMD_LINEAR_RELU => {
-                    let hw = u32::from_le_bytes([msg.data[2], msg.data[3], msg.data[4], msg.data[5]]);
-                    let hx = u32::from_le_bytes([msg.data[6], msg.data[7], msg.data[8], msg.data[9]]);
-                    let hb = u32::from_le_bytes([msg.data[10], msg.data[11], msg.data[12], msg.data[13]]);
-                    let ho = u32::from_le_bytes([msg.data[14], msg.data[15], msg.data[16], msg.data[17]]);
+                    let hw =
+                        u32::from_le_bytes([msg.data[2], msg.data[3], msg.data[4], msg.data[5]]);
+                    let hx =
+                        u32::from_le_bytes([msg.data[6], msg.data[7], msg.data[8], msg.data[9]]);
+                    let hb = u32::from_le_bytes([
+                        msg.data[10],
+                        msg.data[11],
+                        msg.data[12],
+                        msg.data[13],
+                    ]);
+                    let ho = u32::from_le_bytes([
+                        msg.data[14],
+                        msg.data[15],
+                        msg.data[16],
+                        msg.data[17],
+                    ]);
                     let m = u16::from_le_bytes([msg.data[18], msg.data[19]]);
                     let k = u16::from_le_bytes([msg.data[20], msg.data[21]]);
                     handle_linear_relu(hw, hx, hb, ho, m, k)
@@ -795,5 +904,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[SILICON] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

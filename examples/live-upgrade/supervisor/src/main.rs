@@ -81,8 +81,7 @@ fn fail(what: &[u8]) -> ! {
 // -------------------------------------------------------------------------
 
 use libsynthos::admission::{
-    admit_patch, prop, tag, AdmissionDecision, DependentAssumption, VersionContract,
-    MAX_PROPS,
+    admit_patch, prop, tag, AdmissionDecision, DependentAssumption, VersionContract, MAX_PROPS,
 };
 
 const fn guarantees(props: &[&[u8]]) -> [Option<[u8; 16]>; MAX_PROPS] {
@@ -137,11 +136,7 @@ const V3_BADABI: VersionContract = VersionContract {
     version: 3,
     state_abi_in: 2,
     state_abi_out: 2,
-    guarantees: guarantees(&[
-        b"ping_seq_exact",
-        b"counter_monotonic",
-        b"straggler_stale",
-    ]),
+    guarantees: guarantees(&[b"ping_seq_exact", b"counter_monotonic", b"straggler_stale"]),
 };
 
 /// The dependents: the client assumes the exact-sequence and
@@ -150,7 +145,12 @@ const V3_BADABI: VersionContract = VersionContract {
 const DEPS: [DependentAssumption; 2] = [
     DependentAssumption {
         dependent: prop(b"lu_client"),
-        assumes: [Some(prop(b"ping_seq_exact")), Some(prop(b"counter_monotonic")), None, None],
+        assumes: [
+            Some(prop(b"ping_seq_exact")),
+            Some(prop(b"counter_monotonic")),
+            None,
+            None,
+        ],
     },
     DependentAssumption {
         dependent: prop(b"lu_supervisor"),
@@ -216,8 +216,16 @@ pub extern "C" fn _start() -> ! {
     // 2. ADMISSION PHASE (SYNTHOS-086 slice (d)) — before any
     //    quiesce. A rejected patch costs nothing: the old version
     //    keeps serving and the client's traffic is unaffected.
-    expect_rejection(&V3_DROP, AdmissionDecision::RejectGuaranteeDropped, b"v3-drop");
-    expect_rejection(&V3_BADABI, AdmissionDecision::RejectStateAbiDiscontinuity, b"v3-badabi");
+    expect_rejection(
+        &V3_DROP,
+        AdmissionDecision::RejectGuaranteeDropped,
+        b"v3-drop",
+    );
+    expect_rejection(
+        &V3_BADABI,
+        AdmissionDecision::RejectStateAbiDiscontinuity,
+        b"v3-badabi",
+    );
     match admit_patch(&V1, &V2, &DEPS) {
         d if d.is_admit() => {
             print(b"LIVEUPGRADE: ADMISSION_OK patch=v2\n");
@@ -298,8 +306,14 @@ pub extern "C" fn _start() -> ! {
         _ => fail(b"handoff"),
     };
     let checkpointed = u64::from_le_bytes([
-        handoff.data[18], handoff.data[19], handoff.data[20], handoff.data[21],
-        handoff.data[22], handoff.data[23], handoff.data[24], handoff.data[25],
+        handoff.data[18],
+        handoff.data[19],
+        handoff.data[20],
+        handoff.data[21],
+        handoff.data[22],
+        handoff.data[23],
+        handoff.data[24],
+        handoff.data[25],
     ]);
     print(b"LIVEUPGRADE: checkpoint counter=");
     print_u64(b"", checkpointed);
@@ -311,8 +325,14 @@ pub extern "C" fn _start() -> ! {
     match ipc::call(new_pid, &req) {
         Ok(rep) if rep.data[0] == CMD_RESTORE => {
             let restored = u64::from_le_bytes([
-                rep.data[1], rep.data[2], rep.data[3], rep.data[4],
-                rep.data[5], rep.data[6], rep.data[7], rep.data[8],
+                rep.data[1],
+                rep.data[2],
+                rep.data[3],
+                rep.data[4],
+                rep.data[5],
+                rep.data[6],
+                rep.data[7],
+                rep.data[8],
             ]);
             if restored != checkpointed {
                 print(b"LIVEUPGRADE: SUPERVISOR_FAIL restore mismatch ckpt=");

@@ -25,9 +25,7 @@ pub struct PciDeviceInfo {
 
 /// Return the number of PCI devices discovered at boot.
 pub fn device_count() -> Result<usize, SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_PCI_DEVICE_COUNT, 0, 0, 0, 0, 0)
-    };
+    let ret = unsafe { syscall::invoke(SYS_GET_INFO, INFO_PCI_DEVICE_COUNT, 0, 0, 0, 0, 0) };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
     } else {
@@ -37,9 +35,8 @@ pub fn device_count() -> Result<usize, SyscallError> {
 
 /// Query information about PCI device at `index`.
 pub fn device_info(index: usize) -> Result<PciDeviceInfo, SyscallError> {
-    let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_PCI_DEVICE_INFO, index as u64, 0, 0, 0, 0)
-    };
+    let ret =
+        unsafe { syscall::invoke(SYS_GET_INFO, INFO_PCI_DEVICE_INFO, index as u64, 0, 0, 0, 0) };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         return Err(SyscallError::from_code(ret));
     }
@@ -56,7 +53,15 @@ pub fn device_info(index: usize) -> Result<PciDeviceInfo, SyscallError> {
 /// Query the physical base address of a PCI device BAR.
 pub fn bar_info(device_index: usize, bar_index: usize) -> Result<u64, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_PCI_BAR_INFO, device_index as u64, bar_index as u64, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_PCI_BAR_INFO,
+            device_index as u64,
+            bar_index as u64,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -69,7 +74,15 @@ pub fn bar_info(device_index: usize, bar_index: usize) -> Result<u64, SyscallErr
 /// Returns the capability index to use with `memory::map_page()`.
 pub fn request_mmio(device_index: usize, bar_index: usize) -> Result<usize, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_REQUEST_MMIO, device_index as u64, bar_index as u64, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_REQUEST_MMIO,
+            device_index as u64,
+            bar_index as u64,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -106,9 +119,12 @@ pub fn find_by_id(vendor: u16, device: u16) -> Option<usize> {
 
 /// Map a PCI BAR and return an MmioRegion.
 /// Chains bar_info -> request_mmio -> map_mmio -> MmioRegion.
-pub fn map_bar(device_index: usize, bar_index: usize, vaddr: u64, num_pages: u64)
-    -> Result<MmioRegion, SyscallError>
-{
+pub fn map_bar(
+    device_index: usize,
+    bar_index: usize,
+    vaddr: u64,
+    num_pages: u64,
+) -> Result<MmioRegion, SyscallError> {
     let bar_phys = bar_info(device_index, bar_index)?;
     let mmio_cap = request_mmio(device_index, bar_index)?;
     crate::memory::map_mmio(vaddr, bar_phys, num_pages, mmio_cap)?;
@@ -121,7 +137,15 @@ const INFO_ENABLE_BUS_MASTER: u64 = 0x45;
 /// Must be called after any device reset that clears PCI config space.
 pub fn enable_bus_master(device_index: usize) -> Result<(), SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_ENABLE_BUS_MASTER, device_index as u64, 0, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_ENABLE_BUS_MASTER,
+            device_index as u64,
+            0,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -141,7 +165,15 @@ const INFO_PCI_BAR_SIZE: u64 = 0x49;
 /// Returns the allocated vector number.
 pub fn request_msix(device_index: usize, table_entry: u16) -> Result<u8, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_REQUEST_MSIX, device_index as u64, table_entry as u64, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_REQUEST_MSIX,
+            device_index as u64,
+            table_entry as u64,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -154,7 +186,15 @@ pub fn request_msix(device_index: usize, table_entry: u16) -> Result<u8, Syscall
 /// Offset must be 4-byte aligned and ≤ 0xFC.
 pub fn config_read(device_index: usize, offset: u8) -> Result<u32, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_PCI_CONFIG_READ, device_index as u64, offset as u64, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_PCI_CONFIG_READ,
+            device_index as u64,
+            offset as u64,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -166,7 +206,15 @@ pub fn config_read(device_index: usize, offset: u8) -> Result<u32, SyscallError>
 /// Query the size of a PCI BAR in bytes.
 pub fn bar_size(device_index: usize, bar_index: usize) -> Result<u64, SyscallError> {
     let ret = unsafe {
-        syscall::invoke(SYS_GET_INFO, INFO_PCI_BAR_SIZE, device_index as u64, bar_index as u64, 0, 0, 0)
+        syscall::invoke(
+            SYS_GET_INFO,
+            INFO_PCI_BAR_SIZE,
+            device_index as u64,
+            bar_index as u64,
+            0,
+            0,
+            0,
+        )
     };
     if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
         Err(SyscallError::from_code(ret))
@@ -179,7 +227,9 @@ pub fn bar_size(device_index: usize, bar_index: usize) -> Result<u64, SyscallErr
 /// Returns the config space offset of the capability header, or None.
 pub fn find_capability(device_index: usize, cap_id: u8) -> Option<u8> {
     let status = config_read(device_index, 0x04).ok()? >> 16;
-    if status & (1 << 4) == 0 { return None; }
+    if status & (1 << 4) == 0 {
+        return None;
+    }
     let mut offset = (config_read(device_index, 0x34).ok()? & 0xFF) as u8;
     offset &= 0xFC; // must be dword-aligned
     while offset != 0 {
@@ -199,7 +249,9 @@ pub fn find_all_capabilities(device_index: usize, cap_id: u8, buf: &mut [(u8, u3
         Ok(v) => v >> 16,
         Err(_) => return 0,
     };
-    if status & (1 << 4) == 0 { return 0; }
+    if status & (1 << 4) == 0 {
+        return 0;
+    }
     let mut offset = match config_read(device_index, 0x34) {
         Ok(v) => (v & 0xFC) as u8,
         Err(_) => return 0,
@@ -225,15 +277,19 @@ static mut NEXT_BAR_VADDR: u64 = 0x210_0000;
 /// Returns a page-aligned virtual address. Thread-unsafe (single-process use).
 pub fn alloc_bar_vaddr(num_pages: u64) -> u64 {
     let vaddr = unsafe { NEXT_BAR_VADDR };
-    unsafe { NEXT_BAR_VADDR += num_pages * 4096; }
+    unsafe {
+        NEXT_BAR_VADDR += num_pages * 4096;
+    }
     vaddr
 }
 
 /// Map a PCI BAR with auto-allocated virtual address.
 /// Pass vaddr=0 to auto-allocate.
-pub fn map_bar_auto(device_index: usize, bar_index: usize, num_pages: u64)
-    -> Result<MmioRegion, SyscallError>
-{
+pub fn map_bar_auto(
+    device_index: usize,
+    bar_index: usize,
+    num_pages: u64,
+) -> Result<MmioRegion, SyscallError> {
     let vaddr = alloc_bar_vaddr(num_pages);
     map_bar(device_index, bar_index, vaddr, num_pages)
 }

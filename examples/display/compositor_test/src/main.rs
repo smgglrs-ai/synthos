@@ -12,10 +12,12 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print, memory, capabilities};
+use libsynthos::display::{
+    DamageRect, DisplayClient, SurfaceId, PIXEL_FORMAT_ARGB8888, PIXEL_FORMAT_XBGR8888,
+    PIXEL_FORMAT_XRGB8888,
+};
 use libsynthos::types::ProcessId;
-use libsynthos::display::{DisplayClient, SurfaceId, DamageRect,
-    PIXEL_FORMAT_XRGB8888, PIXEL_FORMAT_ARGB8888, PIXEL_FORMAT_XBGR8888};
+use libsynthos::{capabilities, ipc, memory, print, process, services};
 
 const CMD_FRAME_DONE: u8 = 0x19;
 
@@ -101,7 +103,9 @@ pub extern "C" fn _start() -> ! {
     // Fill buffer with red (XRGB8888: 0x00FF0000)
     let ptr = buf_vaddr as *mut u32;
     for i in 0..(buf_w as usize * buf_h as usize) {
-        unsafe { core::ptr::write_volatile(ptr.add(i), 0x00FF0000); }
+        unsafe {
+            core::ptr::write_volatile(ptr.add(i), 0x00FF0000);
+        }
     }
 
     // Grant the SHM capability to the compositor so it can map our buffer
@@ -117,7 +121,14 @@ pub extern "C" fn _start() -> ! {
 
     // Test 5: Set buffer on surface (shm_handle = compositor's capability index)
     print::str(b"  Test 5: Set buffer...");
-    match client.set_buffer(surface, granted_idx, buf_w, buf_h, stride, PIXEL_FORMAT_XRGB8888) {
+    match client.set_buffer(
+        surface,
+        granted_idx,
+        buf_w,
+        buf_h,
+        stride,
+        PIXEL_FORMAT_XRGB8888,
+    ) {
         Ok(()) => {
             print::str(b" OK\n");
             passed += 1;
@@ -206,23 +217,57 @@ pub extern "C" fn _start() -> ! {
 
     // Test 11: ARGB8888 surface with alpha blending
     print::str(b"  Test 11: ARGB8888 alpha surface...");
-    match test_format_surface(&client, 0xA0_0000, PIXEL_FORMAT_ARGB8888, 0x80FF0000, 50, 50, 1) {
-        Ok(()) => { print::str(b" OK\n"); passed += 1; }
-        Err(_) => { print::str(b" FAIL\n"); failed += 1; }
+    match test_format_surface(
+        &client,
+        0xA0_0000,
+        PIXEL_FORMAT_ARGB8888,
+        0x80FF0000,
+        50,
+        50,
+        1,
+    ) {
+        Ok(()) => {
+            print::str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print::str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 12: XBGR8888 surface (channel swap path)
     print::str(b"  Test 12: XBGR8888 surface...");
-    match test_format_surface(&client, 0xB0_0000, PIXEL_FORMAT_XBGR8888, 0x000000FF, 100, 100, 2) {
-        Ok(()) => { print::str(b" OK\n"); passed += 1; }
-        Err(_) => { print::str(b" FAIL\n"); failed += 1; }
+    match test_format_surface(
+        &client,
+        0xB0_0000,
+        PIXEL_FORMAT_XBGR8888,
+        0x000000FF,
+        100,
+        100,
+        2,
+    ) {
+        Ok(()) => {
+            print::str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print::str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 13: Two overlapping surfaces with z-order
     print::str(b"  Test 13: Multi-surface z-order...");
     match test_z_order(&client, 0xC0_0000) {
-        Ok(()) => { print::str(b" OK\n"); passed += 1; }
-        Err(_) => { print::str(b" FAIL\n"); failed += 1; }
+        Ok(()) => {
+            print::str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print::str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Summary
@@ -243,7 +288,13 @@ pub extern "C" fn _start() -> ! {
 }
 
 fn test_format_surface(
-    client: &DisplayClient, buf_vaddr: u64, format: u8, pixel: u32, x: i32, y: i32, z: i32,
+    client: &DisplayClient,
+    buf_vaddr: u64,
+    format: u8,
+    pixel: u32,
+    x: i32,
+    y: i32,
+    z: i32,
 ) -> Result<(), libsynthos::types::SyscallError> {
     let surface = client.surface_create()?;
     let buf_w: u16 = 32;
@@ -254,7 +305,9 @@ fn test_format_surface(
 
     let ptr = buf_vaddr as *mut u32;
     for i in 0..(buf_w as usize * buf_h as usize) {
-        unsafe { core::ptr::write_volatile(ptr.add(i), pixel); }
+        unsafe {
+            core::ptr::write_volatile(ptr.add(i), pixel);
+        }
     }
 
     let granted = capabilities::grant(cap_idx as u64, client.pid())? as u32;
@@ -267,7 +320,9 @@ fn test_format_surface(
         match ipc::try_receive() {
             Ok(Some(msg)) if msg.data[0] == CMD_FRAME_DONE => {
                 let sid = u32::from_le_bytes([msg.data[1], msg.data[2], msg.data[3], msg.data[4]]);
-                if sid == surface.as_u32() { break; }
+                if sid == surface.as_u32() {
+                    break;
+                }
             }
             _ => {}
         }
@@ -278,7 +333,8 @@ fn test_format_surface(
 }
 
 fn test_z_order(
-    client: &DisplayClient, buf_vaddr: u64,
+    client: &DisplayClient,
+    buf_vaddr: u64,
 ) -> Result<(), libsynthos::types::SyscallError> {
     let s1 = client.surface_create()?;
     let s2 = client.surface_create()?;
@@ -290,7 +346,9 @@ fn test_z_order(
     let (cap1, _) = memory::shm_create(buf_vaddr, 1)?;
     let ptr1 = buf_vaddr as *mut u32;
     for i in 0..((buf_w as usize) * (buf_h as usize)) {
-        unsafe { core::ptr::write_volatile(ptr1.add(i), 0x000000FF); }
+        unsafe {
+            core::ptr::write_volatile(ptr1.add(i), 0x000000FF);
+        }
     }
     let g1 = capabilities::grant(cap1 as u64, client.pid())? as u32;
     client.set_buffer(s1, g1, buf_w, buf_h, stride, PIXEL_FORMAT_XRGB8888)?;
@@ -301,7 +359,9 @@ fn test_z_order(
     let (cap2, _) = memory::shm_create(buf_vaddr + 0x10000, 1)?;
     let ptr2 = (buf_vaddr + 0x10000) as *mut u32;
     for i in 0..((buf_w as usize) * (buf_h as usize)) {
-        unsafe { core::ptr::write_volatile(ptr2.add(i), 0x0000FF00); }
+        unsafe {
+            core::ptr::write_volatile(ptr2.add(i), 0x0000FF00);
+        }
     }
     let g2 = capabilities::grant(cap2 as u64, client.pid())? as u32;
     client.set_buffer(s2, g2, buf_w, buf_h, stride, PIXEL_FORMAT_XRGB8888)?;
@@ -313,7 +373,10 @@ fn test_z_order(
     let mut got1 = false;
     for _ in 0..500 {
         match ipc::try_receive() {
-            Ok(Some(msg)) if msg.data[0] == CMD_FRAME_DONE => { got1 = true; break; }
+            Ok(Some(msg)) if msg.data[0] == CMD_FRAME_DONE => {
+                got1 = true;
+                break;
+            }
             _ => {}
         }
         process::yield_now();
@@ -324,7 +387,10 @@ fn test_z_order(
     let mut got2 = false;
     for _ in 0..500 {
         match ipc::try_receive() {
-            Ok(Some(msg)) if msg.data[0] == CMD_FRAME_DONE => { got2 = true; break; }
+            Ok(Some(msg)) if msg.data[0] == CMD_FRAME_DONE => {
+                got2 = true;
+                break;
+            }
             _ => {}
         }
         process::yield_now();
@@ -332,11 +398,17 @@ fn test_z_order(
 
     client.surface_destroy(s1)?;
     client.surface_destroy(s2)?;
-    if got1 && got2 { Ok(()) } else { Err(libsynthos::types::SyscallError::InvalidArgument) }
+    if got1 && got2 {
+        Ok(())
+    } else {
+        Err(libsynthos::types::SyscallError::InvalidArgument)
+    }
 }
 
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"compositor_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

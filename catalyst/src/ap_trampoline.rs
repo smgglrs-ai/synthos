@@ -33,7 +33,6 @@ core::arch::global_asm!(
     ".section .text",
     ".global ap_trampoline_start",
     ".global ap_trampoline_end",
-
     // ================================================================
     // 16-bit real mode entry point
     // ================================================================
@@ -41,69 +40,53 @@ core::arch::global_asm!(
     ".code16",
     "cli",
     "cld",
-
     "xor ax, ax",
     "mov ds, ax",
     "mov es, ax",
     "mov ss, ax",
-
     "lgdt [0x8E18]",
-
     "mov eax, cr0",
     "or eax, 1",
     "mov cr0, eax",
-
     // Far jump to 32-bit code at 0x8080, selector 0x08
     ".byte 0x66, 0xEA",
     ".long 0x8080",
     ".word 0x08",
-
     ".org ap_trampoline_start + 0x80",
-
     // ================================================================
     // 32-bit protected mode
     // ================================================================
     ".code32",
-
     "mov ax, 0x10",
     "mov ds, ax",
     "mov es, ax",
     "mov ss, ax",
-
     // Enable PAE
     "mov eax, cr4",
     "or eax, (1 << 5)",
     "mov cr4, eax",
-
     // Load kernel CR3
     "mov eax, [0x8F00]",
     "mov cr3, eax",
-
     // Enable long mode (LME) and NX support (NXE) in EFER
     "mov ecx, 0xC0000080",
     "rdmsr",
     "or eax, (1 << 8) | (1 << 11)",
     "wrmsr",
-
     // Enable paging
     "mov eax, cr0",
     "or eax, (1 << 31)",
     "mov cr0, eax",
-
     "lgdt [0x8E58]",
-
     // Far jump to 64-bit code at 0x8100, selector 0x08
     ".byte 0xEA",
     ".long 0x8100",
     ".word 0x08",
-
     ".org ap_trampoline_start + 0x100",
-
     // ================================================================
     // 64-bit long mode
     // ================================================================
     ".code64",
-
     "mov ax, 0x10",
     "mov ds, ax",
     "mov es, ax",
@@ -111,14 +94,11 @@ core::arch::global_asm!(
     "xor ax, ax",
     "mov fs, ax",
     "mov gs, ax",
-
     "mov rsp, [0x8F10]",
     "movzx rdi, byte ptr [0x8F18]",
     "mov rax, [0x8F08]",
     "jmp rax",
-
     ".org ap_trampoline_start + 0xE00",
-
     // ================================================================
     // GDT32 at offset 0xE00
     // ================================================================
@@ -127,13 +107,10 @@ core::arch::global_asm!(
     ".byte 0x00, 0x9A, 0xCF, 0x00",
     ".word 0xFFFF, 0x0000",
     ".byte 0x00, 0x92, 0xCF, 0x00",
-
     // GDT32 descriptor at offset 0xE18
     ".word 23",
     ".long 0x8E00",
-
     ".org ap_trampoline_start + 0xE40",
-
     // ================================================================
     // GDT64 at offset 0xE40
     // ================================================================
@@ -142,13 +119,10 @@ core::arch::global_asm!(
     ".byte 0x00, 0x9A, 0x20, 0x00",
     ".word 0x0000, 0x0000",
     ".byte 0x00, 0x92, 0x00, 0x00",
-
     // GDT64 descriptor at offset 0xE58
     ".word 23",
     ".long 0x8E40",
-
     "ap_trampoline_end:",
-
     ".code64",
 );
 
@@ -226,9 +200,9 @@ mod verification {
         let dpl = (access >> 5) & 3;
         let s = (access >> 4) & 1;
         let type_field = access & 0xF;
-        assert_eq!(p, 1);       // present
-        assert_eq!(dpl, 0);     // ring 0
-        assert_eq!(s, 1);       // code/data (not system)
+        assert_eq!(p, 1); // present
+        assert_eq!(dpl, 0); // ring 0
+        assert_eq!(s, 1); // code/data (not system)
         assert_eq!(type_field & 0x8, 0x8); // executable
         assert_eq!(type_field & 0x2, 0x2); // readable
     }
@@ -239,8 +213,8 @@ mod verification {
         let flags_byte: u8 = 0x20;
         let l_bit = (flags_byte >> 5) & 1;
         let d_bit = (flags_byte >> 6) & 1;
-        assert_eq!(l_bit, 1);  // long mode
-        assert_eq!(d_bit, 0);  // must be 0 when L=1
+        assert_eq!(l_bit, 1); // long mode
+        assert_eq!(d_bit, 0); // must be 0 when L=1
     }
 
     #[kani::proof]

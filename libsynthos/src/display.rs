@@ -196,9 +196,16 @@ impl DisplayClient {
         let msg = [CMD_GET_DISPLAY_INFO, output_index];
         let reply = ipc::call(self.compositor_pid, &msg)?;
         check_reply(&reply)?;
-        let width = u32::from_le_bytes([reply.data[1], reply.data[2], reply.data[3], reply.data[4]]);
-        let height = u32::from_le_bytes([reply.data[5], reply.data[6], reply.data[7], reply.data[8]]);
-        let stride = u32::from_le_bytes([reply.data[9], reply.data[10], reply.data[11], reply.data[12]]);
+        let width =
+            u32::from_le_bytes([reply.data[1], reply.data[2], reply.data[3], reply.data[4]]);
+        let height =
+            u32::from_le_bytes([reply.data[5], reply.data[6], reply.data[7], reply.data[8]]);
+        let stride = u32::from_le_bytes([
+            reply.data[9],
+            reply.data[10],
+            reply.data[11],
+            reply.data[12],
+        ]);
         let refresh_hz = u16::from_le_bytes([reply.data[13], reply.data[14]]);
         let pixel_format = reply.data[15];
         let enabled = reply.data[16] != 0;
@@ -221,13 +228,24 @@ impl DisplayClient {
         check_reply(&reply)?;
         let sid = u32::from_le_bytes([reply.data[1], reply.data[2], reply.data[3], reply.data[4]]);
         let pid = u64::from_le_bytes([
-            reply.data[5], reply.data[6], reply.data[7], reply.data[8],
-            reply.data[9], reply.data[10], reply.data[11], reply.data[12],
+            reply.data[5],
+            reply.data[6],
+            reply.data[7],
+            reply.data[8],
+            reply.data[9],
+            reply.data[10],
+            reply.data[11],
+            reply.data[12],
         ]);
         Ok((SurfaceId::new(sid), pid))
     }
 
-    pub fn damage_full(&self, surface: SurfaceId, width: u16, height: u16) -> Result<(), SyscallError> {
+    pub fn damage_full(
+        &self,
+        surface: SurfaceId,
+        width: u16,
+        height: u16,
+    ) -> Result<(), SyscallError> {
         self.damage(surface, DamageRect::new(0, 0, width, height))
     }
 
@@ -248,8 +266,10 @@ impl DisplayClient {
             let off = 2 + i * 4;
             if off + 4 <= 64 {
                 ids[i] = SurfaceId::new(u32::from_le_bytes([
-                    reply.data[off], reply.data[off + 1],
-                    reply.data[off + 2], reply.data[off + 3],
+                    reply.data[off],
+                    reply.data[off + 1],
+                    reply.data[off + 2],
+                    reply.data[off + 3],
                 ]));
             }
         }

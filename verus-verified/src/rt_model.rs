@@ -27,8 +27,8 @@
 //! Mirror of catalyst-verified/src/rt_model.rs (085 twin convention:
 //! the two files must stay in sync).
 
-use vstd::prelude::*;
 use vstd::arithmetic::div_mod::*;
+use vstd::prelude::*;
 
 #[allow(dead_code)]
 #[cfg(not(kani))]
@@ -1632,6 +1632,5 @@ impl CellBudgets {
 
 
 } // verus!
-
 
 fn main() {}

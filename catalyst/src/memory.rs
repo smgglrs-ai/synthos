@@ -5,9 +5,11 @@
 //! This module integrates the formally verified allocator from catalyst-verified
 //! with the kernel's runtime environment.
 
-use catalyst_verified::{PageFrameAllocator, DynamicPageFrameAllocator, PhysAddr, PageFrame, PAGE_SIZE};
+use crate::boot::{BootInfo, MemoryRegionKind, MemoryRegions};
+use catalyst_verified::{
+    DynamicPageFrameAllocator, PageFrame, PageFrameAllocator, PhysAddr, PAGE_SIZE,
+};
 use core::sync::atomic::Ordering;
-use crate::boot::{BootInfo, MemoryRegions, MemoryRegionKind};
 
 /// Wrapper for allocator pointer to implement Send/Sync
 /// Safety: The bootloader-provided allocator is valid for kernel lifetime
@@ -27,18 +29,14 @@ fn cell() -> &'static crate::cells::Cell {
     crate::cells::current()
 }
 
-
 /// Base address of the managed memory region
 /// Frame numbers are offsets from this base
-
 
 /// Number of frames reserved for page table structures
 
 /// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
 
-
 /// Base address of the page-table frame pool
-
 
 /// Memory management error types
 #[derive(Debug)]
@@ -64,11 +62,15 @@ pub fn init(boot_info: &'static BootInfo) {
     let allocator_ptr = boot_info.frame_allocator_addr as *const DynamicPageFrameAllocator;
     if allocator_ptr.is_null() {
         log_error!("No allocator from bootloader!\n\r");
-        loop { core::hint::spin_loop(); }
+        loop {
+            core::hint::spin_loop();
+        }
     }
 
     let allocator_mut_ptr = allocator_ptr as *mut DynamicPageFrameAllocator;
-    cell().frame_base_addr.store(boot_info.frame_base_addr as usize, Ordering::Release);
+    cell()
+        .frame_base_addr
+        .store(boot_info.frame_base_addr as usize, Ordering::Release);
 
     // SYNTHOS-080 slice (b): reserve the low window above the PT pool
     // from the main frame allocator, BEFORE any allocation. Two
@@ -90,7 +92,11 @@ pub fn init(boot_info: &'static BootInfo) {
         // user-mappable — the fb's SHM mapping crossed right through).
         let hi_addr = crate::paging::USER_MAX_VADDR as usize;
         if base < hi_addr {
-            let lo = if lo_addr > base { (lo_addr - base) / PAGE_SIZE } else { 0 };
+            let lo = if lo_addr > base {
+                (lo_addr - base) / PAGE_SIZE
+            } else {
+                0
+            };
             let hi = (hi_addr - base) / PAGE_SIZE;
             let alloc = unsafe { &mut *allocator_mut_ptr };
             for f in lo..hi {
@@ -132,8 +138,8 @@ pub fn init(boot_info: &'static BootInfo) {
     let pt_frames_per_cell = PT_POOL_FRAMES_PER_CELL; // 1280 (SYNTHOS-089)
 
     // The pool's allocator struct itself comes from the main allocator.
-    let pt_alloc_struct = allocate_contiguous_frames(3)
-        .expect("PT pool: cannot allocate allocator struct");
+    let pt_alloc_struct =
+        allocate_contiguous_frames(3).expect("PT pool: cannot allocate allocator struct");
     // SYNTHOS-080 slice (o): WINDOWED — the struct is reached through
     // the physical memory window (PML4[256]), never the identity map.
     // This is now SAFE (and is the principled config: identity vaddrs
@@ -150,10 +156,14 @@ pub fn init(boot_info: &'static BootInfo) {
     // broke the fb creation midway (PT pool read through the aliased
     // identity vaddr returned fb garbage), it failed cleanly and
     // rolled back, removing the alias. Details in SYNTHOS-080 notes.
-    let pt_alloc_ptr = crate::paging::phys_to_virt(pt_alloc_struct.as_usize())
-        as *mut PageFrameAllocator;
+    let pt_alloc_ptr =
+        crate::paging::phys_to_virt(pt_alloc_struct.as_usize()) as *mut PageFrameAllocator;
     unsafe {
-        core::ptr::write_bytes(pt_alloc_ptr as *mut u8, 0, core::mem::size_of::<PageFrameAllocator>());
+        core::ptr::write_bytes(
+            pt_alloc_ptr as *mut u8,
+            0,
+            core::mem::size_of::<PageFrameAllocator>(),
+        );
         // SYNTHOS-089: cell 0's pool is the LOW half of 6-16MB
         // ([6MB, 11MB)); cell 1's is [11MB, 16MB).
         (*pt_alloc_ptr).set_num_frames(pt_frames_per_cell);
@@ -165,7 +175,11 @@ pub fn init(boot_info: &'static BootInfo) {
     {
         let base = cell().frame_base_addr.load(Ordering::Acquire);
         if base < PT_POOL_END {
-            let lo = if PT_POOL_BASE > base { (PT_POOL_BASE - base) / PAGE_SIZE } else { 0 };
+            let lo = if PT_POOL_BASE > base {
+                (PT_POOL_BASE - base) / PAGE_SIZE
+            } else {
+                0
+            };
             let hi = (PT_POOL_END - base) / PAGE_SIZE;
             let alloc = unsafe { &mut *allocator_mut_ptr };
             for f in lo..hi {
@@ -180,8 +194,8 @@ pub fn init(boot_info: &'static BootInfo) {
     // allocation can ever land on cross-image state.
     {
         let base = cell().frame_base_addr.load(Ordering::Acquire);
-        let shared_end = crate::shared_region::HANDOFF_PHYS
-            + crate::shared_region::REGION_PAGES * PAGE_SIZE;
+        let shared_end =
+            crate::shared_region::HANDOFF_PHYS + crate::shared_region::REGION_PAGES * PAGE_SIZE;
         if base < shared_end {
             let lo = if crate::shared_region::HANDOFF_PHYS > base {
                 (crate::shared_region::HANDOFF_PHYS - base) / PAGE_SIZE
@@ -196,7 +210,9 @@ pub fn init(boot_info: &'static BootInfo) {
         }
     }
 
-    cell().pt_frame_base_addr.store(PT_POOL_BASE, Ordering::Release);
+    cell()
+        .pt_frame_base_addr
+        .store(PT_POOL_BASE, Ordering::Release);
     *cell().pt_frame_allocator.lock() = Some(FixedAllocatorPtr(pt_alloc_ptr));
 
     log_debug!("PT pool: initialized (low identity range)\n\r");
@@ -243,36 +259,26 @@ pub fn init(boot_info: &'static BootInfo) {
 
         // Cell 1: build its allocator over the high grant.
         if c1_count > 0 {
-            let c1_base_addr =
-                boot_info.frame_base_addr as usize + c1_start * PAGE_SIZE;
+            let c1_base_addr = boot_info.frame_base_addr as usize + c1_start * PAGE_SIZE;
 
             // struct + bitmap pages from cell 0's grant (bootstrap).
             let bitmap_words = (c1_count + 63) / 64;
-            let struct_pages = (core::mem::size_of::<DynamicPageFrameAllocator>()
-                + PAGE_SIZE - 1)
-                / PAGE_SIZE;
+            let struct_pages =
+                (core::mem::size_of::<DynamicPageFrameAllocator>() + PAGE_SIZE - 1) / PAGE_SIZE;
             let bitmap_pages = (bitmap_words * 8 + PAGE_SIZE - 1) / PAGE_SIZE;
-            let grant_struct = allocate_contiguous_frames(
-                struct_pages + bitmap_pages,
-            )
-            .expect("cell 1 grant: cannot allocate allocator struct");
+            let grant_struct = allocate_contiguous_frames(struct_pages + bitmap_pages)
+                .expect("cell 1 grant: cannot allocate allocator struct");
 
             let c1_alloc_ptr = crate::paging::phys_to_virt(grant_struct.as_usize())
                 as *mut DynamicPageFrameAllocator;
-            let c1_bitmap_ptr = (grant_struct.as_usize()
-                + struct_pages * PAGE_SIZE)
-                as *mut u64;
+            let c1_bitmap_ptr = (grant_struct.as_usize() + struct_pages * PAGE_SIZE) as *mut u64;
             unsafe {
                 core::ptr::write_bytes(
                     c1_alloc_ptr as *mut u8,
                     0,
                     core::mem::size_of::<DynamicPageFrameAllocator>(),
                 );
-                core::ptr::write_bytes(
-                    c1_bitmap_ptr as *mut u8,
-                    0,
-                    bitmap_words * 8,
-                );
+                core::ptr::write_bytes(c1_bitmap_ptr as *mut u8, 0, bitmap_words * 8);
                 (*c1_alloc_ptr).init(c1_bitmap_ptr, bitmap_words, c1_count);
             }
 
@@ -296,8 +302,8 @@ pub fn init(boot_info: &'static BootInfo) {
         let (c1_pt_base, c1_pt_frames) = cell_pt_pool_range(1);
         let c1_pt_struct = allocate_contiguous_frames(3)
             .expect("cell 1 PT pool: cannot allocate allocator struct");
-        let c1_pt_ptr = crate::paging::phys_to_virt(c1_pt_struct.as_usize())
-            as *mut PageFrameAllocator;
+        let c1_pt_ptr =
+            crate::paging::phys_to_virt(c1_pt_struct.as_usize()) as *mut PageFrameAllocator;
         unsafe {
             core::ptr::write_bytes(
                 c1_pt_ptr as *mut u8,
@@ -307,7 +313,9 @@ pub fn init(boot_info: &'static BootInfo) {
             (*c1_pt_ptr).set_num_frames(c1_pt_frames);
         }
         let cell1 = crate::cells::for_cpu(1);
-        cell1.pt_frame_base_addr.store(c1_pt_base, Ordering::Release);
+        cell1
+            .pt_frame_base_addr
+            .store(c1_pt_base, Ordering::Release);
         *cell1.pt_frame_allocator.lock() = Some(FixedAllocatorPtr(c1_pt_ptr));
 
         crate::serial_println!(
@@ -318,10 +326,7 @@ pub fn init(boot_info: &'static BootInfo) {
         );
 
         // Grant evidence for cell 0 too (the reduced boundary).
-        crate::serial_println!(
-            "CELL 0: frame grant frames={} of {} total",
-            c0_count, total
-        );
+        crate::serial_println!("CELL 0: frame grant frames={} of {} total", c0_count, total);
     }
 }
 
@@ -363,7 +368,8 @@ pub fn allocate_frame() -> Result<PhysAddr, MemoryError> {
             match alloc.alloc() {
                 Some(frame) => {
                     let offset_addr = frame.to_phys_addr().as_usize();
-                    let absolute_addr = cell().frame_base_addr.load(Ordering::Acquire) + offset_addr;
+                    let absolute_addr =
+                        cell().frame_base_addr.load(Ordering::Acquire) + offset_addr;
                     unsafe {
                         core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
                     }
@@ -682,7 +688,6 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 
 /// Allocate a physical page frame from the page-table pool
 
-
 /// SYNTHOS-080 slice (n): the fixed low-identity PT-pool range
 /// (phys 6-16MB). Every frame `allocate_pt_frame` has ever handed out
 /// lies in [PT_POOL_BASE, PT_POOL_END); conversely, every page-table
@@ -802,7 +807,6 @@ pub fn is_pt_pool_frame(phys: u64) -> bool {
 /// creator-dies-first (desktop exits while its spawned programs still
 /// hold the inherited mappings).
 
-
 fn pool_frame_index(phys: u64) -> Option<usize> {
     let p = phys as usize;
     if p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0 {
@@ -817,14 +821,22 @@ fn pool_frame_index(phys: u64) -> Option<usize> {
 /// note: first clone counts creator + child; further clones add one.
 #[inline]
 fn note_count(n: u16) -> u16 {
-    if n == 0 { 2 } else { n + 1 }
+    if n == 0 {
+        2
+    } else {
+        n + 1
+    }
 }
 
 /// release: None = this is the last reference (free the subtree);
 /// Some(n-1) = other trees still reference it (decrement, skip).
 #[inline]
 fn release_count(n: u16) -> Option<u16> {
-    if n <= 1 { None } else { Some(n - 1) }
+    if n <= 1 {
+        None
+    } else {
+        Some(n - 1)
+    }
 }
 
 /// Called by clone_page_tables_for_process for every present
@@ -905,10 +917,16 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
                 let alloc = unsafe { &mut **ptr };
                 match alloc.alloc() {
                     Some(frame) => {
-                        let _count = cell().pt_alloc_count.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+                        let _count = cell()
+                            .pt_alloc_count
+                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+                            + 1;
                         let offset_addr = frame.to_phys_addr().as_usize();
-                        let absolute_addr = cell().pt_frame_base_addr.load(Ordering::Acquire) + offset_addr;
-                        unsafe { core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096); }
+                        let absolute_addr =
+                            cell().pt_frame_base_addr.load(Ordering::Acquire) + offset_addr;
+                        unsafe {
+                            core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
+                        }
                         return Ok(PhysAddr::new(absolute_addr));
                     }
                     None => {}
@@ -925,8 +943,13 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
     // a user mapping and fault the kernel mid-map (observed on the
     // GPU framebuffer path). The pool is 2560 frames (5x the old
     // 512); exhaustion is a clean mapping failure instead.
-    let count = cell().pt_alloc_count.load(core::sync::atomic::Ordering::Relaxed);
-    crate::serial_println!("PT pool exhausted after {} allocations — mapping fails cleanly (no unsafe fallback)", count);
+    let count = cell()
+        .pt_alloc_count
+        .load(core::sync::atomic::Ordering::Relaxed);
+    crate::serial_println!(
+        "PT pool exhausted after {} allocations — mapping fails cleanly (no unsafe fallback)",
+        count
+    );
     Err(MemoryError::OutOfMemory)
 }
 
@@ -977,11 +1000,13 @@ pub struct BootstrapFrameAllocator;
 unsafe impl x86_64::structures::paging::FrameAllocator<x86_64::structures::paging::Size4KiB>
     for BootstrapFrameAllocator
 {
-    fn allocate_frame(&mut self) -> Option<x86_64::structures::paging::PhysFrame<x86_64::structures::paging::Size4KiB>> {
+    fn allocate_frame(
+        &mut self,
+    ) -> Option<x86_64::structures::paging::PhysFrame<x86_64::structures::paging::Size4KiB>> {
         alloc_pt_frame().map(|addr| {
-            x86_64::structures::paging::PhysFrame::containing_address(
-                x86_64::PhysAddr::new(addr.as_usize() as u64)
-            )
+            x86_64::structures::paging::PhysFrame::containing_address(x86_64::PhysAddr::new(
+                addr.as_usize() as u64,
+            ))
         })
     }
 }
@@ -1047,7 +1072,7 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use catalyst_verified::{PhysAddr, PageFrame, PAGE_SIZE};
+    use catalyst_verified::{PageFrame, PhysAddr, PAGE_SIZE};
 
     /// SYNTHOS-080 slice (n) regression fix: the PML4-subtree share
     /// counting protocol frees a shared subtree exactly once — at the
@@ -1119,8 +1144,8 @@ mod verification {
         let offset: usize = kani::any();
 
         // Constrain to realistic memory ranges (avoid overflow)
-        kani::assume(base < 0x1_0000_0000);  // 4GB limit for base
-        kani::assume(offset < 0x1000_0000);   // 256MB limit for offset
+        kani::assume(base < 0x1_0000_0000); // 4GB limit for base
+        kani::assume(offset < 0x1000_0000); // 256MB limit for offset
         kani::assume(base.checked_add(offset).is_some());
 
         let absolute = base + offset;
@@ -1128,7 +1153,7 @@ mod verification {
 
         kani::assert(
             recovered_offset == offset,
-            "offset calculation must be reversible"
+            "offset calculation must be reversible",
         );
     }
 
@@ -1147,7 +1172,7 @@ mod verification {
 
         kani::assert(
             roundtrip.as_usize() == addr,
-            "page-aligned address must roundtrip through PageFrame"
+            "page-aligned address must roundtrip through PageFrame",
         );
     }
 
@@ -1162,7 +1187,7 @@ mod verification {
 
         kani::assert(
             frame_addr % PAGE_SIZE == 0,
-            "frame address must be page-aligned"
+            "frame address must be page-aligned",
         );
     }
 
@@ -1181,11 +1206,11 @@ mod verification {
 
         kani::assert(
             offset <= absolute,
-            "offset must not exceed absolute address"
+            "offset must not exceed absolute address",
         );
         kani::assert(
             base + offset == absolute,
-            "base + offset must equal absolute"
+            "base + offset must equal absolute",
         );
     }
 
@@ -1200,7 +1225,7 @@ mod verification {
 
         kani::assert(
             calculated_frame == frame_num,
-            "frame number must be recoverable from address"
+            "frame number must be recoverable from address",
         );
     }
 
@@ -1216,10 +1241,7 @@ mod verification {
 
         let size = end - start;
 
-        kani::assert(
-            start + size == end,
-            "size calculation must be correct"
-        );
+        kani::assert(start + size == end, "size calculation must be correct");
     }
 
     /// Verify contiguous block address calculation.
@@ -1259,13 +1281,22 @@ mod verification {
         let block_end = contiguous_block_addr(base, frame_index + count);
 
         // The block start is page-aligned: aligned base + whole-frame offset.
-        assert!(block_start % PAGE_SIZE == 0, "block start must be page-aligned");
+        assert!(
+            block_start % PAGE_SIZE == 0,
+            "block start must be page-aligned"
+        );
 
         // Every frame in the block is page-aligned and strictly inside
         // [block_start, block_end) — the symbolic i covers all of them.
         let frame_addr = contiguous_frame_addr(block_start, i);
-        assert!(frame_addr % PAGE_SIZE == 0, "every frame must be page-aligned");
-        assert!(frame_addr >= block_start && frame_addr < block_end, "frame within block");
+        assert!(
+            frame_addr % PAGE_SIZE == 0,
+            "every frame must be page-aligned"
+        );
+        assert!(
+            frame_addr >= block_start && frame_addr < block_end,
+            "frame within block"
+        );
 
         // Distinct frame slots carry distinct addresses.
         let other: usize = kani::any();
@@ -1318,7 +1349,8 @@ mod verification {
         );
         let recovered_frame = contiguous_frame_index(base, frame_absolute);
         assert_eq!(
-            recovered_frame, frame_index + i,
+            recovered_frame,
+            frame_index + i,
             "each frame index must be recoverable"
         );
     }
@@ -1333,7 +1365,7 @@ mod verification {
 
         kani::assert(
             phys_addr.as_usize() == addr,
-            "PhysAddr must preserve address value"
+            "PhysAddr must preserve address value",
         );
     }
 
@@ -1348,7 +1380,7 @@ mod verification {
 
         kani::assert(
             addr.as_usize() == frame_idx * PAGE_SIZE,
-            "PageFrame address must be index * PAGE_SIZE"
+            "PageFrame address must be index * PAGE_SIZE",
         );
     }
 
@@ -1374,7 +1406,7 @@ mod verification {
 
         kani::assert(
             largest >= size1 && largest >= size2 && largest >= size3,
-            "largest must be >= all sizes"
+            "largest must be >= all sizes",
         );
     }
 
@@ -1394,9 +1426,9 @@ mod verification {
 
         // Verify we can match on all variants
         match error {
-            MemoryError::OutOfMemory => {},
-            MemoryError::InvalidAddress => {},
-            MemoryError::AllocatorNotInitialized => {},
+            MemoryError::OutOfMemory => {}
+            MemoryError::InvalidAddress => {}
+            MemoryError::AllocatorNotInitialized => {}
         }
     }
 
@@ -1594,11 +1626,7 @@ mod verification {
         // Simulate Result -> Option conversion
         let has_error: bool = kani::any();
 
-        let result: Result<(), ()> = if has_error {
-            Err(())
-        } else {
-            Ok(())
-        };
+        let result: Result<(), ()> = if has_error { Err(()) } else { Ok(()) };
 
         let option = result.ok();
 
@@ -1679,7 +1707,8 @@ mod verification {
         let data_free = data_available - data_alloc;
 
         assert_eq!(
-            data_free + data_alloc + pt_reserved, total,
+            data_free + data_alloc + pt_reserved,
+            total,
             "frame conservation must hold across both pools"
         );
     }
@@ -1769,7 +1798,7 @@ mod verification {
         kani::assume(total <= 1 << 20);
         let region_base: usize = kani::any();
         kani::assume(region_base >= PT_POOL_END); // realistic: above the fixed ranges
-        kani::assume(region_base <= 1 << 40);     // no arithmetic overflow downstream
+        kani::assume(region_base <= 1 << 40); // no arithmetic overflow downstream
 
         let (s1, c1) = cell_frame_grant(total, 1);
         let cell1_base = region_base + s1 * PAGE_SIZE;

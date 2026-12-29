@@ -308,7 +308,7 @@ mod kani_harnesses {
 
             // Property: Zero fill is the remainder to page boundary
             let expected_zero = if section_len == 0 {
-                total_size  // All pages are zero
+                total_size // All pages are zero
             } else {
                 total_size - section_len
             };

@@ -32,19 +32,33 @@ const RX_Q_BASE: usize = 0x0C000;
 const RX_Q_STRIDE: usize = 0x40;
 
 #[inline]
-fn reg_rdbal(q: usize) -> usize { RX_Q_BASE + RX_Q_STRIDE * q }
+fn reg_rdbal(q: usize) -> usize {
+    RX_Q_BASE + RX_Q_STRIDE * q
+}
 #[inline]
-fn reg_rdbah(q: usize) -> usize { reg_rdbal(q) + 0x04 }
+fn reg_rdbah(q: usize) -> usize {
+    reg_rdbal(q) + 0x04
+}
 #[inline]
-fn reg_rdlen(q: usize) -> usize { reg_rdbal(q) + 0x08 }
+fn reg_rdlen(q: usize) -> usize {
+    reg_rdbal(q) + 0x08
+}
 #[inline]
-fn reg_srrctl(q: usize) -> usize { reg_rdbal(q) + 0x0C }
+fn reg_srrctl(q: usize) -> usize {
+    reg_rdbal(q) + 0x0C
+}
 #[inline]
-fn reg_rdh(q: usize) -> usize { reg_rdbal(q) + 0x10 }
+fn reg_rdh(q: usize) -> usize {
+    reg_rdbal(q) + 0x10
+}
 #[inline]
-fn reg_rdt(q: usize) -> usize { reg_rdbal(q) + 0x18 }
+fn reg_rdt(q: usize) -> usize {
+    reg_rdbal(q) + 0x18
+}
 #[inline]
-fn reg_rxdctl(q: usize) -> usize { reg_rdbal(q) + 0x28 }
+fn reg_rxdctl(q: usize) -> usize {
+    reg_rdbal(q) + 0x28
+}
 
 /// Number of RX queues driven with RSS steering. Slice 1 uses 2 —
 /// enough to validate spread and per-queue interrupts; the register
@@ -66,7 +80,7 @@ const PHY_BMCR: u32 = 0; // Basic Mode Control Register
 const PHY_ADDR: u32 = 1; // PHY address (QEMU igb expects 1)
 
 // MII_BMCR bits
-const BMCR_AUTOEN: u16 = 1 << 12;   // Auto-Negotiation Enable
+const BMCR_AUTOEN: u16 = 1 << 12; // Auto-Negotiation Enable
 const BMCR_ANRESTART: u16 = 1 << 9; // Restart Auto-Negotiation
 
 // Interrupt registers (legacy)
@@ -88,9 +102,9 @@ const REG_IVAR0: usize = 0x01700;
 const REG_GPIE: usize = 0x01514;
 
 // RSS / receive-classification registers
-const REG_MRQC: usize = 0x05818;   // Multiple Receive Queues Command
-const REG_RETA: usize = 0x05C00;   // Redirection Table: 128 bytes, low nibble = queue
-const REG_RSSRK: usize = 0x05C80;  // RSS Random Key: 40 bytes (Toeplitz)
+const REG_MRQC: usize = 0x05818; // Multiple Receive Queues Command
+const REG_RETA: usize = 0x05C00; // Redirection Table: 128 bytes, low nibble = queue
+const REG_RSSRK: usize = 0x05C80; // RSS Random Key: 40 bytes (Toeplitz)
 const REG_RXCSUM: usize = 0x05000; // RX Checksum Control
 
 // GPIE bits
@@ -125,10 +139,8 @@ const IVAR_VALID: u32 = 0x80;
 /// the zero default would collapse every hash to zero (Toeplitz is
 /// linear in the key), pinning all traffic to RETA bucket 0.
 const RSS_KEY: [u8; 40] = [
-    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2,
-    0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
-    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4,
-    0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
+    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
+    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4, 0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
     0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa,
 ];
 
@@ -166,8 +178,8 @@ const DESC_SIZE: usize = 16;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct RxDesc {
-    pub addr: u64,     // Read: buffer phys addr; Writeback: RSS hash + filter
-    pub wb_info: u64,  // Read: header addr;      Writeback: status(4) + length(4)
+    pub addr: u64,    // Read: buffer phys addr; Writeback: RSS hash + filter
+    pub wb_info: u64, // Read: header addr;      Writeback: status(4) + length(4)
 }
 
 // Safety: RxDesc is #[repr(C)], two u64 fields, no padding
@@ -251,8 +263,11 @@ impl IgbNic {
             process::debug_print(&[
                 if hi < 10 { b'0' + hi } else { b'a' + hi - 10 },
                 if lo < 10 { b'0' + lo } else { b'a' + lo - 10 },
-            ]).ok();
-            if i < 5 { process::debug_print(b":").ok(); }
+            ])
+            .ok();
+            if i < 5 {
+                process::debug_print(b":").ok();
+            }
         }
         print::str(b"\n");
 
@@ -267,8 +282,15 @@ impl IgbNic {
         regs.poll32(REG_MDIC, MDIC_READY, MDIC_READY, 100_000).ok();
         let bmcr = regs.read32(REG_MDIC) & 0xFFFF;
         // Write BMCR with ANRESTART
-        regs.write32(REG_MDIC, MDIC_OP_WRITE | (PHY_ADDR << 21) | (PHY_BMCR << 16)
-            | bmcr | BMCR_AUTOEN as u32 | BMCR_ANRESTART as u32);
+        regs.write32(
+            REG_MDIC,
+            MDIC_OP_WRITE
+                | (PHY_ADDR << 21)
+                | (PHY_BMCR << 16)
+                | bmcr
+                | BMCR_AUTOEN as u32
+                | BMCR_ANRESTART as u32,
+        );
         regs.poll32(REG_MDIC, MDIC_READY, MDIC_READY, 100_000).ok();
 
         // 5. Allocate DMA buffers. Per-queue RX rings (1 page) and
@@ -277,22 +299,26 @@ impl IgbNic {
         let rx_rings: [DmaBuffer; NUM_RX_QUEUES] = core::array::from_fn(|_q| {
             let vaddr = pci::alloc_bar_vaddr(1);
             DmaBuffer::allocate(vaddr, 1).unwrap_or_else(|_| {
-                print::str(b"[NET] FAIL: RX ring alloc\n"); process::exit(1);
+                print::str(b"[NET] FAIL: RX ring alloc\n");
+                process::exit(1);
             })
         });
         let rx_bufs: [DmaBuffer; NUM_RX_QUEUES] = core::array::from_fn(|_q| {
             let vaddr = pci::alloc_bar_vaddr(4);
             DmaBuffer::allocate(vaddr, 4).unwrap_or_else(|_| {
-                print::str(b"[NET] FAIL: RX buf alloc\n"); process::exit(1);
+                print::str(b"[NET] FAIL: RX buf alloc\n");
+                process::exit(1);
             })
         });
         let tx_ring_vaddr = pci::alloc_bar_vaddr(1);
         let tx_buf_vaddr = pci::alloc_bar_vaddr(4);
         let tx_ring = DmaBuffer::allocate(tx_ring_vaddr, 1).unwrap_or_else(|_| {
-            print::str(b"[NET] FAIL: TX ring alloc\n"); process::exit(1);
+            print::str(b"[NET] FAIL: TX ring alloc\n");
+            process::exit(1);
         });
         let tx_bufs = DmaBuffer::allocate(tx_buf_vaddr, 4).unwrap_or_else(|_| {
-            print::str(b"[NET] FAIL: TX buf alloc\n"); process::exit(1);
+            print::str(b"[NET] FAIL: TX buf alloc\n");
+            process::exit(1);
         });
 
         // 6. Initialize the RX descriptor rings, one per queue, on the
@@ -348,11 +374,17 @@ impl IgbNic {
             }
             regs.write32(REG_RETA + r * 4, word);
         }
-        regs.write32(REG_MRQC,
+        regs.write32(
+            REG_MRQC,
             MRQC_ENABLE_RSS_MQ
-            | MRQC_EN_TCPIPV4 | MRQC_EN_IPV4
-            | MRQC_EN_TCPIPV6EX | MRQC_EN_IPV6EX | MRQC_EN_IPV6
-            | MRQC_RSS_FIELD_IPV4_UDP | MRQC_RSS_FIELD_IPV6_UDP);
+                | MRQC_EN_TCPIPV4
+                | MRQC_EN_IPV4
+                | MRQC_EN_TCPIPV6EX
+                | MRQC_EN_IPV6EX
+                | MRQC_EN_IPV6
+                | MRQC_RSS_FIELD_IPV4_UDP
+                | MRQC_RSS_FIELD_IPV6_UDP,
+        );
 
         // Enable receiver globally
         regs.write32(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
@@ -382,9 +414,10 @@ impl IgbNic {
         regs.write32(REG_TXDCTL, txdctl | (1 << 25));
 
         // Enable transmitter globally
-        regs.write32(REG_TCTL, TCTL_EN | TCTL_PSP
-            | (0x10 << TCTL_CT_SHIFT)
-            | (0x40 << TCTL_COLD_SHIFT));
+        regs.write32(
+            REG_TCTL,
+            TCTL_EN | TCTL_PSP | (0x10 << TCTL_CT_SHIFT) | (0x40 << TCTL_COLD_SHIFT),
+        );
 
         // 8. Request one MSI-X table entry per RX queue and wire the
         // per-queue interrupt path.
@@ -409,8 +442,8 @@ impl IgbNic {
         let mut ivar0: u32 = 0;
         let mut entry_bits: u32 = 0;
         for q in 0..NUM_RX_QUEUES {
-            let vector = libsynthos::pci::request_msix(pci_dev_idx, q as u16)
-                .unwrap_or_else(|_| {
+            let vector =
+                libsynthos::pci::request_msix(pci_dev_idx, q as u16).unwrap_or_else(|_| {
                     print::str(b"[NET] WARN: MSI-X request failed for queue\n");
                     0
                 });
@@ -519,7 +552,9 @@ impl IgbNic {
     }
 
     pub fn send(&mut self, data: &[u8]) -> Result<(), ()> {
-        if data.len() > 1500 || data.is_empty() { return Err(()); }
+        if data.len() > 1500 || data.is_empty() {
+            return Err(());
+        }
 
         let idx = self.tx_tail as usize;
         let desc: TxDesc = self.tx_ring.read_val(idx * DESC_SIZE);
@@ -563,13 +598,10 @@ impl IgbNic {
     /// Not yet wired into any transmit path: the software checksum
     /// stays authoritative until the descriptor semantics are
     /// validated on hardware.
-    pub fn send_with_checksum(
-        &mut self,
-        data: &[u8],
-        css: u8,
-        cso: u8,
-    ) -> Result<(), ()> {
-        if data.len() > 1500 || data.is_empty() { return Err(()); }
+    pub fn send_with_checksum(&mut self, data: &[u8], css: u8, cso: u8) -> Result<(), ()> {
+        if data.len() > 1500 || data.is_empty() {
+            return Err(());
+        }
 
         let idx = self.tx_tail as usize;
         let desc: TxDesc = self.tx_ring.read_val(idx * DESC_SIZE);
@@ -638,7 +670,8 @@ impl IgbNic {
             };
             self.rx_rings[queue].write_val(idx * DESC_SIZE, reset_desc);
             self.rx_tails[queue] = idx as u16;
-            self.regs.write32(reg_rdt(queue), self.rx_tails[queue] as u32);
+            self.regs
+                .write32(reg_rdt(queue), self.rx_tails[queue] as u32);
             return None;
         }
 
@@ -655,7 +688,8 @@ impl IgbNic {
         };
         self.rx_rings[queue].write_val(idx * DESC_SIZE, reset_desc);
         self.rx_tails[queue] = idx as u16;
-        self.regs.write32(reg_rdt(queue), self.rx_tails[queue] as u32);
+        self.regs
+            .write32(reg_rdt(queue), self.rx_tails[queue] as u32);
 
         Some((copy_len, hash))
     }

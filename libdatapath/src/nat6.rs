@@ -14,7 +14,7 @@
 //! construction — the reverse rule is the same table entry read
 //! backwards, which is how return traffic is restored.
 
-use crate::ipv6::{parse, OFF_DST, OFF_SRC, IPV6_FRAME_MIN};
+use crate::ipv6::{parse, IPV6_FRAME_MIN, OFF_DST, OFF_SRC};
 
 #[cfg(not(kani))]
 const MAX_RULES: usize = 16;
@@ -219,12 +219,8 @@ mod verification {
     use super::*;
     use crate::ipv6::icmpv6_checksum;
 
-    const OLD_IP: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-    ];
-    const NEW_IP: [u8; 16] = [
-        0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
-    ];
+    const OLD_IP: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+    const NEW_IP: [u8; 16] = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2];
     const PEER: [u8; 16] = [
         0x20, 0x01, 0x48, 0x60, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x88,
     ];

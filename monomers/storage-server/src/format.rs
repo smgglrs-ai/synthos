@@ -88,8 +88,8 @@ impl Superblock {
         let catalog_root = journal_start + journal_size;
         let blob_root = catalog_root + 1;
         let free_bitmap_start = blob_root + 1;
-        let free_bitmap_blocks = (total_blocks + (BLOCK_SIZE as u64 * 8) - 1)
-            / (BLOCK_SIZE as u64 * 8);
+        let free_bitmap_blocks =
+            (total_blocks + (BLOCK_SIZE as u64 * 8) - 1) / (BLOCK_SIZE as u64 * 8);
         let data_pool_start = free_bitmap_start + free_bitmap_blocks;
 
         let mut sb = Superblock::zeroed();
@@ -167,7 +167,9 @@ impl JournalEntry {
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        unsafe { core::slice::from_raw_parts(self as *const _ as *const u8, core::mem::size_of::<Self>()) }
+        unsafe {
+            core::slice::from_raw_parts(self as *const _ as *const u8, core::mem::size_of::<Self>())
+        }
     }
 
     pub fn compute_crc(&self) -> u32 {
@@ -177,8 +179,10 @@ impl JournalEntry {
 
     pub fn is_valid(&self) -> bool {
         self.sequence_number > 0
-            && matches!(self.operation, JOURNAL_OP_CREATE | JOURNAL_OP_WRITE
-                        | JOURNAL_OP_DELETE | JOURNAL_OP_RENAME)
+            && matches!(
+                self.operation,
+                JOURNAL_OP_CREATE | JOURNAL_OP_WRITE | JOURNAL_OP_DELETE | JOURNAL_OP_RENAME
+            )
             && self.entry_crc == self.compute_crc()
     }
 }
@@ -187,8 +191,8 @@ impl JournalEntry {
 #[repr(C)]
 pub struct BTreeNodeHeader {
     pub magic: u32,
-    pub level: u16,   // 0 = leaf, >0 = internal
-    pub count: u16,   // number of entries
+    pub level: u16,    // 0 = leaf, >0 = internal
+    pub count: u16,    // number of entries
     pub next_lba: u64, // sibling pointer (0 if none)
 }
 

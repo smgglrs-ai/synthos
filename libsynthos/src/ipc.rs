@@ -5,7 +5,6 @@ use crate::types::{Message, ProcessId, SyscallError};
 
 const MAX_DATA_LEN: usize = 64;
 
-
 /// Send an asynchronous message to a process
 ///
 /// # Arguments
@@ -54,17 +53,7 @@ pub fn receive() -> Result<Message, SyscallError> {
         data: [0; 64],
     };
 
-    let ret = unsafe {
-        invoke(
-            SYS_RECEIVE,
-            &mut msg as *mut Message as u64,
-            0,
-            0,
-            0,
-            0,
-            0,
-        )
-    };
+    let ret = unsafe { invoke(SYS_RECEIVE, &mut msg as *mut Message as u64, 0, 0, 0, 0, 0) };
 
     match SyscallError::from_raw(ret) {
         Some(err) => Err(err),
@@ -211,7 +200,7 @@ mod verification {
         let low = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
         let high = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]);
 
-        assert_eq!(low, 0x44332211);   // Little-endian
+        assert_eq!(low, 0x44332211); // Little-endian
         assert_eq!(high, 0x88776655);
     }
 

@@ -152,7 +152,13 @@ impl Graph {
     /// including cycles. Processing also stops when a node returns
     /// [`EDGE_DROP`] or selects an unwired edge — the caller observes
     /// the effect through `meta` and the node set's own state.
-    pub fn run<N: NodeSet>(&self, ns: &mut N, entry: NodeId, pkt: &mut [u8], meta: &mut PacketMeta) {
+    pub fn run<N: NodeSet>(
+        &self,
+        ns: &mut N,
+        entry: NodeId,
+        pkt: &mut [u8],
+        meta: &mut PacketMeta,
+    ) {
         let mut current = entry;
         let mut hops = 0u8;
 
@@ -218,7 +224,10 @@ mod verification {
     fn verify_graph_terminates() {
         let mut g = Graph::new();
         let (a, _b, _c) = wire_three(&mut g);
-        let mut ns = TestSet { mode: 1, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 1,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, a, &mut pkt, &mut meta);
@@ -229,7 +238,10 @@ mod verification {
     fn verify_drop_edge_stops() {
         let mut g = Graph::new();
         let (a, b, _c) = wire_three(&mut g);
-        let mut ns = TestSet { mode: 0, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 0,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, a, &mut pkt, &mut meta);
@@ -243,7 +255,10 @@ mod verification {
         let mut g = Graph::new();
         let a = g.add_node();
         // Edge 2 is in range but not wired — should stop after one dispatch
-        let mut ns = TestSet { mode: 3, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 3,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, a, &mut pkt, &mut meta);
@@ -254,7 +269,10 @@ mod verification {
     fn verify_out_of_range_edge_stops() {
         let mut g = Graph::new();
         let a = g.add_node();
-        let mut ns = TestSet { mode: 2, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 2,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, a, &mut pkt, &mut meta);
@@ -270,7 +288,10 @@ mod verification {
         // Create a cycle: a→b→a
         g.wire(a, EDGE_PASS, b);
         g.wire(b, EDGE_PASS, a);
-        let mut ns = TestSet { mode: 1, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 1,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, a, &mut pkt, &mut meta);
@@ -291,7 +312,10 @@ mod verification {
     fn verify_entry_beyond_count_stops() {
         let mut g = Graph::new();
         let _a = g.add_node();
-        let mut ns = TestSet { mode: 1, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 1,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         g.run(&mut ns, NodeId(9), &mut pkt, &mut meta);
@@ -302,7 +326,10 @@ mod verification {
     fn verify_meta_preserved_on_drop() {
         let mut g = Graph::new();
         let a = g.add_node();
-        let mut ns = TestSet { mode: 0, dispatches: 0 };
+        let mut ns = TestSet {
+            mode: 0,
+            dispatches: 0,
+        };
         let mut pkt = [0u8; 32];
         let mut meta = PacketMeta::new(32);
         meta.input_port = 7;

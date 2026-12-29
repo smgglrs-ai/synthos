@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, irq};
+use libsynthos::{irq, process};
 
 const TIMER_VECTOR: u8 = 32;
 
@@ -50,5 +50,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[TIMER] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

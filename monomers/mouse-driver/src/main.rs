@@ -7,13 +7,13 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, services, pci, print, irq};
-use libsynthos::virtio::{
-    VirtioDevice, SplitQueue, VRING_DESC_F_WRITE,
-    STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_FEATURES_OK, STATUS_DRIVER_OK,
-};
 use libsynthos::dma::DmaBuffer;
 use libsynthos::input;
+use libsynthos::virtio::{
+    SplitQueue, VirtioDevice, STATUS_ACKNOWLEDGE, STATUS_DRIVER, STATUS_DRIVER_OK,
+    STATUS_FEATURES_OK, VRING_DESC_F_WRITE,
+};
+use libsynthos::{irq, pci, print, process, services};
 
 const VIRTIO_VENDOR: u16 = 0x1AF4;
 const VIRTIO_INPUT_DEVICE: u16 = 0x1052;
@@ -75,21 +75,37 @@ fn flush_event() {
 fn process_event(ev: &VirtioInputEvent) {
     match ev.type_ {
         EV_ABS => match ev.code {
-            ABS_X => unsafe { PENDING_X = ev.value.min(32767) as i16; },
-            ABS_Y => unsafe { PENDING_Y = ev.value.min(32767) as i16; },
+            ABS_X => unsafe {
+                PENDING_X = ev.value.min(32767) as i16;
+            },
+            ABS_Y => unsafe {
+                PENDING_Y = ev.value.min(32767) as i16;
+            },
             _ => {}
         },
         EV_KEY => {
             let pressed = ev.value != 0;
             match ev.code {
                 BTN_LEFT => unsafe {
-                    if pressed { BUTTONS |= 1; } else { BUTTONS &= !1; }
+                    if pressed {
+                        BUTTONS |= 1;
+                    } else {
+                        BUTTONS &= !1;
+                    }
                 },
                 BTN_RIGHT => unsafe {
-                    if pressed { BUTTONS |= 2; } else { BUTTONS &= !2; }
+                    if pressed {
+                        BUTTONS |= 2;
+                    } else {
+                        BUTTONS &= !2;
+                    }
                 },
                 BTN_MIDDLE => unsafe {
-                    if pressed { BUTTONS |= 4; } else { BUTTONS &= !4; }
+                    if pressed {
+                        BUTTONS |= 4;
+                    } else {
+                        BUTTONS &= !4;
+                    }
                 },
                 _ => {}
             }
@@ -198,7 +214,9 @@ pub extern "C" fn _start() -> ! {
 
     match input::InputDevice::register(input::INPUT_TYPE_MOUSE) {
         Ok(d) => {
-            unsafe { INPUT_DEV = Some(d); }
+            unsafe {
+                INPUT_DEV = Some(d);
+            }
             print::str(b"[MOUSE] Registered with input-router\n");
         }
         Err(_) => {
@@ -244,5 +262,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"[MOUSE] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

@@ -101,8 +101,14 @@ pub extern "C" fn _start() -> ! {
                     continue;
                 }
                 let new_pid = u64::from_le_bytes([
-                    msg.data[1], msg.data[2], msg.data[3], msg.data[4],
-                    msg.data[5], msg.data[6], msg.data[7], msg.data[8],
+                    msg.data[1],
+                    msg.data[2],
+                    msg.data[3],
+                    msg.data[4],
+                    msg.data[5],
+                    msg.data[6],
+                    msg.data[7],
+                    msg.data[8],
                 ]);
 
                 // Freeze state HERE: the counter value in this reply

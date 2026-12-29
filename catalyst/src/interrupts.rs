@@ -4,9 +4,9 @@
 //! Manages hardware interrupts and provides the foundation for
 //! preemptive multitasking and device communication.
 
-use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
-use pic8259::ChainedPics;
 use pc_keyboard::{layouts, PS2Keyboard, ScancodeSet1};
+use pic8259::ChainedPics;
+use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame};
 // use crate::{print, println};  // Temporarily disabled
 
 /// Primary and secondary PIC offsets
@@ -33,13 +33,15 @@ impl InterruptIndex {
 
 /// IDT storage location in BSS section
 /// IDT storage using proper static (no relocations needed - const-initialized)
-static IDT: spin::Mutex<InterruptDescriptorTable> = spin::Mutex::new(InterruptDescriptorTable::new());
+static IDT: spin::Mutex<InterruptDescriptorTable> =
+    spin::Mutex::new(InterruptDescriptorTable::new());
 
 /// PICS storage using proper static (const-initialized, placed wherever linker chooses)
 static PICS: spin::Mutex<Option<ChainedPics>> = spin::Mutex::new(None);
 
 /// Keyboard state storage (const-initialized as None, initialized on first interrupt)
-static KEYBOARD_STATE: spin::Mutex<Option<PS2Keyboard<layouts::Us104Key, ScancodeSet1>>> = spin::Mutex::new(None);
+static KEYBOARD_STATE: spin::Mutex<Option<PS2Keyboard<layouts::Us104Key, ScancodeSet1>>> =
+    spin::Mutex::new(None);
 
 /// APIC virtual address storage (set during initialization, used by interrupt handler)
 static APIC_VIRT_ADDR: spin::Mutex<Option<usize>> = spin::Mutex::new(None);
@@ -79,7 +81,10 @@ static IRQ_FORWARDS: [IrqForwardEntry; MAX_IRQ_FORWARDS] = {
     [INIT; MAX_IRQ_FORWARDS]
 };
 
-pub fn register_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) -> Result<(), &'static str> {
+pub fn register_irq_forward(
+    vector: u8,
+    pid: catalyst_verified::ProcessId,
+) -> Result<(), &'static str> {
     for entry in &IRQ_FORWARDS {
         if !entry.active.load(Ordering::Relaxed) {
             entry.vector.store(vector, Ordering::Relaxed);
@@ -116,9 +121,7 @@ pub fn ack_irq_forward(vector: u8, pid: catalyst_verified::ProcessId) {
 fn notify_irq_forward(vector: u8) {
     let mut any_pending = false;
     for entry in &IRQ_FORWARDS {
-        if entry.active.load(Ordering::Relaxed)
-            && entry.vector.load(Ordering::Relaxed) == vector
-        {
+        if entry.active.load(Ordering::Relaxed) && entry.vector.load(Ordering::Relaxed) == vector {
             entry.pending_count.fetch_add(1, Ordering::Relaxed);
             entry.wakeup_pending.store(true, Ordering::Release);
             any_pending = true;
@@ -292,8 +295,7 @@ pub fn idt_ready() -> bool {
     IDT_READY.load(core::sync::atomic::Ordering::Acquire)
 }
 
-static IDT_READY: core::sync::atomic::AtomicBool =
-    core::sync::atomic::AtomicBool::new(false);
+static IDT_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// Populate and load THIS image's IDT (SYNTHOS-086 slice (c2c):
 /// extracted from init() so a rotated cell running a patched
@@ -305,17 +307,22 @@ pub fn setup_idt() {
 
         // Set up exception handlers (critical for post-UEFI operation)
         unsafe {
-            idt.page_fault.set_handler_fn(page_fault_handler).set_stack_index(0);
+            idt.page_fault
+                .set_handler_fn(page_fault_handler)
+                .set_stack_index(0);
         }
         idt.breakpoint.set_handler_fn(breakpoint_handler);
         unsafe {
-            idt.double_fault.set_handler_fn(double_fault_handler).set_stack_index(0);
+            idt.double_fault
+                .set_handler_fn(double_fault_handler)
+                .set_stack_index(0);
         }
-        idt.general_protection_fault.set_handler_fn(general_protection_fault_handler);
+        idt.general_protection_fault
+            .set_handler_fn(general_protection_fault_handler);
         unsafe {
-            idt[InterruptIndex::Timer.as_u8()].set_handler_addr(
-                x86_64::VirtAddr::new(timer_interrupt_trampoline as *const () as u64)
-            );
+            idt[InterruptIndex::Timer.as_u8()].set_handler_addr(x86_64::VirtAddr::new(
+                timer_interrupt_trampoline as *const () as u64,
+            ));
         }
         idt[InterruptIndex::Keyboard.as_u8()].set_handler_fn(keyboard_interrupt_handler);
 
@@ -409,7 +416,11 @@ pub fn init() {
             crate::kprint::print_str("  APIC enabled: ");
             crate::kprint::print_str(if apic_enabled { "yes" } else { "NO" });
             crate::kprint::print_str(", x2APIC: ");
-            crate::kprint::print_str(if x2apic_enabled { "YES (MSR mode)" } else { "no (MMIO mode)" });
+            crate::kprint::print_str(if x2apic_enabled {
+                "YES (MSR mode)"
+            } else {
+                "no (MMIO mode)"
+            });
             crate::kprint::print_str(", BSP: ");
             crate::kprint::print_str(if _is_bsp { "yes" } else { "no" });
             crate::kprint::print_str("\n\r");
@@ -426,13 +437,15 @@ pub fn init() {
         }
 
         // Map APIC physical address to a kernel virtual page
-        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+        use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
         use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
 
         // Use 0xFD000 in PD0[0] (shared across all processes' page tables)
         const APIC_VIRTUAL_BASE: u64 = 0xFD000;
-        let apic_virt_page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
-        let apic_phys_frame = PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
+        let apic_virt_page =
+            Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
+        let apic_phys_frame =
+            PhysFrame::<Size4KiB>::containing_address(X86PhysAddr::new(apic_phys_addr as u64));
 
         // MMIO flags: PRESENT, WRITABLE, NO_EXECUTE, NO_CACHE, WRITE_THROUGH
         let flags = PageTableFlags::PRESENT
@@ -446,7 +459,8 @@ pub fn init() {
         match crate::paging::map_page(apic_virt_page, apic_phys_frame, flags, &mut allocator) {
             Ok(()) => {
                 log_debug!("  APIC mapped: virt=0x500000 -> phys=");
-                #[cfg(feature = "debug-log")] crate::kprint::print_hex(apic_phys_addr as u64);
+                #[cfg(feature = "debug-log")]
+                crate::kprint::print_hex(apic_phys_addr as u64);
                 log_debug!("\n\r");
             }
             Err(_) => {
@@ -457,7 +471,7 @@ pub fn init() {
         let virt_base = APIC_VIRTUAL_BASE as usize;
 
         // Configure APIC timer using virtual address
-        const APIC_TPR: usize = 0x080;          // Task Priority Register
+        const APIC_TPR: usize = 0x080; // Task Priority Register
         const APIC_SPURIOUS_REG: usize = 0x0F0;
         const APIC_LVT_TIMER: usize = 0x320;
         const APIC_TIMER_DIV: usize = 0x3E0;
@@ -477,7 +491,7 @@ pub fn init() {
         let lvt_timer_ptr = (virt_base + APIC_LVT_TIMER) as *mut u32;
         let timer_vector = PIC_1_OFFSET as u32;
         let timer_mode_periodic = 1u32 << 17;
-        let timer_masked = 1u32 << 16;  // Mask initially
+        let timer_masked = 1u32 << 16; // Mask initially
         let lvt_value = timer_vector | timer_mode_periodic | timer_masked;
         core::ptr::write_volatile(lvt_timer_ptr, lvt_value);
 
@@ -509,13 +523,19 @@ pub fn init() {
             let timer_current_ptr = (virt_base + APIC_TIMER_CURRENT) as *mut u32;
             let count1 = core::ptr::read_volatile(timer_current_ptr);
             // Small delay
-            for _ in 0..1000 { core::hint::spin_loop(); }
+            for _ in 0..1000 {
+                core::hint::spin_loop();
+            }
             let count2 = core::ptr::read_volatile(timer_current_ptr);
             crate::kprint::print_str("  Timer count: ");
             crate::kprint::print_hex(count1 as u64);
             crate::kprint::print_str(" -> ");
             crate::kprint::print_hex(count2 as u64);
-            crate::kprint::print_str(if count1 != count2 { " (COUNTING)\n\r" } else { " (NOT COUNTING!)\n\r" });
+            crate::kprint::print_str(if count1 != count2 {
+                " (COUNTING)\n\r"
+            } else {
+                " (NOT COUNTING!)\n\r"
+            });
 
             crate::kprint::print_str("  Timer: vector=");
             crate::kprint::print_hex(timer_vector as u64);
@@ -536,12 +556,12 @@ pub fn init() {
     log_debug!("About to unmask PIC IRQs...\n\r");
     unsafe {
         use x86_64::instructions::port::Port;
-        let mut pic1_data: Port<u8> = Port::new(0x21);  // PIC1 IMR (Interrupt Mask Register)
+        let mut pic1_data: Port<u8> = Port::new(0x21); // PIC1 IMR (Interrupt Mask Register)
         let current_mask = pic1_data.read();
 
         log_debug_val!("  Current PIC1 mask: ", hex current_mask as u64);
 
-        let new_mask = current_mask & 0xFE;  // Clear bit 1 only (enable IRQ1=keyboard, keep IRQ0=timer masked)
+        let new_mask = current_mask & 0xFE; // Clear bit 1 only (enable IRQ1=keyboard, keep IRQ0=timer masked)
         pic1_data.write(new_mask);
 
         log_debug_val!("  New PIC1 mask: ", hex new_mask as u64);
@@ -560,7 +580,7 @@ pub fn init() {
         const APIC_LVT_TIMER: usize = 0x320;
         let lvt_timer_ptr = (apic_virt_addr + APIC_LVT_TIMER) as *mut u32;
         let current_lvt = core::ptr::read_volatile(lvt_timer_ptr);
-        let unmasked_lvt = current_lvt & !(1u32 << 16);  // Clear bit 16 to unmask
+        let unmasked_lvt = current_lvt & !(1u32 << 16); // Clear bit 16 to unmask
         core::ptr::write_volatile(lvt_timer_ptr, unmasked_lvt);
 
         log_debug_val!("APIC timer unmasked: ", hex unmasked_lvt as u64);
@@ -586,13 +606,22 @@ extern "x86-interrupt" fn page_fault_handler(
 
     #[cfg(feature = "debug-log")]
     {
-        let cur = crate::scheduler::try_current().map(|p| p.as_u64()).unwrap_or(0);
+        let cur = crate::scheduler::try_current()
+            .map(|p| p.as_u64())
+            .unwrap_or(0);
         let cr3: u64;
-        unsafe { core::arch::asm!("mov {}, cr3", out(reg) cr3); }
+        unsafe {
+            core::arch::asm!("mov {}, cr3", out(reg) cr3);
+        }
         let _ = &_error_code;
-        crate::serial_println!("[DBG]PGFLT cpu={} pid={} cr3={:#x} rip={:#x} err={:#x}",
-            crate::per_cpu::current_cpu_id(), cur, cr3,
-            stack_frame.instruction_pointer.as_u64(), _error_code.bits());
+        crate::serial_println!(
+            "[DBG]PGFLT cpu={} pid={} cr3={:#x} rip={:#x} err={:#x}",
+            crate::per_cpu::current_cpu_id(),
+            cur,
+            cr3,
+            stack_frame.instruction_pointer.as_u64(),
+            _error_code.bits()
+        );
     }
 
     use x86_64::registers::control::Cr2;
@@ -716,9 +745,7 @@ fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate:
     // page, remap a fresh zeroed frame (silent data loss), and double-
     // count mapped_pages toward the VMA cap — eventually killing the
     // process. Just resume instead.
-    if unsafe {
-        crate::paging::translate_current_cr3(page.start_address()).is_some()
-    } {
+    if unsafe { crate::paging::translate_current_cr3(page.start_address()).is_some() } {
         log_debug!("Demand-paged page already mapped\n\r");
         return true;
     }
@@ -735,18 +762,18 @@ fn demand_page(pid: catalyst_verified::ProcessId, fault_addr: u64, _vma: &crate:
         core::ptr::write_bytes(frame_ptr, 0, 4096);
     }
 
-    let frame = PhysFrame::<Size4KiB>::containing_address(
-        x86_64::PhysAddr::new(phys.as_usize() as u64)
-    );
+    let frame =
+        PhysFrame::<Size4KiB>::containing_address(x86_64::PhysAddr::new(phys.as_usize() as u64));
 
-    let flags = PageTableFlags::PRESENT
-        | PageTableFlags::WRITABLE
-        | PageTableFlags::USER_ACCESSIBLE;
+    let flags =
+        PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE;
 
     // Map into the current process's page tables (CR3 is already the process's)
     let result = unsafe {
         crate::paging::map_page_current_cr3(
-            page, frame, flags,
+            page,
+            frame,
+            flags,
             &mut crate::paging::CatalystFrameAllocator,
         )
     };
@@ -873,9 +900,9 @@ extern "x86-interrupt" fn double_fault_handler(
 unsafe fn init_pit(frequency_hz: u32) {
     use x86_64::instructions::port::Port;
 
-    const PIT_FREQUENCY: u32 = 1193182;  // Base PIT frequency in Hz
-    const PIT_CHANNEL0: u16 = 0x40;      // Channel 0 data port (system timer)
-    const PIT_COMMAND: u16 = 0x43;       // Mode/Command register
+    const PIT_FREQUENCY: u32 = 1193182; // Base PIT frequency in Hz
+    const PIT_CHANNEL0: u16 = 0x40; // Channel 0 data port (system timer)
+    const PIT_COMMAND: u16 = 0x43; // Mode/Command register
 
     // Calculate divisor for desired frequency
     // Clamp to valid range (minimum 19 Hz, maximum base frequency)
@@ -886,7 +913,7 @@ unsafe fn init_pit(frequency_hz: u32) {
     // Bit 5-4: Access mode (11 = lobyte/hibyte)
     // Bit 3-1: Operating mode (010 = rate generator, repeating)
     // Bit 0: BCD mode (0 = binary)
-    let command: u8 = 0b00110100;  // 0x34 (rate generator mode)
+    let command: u8 = 0b00110100; // 0x34 (rate generator mode)
 
     let mut cmd_port: Port<u8> = Port::new(PIT_COMMAND);
     let mut data_port: Port<u8> = Port::new(PIT_CHANNEL0);
@@ -1009,7 +1036,7 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
         && crate::scheduler::has_ready_processes()
         && !crate::per_cpu::is_preempt_disabled()
     {
-        use crate::scheduler::{ProcessContext, update_context, current};
+        use crate::scheduler::{current, update_context, ProcessContext};
         use catalyst_verified::{SchedulerDecision, VirtAddr};
 
         let old_pid = current();
@@ -1067,12 +1094,12 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
         if crate::acpi::cpu_count() > 1 {
             crate::scheduler::preempt_to_idle();
         } else {
-            use crate::scheduler::{yield_current, schedule, perform_context_switch};
+            use crate::scheduler::{perform_context_switch, schedule, yield_current};
             yield_current();
             match schedule() {
-                SchedulerDecision::SwitchTo(next_pid) => {
-                    unsafe { perform_context_switch(None, next_pid) }
-                }
+                SchedulerDecision::SwitchTo(next_pid) => unsafe {
+                    perform_context_switch(None, next_pid)
+                },
                 _ => {} // fall through to the trampoline's IRET
             }
         }
@@ -1103,7 +1130,11 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
 
         // Lazy initialization on first interrupt
         if keyboard_state.is_none() {
-            *keyboard_state = Some(PS2Keyboard::new(ScancodeSet1::new(), layouts::Us104Key, HandleControl::Ignore));
+            *keyboard_state = Some(PS2Keyboard::new(
+                ScancodeSet1::new(),
+                layouts::Us104Key,
+                HandleControl::Ignore,
+            ));
         }
 
         if let Some(ref mut keyboard) = *keyboard_state {
@@ -1112,10 +1143,10 @@ extern "x86-interrupt" fn keyboard_interrupt_handler(_stack_frame: InterruptStac
                     match key {
                         DecodedKey::Unicode(_character) => {
                             // print!("{}", character);  // Temporarily disabled
-                        },
+                        }
                         DecodedKey::RawKey(_key) => {
                             // print!("{:?}", key);  // Temporarily disabled
-                        },
+                        }
                     }
                 }
             }
@@ -1181,10 +1212,7 @@ pub fn send_tlb_shootdown() {
     unsafe {
         let icr_low_ptr = (apic_virt + 0x300) as *mut u32;
         // IPI to all-excluding-self, fixed delivery, vector = TLB_SHOOTDOWN_VECTOR
-        core::ptr::write_volatile(
-            icr_low_ptr,
-            0x000C_0000 | (TLB_SHOOTDOWN_VECTOR as u32),
-        );
+        core::ptr::write_volatile(icr_low_ptr, 0x000C_0000 | (TLB_SHOOTDOWN_VECTOR as u32));
         // Wait for delivery
         for _ in 0..10000 {
             if core::ptr::read_volatile(icr_low_ptr as *const u32) & (1 << 12) == 0 {
@@ -1229,15 +1257,14 @@ pub fn ensure_apic_mapped() {
     const APIC_VIRTUAL_BASE: u64 = 0xFD000;
     // Already mapped (e.g. the staged PML4 pre-maps it)? Then
     // just record. (translate_addr walks the CURRENT CR3.)
-    let already = crate::paging::translate_addr(catalyst_verified::VirtAddr::new(
-        APIC_VIRTUAL_BASE as usize,
-    ))
-    .ok()
-    .map(|p| p.as_usize() == apic_phys_addr)
-    .unwrap_or(false);
+    let already =
+        crate::paging::translate_addr(catalyst_verified::VirtAddr::new(APIC_VIRTUAL_BASE as usize))
+            .ok()
+            .map(|p| p.as_usize() == apic_phys_addr)
+            .unwrap_or(false);
 
     if !already {
-        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
+        use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
         use x86_64::{PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr};
         let apic_virt_page =
             Page::<Size4KiB>::containing_address(X86VirtAddr::new(APIC_VIRTUAL_BASE));
@@ -1262,7 +1289,9 @@ pub fn ensure_apic_mapped() {
             if crate::paging::map_page(apic_virt_page, apic_phys_frame, flags, &mut allocator)
                 .is_err()
             {
-                log_debug!("  APIC remap unavailable in ensure_apic_mapped (staged mapping assumed)\n\r");
+                log_debug!(
+                    "  APIC remap unavailable in ensure_apic_mapped (staged mapping assumed)\n\r"
+                );
             }
         }
     }
@@ -1461,8 +1490,8 @@ mod kani_verification {
         assert_eq!(PIC_2_OFFSET, PIC_1_OFFSET + 8);
 
         // Prove: Both PICs fit in 8-bit interrupt vector space
-        assert!(PIC_1_OFFSET + 7 <= 255);  // PIC_1 IRQs 0-7
-        assert!(PIC_2_OFFSET + 7 <= 255);  // PIC_2 IRQs 0-7
+        assert!(PIC_1_OFFSET + 7 <= 255); // PIC_1 IRQs 0-7
+        assert!(PIC_2_OFFSET + 7 <= 255); // PIC_2 IRQs 0-7
     }
 
     /// Verify: Hex printing doesn't cause out-of-bounds access
@@ -1536,7 +1565,7 @@ mod kani_verification {
         let vector: u8 = kani::any();
 
         // Property: All u8 values are valid interrupt vectors
-        assert!(vector <= 255);  // Tautological but documents the range
+        assert!(vector <= 255); // Tautological but documents the range
 
         // Property: Exception vectors are in range 0-31
         if vector < 32 {
@@ -1601,18 +1630,18 @@ mod kani_verification {
     /// Hardware constraint: minimum frequency ≈ 18.2 Hz (1193182 / 65535)
     #[kani::proof]
     fn verify_timer_frequency_bounds() {
-        const PIT_FREQUENCY: u32 = 1193182;  // Hz
-        const MIN_FREQUENCY: u32 = 19;  // Hz (to ensure divisor <= 65535)
+        const PIT_FREQUENCY: u32 = 1193182; // Hz
+        const MIN_FREQUENCY: u32 = 19; // Hz (to ensure divisor <= 65535)
 
         // Target frequency in Hz (must be >= MIN_FREQUENCY for 16-bit PIT counter)
         let target_hz: u32 = kani::any();
-        kani::assume(target_hz >= MIN_FREQUENCY);  // Hardware constraint
-        kani::assume(target_hz <= 1000);  // Reasonable upper bound
+        kani::assume(target_hz >= MIN_FREQUENCY); // Hardware constraint
+        kani::assume(target_hz <= 1000); // Reasonable upper bound
 
         // Property: Divisor calculation doesn't overflow and fits in 16-bit counter
         let divisor = PIT_FREQUENCY / target_hz;
         assert!(divisor > 0);
-        assert!(divisor <= 65535);  // 16-bit PIT counter limit
+        assert!(divisor <= 65535); // 16-bit PIT counter limit
     }
 
     // ============================================================================
@@ -1656,12 +1685,12 @@ mod kani_verification {
         // (SYNTHOS-080 slice (n) harness fix: the timer ISR is now a
         // naked trampoline + inner handler; the cast target is the
         // inner handler's signature)
-        let _timer_inner = super::timer_interrupt_inner as
-            extern "C" fn(&super::SavedRegs, &x86_64::structures::idt::InterruptStackFrame);
+        let _timer_inner = super::timer_interrupt_inner
+            as extern "C" fn(&super::SavedRegs, &x86_64::structures::idt::InterruptStackFrame);
 
         // Verify that keyboard interrupt handler exists and compiles
-        let _keyboard_handler = super::keyboard_interrupt_handler as
-            extern "x86-interrupt" fn(x86_64::structures::idt::InterruptStackFrame);
+        let _keyboard_handler = super::keyboard_interrupt_handler
+            as extern "x86-interrupt" fn(x86_64::structures::idt::InterruptStackFrame);
 
         // Property: Handler function pointers are non-null
         assert!(_timer_inner as usize != 0);
@@ -2039,8 +2068,8 @@ mod kani_verification {
     fn verify_page_fault_handler_exists() {
         use x86_64::structures::idt::{InterruptStackFrame, PageFaultErrorCode};
 
-        let _fn_ptr = super::page_fault_handler as
-            extern "x86-interrupt" fn(InterruptStackFrame, PageFaultErrorCode);
+        let _fn_ptr = super::page_fault_handler
+            as extern "x86-interrupt" fn(InterruptStackFrame, PageFaultErrorCode);
 
         // Property: Function pointer is non-null
         assert!(_fn_ptr as usize != 0);
@@ -2051,8 +2080,7 @@ mod kani_verification {
     fn verify_breakpoint_handler_exists() {
         use x86_64::structures::idt::InterruptStackFrame;
 
-        let _fn_ptr = super::breakpoint_handler as
-            extern "x86-interrupt" fn(InterruptStackFrame);
+        let _fn_ptr = super::breakpoint_handler as extern "x86-interrupt" fn(InterruptStackFrame);
 
         // Property: Function pointer is non-null
         assert!(_fn_ptr as usize != 0);

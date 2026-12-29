@@ -48,7 +48,7 @@ mod backend {
 
     pub mod cpu {
         //! CPU backend — pure safe Rust, verified kernels only.
-        use catalyst_verified::operators_i8::{Int8Mat, Int32Mat, i8_matmul};
+        use catalyst_verified::operators_i8::{i8_matmul, Int32Mat, Int8Mat};
 
         /// Safe typed signature every backend must expose:
         /// 2x2 int8 matrix product with i32 accumulation.
@@ -81,8 +81,8 @@ mod backend {
     }
 }
 
-use libsynthos::{process, ipc, services};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, process, services};
 
 const CMD_I8_MATMUL: u8 = 1;
 const CMD_CONT: u8 = 2;
@@ -188,5 +188,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[ACCEL] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

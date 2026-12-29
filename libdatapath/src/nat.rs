@@ -280,8 +280,7 @@ impl NaptTable {
     pub fn allocate_port(&mut self, flows: &FlowTable, external_ip: [u8; 4]) -> Option<u16> {
         let mut i: u16 = 0;
         while i < EPHEMERAL_PORTS {
-            let offset =
-                ((self.next_port as u32 + i as u32) % EPHEMERAL_PORTS as u32) as u16;
+            let offset = ((self.next_port as u32 + i as u32) % EPHEMERAL_PORTS as u32) as u16;
             let port = EPHEMERAL_BASE + offset;
             if !flows.translated_port_in_use(external_ip, port) {
                 self.next_port = (offset + 1) % EPHEMERAL_PORTS;
@@ -307,12 +306,7 @@ pub enum NaptDirection {
 /// Returns false for non-TCP/UDP, fragments, truncated headers, and
 /// frames whose total length disagrees with the buffer. On success the
 /// IPv4 header and L4 checksums are consistent with the new fields.
-pub fn translate(
-    pkt: &mut [u8],
-    direction: NaptDirection,
-    new_ip: [u8; 4],
-    new_port: u16,
-) -> bool {
+pub fn translate(pkt: &mut [u8], direction: NaptDirection, new_ip: [u8; 4], new_port: u16) -> bool {
     let (l4, l4_len, protocol) = match l4_segment(pkt) {
         Some(v) => v,
         None => return false,
@@ -338,7 +332,12 @@ pub fn translate(
         return false;
     }
 
-    let old_ip = [pkt[ip_off], pkt[ip_off + 1], pkt[ip_off + 2], pkt[ip_off + 3]];
+    let old_ip = [
+        pkt[ip_off],
+        pkt[ip_off + 1],
+        pkt[ip_off + 2],
+        pkt[ip_off + 3],
+    ];
     let old_port = ((pkt[port_off] as u16) << 8) | pkt[port_off + 1] as u16;
 
     // Update the L4 checksum before rewriting the fields it covers.
@@ -812,7 +811,12 @@ mod verification {
     fn verify_napt_outbound_translates() {
         let mut frame = make_tcp_frame(INT_IP, REMOTE_IP, 40000, 80);
         assert!(tcp_checksum_valid(&frame));
-        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(translate(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         assert!(frame[26..30] == EXT_IP);
         // 49152 = 0xC000
         assert!(frame[34] == 0xC0 && frame[35] == 0x00);
@@ -842,7 +846,12 @@ mod verification {
         let mut frame = make_udp_frame(INT_IP, REMOTE_IP, 40000, 53);
         let before = udp_checksum(&frame);
         assert!(before == ((frame[40] as u16) << 8 | frame[41] as u16));
-        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(translate(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         assert!(frame[26..30] == EXT_IP);
         assert!(frame[34] == 0xC0 && frame[35] == 0x00);
         assert!(ipv4::verify_checksum(&frame));
@@ -856,7 +865,12 @@ mod verification {
         let mut frame = make_udp_frame(INT_IP, REMOTE_IP, 40000, 53);
         frame[40] = 0;
         frame[41] = 0;
-        assert!(translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(translate(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         // "No checksum" stays "no checksum".
         assert!(frame[40] == 0 && frame[41] == 0);
         assert!(ipv4::verify_checksum(&frame));
@@ -917,7 +931,12 @@ mod verification {
     fn verify_napt_icmp_outbound_translates() {
         let mut frame = make_icmp_echo_frame(INT_IP, REMOTE_IP, 8, 0x1234, 7);
         assert!(icmp_checksum_valid(&frame));
-        assert!(translate_icmp(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(translate_icmp(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         assert!(frame[26..30] == EXT_IP);
         // Identifier 49152 = 0xC000; type/code/sequence unchanged.
         assert!(frame[38] == 0xC0 && frame[39] == 0x00);
@@ -933,7 +952,12 @@ mod verification {
         // Reply from the remote host to the translated identifier.
         let mut frame = make_icmp_echo_frame(REMOTE_IP, EXT_IP, 0, 49152, 7);
         assert!(icmp_checksum_valid(&frame));
-        assert!(translate_icmp(&mut frame, NaptDirection::Inbound, INT_IP, 0x1234));
+        assert!(translate_icmp(
+            &mut frame,
+            NaptDirection::Inbound,
+            INT_IP,
+            0x1234
+        ));
         assert!(frame[30..34] == INT_IP);
         assert!(frame[38] == 0x12 && frame[39] == 0x34);
         assert!(frame[34] == 0 && frame[35] == 0);
@@ -946,7 +970,12 @@ mod verification {
         let mut frame = make_icmp_echo_frame(INT_IP, REMOTE_IP, 8, 0x1234, 7);
         frame[34] = 3; // destination unreachable
         let saved = frame;
-        assert!(!translate_icmp(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(!translate_icmp(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         assert!(frame == saved);
     }
 
@@ -955,7 +984,12 @@ mod verification {
         let mut frame = make_tcp_frame(INT_IP, REMOTE_IP, 40000, 80);
         frame[20] = 0x20; // MF set
         let saved = frame;
-        assert!(!translate(&mut frame, NaptDirection::Outbound, EXT_IP, 49152));
+        assert!(!translate(
+            &mut frame,
+            NaptDirection::Outbound,
+            EXT_IP,
+            49152
+        ));
         assert!(frame == saved);
     }
 
@@ -1074,7 +1108,11 @@ mod verification {
 
     /// One's-complement has two zeros; normalize for comparison.
     fn norm(c: u16) -> u16 {
-        if c == 0xFFFF { 0 } else { c }
+        if c == 0xFFFF {
+            0
+        } else {
+            c
+        }
     }
 
     #[kani::proof]

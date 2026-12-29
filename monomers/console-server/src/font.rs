@@ -1,7 +1,7 @@
-use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
-use crate::grid::{Grid, Cell};
 use crate::color::Rgb;
+use crate::grid::{Cell, Grid};
 use crate::render_target::RenderTarget;
+use noto_sans_mono_bitmap::{get_raster, get_raster_width, FontWeight, RasterHeight};
 
 const RASTER_HEIGHT: RasterHeight = RasterHeight::Size16;
 const FONT_WEIGHT: FontWeight = FontWeight::Regular;
@@ -15,7 +15,10 @@ impl FontRenderer {
     pub fn new() -> Self {
         let glyph_width = get_raster_width(FONT_WEIGHT, RASTER_HEIGHT);
         let glyph_height = RASTER_HEIGHT.val();
-        Self { glyph_width, glyph_height }
+        Self {
+            glyph_width,
+            glyph_height,
+        }
     }
 
     pub fn glyph_width(&self) -> usize {
@@ -46,8 +49,7 @@ impl FontRenderer {
         if cell.underline {
             let uy = py + self.glyph_height - 1;
             for gx in 0..self.glyph_width {
-                target.put_pixel((px + gx) as u32, uy as u32,
-                    cell.fg.r, cell.fg.g, cell.fg.b);
+                target.put_pixel((px + gx) as u32, uy as u32, cell.fg.r, cell.fg.g, cell.fg.b);
             }
         }
     }
@@ -57,18 +59,27 @@ impl FontRenderer {
         let py = row * self.glyph_height;
         let cursor_y = py + self.glyph_height - 2;
         for gx in 0..self.glyph_width {
-            target.put_pixel((px + gx) as u32, cursor_y as u32,
-                cell.fg.r, cell.fg.g, cell.fg.b);
-            target.put_pixel((px + gx) as u32, (cursor_y + 1) as u32,
-                cell.fg.r, cell.fg.g, cell.fg.b);
+            target.put_pixel(
+                (px + gx) as u32,
+                cursor_y as u32,
+                cell.fg.r,
+                cell.fg.g,
+                cell.fg.b,
+            );
+            target.put_pixel(
+                (px + gx) as u32,
+                (cursor_y + 1) as u32,
+                cell.fg.r,
+                cell.fg.g,
+                cell.fg.b,
+            );
         }
     }
 
     fn render_blank(&self, target: &RenderTarget, px: usize, py: usize, bg: Rgb) {
         for gy in 0..self.glyph_height {
             for gx in 0..self.glyph_width {
-                target.put_pixel((px + gx) as u32, (py + gy) as u32,
-                    bg.r, bg.g, bg.b);
+                target.put_pixel((px + gx) as u32, (py + gy) as u32, bg.r, bg.g, bg.b);
             }
         }
     }

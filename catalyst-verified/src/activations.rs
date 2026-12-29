@@ -46,8 +46,7 @@ const INV_LN2: f32 = 1.442_695;
 ///   exponent-field bits (n + 127 in [11, 254] — always valid)
 ///
 /// exp(0) is EXACTLY 1.0 (n=0, r=0, P(0)=1, 2^0=1).
-pub fn exp_f32(x: f32) -> f32
-{
+pub fn exp_f32(x: f32) -> f32 {
     if x > 88.0 {
         return 33_000_000_000_000_000_000_000_000_000_000_000.0; // ~3.3e37 < f32::MAX
     }
@@ -56,15 +55,18 @@ pub fn exp_f32(x: f32) -> f32
     }
     // n = round(x / ln2): core-safe round-half-away-from-zero
     let t = x * INV_LN2;
-    let n = if t >= 0.0 { (t + 0.5) as i32 } else { (t - 0.5) as i32 };
+    let n = if t >= 0.0 {
+        (t + 0.5) as i32
+    } else {
+        (t - 0.5) as i32
+    };
     // Range reduction: |r| <= ln2/2 (+ constant rounding slack)
     let r = x - n as f32 * LN2;
     // Degree-6 Taylor in Horner form: 1 + r + r^2/2 + ... + r^6/720
-    let poly = 1.0 + r * (1.0 + r * (1.0 / 2.0
-        + r * (1.0 / 6.0
-        + r * (1.0 / 24.0
-        + r * (1.0 / 120.0
-        + r * (1.0 / 720.0))))));
+    let poly = 1.0
+        + r * (1.0
+            + r * (1.0 / 2.0
+                + r * (1.0 / 6.0 + r * (1.0 / 24.0 + r * (1.0 / 120.0 + r * (1.0 / 720.0))))));
     // 2^n via the exponent field. Range analysis: x >= -80 gives
     // n >= -116, x <= 88 gives n <= 127, so n + 127 in [11, 254].
     // Defensive: a future range change must not wrap the field.
@@ -87,8 +89,7 @@ pub fn exp_f32(x: f32) -> f32
 /// positive f32 range used by layernorm. Deterministic — same
 /// input, same output bits — which is what verification wants.
 /// x <= 0 or NaN: returns 0.0 (documented degenerate behavior).
-pub fn inv_sqrt_f32(x: f32) -> f32
-{
+pub fn inv_sqrt_f32(x: f32) -> f32 {
     if !(x > 0.0) {
         return 0.0; // covers <= 0 and NaN
     }
@@ -97,8 +98,7 @@ pub fn inv_sqrt_f32(x: f32) -> f32
     // Newton-Raphson: y_{n+1} = y_n * (1.5 - 0.5*x*y_n^2)
     let half_x = 0.5 * x;
     let mut k = 0usize;
-    while k < 4
-    {
+    while k < 4 {
         y = y * (1.5 - half_x * y * y);
         k += 1;
     }
@@ -114,16 +114,14 @@ pub fn inv_sqrt_f32(x: f32) -> f32
 /// out[0][j] = exp(x[0][j] - max) / Σ exp(x[0][k] - max).
 /// Uses the first `len` columns of row 0. Returns false if the
 /// shapes mismatch or len is 0 / beyond cols.
-pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
-{
+pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool {
     if x.rows() == 0 || out.rows() == 0 || out.cols() < x.cols() || len == 0 || len > x.cols() {
         return false;
     }
     // Max of the row
     let mut max = f32::NEG_INFINITY;
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         let v = x.get(0, j).unwrap_or(f32::NEG_INFINITY);
         if v > max {
             max = v;
@@ -133,8 +131,7 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
     // exp(x - max), summed
     let mut sum = 0.0f32;
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         let e = exp_f32(x.get(0, j).unwrap_or(0.0) - max);
         let _ = out.set(0, j, e);
         sum += e;
@@ -145,8 +142,7 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
         return false;
     }
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         let e = out.get(0, j).unwrap_or(0.0);
         let _ = out.set(0, j, e / sum);
         j += 1;
@@ -161,16 +157,14 @@ pub fn softmax_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
 /// Layernorm the first row (len columns):
 /// out[j] = (x[j] - mean) / sqrt(var + eps), eps = 1e-5.
 /// Constant rows map to 0 (var = 0 guard).
-pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
-{
+pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool {
     if x.rows() == 0 || out.rows() == 0 || out.cols() < x.cols() || len == 0 || len > x.cols() {
         return false;
     }
     // Mean
     let mut sum = 0.0f32;
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         sum += x.get(0, j).unwrap_or(0.0);
         j += 1;
     }
@@ -178,8 +172,7 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
     // Variance
     let mut vsum = 0.0f32;
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         let d = x.get(0, j).unwrap_or(0.0) - mean;
         vsum += d * d;
         j += 1;
@@ -188,8 +181,7 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
     // Constant row: everything maps to 0
     if var <= 1e-12 {
         let mut j = 0usize;
-        while j < len
-        {
+        while j < len {
             let _ = out.set(0, j, 0.0);
             j += 1;
         }
@@ -197,8 +189,7 @@ pub fn layernorm_row(x: &Tensor2, out: &mut Tensor2, len: usize) -> bool
     }
     let inv = inv_sqrt_f32(var + 1e-5);
     let mut j = 0usize;
-    while j < len
-    {
+    while j < len {
         let d = x.get(0, j).unwrap_or(0.0) - mean;
         let _ = out.set(0, j, d * inv);
         j += 1;
@@ -245,9 +236,17 @@ mod verification {
     fn verify_exp_reference_values() {
         // Parallel f32 arrays (Kani 0.67's tuple-array handling is
         // unreliable — pointer and index check false positives)
-        let xs:     [f32; 8] = [1.0, -1.0, 2.0, 0.5, -3.7, 10.0, -10.0, 0.25];
-        let wants:  [f32; 8] = [2.718282, 0.36787945, 7.389056, 1.6487212,
-                                 0.024723527, 22026.465, 4.539993e-5, 1.2840254];
+        let xs: [f32; 8] = [1.0, -1.0, 2.0, 0.5, -3.7, 10.0, -10.0, 0.25];
+        let wants: [f32; 8] = [
+            2.718282,
+            0.36787945,
+            7.389056,
+            1.6487212,
+            0.024723527,
+            22026.465,
+            4.539993e-5,
+            1.2840254,
+        ];
         for i in 0..8 {
             let e = exp_f32(xs[i]);
             let err = (e - wants[i]).abs() / wants[i];
@@ -378,7 +377,7 @@ mod verification {
     #[kani::unwind(8)]
     fn verify_inv_sqrt() {
         // Parallel f32 arrays (see note above)
-        let xs:    [f32; 7] = [1.0, 4.0, 2.0, 0.25, 100.0, 1e-4, 3.7];
+        let xs: [f32; 7] = [1.0, 4.0, 2.0, 0.25, 100.0, 1e-4, 3.7];
         let wants: [f32; 7] = [1.0, 0.5, 0.70710678, 2.0, 0.1, 100.0, 0.51987524];
         for i in 0..7 {
             let y = inv_sqrt_f32(xs[i]);

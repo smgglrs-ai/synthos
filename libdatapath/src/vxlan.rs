@@ -12,9 +12,7 @@
 //! the table lookup after IPIP and the IP input node detects
 //! VXLAN-destined UDP on receive.
 
-use crate::ipv4::{
-    checksum, ethertype, is_fragment, ETHERTYPE_IPV4, ETH_HDR_LEN,
-};
+use crate::ipv4::{checksum, ethertype, is_fragment, ETHERTYPE_IPV4, ETH_HDR_LEN};
 
 /// UDP destination port for VXLAN (RFC 7348 §5).
 pub const VXLAN_PORT: u16 = 4789;

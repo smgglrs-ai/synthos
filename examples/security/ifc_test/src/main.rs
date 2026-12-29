@@ -8,7 +8,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services};
+use libsynthos::{ipc, process, services};
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
@@ -17,12 +17,17 @@ fn print_str(s: &[u8]) {
 fn print_u64(val: u64) {
     let mut buf = [b'0'; 20];
     let mut v = val;
-    if v == 0 { process::debug_print(b"0").ok(); return; }
+    if v == 0 {
+        process::debug_print(b"0").ok();
+        return;
+    }
     let mut i = 19;
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     process::debug_print(&buf[i + 1..]).ok();
@@ -97,7 +102,9 @@ pub extern "C" fn _start() -> ! {
                 }
             }
         }
-        Err(_) => { print_str(b" SKIP\n"); }
+        Err(_) => {
+            print_str(b" SKIP\n");
+        }
     }
 
     print_str(b"\n  IFC Results: ");
@@ -118,5 +125,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print_str(b"[IFC_TEST] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

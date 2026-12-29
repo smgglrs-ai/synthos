@@ -10,9 +10,9 @@ use builtin_macros::*;
 use crate::memory::Permissions;
 
 #[cfg(kani)]
-use crate::memory::{PhysAddr, VirtAddr, PAGE_SIZE};
-#[cfg(kani)]
 use crate::capabilities::MemoryCapability;
+#[cfg(kani)]
+use crate::memory::{PhysAddr, VirtAddr, PAGE_SIZE};
 #[cfg(kani)]
 use crate::types::ProcessId;
 
@@ -256,8 +256,8 @@ proof fn lemma_user_flag_does_not_affect_permissions(flags: u64)
 
 #[cfg(kani)]
 mod verification {
-    use super::*;
     use super::page_table_flags::*;
+    use super::*;
 
     // ========== flags_to_permissions Verification ==========
 
@@ -390,11 +390,8 @@ mod verification {
             10 * PAGE_SIZE
         };
 
-        let region = crate::memory::MemoryRegion::new(
-            PhysAddr::new(cap_base),
-            PAGE_SIZE,
-            Permissions::ALL,
-        );
+        let region =
+            crate::memory::MemoryRegion::new(PhysAddr::new(cap_base), PAGE_SIZE, Permissions::ALL);
 
         let cap = MemoryCapability::new(region, ProcessId::new(1), Permissions::ALL, 1);
 
@@ -444,11 +441,8 @@ mod verification {
         let owner_id: u64 = kani::any();
         let caller_id: u64 = kani::any();
 
-        let region = crate::memory::MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::ALL,
-        );
+        let region =
+            crate::memory::MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::ALL);
 
         let cap = MemoryCapability::new(region, ProcessId::new(owner_id), Permissions::ALL, 1);
 
@@ -475,12 +469,8 @@ mod verification {
             Permissions::from_bits(perms),
         );
 
-        let cap = MemoryCapability::new(
-            region,
-            ProcessId::new(1),
-            Permissions::from_bits(perms),
-            1,
-        );
+        let cap =
+            MemoryCapability::new(region, ProcessId::new(1), Permissions::from_bits(perms), 1);
 
         let allows_write = cap.allows_operation(ProcessId::new(1), Permissions::WRITE);
 
@@ -516,23 +506,18 @@ mod verification {
         );
 
         // Try to derive child
-        if let Some(child_cap) = parent_cap.derive(
-            Permissions::from_bits(child_perms),
-            ProcessId::new(2),
-        ) {
+        if let Some(child_cap) =
+            parent_cap.derive(Permissions::from_bits(child_perms), ProcessId::new(2))
+        {
             // Derivation succeeded -> child perms must be subset of parent
             assert_eq!(child_perms & parent_perms, child_perms);
 
             // Child cannot grant operations parent couldn't grant
             for test_perms in 0..=7u8 {
-                let parent_allows = parent_cap.allows_operation(
-                    ProcessId::new(1),
-                    Permissions::from_bits(test_perms),
-                );
-                let child_allows = child_cap.allows_operation(
-                    ProcessId::new(2),
-                    Permissions::from_bits(test_perms),
-                );
+                let parent_allows = parent_cap
+                    .allows_operation(ProcessId::new(1), Permissions::from_bits(test_perms));
+                let child_allows = child_cap
+                    .allows_operation(ProcessId::new(2), Permissions::from_bits(test_perms));
 
                 if child_allows {
                     // If child allows, parent must also allow (for same operation)
@@ -617,8 +602,8 @@ mod verification {
         kani::assume(virt_addr < (1 << 48));
 
         // x86-64 4-level page table: each level uses 9 bits
-        let pt_index = (virt_addr >> 12) & 0x1FF;  // Bits 12-20
-        let pd_index = (virt_addr >> 21) & 0x1FF;  // Bits 21-29
+        let pt_index = (virt_addr >> 12) & 0x1FF; // Bits 12-20
+        let pd_index = (virt_addr >> 21) & 0x1FF; // Bits 21-29
         let pdpt_index = (virt_addr >> 30) & 0x1FF; // Bits 30-38
         let pml4_index = (virt_addr >> 39) & 0x1FF; // Bits 39-47
 
@@ -643,10 +628,8 @@ mod verification {
         let pml4_index = (original >> 39) & 0x1FF;
 
         // Reconstruct address
-        let reconstructed = (pml4_index << 39)
-            | (pdpt_index << 30)
-            | (pd_index << 21)
-            | (pt_index << 12);
+        let reconstructed =
+            (pml4_index << 39) | (pdpt_index << 30) | (pd_index << 21) | (pt_index << 12);
 
         // Property: Reconstruction must match original (for page-aligned addresses)
         assert!(reconstructed == original);
@@ -758,11 +741,15 @@ mod tlb_verification {
 
         let permissions = Permissions::from_bits(perms);
 
-        if Permissions::WRITE.is_subset_of(permissions) || Permissions::EXECUTE.is_subset_of(permissions) {
-            assert!(Permissions::READ.is_subset_of(permissions) ||
-                    perms == Permissions::WRITE.bits() ||
-                    perms == Permissions::EXECUTE.bits() ||
-                    perms == (Permissions::WRITE.bits() | Permissions::EXECUTE.bits()));
+        if Permissions::WRITE.is_subset_of(permissions)
+            || Permissions::EXECUTE.is_subset_of(permissions)
+        {
+            assert!(
+                Permissions::READ.is_subset_of(permissions)
+                    || perms == Permissions::WRITE.bits()
+                    || perms == Permissions::EXECUTE.bits()
+                    || perms == (Permissions::WRITE.bits() | Permissions::EXECUTE.bits())
+            );
         }
     }
 
@@ -784,13 +771,17 @@ mod tlb_verification {
         kani::assume(section_type < 4); // Code=0, RoData=1, Data=2, Bss=3
 
         let flags = match section_type {
-            0 => PTE_PRESENT,                                          // Code: R+X
-            1 => PTE_PRESENT | PTE_NO_EXECUTE,                        // RoData: R
-            2 => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE,         // Data: R+W
-            _ => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE,         // Bss: R+W
+            0 => PTE_PRESENT,                                 // Code: R+X
+            1 => PTE_PRESENT | PTE_NO_EXECUTE,                // RoData: R
+            2 => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE, // Data: R+W
+            _ => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE, // Bss: R+W
         };
 
-        assert_eq!(flags & PTE_USER, 0, "Kernel pages must not have USER_ACCESSIBLE");
+        assert_eq!(
+            flags & PTE_USER,
+            0,
+            "Kernel pages must not have USER_ACCESSIBLE"
+        );
     }
 
     /// Property: User page flags always include USER_ACCESSIBLE.
@@ -800,8 +791,8 @@ mod tlb_verification {
         kani::assume(section_type < 3); // Code=0, RoData=1, Data=2
 
         let flags = match section_type {
-            0 => PTE_PRESENT | PTE_USER,                               // Code: R+X+U
-            1 => PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE,             // RoData: R+U
+            0 => PTE_PRESENT | PTE_USER,                  // Code: R+X+U
+            1 => PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE, // RoData: R+U
             _ => PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE, // Data: R+W+U
         };
 
@@ -818,22 +809,25 @@ mod tlb_verification {
 
         let flags = if is_user {
             match section_type {
-                0 => PTE_PRESENT | PTE_USER,                               // User code: R+X
-                1 => PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE,             // User rodata: R
+                0 => PTE_PRESENT | PTE_USER,                  // User code: R+X
+                1 => PTE_PRESENT | PTE_USER | PTE_NO_EXECUTE, // User rodata: R
                 _ => PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_NO_EXECUTE, // User data: R+W
             }
         } else {
             match section_type {
-                0 => PTE_PRESENT,                                          // Kernel code: R+X
-                1 => PTE_PRESENT | PTE_NO_EXECUTE,                        // Kernel rodata: R
-                _ => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE,         // Kernel data: R+W
+                0 => PTE_PRESENT,                                 // Kernel code: R+X
+                1 => PTE_PRESENT | PTE_NO_EXECUTE,                // Kernel rodata: R
+                _ => PTE_PRESENT | PTE_WRITABLE | PTE_NO_EXECUTE, // Kernel data: R+W
             }
         };
 
         let writable = flags & PTE_WRITABLE != 0;
         let executable = flags & PTE_NO_EXECUTE == 0;
 
-        assert!(!(writable && executable), "W^X: no page should be both writable and executable");
+        assert!(
+            !(writable && executable),
+            "W^X: no page should be both writable and executable"
+        );
     }
 
     /// Property: Page alignment -- all virtual addresses must be 4KB-aligned.
@@ -841,7 +835,7 @@ mod tlb_verification {
     fn verify_page_address_alignment() {
         let addr: u64 = kani::any();
         kani::assume(addr < 0x0000_8000_0000_0000); // User space
-        kani::assume(addr % PAGE_SIZE as u64 == 0);  // Page-aligned input
+        kani::assume(addr % PAGE_SIZE as u64 == 0); // Page-aligned input
 
         assert_eq!(addr % PAGE_SIZE as u64, 0);
         assert_eq!(addr & 0xFFF, 0);
@@ -866,8 +860,10 @@ mod tlb_verification {
 
         // If any level lacks USER, the page is not user-accessible
         if !pml4_user || !pdpt_user || !pd_user {
-            assert!(!user_accessible || !pt_user,
-                "User access requires USER at all hierarchy levels");
+            assert!(
+                !user_accessible || !pt_user,
+                "User access requires USER at all hierarchy levels"
+            );
         }
     }
 

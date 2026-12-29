@@ -44,7 +44,8 @@ static MIGRANT_PID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU6
 /// Set by [`intake`] / [`note_scheduled`] on the INTAKING cell's
 /// AP; read by kernel_main's boot-time migration block.
 static INTAKE_DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static SCHEDULED_EVIDENCE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static SCHEDULED_EVIDENCE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// SYNTHOS-087: has the (normal-image) intake consumed the shared
 /// migration slot? Boot-block witness for the BSP.
@@ -156,7 +157,12 @@ pub fn note_scheduled(pid: ProcessId) {
         // Disarm first (compare_exchange) so concurrent callers
         // cannot double-print.
         if MIGRANT_PID
-            .compare_exchange(m, 0, core::sync::atomic::Ordering::AcqRel, core::sync::atomic::Ordering::Relaxed)
+            .compare_exchange(
+                m,
+                0,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Relaxed,
+            )
             .is_ok()
         {
             log_info!("CELL 1: scheduled migrated process ");
@@ -193,9 +199,7 @@ pub fn note_scheduled(pid: ProcessId) {
 /// rotation, so the rollback has no record to re-attach).
 /// Exercising it needs a second trivial process migrated in the
 /// bad phase — the follow-up.
-pub fn reattach_rollback(
-    rec: &crate::shared_region::MigrationRecord,
-) -> Result<(), &'static str> {
+pub fn reattach_rollback(rec: &crate::shared_region::MigrationRecord) -> Result<(), &'static str> {
     // Restrict to cell 0, the authority (the rollback sequence
     // runs on the BSP).
     if crate::cells::id() != 0 {
@@ -264,8 +268,7 @@ pub fn reattach_rollback(
 /// both hold at the rollback re-attach (the BSP never leaves the
 /// old image's PML4 — slice (e)-rollback).
 pub(crate) unsafe fn patch_kernel_mappings(migrant_cr3: u64) {
-    const USER_PD_START: usize =
-        (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize;
+    const USER_PD_START: usize = (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize;
     const USER_PD_END: usize = ((crate::loader::polymer::USER_MIN_VADDR
         + crate::loader::polymer::USER_VADDR_SPAN)
         / 0x20_0000) as usize;
@@ -286,7 +289,10 @@ pub(crate) unsafe fn patch_kernel_mappings(migrant_cr3: u64) {
         // PML4[1..511] except the migrant's own MMIO/stack PDPTs.
         for i in 1..512usize {
             if i != MMIO_PML4_INDEX && i != STACK_PML4_INDEX {
-                core::ptr::write_volatile(mig_pml4.add(i), core::ptr::read_volatile(new_pml4.add(i)));
+                core::ptr::write_volatile(
+                    mig_pml4.add(i),
+                    core::ptr::read_volatile(new_pml4.add(i)),
+                );
             }
         }
         // Descend PML4[0]: the migrant keeps its own PDPT0 frame;

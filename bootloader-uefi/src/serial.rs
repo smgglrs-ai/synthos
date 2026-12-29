@@ -26,7 +26,11 @@ pub fn write_hex(val: u64) {
     write_str("0x");
     for i in (0..16).rev() {
         let nibble = ((val >> (i * 4)) & 0xF) as u8;
-        write_byte(if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 });
+        write_byte(if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        });
     }
 }
 

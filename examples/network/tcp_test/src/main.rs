@@ -9,8 +9,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, print};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, print, process, services};
 
 const NET_CMD_TCP_LISTEN: u8 = 0x10;
 const NET_CMD_TCP_STATUS: u8 = 0x15;
@@ -69,7 +69,9 @@ pub extern "C" fn _start() -> ! {
             }
             _ => {}
         }
-        for _ in 0..50 { process::yield_now(); }
+        for _ in 0..50 {
+            process::yield_now();
+        }
     }
 
     if connected {
@@ -103,7 +105,9 @@ pub extern "C" fn _start() -> ! {
             total_read += copy;
             break;
         }
-        for _ in 0..20 { process::yield_now(); }
+        for _ in 0..20 {
+            process::yield_now();
+        }
     }
 
     if total_read > 0 {
@@ -175,5 +179,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"tcp_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

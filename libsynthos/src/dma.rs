@@ -2,7 +2,7 @@
 
 use crate::memory;
 use crate::types::SyscallError;
-use crate::untyped::{UntypedRegion, Pod};
+use crate::untyped::{Pod, UntypedRegion};
 
 const PAGE_SIZE: usize = 4096;
 

@@ -311,7 +311,9 @@ fn stash_rollback_state(current_generation: u64) {
     };
     ROLLBACK.cr3.store(old_cr3, Ordering::Release);
     ROLLBACK.entry.store(old_entry, Ordering::Release);
-    ROLLBACK.generation.store(current_generation, Ordering::Release);
+    ROLLBACK
+        .generation
+        .store(current_generation, Ordering::Release);
 
     // Snapshot the migration record (peek does NOT consume — the
     // replacement's intake still needs the shared slot). No
@@ -451,7 +453,13 @@ fn execute_rollback(failed_generation: u64) -> Result<(), &'static str> {
     //    rotation — the prefix "post-rollback" distinguishes it
     //    from the forward gen-3 line).
     let payload = 0xFEED_C0D0 | restored_generation;
-    if cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, payload).is_err() {
+    if cell_protocol::send(
+        cell_protocol::CH_COMMANDS,
+        cell_protocol::KIND_PING,
+        payload,
+    )
+    .is_err()
+    {
         log_info!("CELL 0: ROLLBACK FAILED — ping send failed\n\r");
         return Err("rollback failed: ping send failed");
     }
@@ -544,8 +552,10 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
     if demoted > 0 {
         log_info!("CELL 0: ROTATION RT GATE — demoted ");
         kprint::print_u64(demoted as u64);
-        log_info!(" RT task(s) on cell 1 (admission-aware rotation, SYNTHOS-088)
-\r");
+        log_info!(
+            " RT task(s) on cell 1 (admission-aware rotation, SYNTHOS-088)
+\r"
+        );
     }
     // SYNTHOS-086 slice (e): the CALLER-CPU half, always logged
     // (the line names the stretch's host CPU — the gauntlet's
@@ -562,8 +572,10 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
     kprint::print_u64(caller_cpu as u64);
     log_info!(" (");
     kprint::print_u64(demoted_c0 as u64);
-    log_info!(" RT task(s) demoted on cell 0, SYNTHOS-086 (e) bounded-stall)
-\r");
+    log_info!(
+        " RT task(s) demoted on cell 0, SYNTHOS-086 (e) bounded-stall)
+\r"
+    );
 
     // Consume the staged image (if any and allowed). One-shot:
     // take_staged clears the flag, so a failed rotation cannot
@@ -615,8 +627,7 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
     let mut all_quiesced = false;
     for _ in 0..300 {
         all_quiesced = cells::cell_cpus(1).all(|cpu| {
-            crate::shared_region::ack_quiesce(cpu)
-                .load(core::sync::atomic::Ordering::Acquire)
+            crate::shared_region::ack_quiesce(cpu).load(core::sync::atomic::Ordering::Acquire)
                 == target_generation
         });
         if all_quiesced {
@@ -697,14 +708,8 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
         // the stability gate passes.
         stash_rollback_state(current_generation);
         unsafe {
-            core::ptr::write_volatile(
-                crate::ap_trampoline::DATA_KERNEL_CR3 as *mut u64,
-                pml4,
-            );
-            core::ptr::write_volatile(
-                crate::ap_trampoline::DATA_KERNEL_ENTRY as *mut u64,
-                entry,
-            );
+            core::ptr::write_volatile(crate::ap_trampoline::DATA_KERNEL_CR3 as *mut u64, pml4);
+            core::ptr::write_volatile(crate::ap_trampoline::DATA_KERNEL_ENTRY as *mut u64, entry);
         }
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         log_info!("CELL 0: rotation onto PATCHED image (pml4=");
@@ -746,7 +751,14 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
         }
         x86_64::instructions::hlt();
     }
-    if online && cell_protocol::send(cell_protocol::CH_COMMANDS, cell_protocol::KIND_PING, payload).is_ok() {
+    if online
+        && cell_protocol::send(
+            cell_protocol::CH_COMMANDS,
+            cell_protocol::KIND_PING,
+            payload,
+        )
+        .is_ok()
+    {
         for _ in 0..100 {
             if let Some(m) = cell_protocol::try_receive(cell_protocol::CH_REPLIES) {
                 if m.payload == payload {
@@ -772,7 +784,9 @@ fn rotate_cell_inner(target_generation: u64, allow_patched: bool) -> Result<(), 
                             kprint::print_str(e);
                             log_info!(")\n\r");
                         }
-                        log_info!("CELL 0: rollback residency window CLOSED (stability gate passed)\n\r");
+                        log_info!(
+                            "CELL 0: rollback residency window CLOSED (stability gate passed)\n\r"
+                        );
                     }
                     log_info!("CELL 0: post-rotation round trip (payload=");
                     kprint::print_hex(m.payload);

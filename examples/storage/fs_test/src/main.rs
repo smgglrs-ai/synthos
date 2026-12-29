@@ -6,7 +6,7 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, fs, ipc, services};
+use libsynthos::{fs, ipc, process, services};
 
 fn print_str(s: &[u8]) {
     process::debug_print(s).ok();
@@ -15,12 +15,17 @@ fn print_str(s: &[u8]) {
 fn print_u64(val: u64) {
     let mut buf = [b'0'; 20];
     let mut v = val;
-    if v == 0 { process::debug_print(b"0").ok(); return; }
+    if v == 0 {
+        process::debug_print(b"0").ok();
+        return;
+    }
     let mut i = 19;
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     process::debug_print(&buf[i + 1..]).ok();
@@ -35,22 +40,45 @@ fn run_fs_tests() -> (u32, u32) {
     // Test 1: Create
     print_str(b"  Test 1: Create /data/hello.txt...");
     match fs::create(b"/data/hello.txt", b"Hello, SynthFS!") {
-        Ok(()) => { print_str(b" OK\n"); passed += 1; }
-        Err(_) => { print_str(b" FAIL\n"); failed += 1; return (passed, failed); }
+        Ok(()) => {
+            print_str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print_str(b" FAIL\n");
+            failed += 1;
+            return (passed, failed);
+        }
     }
 
     // Test 2: Open
     print_str(b"  Test 2: Open /data/hello.txt...");
     let fd = match fs::open(b"/data/hello.txt", fs::O_RDONLY) {
-        Ok(fd) => { print_str(b" OK (fd="); print_u64(fd as u64); print_str(b")\n"); passed += 1; fd }
-        Err(_) => { print_str(b" FAIL\n"); failed += 1; return (passed, failed); }
+        Ok(fd) => {
+            print_str(b" OK (fd=");
+            print_u64(fd as u64);
+            print_str(b")\n");
+            passed += 1;
+            fd
+        }
+        Err(_) => {
+            print_str(b" FAIL\n");
+            failed += 1;
+            return (passed, failed);
+        }
     };
 
     // Test 3: Stat
     print_str(b"  Test 3: Stat...");
     match fs::stat(b"/data/hello.txt") {
-        Ok((size, _)) if size == 15 => { print_str(b" OK (size=15)\n"); passed += 1; }
-        _ => { print_str(b" FAIL\n"); failed += 1; }
+        Ok((size, _)) if size == 15 => {
+            print_str(b" OK (size=15)\n");
+            passed += 1;
+        }
+        _ => {
+            print_str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 4: Read
@@ -58,30 +86,52 @@ fn run_fs_tests() -> (u32, u32) {
     let mut buf = [0u8; 64];
     match fs::read(fd, &mut buf) {
         Ok(n) if n == 15 && &buf[..15] == b"Hello, SynthFS!" => {
-            print_str(b" OK (verified)\n"); passed += 1;
+            print_str(b" OK (verified)\n");
+            passed += 1;
         }
-        _ => { print_str(b" FAIL\n"); failed += 1; }
+        _ => {
+            print_str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 5: Close
     print_str(b"  Test 5: Close...");
     match fs::close(fd) {
-        Ok(()) => { print_str(b" OK\n"); passed += 1; }
-        Err(_) => { print_str(b" FAIL\n"); failed += 1; }
+        Ok(()) => {
+            print_str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print_str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 6: Delete
     print_str(b"  Test 6: Delete...");
     match fs::delete(b"/data/hello.txt") {
-        Ok(()) => { print_str(b" OK\n"); passed += 1; }
-        Err(_) => { print_str(b" FAIL\n"); failed += 1; }
+        Ok(()) => {
+            print_str(b" OK\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print_str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 7: Open deleted (expect fail)
     print_str(b"  Test 7: Open deleted...");
     match fs::open(b"/data/hello.txt", fs::O_RDONLY) {
-        Err(_) => { print_str(b" OK (not found)\n"); passed += 1; }
-        Ok(_) => { print_str(b" FAIL\n"); failed += 1; }
+        Err(_) => {
+            print_str(b" OK (not found)\n");
+            passed += 1;
+        }
+        Ok(_) => {
+            print_str(b" FAIL\n");
+            failed += 1;
+        }
     }
 
     // Test 8: Multi-file
@@ -90,21 +140,35 @@ fn run_fs_tests() -> (u32, u32) {
     for i in 0u8..3 {
         let name = [b'/', b'd', b'a', b't', b'a', b'/', b'f', b'0' + i];
         let data = [b'D', b'0' + i];
-        if fs::create(&name, &data).is_err() { ok = false; break; }
+        if fs::create(&name, &data).is_err() {
+            ok = false;
+            break;
+        }
         let fd = match fs::open(&name, fs::O_RDONLY) {
             Ok(fd) => fd,
-            Err(_) => { ok = false; break; }
+            Err(_) => {
+                ok = false;
+                break;
+            }
         };
         let mut rb = [0u8; 8];
         match fs::read(fd, &mut rb) {
             Ok(2) if rb[0] == b'D' && rb[1] == b'0' + i => {}
-            _ => { ok = false; break; }
+            _ => {
+                ok = false;
+                break;
+            }
         }
         fs::close(fd).ok();
         fs::delete(&name).ok();
     }
-    if ok { print_str(b" OK (3 files)\n"); passed += 1; }
-    else { print_str(b" FAIL\n"); failed += 1; }
+    if ok {
+        print_str(b" OK (3 files)\n");
+        passed += 1;
+    } else {
+        print_str(b" FAIL\n");
+        failed += 1;
+    }
 
     (passed, failed)
 }
@@ -133,8 +197,14 @@ fn run_ifc_tests() -> (u32, u32) {
     // Send a stat-like IPC to the StorageServer
     let req = [5u8, 0]; // FS_CMD_STAT on fd 0 (will fail but that's ok — we test IPC delivery)
     match ipc::call(libsynthos::ProcessId::new(fs_pid), &req) {
-        Ok(_) => { print_str(b" OK (IPC delivered)\n"); passed += 1; }
-        Err(_) => { print_str(b" FAIL (IPC blocked)\n"); failed += 1; }
+        Ok(_) => {
+            print_str(b" OK (IPC delivered)\n");
+            passed += 1;
+        }
+        Err(_) => {
+            print_str(b" FAIL (IPC blocked)\n");
+            failed += 1;
+        }
     }
 
     // Test 10: Verify IPC to NVMe driver works (label 0 → label 0)
@@ -151,7 +221,8 @@ fn run_ifc_tests() -> (u32, u32) {
     let req = [3u8]; // BLK_CMD_CAPACITY
     match ipc::call(libsynthos::ProcessId::new(blk_pid), &req) {
         Ok(reply) => {
-            let cap = u32::from_le_bytes([reply.data[0], reply.data[1], reply.data[2], reply.data[3]]);
+            let cap =
+                u32::from_le_bytes([reply.data[0], reply.data[1], reply.data[2], reply.data[3]]);
             if cap > 0 {
                 print_str(b" OK (cap=");
                 print_u64(cap as u64);
@@ -162,7 +233,10 @@ fn run_ifc_tests() -> (u32, u32) {
                 failed += 1;
             }
         }
-        Err(_) => { print_str(b" FAIL (IPC blocked)\n"); failed += 1; }
+        Err(_) => {
+            print_str(b" FAIL (IPC blocked)\n");
+            failed += 1;
+        }
     }
 
     // Test 11: Self-IPC with label 0 (sanity check)
@@ -209,5 +283,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print_str(b"[FS_TEST] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

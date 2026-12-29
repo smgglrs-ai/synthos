@@ -250,10 +250,7 @@ impl ImageBuilder {
         } else {
             let child = self.alloc_table()?;
             unsafe {
-                core::ptr::write_volatile(
-                    t.add(index),
-                    child as u64 | level_flags,
-                );
+                core::ptr::write_volatile(t.add(index), child as u64 | level_flags);
             }
             Ok(child)
         }
@@ -324,10 +321,7 @@ impl ImageBuilder {
                         continue; // guard page stays absent
                     }
                     unsafe {
-                        core::ptr::write_volatile(
-                            ptp.add(pte),
-                            vaddr | P | W | A | D,
-                        );
+                        core::ptr::write_volatile(ptp.add(pte), vaddr | P | W | A | D);
                     }
                 }
             }
@@ -392,7 +386,10 @@ pub fn stage_image(data_ptr: u64, data_len: u64) -> Result<(), StageError> {
         return Err(StageError::TooLarge);
     }
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
-    if data_ptr.checked_add(data_len).map_or(true, |end| end >= USER_SPACE_MAX) {
+    if data_ptr
+        .checked_add(data_len)
+        .map_or(true, |end| end >= USER_SPACE_MAX)
+    {
         return Err(StageError::InvalidArgument);
     }
 
@@ -411,11 +408,7 @@ pub fn stage_image(data_ptr: u64, data_len: u64) -> Result<(), StageError> {
     // fresh frames are identity-reachable from every process
     // address space).
     unsafe {
-        core::ptr::copy_nonoverlapping(
-            data_ptr as *const u8,
-            buf_base as *mut u8,
-            len,
-        );
+        core::ptr::copy_nonoverlapping(data_ptr as *const u8, buf_base as *mut u8, len);
     }
     // On failure past this point the buffer is freed; the grant
     // block (once allocated) is NOT (recorded honest gap).
@@ -436,7 +429,6 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
 
     let data: &[u8] = unsafe { core::slice::from_raw_parts(buf, len) };
 
-
     // ------------------------------------------------------------------
     // 2. Admission: a kernel image MUST be signed, and the
     //    signature MUST verify (fail-closed since slice (d)).
@@ -455,7 +447,6 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
         return reject(StageError::BadSignature);
     }
 
-
     // ------------------------------------------------------------------
     // 3. Parse the sections; find .cell_info and the AP entry.
     // ------------------------------------------------------------------
@@ -463,7 +454,6 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
         Ok(b) => b,
         Err(_) => return reject(StageError::BadImage),
     };
-
 
     let mut cell_info_entry: Option<SectionTableEntry> = None;
     for i in 0..binary.section_count() {
@@ -484,15 +474,27 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
         _ => return reject(StageError::BadImage),
     };
     let magic = u64::from_le_bytes([
-        info_bytes[0], info_bytes[1], info_bytes[2], info_bytes[3],
-        info_bytes[4], info_bytes[5], info_bytes[6], info_bytes[7],
+        info_bytes[0],
+        info_bytes[1],
+        info_bytes[2],
+        info_bytes[3],
+        info_bytes[4],
+        info_bytes[5],
+        info_bytes[6],
+        info_bytes[7],
     ]);
     if magic != CELL_INFO_MAGIC {
         return reject(StageError::BadImage);
     }
     let ap_entry = u64::from_le_bytes([
-        info_bytes[8], info_bytes[9], info_bytes[10], info_bytes[11],
-        info_bytes[12], info_bytes[13], info_bytes[14], info_bytes[15],
+        info_bytes[8],
+        info_bytes[9],
+        info_bytes[10],
+        info_bytes[11],
+        info_bytes[12],
+        info_bytes[13],
+        info_bytes[14],
+        info_bytes[15],
     ]);
 
     // ------------------------------------------------------------------
@@ -547,9 +549,9 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
     }
     // The AP entry must land inside one of the mapped sections
     // (the trampoline jumps there with the staged CR3 loaded).
-    let entry_inside = sections.iter().any(|s| {
-        ap_entry >= s.vaddr && ap_entry < s.vaddr + s.size as u64
-    });
+    let entry_inside = sections
+        .iter()
+        .any(|s| ap_entry >= s.vaddr && ap_entry < s.vaddr + s.size as u64);
     if !entry_inside {
         return reject(StageError::BadImage);
     }
@@ -607,11 +609,7 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
                 let n = core::cmp::min(PAGE_SIZE, st.size.saturating_sub(off));
                 if n > 0 {
                     unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            src.as_ptr().add(off),
-                            frame as *mut u8,
-                            n,
-                        );
+                        core::ptr::copy_nonoverlapping(src.as_ptr().add(off), frame as *mut u8, n);
                     }
                 }
             }
@@ -624,11 +622,7 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
 
     // The APIC page (before the identity fill, so it gets a PT).
     let apic_phys = apic_phys_base_read();
-    if let Err(e) = builder.map_4k(
-        APIC_VIRTUAL_BASE,
-        apic_phys,
-        P | W | A | NX | PCD | PWT,
-    ) {
+    if let Err(e) = builder.map_4k(APIC_VIRTUAL_BASE, apic_phys, P | W | A | NX | PCD | PWT) {
         return reject(e);
     }
 

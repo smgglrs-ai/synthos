@@ -98,8 +98,7 @@ pub fn find_msix_capability(bus: u8, device: u8, function: u8) -> Option<MsixCap
             let table_bar = (table_reg & 0x7) as u8;
             let table_offset = table_reg & !0x7;
 
-            let pba_reg =
-                unsafe { crate::pci::pci_config_read(bus, device, function, offset + 8) };
+            let pba_reg = unsafe { crate::pci::pci_config_read(bus, device, function, offset + 8) };
             let pba_bar = (pba_reg & 0x7) as u8;
             let pba_offset = pba_reg & !0x7;
 
@@ -157,14 +156,15 @@ pub fn configure_device_msix(
     table_entry: u16,
 ) -> Result<(), &'static str> {
     let dev = crate::pci::get_device(device_index).ok_or("invalid device")?;
-    let cap = find_msix_capability(dev.bus, dev.device, dev.function)
-        .ok_or("no MSI-X capability")?;
+    let cap =
+        find_msix_capability(dev.bus, dev.device, dev.function).ok_or("no MSI-X capability")?;
 
     if table_entry >= cap.table_size {
         return Err("table entry out of range");
     }
 
-    let (bar_base, is_mmio, _) = dev.bar_base(cap.table_bar as usize)
+    let (bar_base, is_mmio, _) = dev
+        .bar_base(cap.table_bar as usize)
         .ok_or("invalid table BAR")?;
     if !is_mmio {
         return Err("table BAR is not MMIO");
@@ -177,12 +177,13 @@ pub fn configure_device_msix(
     let table_page_phys = table_phys & !0xFFF;
     let table_page_offset = (table_phys & 0xFFF) as usize;
     let table_virt = {
-        use x86_64::structures::paging::{Page, PhysFrame, PageTableFlags, Size4KiB};
-        use x86_64::VirtAddr as X86VirtAddr;
+        use x86_64::structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB};
         use x86_64::PhysAddr as X86PhysAddr;
+        use x86_64::VirtAddr as X86VirtAddr;
 
         // Use a dedicated kernel virtual address for MSI-X table access
-        static MSIX_MAP_VADDR: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0x0000_0100_0010_0000);
+        static MSIX_MAP_VADDR: core::sync::atomic::AtomicU64 =
+            core::sync::atomic::AtomicU64::new(0x0000_0100_0010_0000);
         let vaddr = MSIX_MAP_VADDR.fetch_add(0x1000, core::sync::atomic::Ordering::SeqCst);
 
         let page = Page::<Size4KiB>::containing_address(X86VirtAddr::new(vaddr));

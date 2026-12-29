@@ -1,0 +1,47 @@
+# The code-quality gate (org #10 class-1 round, 2026-12-29): the style
+# surface is gated. synthos is ~29 separate cargo workspaces (the main
+# workspace + the excluded dirs + the monomers); scripts/fmt-all.sh
+# enumerates every manifest root and runs cargo fmt --check in each,
+# skipping the upstream pins (vendor/, third_party/) — the same rule
+# collectives enforces with `-p tp-ring`.
+#
+# Four toolchains are pinned across the roots (rust-toolchain.toml):
+# nightly-2026-12-21 (main), nightly (bootloader-uefi), stable (tools),
+# 1.96.0 (verus-verified) — every one needs rustfmt installed or the
+# gate fails on a toolchain error rather than a fmt diff (fail closed).
+name: ci
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: rustfmt (all workspace roots)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly-2026-12-21
+        with:
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - uses: dtolnay/rust-toolchain@1.96.0
+        with:
+          components: rustfmt
+      - name: fmt --check (every manifest root; vendor/third_party excluded)
+        run: ./scripts/fmt-all.sh --check

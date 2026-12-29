@@ -127,7 +127,13 @@ pub struct RotationHandoff {
 /// Zero and initialize the shared region (BSP, once, before any
 /// cell touches it — before init_default_channels).
 pub fn init() {
-    for base in [HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS, MIGRATION_PHYS, COORD_PHYS] {
+    for base in [
+        HANDOFF_PHYS,
+        CHANNELS_PHYS,
+        HEARTBEAT_PHYS,
+        MIGRATION_PHYS,
+        COORD_PHYS,
+    ] {
         let v = crate::paging::phys_to_virt(base) as *mut u8;
         unsafe { core::ptr::write_bytes(v, 0, 4096) };
     }
@@ -135,14 +141,14 @@ pub fn init() {
     // "never seen" for a fresh boot — first increment = alive).
     crate::serial_println!(
         "SharedRegion: handoff={:#x} channels={:#x} heartbeat={:#x}",
-        HANDOFF_PHYS, CHANNELS_PHYS, HEARTBEAT_PHYS
+        HANDOFF_PHYS,
+        CHANNELS_PHYS,
+        HEARTBEAT_PHYS
     );
 }
 
 fn handoff_ptr() -> &'static mut RotationHandoff {
-    unsafe {
-        &mut *(crate::paging::phys_to_virt(HANDOFF_PHYS) as *mut RotationHandoff)
-    }
+    unsafe { &mut *(crate::paging::phys_to_virt(HANDOFF_PHYS) as *mut RotationHandoff) }
 }
 
 /// The authority writes the handoff before the re-SIPI: cell 1's
@@ -187,9 +193,7 @@ pub fn read_handoff() -> Option<&'static RotationHandoff> {
 
 /// The shared spinlock word (at the head of the channels page).
 pub fn channels_lock() -> &'static AtomicU32 {
-    unsafe {
-        &*(crate::paging::phys_to_virt(CHANNELS_PHYS) as *const AtomicU32)
-    }
+    unsafe { &*(crate::paging::phys_to_virt(CHANNELS_PHYS) as *const AtomicU32) }
 }
 
 /// The CellProtocol state that follows the lock word in the
@@ -202,10 +206,7 @@ pub fn channels_state_ptr() -> *mut u8 {
 /// The heartbeat slot for a cell (lock-free atomics; the
 /// publisher increments, the monitor samples).
 pub fn heartbeat(cell_id: usize) -> &'static AtomicU64 {
-    unsafe {
-        &*(crate::paging::phys_to_virt(HEARTBEAT_PHYS + cell_id * 8)
-            as *const AtomicU64)
-    }
+    unsafe { &*(crate::paging::phys_to_virt(HEARTBEAT_PHYS + cell_id * 8) as *const AtomicU64) }
 }
 
 /// Acquire the shared protocol spinlock (bounded spin; leaf
@@ -312,9 +313,7 @@ pub struct MigrationRecord {
 }
 
 fn migration_ptr() -> &'static mut MigrationRecord {
-    unsafe {
-        &mut *(crate::paging::phys_to_virt(MIGRATION_PHYS) as *mut MigrationRecord)
-    }
+    unsafe { &mut *(crate::paging::phys_to_virt(MIGRATION_PHYS) as *mut MigrationRecord) }
 }
 
 /// The authority (cell 0) publishes a migration record. Callers
@@ -394,7 +393,9 @@ pub fn migration_take_atomic() -> Option<MigrationRecord> {
     // the winner is the caller whose exchange observed a valid
     // magic.
     let m = unsafe { &*((&raw const r.magic) as *const AtomicU64) };
-    if m.compare_exchange(MIGRATION_MAGIC, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+    if m.compare_exchange(MIGRATION_MAGIC, 0, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
         let snap = unsafe { core::ptr::read(r as *const _ as *const MigrationRecord) };
         Some(snap)
     } else {
@@ -465,9 +466,7 @@ pub fn serial_claim() -> &'static AtomicU64 {
 
 fn coord_atomic(offset: usize) -> &'static AtomicU64 {
     debug_assert!(offset + 8 <= 4096);
-    unsafe {
-        &*(crate::paging::phys_to_virt(COORD_PHYS + offset) as *const AtomicU64)
-    }
+    unsafe { &*(crate::paging::phys_to_virt(COORD_PHYS + offset) as *const AtomicU64) }
 }
 
 /// The rotation reset clears the request slots so the

@@ -237,7 +237,11 @@ mod verification {
 
     #[kani::proof]
     fn verify_spawn_validates_index() {
-        let programs = [ProgramInfo { phys_addr: 0x1000, size: 4096, pid: 0 }; 4];
+        let programs = [ProgramInfo {
+            phys_addr: 0x1000,
+            size: 4096,
+            pid: 0,
+        }; 4];
         let program_count: u32 = kani::any();
         kani::assume(program_count <= 4);
         let index: u64 = kani::any();
@@ -251,9 +255,21 @@ mod verification {
     #[kani::proof]
     fn verify_spawn_validates_program() {
         let programs = [
-            ProgramInfo { phys_addr: 0, size: 0, pid: 0 },
-            ProgramInfo { phys_addr: 0x1000, size: 0, pid: 0 },
-            ProgramInfo { phys_addr: 0, size: 4096, pid: 0 },
+            ProgramInfo {
+                phys_addr: 0,
+                size: 0,
+                pid: 0,
+            },
+            ProgramInfo {
+                phys_addr: 0x1000,
+                size: 0,
+                pid: 0,
+            },
+            ProgramInfo {
+                phys_addr: 0,
+                size: 4096,
+                pid: 0,
+            },
         ];
 
         for i in 0..3u64 {
@@ -286,6 +302,9 @@ mod verification {
         let p1 = alloc.allocate();
         let p2 = alloc.allocate();
         assert!(p1.is_some() && p2.is_some());
-        assert!(p1.unwrap() != p2.unwrap(), "allocated PIDs must be distinct");
+        assert!(
+            p1.unwrap() != p2.unwrap(),
+            "allocated PIDs must be distinct"
+        );
     }
 }

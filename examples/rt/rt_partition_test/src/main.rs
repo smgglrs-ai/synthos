@@ -45,9 +45,9 @@ const ROLE_OVERRUNNER: u8 = 1;
 /// (role, period, wcet, pin) — CPU 0 and CPU 2 are cell 0's two
 /// CPUs on the interleaved 2x2 map (the gauntlet boots -smp 4).
 const TASKS: &[(u8, u64, u64, u8)] = &[
-    (ROLE_GOOD, 50, 30, 0),        // GOOD-A: 60% on CPU 0
-    (ROLE_GOOD, 50, 30, 2),        // GOOD-B: 60% on CPU 2
-    (ROLE_OVERRUNNER, 20, 6, 0),   // 30% on CPU 0 (overruns)
+    (ROLE_GOOD, 50, 30, 0),      // GOOD-A: 60% on CPU 0
+    (ROLE_GOOD, 50, 30, 2),      // GOOD-B: 60% on CPU 2
+    (ROLE_OVERRUNNER, 20, 6, 0), // 30% on CPU 0 (overruns)
 ];
 
 const WAIT_TIMEOUT_TICKS: u64 = 4_000;

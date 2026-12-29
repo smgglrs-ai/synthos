@@ -78,23 +78,30 @@ impl VirtioDevice {
             let (cap_offset, _header) = caps[i];
             // virtio_pci_cap layout: [cap_vndr(1), cap_next(1), cap_len(1), cfg_type(1)]
             // at cap_offset+0, then [bar(1), pad(3)] at cap_offset+4
-            let header = pci::config_read(device_index, cap_offset).ok()
-                .unwrap_or(0);
+            let header = pci::config_read(device_index, cap_offset).ok().unwrap_or(0);
             let cfg_type = ((header >> 24) & 0xFF) as u8; // byte 3 of the dword
-            let bar_word = pci::config_read(device_index, cap_offset + 4).ok()
+            let bar_word = pci::config_read(device_index, cap_offset + 4)
+                .ok()
                 .unwrap_or(0);
             let bar = (bar_word & 0xFF) as u8;
-            let offset = pci::config_read(device_index, cap_offset + 8).ok()
+            let offset = pci::config_read(device_index, cap_offset + 8)
+                .ok()
                 .unwrap_or(0);
-            let length = pci::config_read(device_index, cap_offset + 12).ok()
+            let length = pci::config_read(device_index, cap_offset + 12)
+                .ok()
                 .unwrap_or(0);
 
-            let cap = VirtioPciCap { bar, offset, length };
+            let cap = VirtioPciCap {
+                bar,
+                offset,
+                length,
+            };
 
             match cfg_type {
                 VIRTIO_PCI_CAP_COMMON_CFG => common_cap = Some(cap),
                 VIRTIO_PCI_CAP_NOTIFY_CFG => {
-                    notify_off_multiplier = pci::config_read(device_index, cap_offset + 16).ok()
+                    notify_off_multiplier = pci::config_read(device_index, cap_offset + 16)
+                        .ok()
                         .unwrap_or(4);
                     notify_cap = Some(cap);
                 }
@@ -184,17 +191,20 @@ impl VirtioDevice {
 
     pub fn set_queue_desc(&self, addr: u64) {
         self.common.write32(COMMON_QUEUE_DESC_LO, addr as u32);
-        self.common.write32(COMMON_QUEUE_DESC_HI, (addr >> 32) as u32);
+        self.common
+            .write32(COMMON_QUEUE_DESC_HI, (addr >> 32) as u32);
     }
 
     pub fn set_queue_avail(&self, addr: u64) {
         self.common.write32(COMMON_QUEUE_AVAIL_LO, addr as u32);
-        self.common.write32(COMMON_QUEUE_AVAIL_HI, (addr >> 32) as u32);
+        self.common
+            .write32(COMMON_QUEUE_AVAIL_HI, (addr >> 32) as u32);
     }
 
     pub fn set_queue_used(&self, addr: u64) {
         self.common.write32(COMMON_QUEUE_USED_LO, addr as u32);
-        self.common.write32(COMMON_QUEUE_USED_HI, (addr >> 32) as u32);
+        self.common
+            .write32(COMMON_QUEUE_USED_HI, (addr >> 32) as u32);
     }
 
     pub fn read_queue_desc_lo(&self) -> u32 {
@@ -318,7 +328,9 @@ impl SplitQueue {
         }
 
         Ok(SplitQueue {
-            desc, avail, used,
+            desc,
+            avail,
+            used,
             size,
             free_head: 0,
             last_used: 0,
@@ -343,12 +355,19 @@ impl SplitQueue {
     }
 
     pub fn add_buf(&mut self, buf_paddr: u64, len: u32, flags: u16) -> Option<u16> {
-        if self.num_free == 0 { return None; }
+        if self.num_free == 0 {
+            return None;
+        }
 
         let idx = self.free_head;
         let old: VirtqDesc = self.desc.read_val(idx as usize * DESC_SIZE);
         self.free_head = old.next;
-        let d = VirtqDesc { addr: buf_paddr, len, flags, next: 0 };
+        let d = VirtqDesc {
+            addr: buf_paddr,
+            len,
+            flags,
+            next: 0,
+        };
         self.desc.write_val(idx as usize * DESC_SIZE, d);
         self.num_free -= 1;
 
@@ -359,10 +378,14 @@ impl SplitQueue {
     /// Submit a 2-descriptor chain: device-readable command + device-writable response.
     pub fn add_buf_chain(
         &mut self,
-        cmd_paddr: u64, cmd_len: u32,
-        resp_paddr: u64, resp_len: u32,
+        cmd_paddr: u64,
+        cmd_len: u32,
+        resp_paddr: u64,
+        resp_len: u32,
     ) -> Option<u16> {
-        if self.num_free < 2 { return None; }
+        if self.num_free < 2 {
+            return None;
+        }
 
         let head = self.free_head;
         let h_old = self.read_desc(head);
@@ -370,12 +393,24 @@ impl SplitQueue {
         let r_old = self.read_desc(resp_idx);
         self.free_head = r_old.next;
 
-        self.write_desc(head, VirtqDesc {
-            addr: cmd_paddr, len: cmd_len, flags: VRING_DESC_F_NEXT, next: resp_idx,
-        });
-        self.write_desc(resp_idx, VirtqDesc {
-            addr: resp_paddr, len: resp_len, flags: VRING_DESC_F_WRITE, next: 0,
-        });
+        self.write_desc(
+            head,
+            VirtqDesc {
+                addr: cmd_paddr,
+                len: cmd_len,
+                flags: VRING_DESC_F_NEXT,
+                next: resp_idx,
+            },
+        );
+        self.write_desc(
+            resp_idx,
+            VirtqDesc {
+                addr: resp_paddr,
+                len: resp_len,
+                flags: VRING_DESC_F_WRITE,
+                next: 0,
+            },
+        );
         self.num_free -= 2;
 
         self.push_avail(head);
@@ -385,26 +420,49 @@ impl SplitQueue {
     /// Submit a 3-descriptor chain: two device-readable buffers + one device-writable response.
     pub fn add_buf_chain_3(
         &mut self,
-        r1_paddr: u64, r1_len: u32,
-        r2_paddr: u64, r2_len: u32,
-        w_paddr: u64, w_len: u32,
+        r1_paddr: u64,
+        r1_len: u32,
+        r2_paddr: u64,
+        r2_len: u32,
+        w_paddr: u64,
+        w_len: u32,
     ) -> Option<u16> {
-        if self.num_free < 3 { return None; }
+        if self.num_free < 3 {
+            return None;
+        }
 
         let head = self.free_head;
         let mid = self.read_desc(head).next;
         let tail_idx = self.read_desc(mid).next;
         self.free_head = self.read_desc(tail_idx).next;
 
-        self.write_desc(head, VirtqDesc {
-            addr: r1_paddr, len: r1_len, flags: VRING_DESC_F_NEXT, next: mid,
-        });
-        self.write_desc(mid, VirtqDesc {
-            addr: r2_paddr, len: r2_len, flags: VRING_DESC_F_NEXT, next: tail_idx,
-        });
-        self.write_desc(tail_idx, VirtqDesc {
-            addr: w_paddr, len: w_len, flags: VRING_DESC_F_WRITE, next: 0,
-        });
+        self.write_desc(
+            head,
+            VirtqDesc {
+                addr: r1_paddr,
+                len: r1_len,
+                flags: VRING_DESC_F_NEXT,
+                next: mid,
+            },
+        );
+        self.write_desc(
+            mid,
+            VirtqDesc {
+                addr: r2_paddr,
+                len: r2_len,
+                flags: VRING_DESC_F_NEXT,
+                next: tail_idx,
+            },
+        );
+        self.write_desc(
+            tail_idx,
+            VirtqDesc {
+                addr: w_paddr,
+                len: w_len,
+                flags: VRING_DESC_F_WRITE,
+                next: 0,
+            },
+        );
         self.num_free -= 3;
 
         self.push_avail(head);
@@ -426,12 +484,22 @@ impl SplitQueue {
             let d = self.read_desc(cur);
             let has_next = d.flags & VRING_DESC_F_NEXT != 0;
             let next = d.next;
-            self.write_desc(cur, VirtqDesc {
-                addr: 0, len: 0, flags: 0, next: self.free_head,
-            });
+            self.write_desc(
+                cur,
+                VirtqDesc {
+                    addr: 0,
+                    len: 0,
+                    flags: 0,
+                    next: self.free_head,
+                },
+            );
             self.free_head = cur;
             self.num_free += 1;
-            if has_next { cur = next; } else { break; }
+            if has_next {
+                cur = next;
+            } else {
+                break;
+            }
         }
 
         Some((elem.id as u16, elem.len))

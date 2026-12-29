@@ -17,18 +17,18 @@ pub const SECTION_ENTRY_SIZE: usize = 40;
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct PolymerHeader {
-    pub magic: u64,                    // 0x504F4C594D455221  
-    pub version_major: u16,            // Format version
+    pub magic: u64,         // 0x504F4C594D455221
+    pub version_major: u16, // Format version
     pub version_minor: u16,
-    pub format_flags: u32,             // Bit flags
-    pub arch_target: u16,              // Architecture
-    pub section_count: u16,            // Number of sections
-    pub section_table_offset: u64,     // Offset to section table
-    pub signature_offset: u64,         // Offset to signature
-    pub entry_point_section: u16,      // Section with entry point
-    pub entry_point_offset: u64,       // Entry offset in section
-    pub required_capabilities: u32,    // Capability requirements
-    pub reserved: [u8; 14],            // Reserved (14 bytes for 64 total)
+    pub format_flags: u32,          // Bit flags
+    pub arch_target: u16,           // Architecture
+    pub section_count: u16,         // Number of sections
+    pub section_table_offset: u64,  // Offset to section table
+    pub signature_offset: u64,      // Offset to signature
+    pub entry_point_section: u16,   // Section with entry point
+    pub entry_point_offset: u64,    // Entry offset in section
+    pub required_capabilities: u32, // Capability requirements
+    pub reserved: [u8; 14],         // Reserved (14 bytes for 64 total)
 }
 
 /// Architecture identifiers
@@ -63,7 +63,7 @@ pub struct SectionTableEntry {
     pub section_flags: u32,
     pub section_offset: u64,
     pub section_size: u64,
-    pub virtual_addr: u64,      // Virtual address where section should be loaded
+    pub virtual_addr: u64, // Virtual address where section should be loaded
     pub section_align: u32,
     pub section_name_offset: u32,
 }
@@ -373,12 +373,15 @@ impl ProcessManifest {
             if data.len() < sg_start + sg_header_size {
                 return None;
             }
-            manifest.service_provides.copy_from_slice(&data[sg_start..sg_start + 16]);
+            manifest
+                .service_provides
+                .copy_from_slice(&data[sg_start..sg_start + 16]);
             let req_count = data[sg_start + 16];
             let want_count = data[sg_start + 17];
             let optional = data[sg_start + 18] != 0;
 
-            if req_count as usize > MAX_SERVICE_REQUIRES || want_count as usize > MAX_SERVICE_WANTS {
+            if req_count as usize > MAX_SERVICE_REQUIRES || want_count as usize > MAX_SERVICE_WANTS
+            {
                 return None;
             }
 

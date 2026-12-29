@@ -363,10 +363,18 @@ mod verification {
         assert!(table.lookup(&key).unwrap().1 == FlowState::Closing);
 
         // Reset for invalid transition tests
-        let idx2 = table.insert(
-            FlowKey { src_port: 5555, ..key },
-            reverse_flow_key(&FlowKey { src_port: 5555, ..key }),
-        ).unwrap();
+        let idx2 = table
+            .insert(
+                FlowKey {
+                    src_port: 5555,
+                    ..key
+                },
+                reverse_flow_key(&FlowKey {
+                    src_port: 5555,
+                    ..key
+                }),
+            )
+            .unwrap();
 
         // New -> Closing: invalid
         assert!(!table.update_state(idx2, FlowState::Closing));

@@ -25,8 +25,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, ipc, services, memory};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, memory, process, services};
 
 const CMD_SUBMIT: u8 = 1;
 const CMD_TENSOR_ALLOC: u8 = 3;
@@ -66,10 +66,17 @@ struct MappedTensor {
 
 impl MappedTensor {
     fn get(&self, r: usize, c: usize) -> f32 {
-        unsafe { core::ptr::read_volatile((self.vaddr + ((r * self.cols + c) * 4) as u64) as *const f32) }
+        unsafe {
+            core::ptr::read_volatile((self.vaddr + ((r * self.cols + c) * 4) as u64) as *const f32)
+        }
     }
     fn set(&self, r: usize, c: usize, v: f32) {
-        unsafe { core::ptr::write_volatile((self.vaddr + ((r * self.cols + c) * 4) as u64) as *mut f32, v) }
+        unsafe {
+            core::ptr::write_volatile(
+                (self.vaddr + ((r * self.cols + c) * 4) as u64) as *mut f32,
+                v,
+            )
+        }
     }
 }
 
@@ -87,7 +94,8 @@ fn tensor_alloc(rows: usize, cols: usize) -> Option<MappedTensor> {
     }
     let cap_idx = reply.data[1] as u64;
     let pages = u16::from_le_bytes([reply.data[2], reply.data[3]]) as usize;
-    let phys_page = u32::from_le_bytes([reply.data[4], reply.data[5], reply.data[6], reply.data[7]]);
+    let phys_page =
+        u32::from_le_bytes([reply.data[4], reply.data[5], reply.data[6], reply.data[7]]);
     let handle = u32::from_le_bytes([reply.data[8], reply.data[9], reply.data[10], reply.data[11]]);
 
     // Map the pages at our own address (compositor-surface pattern)
@@ -98,9 +106,15 @@ fn tensor_alloc(rows: usize, cols: usize) -> Option<MappedTensor> {
             phys_page as u64 + p as u64,
             0x8000000000000007,
             cap_idx,
-        ).ok()?;
+        )
+        .ok()?;
     }
-    Some(MappedTensor { vaddr, rows, cols, handle })
+    Some(MappedTensor {
+        vaddr,
+        rows,
+        cols,
+        handle,
+    })
 }
 
 fn tensor_free(t: &MappedTensor) {
@@ -150,8 +164,12 @@ fn region_matmul(a: &MappedTensor, b: &MappedTensor, out: &MappedTensor) -> bool
 }
 
 /// out = relu(W·x + b) via silicon's fused region op.
-fn region_linear_relu(w: &MappedTensor, x: &MappedTensor, b: &MappedTensor,
-                      out: &MappedTensor) -> bool {
+fn region_linear_relu(
+    w: &MappedTensor,
+    x: &MappedTensor,
+    b: &MappedTensor,
+    out: &MappedTensor,
+) -> bool {
     let silicon = match silicon_pid() {
         Some(pid) => pid,
         None => return false,
@@ -182,15 +200,24 @@ fn region_tensor_test() -> bool {
     // --- MATMUL: A(5x130) · B(130x7) ---
     let a = match tensor_alloc(5, 130) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc A\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc A\n");
+            return false;
+        }
     };
     let b = match tensor_alloc(130, 7) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc B\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc B\n");
+            return false;
+        }
     };
     let out = match tensor_alloc(5, 7) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc out\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc out\n");
+            return false;
+        }
     };
     // Integer-valued patterns
     for r in 0..5 {
@@ -230,19 +257,31 @@ fn region_tensor_test() -> bool {
     // --- LINEAR_RELU: W(70x130) x(130x1) + b(70x1) ---
     let w = match tensor_alloc(70, 130) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc W\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc W\n");
+            return false;
+        }
     };
     let x = match tensor_alloc(130, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc x\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc x\n");
+            return false;
+        }
     };
     let bias = match tensor_alloc(70, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc b\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc b\n");
+            return false;
+        }
     };
     let y = match tensor_alloc(70, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc y\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc y\n");
+            return false;
+        }
     };
     for r in 0..70 {
         for c in 0..130 {
@@ -264,7 +303,9 @@ fn region_tensor_test() -> bool {
             want += w.get(i, kk) * x.get(kk, 0);
         }
         want += bias.get(i, 0);
-        if want < 0.0 { want = 0.0; }
+        if want < 0.0 {
+            want = 0.0;
+        }
         if (y.get(i, 0) - want).abs() > 0.0 {
             lin_ok = false;
             break 'outer2;
@@ -350,7 +391,10 @@ fn read_f32(data: &[u8], slot: usize) -> Option<f32> {
         return None;
     }
     Some(f32::from_le_bytes([
-        data[base], data[base + 1], data[base + 2], data[base + 3],
+        data[base],
+        data[base + 1],
+        data[base + 2],
+        data[base + 3],
     ]))
 }
 
@@ -362,31 +406,42 @@ fn forward(x0: f32, x1: f32) -> Option<f32> {
     // Layer 1, step 1: p = W1 · x   (x in column 0 of a 2x2)
     //   A = [[1,1],[1,1]], B = [[x0,0],[x1,0]]  ->  p[0][0] = p[1][0] = s
     let mut vals = zero;
-    vals[0] = 1.0; vals[1] = 1.0;      // A row 0
-    vals[2] = 1.0; vals[3] = 1.0;      // A row 1
-    vals[4] = x0;  vals[5] = 0.0;      // B row 0
-    vals[6] = x1;  vals[7] = 0.0;      // B row 1
+    vals[0] = 1.0;
+    vals[1] = 1.0; // A row 0
+    vals[2] = 1.0;
+    vals[3] = 1.0; // A row 1
+    vals[4] = x0;
+    vals[5] = 0.0; // B row 0
+    vals[6] = x1;
+    vals[7] = 0.0; // B row 1
     let p = submit(OP_MATMUL22, &vals)?;
     let s = p[0]; // p[0][0] = x0 + x1
 
     // Layer 1, step 2: q = p + 1 · b1   (b1 = [0,-1] in first two slots)
     let mut vals = zero;
-    vals[0] = 1.0;                      // scale
-    vals[1] = s;    vals[2] = s;        // a = [s, s]
-    vals[5] = 0.0;  vals[6] = -1.0;     // b = [0, -1]
+    vals[0] = 1.0; // scale
+    vals[1] = s;
+    vals[2] = s; // a = [s, s]
+    vals[5] = 0.0;
+    vals[6] = -1.0; // b = [0, -1]
     let q = submit(OP_AXPY4, &vals)?;
 
     // Layer 1, step 3: h = relu(q)
     let mut vals = zero;
-    vals[0] = q[0]; vals[1] = q[1];
+    vals[0] = q[0];
+    vals[1] = q[1];
     let h = submit(OP_RELU4, &vals)?;
 
     // Layer 2: y = W2 · h   (W2 = [1,-2] as row 0 of A, h in column 0)
     let mut vals = zero;
-    vals[0] = 1.0;  vals[1] = -2.0;    // A row 0 = [1, -2]
-    vals[2] = 0.0;  vals[3] = 0.0;     // A row 1
-    vals[4] = h[0]; vals[5] = 0.0;     // B row 0 = [h0, 0]
-    vals[6] = h[1]; vals[7] = 0.0;     // B row 1 = [h1, 0]
+    vals[0] = 1.0;
+    vals[1] = -2.0; // A row 0 = [1, -2]
+    vals[2] = 0.0;
+    vals[3] = 0.0; // A row 1
+    vals[4] = h[0];
+    vals[5] = 0.0; // B row 0 = [h0, 0]
+    vals[6] = h[1];
+    vals[7] = 0.0; // B row 1 = [h1, 0]
     let y = submit(OP_MATMUL22, &vals)?;
 
     Some(y[0]) // y[0][0] = h0 - h1
@@ -397,7 +452,10 @@ fn print_tag(tag: &[u8]) {
 }
 
 fn print_num(n: u64) {
-    if n == 0 { print_tag(b"0"); return; }
+    if n == 0 {
+        print_tag(b"0");
+        return;
+    }
     let mut buf = [0u8; 20];
     let mut i = 20usize;
     let mut v = n;
@@ -481,15 +539,19 @@ const MNIST_VEC_OFF: usize = MNIST_N_OFF + 4;
 
 fn blob_f32(off: usize) -> f32 {
     f32::from_le_bytes([
-        MNIST_BLOB[off], MNIST_BLOB[off + 1],
-        MNIST_BLOB[off + 2], MNIST_BLOB[off + 3],
+        MNIST_BLOB[off],
+        MNIST_BLOB[off + 1],
+        MNIST_BLOB[off + 2],
+        MNIST_BLOB[off + 3],
     ])
 }
 
 fn blob_u32(off: usize) -> u32 {
     u32::from_le_bytes([
-        MNIST_BLOB[off], MNIST_BLOB[off + 1],
-        MNIST_BLOB[off + 2], MNIST_BLOB[off + 3],
+        MNIST_BLOB[off],
+        MNIST_BLOB[off + 1],
+        MNIST_BLOB[off + 2],
+        MNIST_BLOB[off + 3],
     ])
 }
 
@@ -501,33 +563,54 @@ fn mnist_test() -> bool {
     // Region tensors
     let w1 = match tensor_alloc(MNIST_HIDDEN, 784) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc W1\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc W1\n");
+            return false;
+        }
     };
     let b1r = match tensor_alloc(MNIST_HIDDEN, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc b1\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc b1\n");
+            return false;
+        }
     };
     let x = match tensor_alloc(784, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc x\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc x\n");
+            return false;
+        }
     };
     let h = match tensor_alloc(MNIST_HIDDEN, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc h\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc h\n");
+            return false;
+        }
     };
     // Layer 2 with folded bias: W2a = [W2 | b2] (10 x 49),
     // haug = [h; 1] (49 x 1)
     let w2a = match tensor_alloc(10, MNIST_HIDDEN + 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc W2a\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc W2a\n");
+            return false;
+        }
     };
     let haug = match tensor_alloc(MNIST_HIDDEN + 1, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc haug\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc haug\n");
+            return false;
+        }
     };
     let logits = match tensor_alloc(10, 1) {
         Some(t) => t,
-        None => { print_tag(b"[INFER] FAIL: alloc logits\n"); return false; }
+        None => {
+            print_tag(b"[INFER] FAIL: alloc logits\n");
+            return false;
+        }
     };
 
     // Load weights (one-time)
@@ -591,10 +674,16 @@ fn mnist_test() -> bool {
         let mut vec_max: f32 = 0.0;
         for d in 0..10 {
             let diff = (logits.get(d, 0) - blob_f32(ref_off + d * 4)).abs();
-            if diff > vec_max { vec_max = diff; }
-            if diff > LOGIT_TOLERANCE { dev_ok = false; }
+            if diff > vec_max {
+                vec_max = diff;
+            }
+            if diff > LOGIT_TOLERANCE {
+                dev_ok = false;
+            }
         }
-        if vec_max > max_dev { max_dev = vec_max; }
+        if vec_max > max_dev {
+            max_dev = vec_max;
+        }
 
         print_tag(b"[INFER] MNIST ");
         print_num(i as u64);
@@ -701,5 +790,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[INFER] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

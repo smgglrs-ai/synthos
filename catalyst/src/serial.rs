@@ -94,7 +94,11 @@ struct LineSlot {
 }
 
 const fn new_slot() -> LineSlot {
-    LineSlot { pid: 0, len: 0, buf: [0; LINE_MAX] }
+    LineSlot {
+        pid: 0,
+        len: 0,
+        buf: [0; LINE_MAX],
+    }
 }
 
 static mut TASK_SLOTS: [[LineSlot; SLOTS_PER_CPU]; MAX_CPUS] =
@@ -238,8 +242,7 @@ pub fn write_str_atomic_for(cpu: usize, s: &str) {
 /// slot, or (all slots hold interrupted partials) steal one by flushing
 /// its partial first. Only ever called from this slot's owning CPU.
 unsafe fn task_slot(cpu: usize, pid: u64) -> &'static mut LineSlot {
-    let slots: &mut [LineSlot; SLOTS_PER_CPU] =
-        unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
+    let slots: &mut [LineSlot; SLOTS_PER_CPU] = unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
     // Resume this pid's pending partial (a line preempted mid-way).
     for s in slots.iter_mut() {
         if s.pid == pid {
@@ -279,8 +282,7 @@ pub fn on_process_exit(pid: u64) {
         if cpu >= MAX_CPUS {
             return;
         }
-        let slots: &mut [LineSlot; SLOTS_PER_CPU] =
-            unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
+        let slots: &mut [LineSlot; SLOTS_PER_CPU] = unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
         for s in slots.iter_mut() {
             if s.pid == pid {
                 if s.len > 0 {
@@ -305,8 +307,7 @@ pub fn flush() {
         if cpu >= MAX_CPUS {
             return;
         }
-        let slots: &mut [LineSlot; SLOTS_PER_CPU] =
-            unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
+        let slots: &mut [LineSlot; SLOTS_PER_CPU] = unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
         for s in slots.iter_mut() {
             if s.len > 0 {
                 write_line_atomic(cpu, &s.buf[..s.len]);
@@ -468,9 +469,9 @@ mod verification {
         assert!(COM1_BASE <= 0xFFFF);
 
         // Property: COM1 doesn't conflict with other common ports
-        assert_ne!(COM1_BASE, 0x3E8);  // COM3
-        assert_ne!(COM1_BASE, 0x2F8);  // COM2
-        assert_ne!(COM1_BASE, 0x2E8);  // COM4
+        assert_ne!(COM1_BASE, 0x3E8); // COM3
+        assert_ne!(COM1_BASE, 0x2F8); // COM2
+        assert_ne!(COM1_BASE, 0x2E8); // COM4
     }
 
     /// Property: Serial port register offsets are valid
@@ -481,14 +482,14 @@ mod verification {
         const BASE: u16 = 0x3F8;
 
         // UART 16550 register offsets
-        const DATA_REG: u16 = BASE + 0;      // Data register (R/W)
-        const IER_REG: u16 = BASE + 1;       // Interrupt Enable
-        const FCR_REG: u16 = BASE + 2;       // FIFO Control
-        const LCR_REG: u16 = BASE + 3;       // Line Control
-        const MCR_REG: u16 = BASE + 4;       // Modem Control
-        const LSR_REG: u16 = BASE + 5;       // Line Status
-        const MSR_REG: u16 = BASE + 6;       // Modem Status
-        const SCRATCH_REG: u16 = BASE + 7;   // Scratch
+        const DATA_REG: u16 = BASE + 0; // Data register (R/W)
+        const IER_REG: u16 = BASE + 1; // Interrupt Enable
+        const FCR_REG: u16 = BASE + 2; // FIFO Control
+        const LCR_REG: u16 = BASE + 3; // Line Control
+        const MCR_REG: u16 = BASE + 4; // Modem Control
+        const LSR_REG: u16 = BASE + 5; // Line Status
+        const MSR_REG: u16 = BASE + 6; // Modem Status
+        const SCRATCH_REG: u16 = BASE + 7; // Scratch
 
         // Property: All registers are within valid I/O range
         assert!(DATA_REG <= 0xFFFF);
@@ -511,8 +512,8 @@ mod verification {
 
         // without_interrupts saves state, disables, runs closure, restores
         let saved_state = interrupts_initially_enabled;
-        let during_print = false;  // Interrupts disabled during print
-        let after_print = saved_state;  // Restored to original
+        let during_print = false; // Interrupts disabled during print
+        let after_print = saved_state; // Restored to original
 
         // Property: Interrupts are disabled during critical section
         assert!(!during_print);

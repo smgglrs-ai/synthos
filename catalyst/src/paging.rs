@@ -7,16 +7,15 @@
 //! Uses the x86_64 crate for type-safe page table operations.
 //! Based on research from docs/MEMORY_VERIFICATION_RESEARCH.md Section 7.4.
 
+use crate::lock_order::{LockId, TrackedMutex as Mutex};
+use catalyst_verified::{MemoryCapability, Permissions, PhysAddr, ProcessId, VirtAddr};
 use x86_64::{
     structures::paging::{
-        FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags,
-        PhysFrame, Size4KiB, Translate,
+        FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame,
+        Size4KiB, Translate,
     },
-    PhysAddr as X86PhysAddr,
-    VirtAddr as X86VirtAddr,
+    PhysAddr as X86PhysAddr, VirtAddr as X86VirtAddr,
 };
-use catalyst_verified::{PhysAddr, VirtAddr, ProcessId, MemoryCapability, Permissions};
-use crate::lock_order::{TrackedMutex as Mutex, LockId};
 
 /// Global page table (initially None until initialized)
 static PAGE_TABLE: Mutex<Option<OffsetPageTable<'static>>> = Mutex::new(None, LockId::PageTable);
@@ -45,8 +44,8 @@ pub const PHYS_WINDOW_BASE: u64 = 0xFFFF_8000_0000_0000; // PML4[256], canonical
 /// 40MB into the kernel identity territory where main-allocator frames
 /// (kernel stacks, the PT-pool struct) live — see the memory.rs
 /// low-window reservation, which must cover exactly this range.
-pub const USER_MAX_VADDR: u64 = 0x300_0000;          // 48MB
-pub const USER_HIGH_BASE: u64 = 0x5000_0000_0000;    // PML4[160]+
+pub const USER_MAX_VADDR: u64 = 0x300_0000; // 48MB
+pub const USER_HIGH_BASE: u64 = 0x5000_0000_0000; // PML4[160]+
 
 /// Is this vaddr a legal USER mapping target? (SYNTHOS-080 slice (m))
 pub fn user_vaddr_valid(vaddr: u64) -> bool {
@@ -66,7 +65,9 @@ pub fn phys_to_virt(phys: usize) -> usize {
 /// Early initialization for users that run before paging::init
 /// (e.g. memory::init touching the bootloader's frame allocator).
 pub fn set_phys_mem_offset(offset: u64) {
-    unsafe { PHYS_MEM_OFFSET = offset; }
+    unsafe {
+        PHYS_MEM_OFFSET = offset;
+    }
 }
 
 /// Page table error types
@@ -139,8 +140,8 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     log_debug!("  [CLONE] Allocating PML4...\n\r");
     // Allocate a new frame for the PML4
-    let new_pml4_frame = crate::memory::allocate_pt_frame()
-        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let new_pml4_frame =
+        crate::memory::allocate_pt_frame().map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pml4_phys = new_pml4_frame.as_usize() as u64;
     log_debug_val!("  [CLONE] PML4 at ", hex new_pml4_phys);
 
@@ -190,8 +191,7 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
         new_pml4[i] = kernel_pml4[i].clone();
         if i != MMIO_PML4_INDEX_REC && i != STACK_PML4_INDEX_REC {
             let flags = kernel_pml4[i].flags();
-            if flags.contains(PageTableFlags::PRESENT)
-                && !flags.contains(PageTableFlags::HUGE_PAGE)
+            if flags.contains(PageTableFlags::PRESENT) && !flags.contains(PageTableFlags::HUGE_PAGE)
             {
                 crate::memory::note_pml4_entry_cloned(kernel_pml4[i].addr().as_u64());
             }
@@ -200,16 +200,19 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     // Build isolated PML4[0] → PDPT0 → PD0
     let kernel_pdpt0_phys = kernel_pml4[0].addr();
-    let kernel_pdpt0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pdpt0_phys.as_u64()).as_ptr();
+    let kernel_pdpt0: &PageTable =
+        &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pdpt0_phys.as_u64()).as_ptr();
 
     let kernel_pd0_phys = kernel_pdpt0[0].addr();
-    let kernel_pd0: &PageTable = &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64()).as_ptr();
+    let kernel_pd0: &PageTable =
+        &*X86VirtAddr::new(PHYS_MEM_OFFSET + kernel_pd0_phys.as_u64()).as_ptr();
 
     // Allocate new PDPT for this process
-    let new_pdpt0_frame = crate::memory::allocate_pt_frame()
-        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let new_pdpt0_frame =
+        crate::memory::allocate_pt_frame().map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pdpt0_phys = new_pdpt0_frame.as_usize() as u64;
-    let new_pdpt0: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys).as_mut_ptr();
+    let new_pdpt0: &mut PageTable =
+        &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pdpt0_phys).as_mut_ptr();
 
     for entry in new_pdpt0.iter_mut() {
         entry.set_unused();
@@ -221,10 +224,11 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     }
 
     // Allocate new PD for this process's 0-1GB range
-    let new_pd0_frame = crate::memory::allocate_pt_frame()
-        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let new_pd0_frame =
+        crate::memory::allocate_pt_frame().map_err(|_| PagingError::FrameAllocFailed)?;
     let new_pd0_phys = new_pd0_frame.as_usize() as u64;
-    let new_pd0: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys).as_mut_ptr();
+    let new_pd0: &mut PageTable =
+        &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + new_pd0_phys).as_mut_ptr();
 
     for entry in new_pd0.iter_mut() {
         entry.set_unused();
@@ -236,9 +240,10 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     // PD0[1..USER_PD_START]: share the kernel's mappings for the whole kernel
     // image region (0x200000-0x1000000) — kernel code/data PTs plus identity
     // huge pages for the unused part of the span.
-    const USER_PD_START: usize = (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize;    // 8
+    const USER_PD_START: usize = (crate::loader::polymer::USER_MIN_VADDR / 0x20_0000) as usize; // 8
     const USER_PD_END: usize = ((crate::loader::polymer::USER_MIN_VADDR
-        + crate::loader::polymer::USER_VADDR_SPAN) / 0x20_0000) as usize;                          // 12
+        + crate::loader::polymer::USER_VADDR_SPAN)
+        / 0x20_0000) as usize; // 12
     for i in 1..USER_PD_START {
         new_pd0[i] = kernel_pd0[i].clone();
     }
@@ -265,10 +270,11 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
 
     // Allocate per-process PDPT for PML4[222] (user MMIO region: framebuffer, etc.)
     const MMIO_PML4_INDEX: usize = 222;
-    let mmio_pdpt_frame = crate::memory::allocate_pt_frame()
-        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let mmio_pdpt_frame =
+        crate::memory::allocate_pt_frame().map_err(|_| PagingError::FrameAllocFailed)?;
     let mmio_pdpt_phys = mmio_pdpt_frame.as_usize() as u64;
-    let mmio_pdpt: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + mmio_pdpt_phys).as_mut_ptr();
+    let mmio_pdpt: &mut PageTable =
+        &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + mmio_pdpt_phys).as_mut_ptr();
     for entry in mmio_pdpt.iter_mut() {
         entry.set_unused();
     }
@@ -281,10 +287,11 @@ pub unsafe fn clone_page_tables_for_process() -> Result<u64, PagingError> {
     // Without this, all processes share the kernel's PML4[223] entry and
     // intermediate page tables created for one process's stack corrupt others.
     const STACK_PML4_INDEX: usize = 223;
-    let stack_pdpt_frame = crate::memory::allocate_pt_frame()
-        .map_err(|_| PagingError::FrameAllocFailed)?;
+    let stack_pdpt_frame =
+        crate::memory::allocate_pt_frame().map_err(|_| PagingError::FrameAllocFailed)?;
     let stack_pdpt_phys = stack_pdpt_frame.as_usize() as u64;
-    let stack_pdpt: &mut PageTable = &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + stack_pdpt_phys).as_mut_ptr();
+    let stack_pdpt: &mut PageTable =
+        &mut *X86VirtAddr::new(PHYS_MEM_OFFSET + stack_pdpt_phys).as_mut_ptr();
     for entry in stack_pdpt.iter_mut() {
         entry.set_unused();
     }
@@ -304,10 +311,7 @@ pub unsafe fn translate_addr_with_cr3(addr: VirtAddr, cr3: u64) -> Result<PhysAd
     let phys_offset = X86VirtAddr::new(PHYS_MEM_OFFSET);
     let pml4_virt = phys_offset + cr3;
     let _pml4: &PageTable = &*pml4_virt.as_ptr();
-    let mapper = OffsetPageTable::from_phys_offset(
-        &mut *pml4_virt.as_mut_ptr(),
-        phys_offset,
-    );
+    let mapper = OffsetPageTable::from_phys_offset(&mut *pml4_virt.as_mut_ptr(), phys_offset);
 
     let virt = X86VirtAddr::new(addr.as_usize() as u64);
     use x86_64::structures::paging::mapper::TranslateResult;
@@ -411,7 +415,9 @@ pub unsafe fn free_process_page_tables(cr3: u64) {
             // a differing present pool entry is this process's own
             // (user hole [16..20], private split).
             for i in 0..512 {
-                if entry_points_at_pool(&pd0[i]) && pd0[i].addr().as_u64() != k_pd0[i].addr().as_u64() {
+                if entry_points_at_pool(&pd0[i])
+                    && pd0[i].addr().as_u64() != k_pd0[i].addr().as_u64()
+                {
                     let child = pd0[i].addr().as_u64();
                     crate::memory::free_pt_frame(PhysAddr::new(child as usize));
                 }
@@ -544,13 +550,12 @@ where
         }
         Err(err) => {
             use x86_64::structures::paging::mapper::MapToError;
-            
 
             match err {
                 MapToError::ParentEntryHugePage => {
                     // Split the 2MB huge page into 512 4KB pages, then retry
                     log_debug!("  Splitting 2MB huge page...\n\r");
-                    drop(page_table);  // Release lock before split
+                    drop(page_table); // Release lock before split
 
                     split_huge_page(page, frame_allocator)?;
 
@@ -583,7 +588,9 @@ where
                                     #[cfg(feature = "debug-log")]
                                     {
                                         crate::kprint::print_str("  Page already mapped: old=");
-                                        crate::kprint::print_hex(old_frame.start_address().as_u64());
+                                        crate::kprint::print_hex(
+                                            old_frame.start_address().as_u64(),
+                                        );
                                         crate::kprint::print_str(", new=");
                                         crate::kprint::print_hex(frame.start_address().as_u64());
                                         crate::kprint::print_str("\n\r");
@@ -593,7 +600,8 @@ where
                                         // Already mapped to the correct frame! Just update flags if needed.
                                         log_debug!("  Frames match, updating flags...\n\r");
                                         unsafe {
-                                            let flush = mapper.update_flags(page, flags)
+                                            let flush = mapper
+                                                .update_flags(page, flags)
                                                 .map_err(|_| PagingError::MapFailed)?;
                                             flush.flush();
                                         }
@@ -607,10 +615,13 @@ where
                                         }
 
                                         // Unmap old, then remap to new frame
-                                        let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                                        let (_, _, flush1) = mapper
+                                            .unmap(page)
+                                            .map_err(|_| PagingError::MapFailed)?;
                                         flush1.flush();
 
-                                        let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
+                                        let flush2 = mapper
+                                            .map_to(page, frame, flags, frame_allocator)
                                             .map_err(|_| PagingError::MapFailed)?;
                                         flush2.flush();
 
@@ -641,16 +652,18 @@ where
                         // Same frame - unmap and remap to ensure correct flags
                         log_debug!("  Page already mapped to same frame, remapping...\n\r");
                         unsafe {
-                            drop(page_table);  // Release lock
+                            drop(page_table); // Release lock
                             let mut pt = PAGE_TABLE.lock();
                             let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
 
                             // Unmap old mapping
-                            let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            let (_, _, flush1) =
+                                mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
                             flush1.flush();
 
                             // Remap with new flags
-                            let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
+                            let flush2 = mapper
+                                .map_to(page, frame, flags, frame_allocator)
                                 .map_err(|_| PagingError::MapFailed)?;
                             flush2.flush();
                         }
@@ -660,14 +673,16 @@ where
                         // Different frame - unmap old and map new
                         log_debug!("  Page already mapped to different frame, remapping...\n\r");
                         unsafe {
-                            drop(page_table);  // Release lock
+                            drop(page_table); // Release lock
                             let mut pt = PAGE_TABLE.lock();
                             let mapper = pt.as_mut().ok_or(PagingError::NotInitialized)?;
 
-                            let (_, _, flush1) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
+                            let (_, _, flush1) =
+                                mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
                             flush1.flush();
 
-                            let flush2 = mapper.map_to(page, frame, flags, frame_allocator)
+                            let flush2 = mapper
+                                .map_to(page, frame, flags, frame_allocator)
                                 .map_err(|_| PagingError::MapFailed)?;
                             flush2.flush();
                         }
@@ -763,10 +778,13 @@ where
                     let level_4_table = active_level_4_table(phys_offset);
                     let mut mapper = OffsetPageTable::from_phys_offset(level_4_table, phys_offset);
                     match mapper.map_to(page, frame, flags, frame_allocator) {
-                        Ok(flush) => { flush.flush(); Ok(()) }
+                        Ok(flush) => {
+                            flush.flush();
+                            Ok(())
+                        }
                         Err(_) => Err(PagingError::MapFailed),
                     }
-                },
+                }
             }
         }
     }
@@ -783,10 +801,9 @@ unsafe fn split_huge_page<A>(
 where
     A: FrameAllocator<Size4KiB>,
 {
+    use crate::kprint::print_str;
     use x86_64::structures::paging::{PageTable, PageTableFlags as Flags};
     use x86_64::PhysAddr;
-    use crate::kprint::print_str;
-
 
     let virt_addr = page.start_address();
 
@@ -794,7 +811,6 @@ where
     let p4_index = virt_addr.p4_index();
     let p3_index = virt_addr.p3_index();
     let p2_index = virt_addr.p2_index();
-
 
     // Access page tables via physical memory offset
     let offset = x86_64::VirtAddr::new(PHYS_MEM_OFFSET);
@@ -852,8 +868,7 @@ where
     // memory window — NEVER the identity map (user mappings may
     // shadow identity vaddrs; this exact access was the 0x187d000
     // kernel fault).
-    let new_pt_ptr = phys_to_virt(
-        new_pt_frame.start_address().as_u64() as usize) as *mut u8;
+    let new_pt_ptr = phys_to_virt(new_pt_frame.start_address().as_u64() as usize) as *mut u8;
 
     // Manual zeroing using pointer writes (avoid function pointers)
     for i in 0usize..4096 {
@@ -866,7 +881,7 @@ where
     for i in 0usize..512 {
         let page_phys = huge_page_phys.as_u64() + (i as u64 * 4096);
         let mut flags = huge_flags;
-        flags.remove(Flags::HUGE_PAGE);  // Not a huge page anymore
+        flags.remove(Flags::HUGE_PAGE); // Not a huge page anymore
 
         new_pt[i].set_addr(PhysAddr::new(page_phys), flags);
 
@@ -905,9 +920,7 @@ pub unsafe fn unmap_page(page: Page<Size4KiB>) -> Result<(), PagingError> {
     let mut page_table = PAGE_TABLE.lock();
     let mapper = page_table.as_mut().ok_or(PagingError::NotInitialized)?;
 
-    let (_frame, _, flush) = mapper
-        .unmap(page)
-        .map_err(|_| PagingError::MapFailed)?;
+    let (_frame, _, flush) = mapper.unmap(page).map_err(|_| PagingError::MapFailed)?;
 
     flush.flush();
 
@@ -1048,9 +1061,9 @@ unsafe impl FrameAllocator<Size4KiB> for CatalystFrameAllocator {
 
 /// TLB (Translation Lookaside Buffer) Management
 pub mod tlb {
-    
-    use x86_64::VirtAddr as X86VirtAddr;
+
     use catalyst_verified::VirtAddr;
+    use x86_64::VirtAddr as X86VirtAddr;
 
     /// Flush TLB entry for a single page
     ///
@@ -1078,7 +1091,7 @@ pub mod tlb {
 pub fn get_paging_stats() -> (usize, usize) {
     // For now, just return dummy stats
     // In future, we could walk the page table to count mapped pages
-    (0, 0)  // (mapped_pages, total_capacity)
+    (0, 0) // (mapped_pages, total_capacity)
 }
 
 #[cfg(test)]
@@ -1096,7 +1109,9 @@ mod tests {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use catalyst_verified::{MemoryCapability, MemoryRegion, Permissions, ProcessId, PhysAddr, PAGE_SIZE};
+    use catalyst_verified::{
+        MemoryCapability, MemoryRegion, Permissions, PhysAddr, ProcessId, PAGE_SIZE,
+    };
 
     /// Property: map_page_with_capability rejects if capability doesn't cover frame
     ///
@@ -1110,7 +1125,7 @@ mod verification {
         let cap = MemoryCapability::new(cap_region, owner, Permissions::READ_WRITE, 42);
 
         // Try to map a frame OUTSIDE the capability's region
-        let frame_addr = PhysAddr::new(0x20000);  // Different from cap_base
+        let frame_addr = PhysAddr::new(0x20000); // Different from cap_base
 
         // Property: Capability should NOT cover this address
         assert!(!cap.covers_address(frame_addr));
@@ -1252,8 +1267,8 @@ mod verification {
     /// Hardware assumption: Page-aligned addresses for page table operations
     #[kani::proof]
     fn verify_page_alignment_requirement() {
-        let aligned_addr = VirtAddr::new(0x1000);  // 4KB aligned
-        let misaligned_addr = VirtAddr::new(0x1001);  // Not aligned
+        let aligned_addr = VirtAddr::new(0x1000); // 4KB aligned
+        let misaligned_addr = VirtAddr::new(0x1001); // Not aligned
 
         // Property: Page-aligned address divided by PAGE_SIZE has no remainder
         assert_eq!(aligned_addr.as_usize() % PAGE_SIZE, 0);
@@ -1268,9 +1283,9 @@ mod verification {
         use catalyst_verified::PhysAddr;
 
         // Valid physical addresses (within reasonable memory range)
-        let valid_addr = PhysAddr::new(0x100000);  // 1MB
+        let valid_addr = PhysAddr::new(0x100000); // 1MB
         assert!(valid_addr.as_usize() > 0);
-        assert!(valid_addr.as_usize() < 0x1_0000_0000);  // < 4GB
+        assert!(valid_addr.as_usize() < 0x1_0000_0000); // < 4GB
 
         // Property: PhysAddr creation doesn't overflow
         let max_safe_addr = PhysAddr::new(0xFFFF_FFFF);
@@ -1302,9 +1317,9 @@ mod verification {
     /// Hardware assumption: Frame addresses are page-aligned
     #[kani::proof]
     fn verify_page_frame_alignment() {
-        use catalyst_verified::{PhysAddr, PageFrame};
+        use catalyst_verified::{PageFrame, PhysAddr};
 
-        let addr = PhysAddr::new(0x5000);  // Page-aligned address
+        let addr = PhysAddr::new(0x5000); // Page-aligned address
 
         // Convert address to frame number (divide by PAGE_SIZE)
         let frame_number = addr.as_usize() / PAGE_SIZE;
@@ -1326,8 +1341,8 @@ mod verification {
     #[kani::proof]
     fn verify_address_translation_preserves_offset() {
         // Virtual address with offset
-        let virt_base = 0x1000;  // Page-aligned base
-        let offset = 0x42;       // Offset within page
+        let virt_base = 0x1000; // Page-aligned base
+        let offset = 0x42; // Offset within page
         let virt_addr = VirtAddr::new(virt_base + offset);
 
         // Property: Offset is preserved in both representations
@@ -1388,7 +1403,7 @@ mod verification {
 
         // Property: All 7 variants are distinct
         for i in 0..errors.len() {
-            for j in (i+1)..errors.len() {
+            for j in (i + 1)..errors.len() {
                 assert_ne!(errors[i], errors[j]);
             }
         }
@@ -1461,7 +1476,10 @@ mod verification {
         let phys_addr = phys_page * (PAGE_SIZE as u64) + offset;
 
         // Property: Offset is preserved in mapping
-        assert_eq!(phys_addr % (PAGE_SIZE as u64), virt_addr % (PAGE_SIZE as u64));
+        assert_eq!(
+            phys_addr % (PAGE_SIZE as u64),
+            virt_addr % (PAGE_SIZE as u64)
+        );
     }
 
     /// Property: 4-level page table depth
@@ -1562,11 +1580,7 @@ mod verification {
         kani::assume(owner_id < 1024);
 
         let owner = ProcessId::new(owner_id);
-        let region = MemoryRegion::new(
-            PhysAddr::new(0x1000),
-            PAGE_SIZE,
-            Permissions::READ_WRITE,
-        );
+        let region = MemoryRegion::new(PhysAddr::new(0x1000), PAGE_SIZE, Permissions::READ_WRITE);
 
         let cap = MemoryCapability::new(region, owner, Permissions::READ, 1);
 

@@ -293,9 +293,15 @@ impl PageFrameAllocator {
     }
 
     pub fn alloc_contiguous(&mut self, count: usize) -> Option<PageFrame> {
-        if count == 0 { return None; }
-        if count == 1 { return self.alloc(); }
-        if count > self.num_frames { return None; }
+        if count == 0 {
+            return None;
+        }
+        if count == 1 {
+            return self.alloc();
+        }
+        if count > self.num_frames {
+            return None;
+        }
 
         if let Some(start) = self.find_contiguous_run(self.next_free, self.num_frames, count) {
             self.mark_range_allocated(start, count);
@@ -323,7 +329,9 @@ impl PageFrameAllocator {
         let frame_num = frame.as_usize();
         for i in 0..count {
             let idx = frame_num + i;
-            if idx >= self.num_frames { break; }
+            if idx >= self.num_frames {
+                break;
+            }
             let word_idx = idx / 64;
             let bit_idx = idx % 64;
             if (self.bitmap[word_idx] & (1u64 << bit_idx)) != 0 {
@@ -339,7 +347,9 @@ impl PageFrameAllocator {
     }
 
     fn find_contiguous_run(&self, from: usize, limit: usize, count: usize) -> Option<usize> {
-        if limit < count { return None; }
+        if limit < count {
+            return None;
+        }
         let max_start = limit - count;
         let mut candidate = from;
         while candidate <= max_start {
@@ -415,7 +425,9 @@ impl DynamicPageFrameAllocator {
         self.next_free = 0;
     }
 
-    pub fn num_frames(&self) -> usize { self.num_frames }
+    pub fn num_frames(&self) -> usize {
+        self.num_frames
+    }
 
     pub fn set_num_frames(&mut self, num_frames: usize) {
         self.num_frames = num_frames;
@@ -429,11 +441,15 @@ impl DynamicPageFrameAllocator {
     }
 
     fn bitmap_write(&mut self, idx: usize, val: u64) {
-        unsafe { core::ptr::write_volatile(self.bitmap.add(idx), val); }
+        unsafe {
+            core::ptr::write_volatile(self.bitmap.add(idx), val);
+        }
     }
 
     pub fn alloc(&mut self) -> Option<PageFrame> {
-        if self.allocated >= self.num_frames { return None; }
+        if self.allocated >= self.num_frames {
+            return None;
+        }
 
         let bitmap_words = if self.num_frames % 64 == 0 {
             self.num_frames / 64
@@ -449,11 +465,16 @@ impl DynamicPageFrameAllocator {
             if word != u64::MAX {
                 let bit = (!word).trailing_zeros() as usize;
                 let frame_index = w * 64 + bit;
-                if frame_index >= self.num_frames { w += 1; continue; }
+                if frame_index >= self.num_frames {
+                    w += 1;
+                    continue;
+                }
                 self.bitmap_write(w, word | (1u64 << bit as u64));
                 self.allocated += 1;
                 self.next_free = frame_index + 1;
-                if self.next_free > self.num_frames { self.next_free = self.num_frames; }
+                if self.next_free > self.num_frames {
+                    self.next_free = self.num_frames;
+                }
                 return Some(PageFrame::new(frame_index));
             }
             w += 1;
@@ -466,11 +487,16 @@ impl DynamicPageFrameAllocator {
             if word != u64::MAX {
                 let bit = (!word).trailing_zeros() as usize;
                 let frame_index = w2 * 64 + bit;
-                if frame_index >= self.num_frames { w2 += 1; continue; }
+                if frame_index >= self.num_frames {
+                    w2 += 1;
+                    continue;
+                }
                 self.bitmap_write(w2, word | (1u64 << bit as u64));
                 self.allocated += 1;
                 self.next_free = frame_index + 1;
-                if self.next_free > self.num_frames { self.next_free = self.num_frames; }
+                if self.next_free > self.num_frames {
+                    self.next_free = self.num_frames;
+                }
                 return Some(PageFrame::new(frame_index));
             }
             w2 += 1;
@@ -481,28 +507,40 @@ impl DynamicPageFrameAllocator {
 
     pub fn free(&mut self, frame: PageFrame) {
         let frame_num = frame.as_usize();
-        if frame_num >= self.num_frames { return; }
+        if frame_num >= self.num_frames {
+            return;
+        }
 
         let word_idx = frame_num / 64;
         let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
         let word = self.bitmap_read(word_idx);
 
-        if (word & bit_mask) == 0 { return; }
+        if (word & bit_mask) == 0 {
+            return;
+        }
 
         self.bitmap_write(word_idx, word & !bit_mask);
-        if self.allocated >= 1 { self.allocated -= 1; }
-        if frame_num < self.next_free { self.next_free = frame_num; }
+        if self.allocated >= 1 {
+            self.allocated -= 1;
+        }
+        if frame_num < self.next_free {
+            self.next_free = frame_num;
+        }
     }
 
     pub fn mark_used(&mut self, frame: PageFrame) {
         let frame_num = frame.as_usize();
-        if frame_num >= self.num_frames { return; }
+        if frame_num >= self.num_frames {
+            return;
+        }
 
         let word_idx = frame_num / 64;
         let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
         let word = self.bitmap_read(word_idx);
 
-        if (word & bit_mask) != 0 { return; }
+        if (word & bit_mask) != 0 {
+            return;
+        }
 
         self.bitmap_write(word_idx, word | bit_mask);
         self.allocated += 1;
@@ -510,17 +548,25 @@ impl DynamicPageFrameAllocator {
 
     pub fn is_allocated(&self, frame: PageFrame) -> bool {
         let frame_num = frame.as_usize();
-        if frame_num >= self.num_frames { return false; }
+        if frame_num >= self.num_frames {
+            return false;
+        }
         let word_idx = frame_num / 64;
         let bit_mask: u64 = 1u64 << (frame_num % 64) as u64;
         (self.bitmap_read(word_idx) & bit_mask) != 0
     }
 
-    pub fn free_count(&self) -> usize { self.num_frames - self.allocated }
-    pub fn allocated_count(&self) -> usize { self.allocated }
+    pub fn free_count(&self) -> usize {
+        self.num_frames - self.allocated
+    }
+    pub fn allocated_count(&self) -> usize {
+        self.allocated
+    }
 
     pub fn is_range_free(&self, start: usize, count: usize) -> bool {
-        if count == 0 || start + count > self.num_frames { return false; }
+        if count == 0 || start + count > self.num_frames {
+            return false;
+        }
         for i in start..start + count {
             let word_idx = i / 64;
             let bit_idx = i % 64;
@@ -532,9 +578,15 @@ impl DynamicPageFrameAllocator {
     }
 
     pub fn alloc_contiguous(&mut self, count: usize) -> Option<PageFrame> {
-        if count == 0 { return None; }
-        if count == 1 { return self.alloc(); }
-        if count > self.num_frames { return None; }
+        if count == 0 {
+            return None;
+        }
+        if count == 1 {
+            return self.alloc();
+        }
+        if count > self.num_frames {
+            return None;
+        }
 
         if let Some(start) = self.find_contiguous_run(self.next_free, self.num_frames, count) {
             self.mark_range_allocated(start, count);
@@ -562,20 +614,28 @@ impl DynamicPageFrameAllocator {
         let frame_num = frame.as_usize();
         for i in 0..count {
             let idx = frame_num + i;
-            if idx >= self.num_frames { break; }
+            if idx >= self.num_frames {
+                break;
+            }
             let word_idx = idx / 64;
             let bit_idx = idx % 64;
             let word = self.bitmap_read(word_idx);
             if (word & (1u64 << bit_idx)) != 0 {
                 self.bitmap_write(word_idx, word & !(1u64 << bit_idx));
-                if self.allocated >= 1 { self.allocated -= 1; }
+                if self.allocated >= 1 {
+                    self.allocated -= 1;
+                }
             }
         }
-        if frame_num < self.next_free { self.next_free = frame_num; }
+        if frame_num < self.next_free {
+            self.next_free = frame_num;
+        }
     }
 
     fn find_contiguous_run(&self, from: usize, limit: usize, count: usize) -> Option<usize> {
-        if limit < count { return None; }
+        if limit < count {
+            return None;
+        }
         let max_start = limit - count;
         let mut candidate = from;
         while candidate <= max_start {
@@ -711,9 +771,13 @@ mod dynamic_verification {
     use super::*;
 
     fn make_dynamic(bitmap: &mut [u64], num_frames: usize) -> DynamicPageFrameAllocator {
-        for w in bitmap.iter_mut() { *w = 0; }
+        for w in bitmap.iter_mut() {
+            *w = 0;
+        }
         let mut alloc = DynamicPageFrameAllocator::empty();
-        unsafe { alloc.init(bitmap.as_mut_ptr(), bitmap.len(), num_frames); }
+        unsafe {
+            alloc.init(bitmap.as_mut_ptr(), bitmap.len(), num_frames);
+        }
         alloc
     }
 
@@ -800,8 +864,8 @@ mod dynamic_verification {
 #[cfg(test)]
 mod tests {
     extern crate alloc;
-    use alloc::vec::Vec;
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn test_allocator_basic() {

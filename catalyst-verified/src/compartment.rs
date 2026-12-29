@@ -327,8 +327,8 @@ impl Compartment {
 #[cfg(kani)]
 mod verification {
     use super::*;
-    use crate::typed_pool::SlotHandle;
     use crate::memory::PAGE_SIZE;
+    use crate::typed_pool::SlotHandle;
 
     #[kani::proof]
     fn verify_compartment_lifecycle() {
@@ -449,8 +449,8 @@ mod tests {
         let mut comp = Compartment::new();
         comp.activate();
 
-        let fd_pool = comp.add_pool(32).unwrap();   // FdEntry-sized slots
-        let vma_pool = comp.add_pool(48).unwrap();  // Vma-sized slots
+        let fd_pool = comp.add_pool(32).unwrap(); // FdEntry-sized slots
+        let vma_pool = comp.add_pool(48).unwrap(); // Vma-sized slots
 
         // Add backing pages
         comp.pool_mut(fd_pool).unwrap().add_page(0x10000);

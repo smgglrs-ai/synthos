@@ -16,8 +16,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print, services, ipc};
 use libsynthos::types::ProcessId;
+use libsynthos::{ipc, print, process, services};
 
 const CMD_INPUT_SET_FOCUS: u8 = 0x22;
 const CMD_INPUT_READ_EVENT: u8 = 0x24;
@@ -35,9 +35,18 @@ fn set_focus_to_self(router: ProcessId) {
     let pid_bytes = my_pid.to_le_bytes();
     let msg = [
         CMD_INPUT_SET_FOCUS,
-        sid[0], sid[1], sid[2], sid[3],
-        pid_bytes[0], pid_bytes[1], pid_bytes[2], pid_bytes[3],
-        pid_bytes[4], pid_bytes[5], pid_bytes[6], pid_bytes[7],
+        sid[0],
+        sid[1],
+        sid[2],
+        sid[3],
+        pid_bytes[0],
+        pid_bytes[1],
+        pid_bytes[2],
+        pid_bytes[3],
+        pid_bytes[4],
+        pid_bytes[5],
+        pid_bytes[6],
+        pid_bytes[7],
     ];
     ipc::send(router, &msg).ok();
 }
@@ -110,7 +119,9 @@ pub extern "C" fn _start() -> ! {
     print::str(b"  Test 3: Set focus to self...");
     set_focus_to_self(router_pid);
     // Give the router time to process the focus change
-    for _ in 0..100 { process::yield_now(); }
+    for _ in 0..100 {
+        process::yield_now();
+    }
     print::str(b" OK\n");
     passed += 1;
 
@@ -118,27 +129,28 @@ pub extern "C" fn _start() -> ! {
     // This tests the full queue pipeline without needing QEMU monitor.
     print::str(b"  Test 4: Inject KEY_A and read back...");
     let kc_a = KEY_A.to_le_bytes();
-    match ipc::call(router_pid, &[CMD_INPUT_INJECT_TEST, 0x01, kc_a[0], kc_a[1], 0]) {
-        Ok(reply) if reply.data[0] == RSP_OK => {
-            match read_input_event(router_pid) {
-                Some((INPUT_TYPE_KEY, keycode, pressed)) if keycode == KEY_A && pressed => {
-                    print::str(b" OK (keycode=");
-                    print::u64(keycode as u64);
-                    print::str(b" pressed)\n");
-                    passed += 1;
-                }
-                Some((_, kc, _)) => {
-                    print::str(b" FAIL (wrong keycode=");
-                    print::u64(kc as u64);
-                    print::str(b")\n");
-                    failed += 1;
-                }
-                None => {
-                    print::str(b" FAIL (inject OK but no event in queue)\n");
-                    failed += 1;
-                }
+    match ipc::call(
+        router_pid,
+        &[CMD_INPUT_INJECT_TEST, 0x01, kc_a[0], kc_a[1], 0],
+    ) {
+        Ok(reply) if reply.data[0] == RSP_OK => match read_input_event(router_pid) {
+            Some((INPUT_TYPE_KEY, keycode, pressed)) if keycode == KEY_A && pressed => {
+                print::str(b" OK (keycode=");
+                print::u64(keycode as u64);
+                print::str(b" pressed)\n");
+                passed += 1;
             }
-        }
+            Some((_, kc, _)) => {
+                print::str(b" FAIL (wrong keycode=");
+                print::u64(kc as u64);
+                print::str(b")\n");
+                failed += 1;
+            }
+            None => {
+                print::str(b" FAIL (inject OK but no event in queue)\n");
+                failed += 1;
+            }
+        },
         _ => {
             print::str(b" FAIL (inject failed)\n");
             failed += 1;
@@ -148,28 +160,33 @@ pub extern "C" fn _start() -> ! {
     // Test 5: Inject KEY_ENTER (release) and verify pressed=false
     print::str(b"  Test 5: Inject KEY_ENTER release...");
     let kc_enter = KEY_ENTER.to_le_bytes();
-    match ipc::call(router_pid, &[CMD_INPUT_INJECT_TEST, 0x00, kc_enter[0], kc_enter[1], 0]) {
-        Ok(reply) if reply.data[0] == RSP_OK => {
-            match read_input_event(router_pid) {
-                Some((INPUT_TYPE_KEY, keycode, pressed)) if keycode == KEY_ENTER && !pressed => {
-                    print::str(b" OK (keycode=");
-                    print::u64(keycode as u64);
-                    print::str(b" released)\n");
-                    passed += 1;
-                }
-                other => {
-                    print::str(b" FAIL (unexpected: ");
-                    if let Some((_, kc, p)) = other {
-                        print::u64(kc as u64);
-                        if p { print::str(b" pressed"); } else { print::str(b" released"); }
-                    } else {
-                        print::str(b"none");
-                    }
-                    print::str(b")\n");
-                    failed += 1;
-                }
+    match ipc::call(
+        router_pid,
+        &[CMD_INPUT_INJECT_TEST, 0x00, kc_enter[0], kc_enter[1], 0],
+    ) {
+        Ok(reply) if reply.data[0] == RSP_OK => match read_input_event(router_pid) {
+            Some((INPUT_TYPE_KEY, keycode, pressed)) if keycode == KEY_ENTER && !pressed => {
+                print::str(b" OK (keycode=");
+                print::u64(keycode as u64);
+                print::str(b" released)\n");
+                passed += 1;
             }
-        }
+            other => {
+                print::str(b" FAIL (unexpected: ");
+                if let Some((_, kc, p)) = other {
+                    print::u64(kc as u64);
+                    if p {
+                        print::str(b" pressed");
+                    } else {
+                        print::str(b" released");
+                    }
+                } else {
+                    print::str(b"none");
+                }
+                print::str(b")\n");
+                failed += 1;
+            }
+        },
         _ => {
             print::str(b" FAIL (inject failed)\n");
             failed += 1;
@@ -209,5 +226,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"input_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

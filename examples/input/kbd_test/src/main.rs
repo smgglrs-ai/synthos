@@ -12,8 +12,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print};
 use libsynthos::kbd::KbdClient;
+use libsynthos::{print, process};
 
 const KEY_A: u16 = 30;
 const KEY_ENTER: u16 = 28;
@@ -57,13 +57,21 @@ pub extern "C" fn _start() -> ! {
 
     // Poll for injected keystrokes. QEMU monitor sends them during boot.
     for _ in 0..100 {
-        for _ in 0..50 { process::yield_now(); }
+        for _ in 0..50 {
+            process::yield_now();
+        }
         match client.read_event() {
             Ok(Some(ev)) => {
                 event_count += 1;
-                if ev.keycode == KEY_A { got_a = true; }
-                if ev.keycode == KEY_ENTER { got_enter = true; }
-                if got_a && got_enter { break; }
+                if ev.keycode == KEY_A {
+                    got_a = true;
+                }
+                if ev.keycode == KEY_ENTER {
+                    got_enter = true;
+                }
+                if got_a && got_enter {
+                    break;
+                }
             }
             _ => {}
         }
@@ -100,5 +108,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"kbd_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

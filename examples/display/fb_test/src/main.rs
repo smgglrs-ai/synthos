@@ -5,8 +5,8 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::{process, print};
 use libsynthos::framebuffer::Framebuffer;
+use libsynthos::{print, process};
 
 const FB_VADDR: u64 = 0x6F00_0000_0000; // PML4[222]: per-process user MMIO region
 
@@ -39,8 +39,10 @@ pub extern "C" fn _start() -> ! {
 
     // Test 2: Validate dimensions
     print::str(b"  Test 2: Dimensions valid...");
-    if fb.width() > 0 && fb.height() > 0
-        && fb.width() <= 4096 && fb.height() <= 4096
+    if fb.width() > 0
+        && fb.height() > 0
+        && fb.width() <= 4096
+        && fb.height() <= 4096
         && fb.info.stride >= fb.width() * 4
         && fb.info.bpp == 32
     {
@@ -100,5 +102,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print::str(b"fb_test: PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

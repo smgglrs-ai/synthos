@@ -83,7 +83,9 @@ fn resolve_mount(name: &[u8]) -> Result<(bool, ProcessId, &[u8]), SyscallError> 
 
         for i in 0..MOUNT_COUNT {
             let entry = &MOUNT_TABLE[i];
-            if !entry.active { continue; }
+            if !entry.active {
+                continue;
+            }
             let plen = entry.prefix_len as usize;
             let prefix = &entry.prefix[..plen];
 
@@ -92,7 +94,8 @@ fn resolve_mount(name: &[u8]) -> Result<(bool, ProcessId, &[u8]), SyscallError> 
                 best_idx = Some(i);
             }
             // Match exact prefix without trailing slash (e.g., "/tmp" matches "/tmp/")
-            if plen > 0 && prefix[plen - 1] == b'/'
+            if plen > 0
+                && prefix[plen - 1] == b'/'
                 && name.len() == plen - 1
                 && &name[..] == &prefix[..plen - 1]
             {
@@ -130,7 +133,9 @@ static mut FD_SERVER: [u64; MAX_OPEN_FDS] = [0; MAX_OPEN_FDS];
 fn set_fd_server(fd: u32, pid: u64) {
     let idx = (fd - STORAGE_FD_BASE) as usize;
     if idx < MAX_OPEN_FDS {
-        unsafe { FD_SERVER[idx] = pid; }
+        unsafe {
+            FD_SERVER[idx] = pid;
+        }
     }
 }
 
@@ -140,7 +145,9 @@ fn get_fd_server(fd: u32) -> Result<ProcessId, SyscallError> {
         return Err(SyscallError::InvalidArgument);
     }
     let pid = unsafe { FD_SERVER[idx] };
-    if pid == 0 { return Err(SyscallError::InvalidArgument); }
+    if pid == 0 {
+        return Err(SyscallError::InvalidArgument);
+    }
     Ok(ProcessId::new(pid))
 }
 
@@ -153,7 +160,9 @@ pub fn open(name: &[u8], flags: u32) -> Result<u32, SyscallError> {
                 local.as_ptr() as u64,
                 local.len() as u64,
                 flags as u64,
-                0, 0, 0,
+                0,
+                0,
+                0,
             )
         };
         match SyscallError::from_raw(ret) {
@@ -206,7 +215,9 @@ pub fn read(fd: u32, buf: &mut [u8]) -> Result<usize, SyscallError> {
                 fd as u64,
                 buf.as_mut_ptr() as u64,
                 buf.len() as u64,
-                0, 0, 0,
+                0,
+                0,
+                0,
             )
         };
         match SyscallError::from_raw(ret) {
@@ -243,7 +254,9 @@ pub fn write(fd: u32, buf: &[u8]) -> Result<usize, SyscallError> {
                 fd as u64,
                 buf.as_ptr() as u64,
                 buf.len() as u64,
-                0, 0, 0,
+                0,
+                0,
+                0,
             )
         };
         match SyscallError::from_raw(ret) {
@@ -258,20 +271,22 @@ pub fn write(fd: u32, buf: &[u8]) -> Result<usize, SyscallError> {
 
 pub fn close(fd: u32) -> Result<(), SyscallError> {
     if fd < STORAGE_FD_BASE {
-        let ret = unsafe {
-            syscall::invoke(
-                syscall::SYS_CLOSE,
-                fd as u64,
-                0, 0, 0, 0, 0,
-            )
-        };
-        if ret == 0 { Ok(()) } else { Err(SyscallError::from_code(ret)) }
+        let ret = unsafe { syscall::invoke(syscall::SYS_CLOSE, fd as u64, 0, 0, 0, 0, 0) };
+        if ret == 0 {
+            Ok(())
+        } else {
+            Err(SyscallError::from_code(ret))
+        }
     } else {
         let server = get_fd_server(fd)?;
         let remote_fd = (fd - STORAGE_FD_BASE) as u8;
         let req = [FS_CMD_CLOSE, remote_fd];
         let reply = ipc::call(server, &req)?;
-        if reply.data[0] == 0 { Ok(()) } else { Err(SyscallError::InvalidArgument) }
+        if reply.data[0] == 0 {
+            Ok(())
+        } else {
+            Err(SyscallError::InvalidArgument)
+        }
     }
 }
 
@@ -285,10 +300,16 @@ pub fn stat(name: &[u8]) -> Result<(u64, u64), SyscallError> {
                 local.as_ptr() as u64,
                 local.len() as u64,
                 buf.as_mut_ptr() as u64,
-                0, 0, 0,
+                0,
+                0,
+                0,
             )
         };
-        if ret == 0 { Ok((buf[0], buf[1])) } else { Err(SyscallError::from_code(ret)) }
+        if ret == 0 {
+            Ok((buf[0], buf[1]))
+        } else {
+            Err(SyscallError::from_code(ret))
+        }
     } else {
         // StorageServer stat: open, stat fd, close
         let fd = open(name, O_RDONLY)?;
@@ -323,13 +344,22 @@ pub fn create(name: &[u8], data: &[u8]) -> Result<(), SyscallError> {
     req[data_off + 2..data_off + 2 + data_len].copy_from_slice(&data[..data_len]);
 
     let reply = ipc::call(server, &req[..data_off + 2 + data_len])?;
-    if reply.data[0] == 0 { Ok(()) } else { Err(SyscallError::InvalidArgument) }
+    if reply.data[0] == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::InvalidArgument)
+    }
 }
 
 /// List files matching a prefix on persistent storage.
 /// Calls the callback for each matching name. Returns the count.
 /// `skip` allows pagination (skip N matches before returning).
-pub fn readdir(prefix: &[u8], skip: u8, names: &mut [[u8; 64]], name_lens: &mut [u8]) -> Result<u8, SyscallError> {
+pub fn readdir(
+    prefix: &[u8],
+    skip: u8,
+    names: &mut [[u8; 64]],
+    name_lens: &mut [u8],
+) -> Result<u8, SyscallError> {
     let (_, server, local) = resolve_mount(prefix)?;
     let prefix_len = local.len().min(60);
 
@@ -347,10 +377,14 @@ pub fn readdir(prefix: &[u8], skip: u8, names: &mut [[u8; 64]], name_lens: &mut 
     let count = reply.data[1];
     let mut off = 2usize;
     for i in 0..count as usize {
-        if i >= names.len() { break; }
+        if i >= names.len() {
+            break;
+        }
         let nlen = reply.data[off] as usize;
         off += 1;
-        if off + nlen > 64 { break; }
+        if off + nlen > 64 {
+            break;
+        }
         names[i][..nlen].copy_from_slice(&reply.data[off..off + nlen]);
         name_lens[i] = nlen as u8;
         off += nlen;
@@ -366,7 +400,12 @@ pub fn readdir(prefix: &[u8], skip: u8, names: &mut [[u8; 64]], name_lens: &mut 
 /// `phys_addr` is the physical base of the target buffer.
 /// `cap_idx` is the capability index covering the target pages (from shm_create).
 /// The capability is granted to the StorageServer so it can map the pages.
-pub fn read_into(fd: u32, phys_addr: u64, cap_idx: usize, max_len: u32) -> Result<usize, SyscallError> {
+pub fn read_into(
+    fd: u32,
+    phys_addr: u64,
+    cap_idx: usize,
+    max_len: u32,
+) -> Result<usize, SyscallError> {
     if fd < STORAGE_FD_BASE {
         return Err(SyscallError::InvalidArgument);
     }
@@ -404,5 +443,9 @@ pub fn delete(name: &[u8]) -> Result<(), SyscallError> {
     req[2..2 + name_len].copy_from_slice(&local[..name_len]);
 
     let reply = ipc::call(server, &req[..2 + name_len])?;
-    if reply.data[0] == 0 { Ok(()) } else { Err(SyscallError::InvalidArgument) }
+    if reply.data[0] == 0 {
+        Ok(())
+    } else {
+        Err(SyscallError::InvalidArgument)
+    }
 }

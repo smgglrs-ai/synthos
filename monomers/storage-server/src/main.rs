@@ -8,17 +8,17 @@
 #![no_main]
 #![allow(static_mut_refs)]
 
-mod format;
+mod bitmap;
 mod blkio;
+mod blob;
 mod catalog;
 mod fdtable;
-mod bitmap;
-mod blob;
+mod format;
 mod hash;
 
-use libsynthos::{process, ipc, services, memory};
+use format::{BTreeNodeHeader, Superblock, BLOCK_SIZE, CATALOG_FLAG_INLINE};
 use libsynthos::untyped::{Pod, UntypedRegion};
-use format::{Superblock, BTreeNodeHeader, BLOCK_SIZE, CATALOG_FLAG_INLINE};
+use libsynthos::{ipc, memory, process, services};
 
 unsafe impl Pod for BTreeNodeHeader {}
 unsafe impl Pod for format::JournalEntry {}
@@ -38,7 +38,9 @@ fn print_u64(val: u64) {
     while v > 0 {
         buf[i] = b'0' + (v % 10) as u8;
         v /= 10;
-        if i == 0 { break; }
+        if i == 0 {
+            break;
+        }
         i -= 1;
     }
     process::debug_print(&buf[i + 1..]).ok();
@@ -74,12 +76,14 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
     // Write empty catalog root B-tree node
     print_str(b"[FS] Writing catalog root...\n");
     bio.io_region().zero();
-    bio.io_region().write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
+    bio.io_region()
+        .write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
     bio.write_block(sb.catalog_root_lba)?;
 
     // Write empty blob index root B-tree node
     bio.io_region().zero();
-    bio.io_region().write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
+    bio.io_region()
+        .write_val::<BTreeNodeHeader>(0, BTreeNodeHeader::new_leaf());
     bio.write_block(sb.blob_index_root_lba)?;
 
     // Initialize free bitmap
@@ -98,7 +102,8 @@ fn mkfs(bio: &blkio::BlockIO) -> Result<Superblock, &'static str> {
 
     bio.io_region().zero();
     let fill = [0xFFu8; BLOCK_SIZE];
-    bio.io_region().write_bytes(0, &fill[..full_bytes.min(BLOCK_SIZE)]);
+    bio.io_region()
+        .write_bytes(0, &fill[..full_bytes.min(BLOCK_SIZE)]);
 
     if remaining_bits > 0 && full_bytes < BLOCK_SIZE {
         let partial = (1u8 << remaining_bits) - 1;
@@ -256,7 +261,12 @@ const FS_CMD_READ_INTO: u8 = 14;
 
 static mut FD_TABLE: fdtable::FdTable = fdtable::FdTable::new();
 
-fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &libsynthos::types::Message) -> [u8; 2] {
+fn handle_open(
+    bio: &blkio::BlockIO,
+    sb: &Superblock,
+    caller_pid: u64,
+    msg: &libsynthos::types::Message,
+) -> [u8; 2] {
     let name_len = msg.data[1] as usize;
     if name_len == 0 || name_len > 62 {
         return [1, 0]; // invalid name
@@ -291,7 +301,11 @@ fn handle_open(bio: &blkio::BlockIO, sb: &Superblock, caller_pid: u64, msg: &lib
     }
 }
 
-fn handle_read(bio: &blkio::BlockIO, _sb: &Superblock, msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
+fn handle_read(
+    bio: &blkio::BlockIO,
+    _sb: &Superblock,
+    msg: &libsynthos::types::Message,
+) -> ([u8; 64], usize) {
     let fd_idx = msg.data[1];
     let max_len = u16::from_le_bytes([msg.data[2], msg.data[3]]) as usize;
 
@@ -351,7 +365,8 @@ fn handle_read(bio: &blkio::BlockIO, _sb: &Superblock, msg: &libsynthos::types::
 
         reply[0] = 0;
         reply[1..3].copy_from_slice(&(to_read as u16).to_le_bytes());
-        bio.io_region().read_bytes(byte_offset, &mut reply[3..3 + to_read]);
+        bio.io_region()
+            .read_bytes(byte_offset, &mut reply[3..3 + to_read]);
         fd.offset += to_read as u64;
         (reply, 3 + to_read)
     }
@@ -381,7 +396,11 @@ fn handle_stat(msg: &libsynthos::types::Message) -> ([u8; 64], usize) {
 fn handle_close(msg: &libsynthos::types::Message) -> u8 {
     let fd_idx = msg.data[1];
     let fd_table = unsafe { &mut FD_TABLE };
-    if fd_table.close(fd_idx) { 0 } else { 1 }
+    if fd_table.close(fd_idx) {
+        0
+    } else {
+        1
+    }
 }
 
 fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
@@ -401,7 +420,8 @@ fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
     je.operation = format::JOURNAL_OP_DELETE;
     je.name_hash = removed.name_hash;
     je.name_len = removed.name_len;
-    je.name[..removed.name_len as usize].copy_from_slice(&removed.name[..removed.name_len as usize]);
+    je.name[..removed.name_len as usize]
+        .copy_from_slice(&removed.name[..removed.name_len as usize]);
     je.entry_crc = je.compute_crc();
 
     let journal_slot = sb.journal_tail % sb.journal_size_blocks;
@@ -417,9 +437,13 @@ fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
     // Free the data block if non-inline
     if !removed.is_inline() {
         // Look up blob to find the disk LBA, then free it
-        if let Ok(Some((disk_lba, _))) = blob::lookup(bio, sb.blob_index_root_lba, &removed.content_hash) {
+        if let Ok(Some((disk_lba, _))) =
+            blob::lookup(bio, sb.blob_index_root_lba, &removed.content_hash)
+        {
             let alloc = bitmap::BitmapAllocator::new(
-                sb.free_bitmap_start_lba, sb.data_pool_start_lba, sb.total_blocks,
+                sb.free_bitmap_start_lba,
+                sb.data_pool_start_lba,
+                sb.total_blocks,
             );
             alloc.free_block(bio, disk_lba).ok();
         }
@@ -435,7 +459,11 @@ fn handle_delete(bio: &blkio::BlockIO, sb: &mut Superblock, name: &[u8]) -> u8 {
     0
 }
 
-fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::types::Message) -> u8 {
+fn handle_create(
+    bio: &blkio::BlockIO,
+    sb: &mut Superblock,
+    msg: &libsynthos::types::Message,
+) -> u8 {
     let name_len = msg.data[1] as usize;
     if name_len == 0 || name_len > 48 {
         return 1; // name too long for create (need room for data)
@@ -476,7 +504,9 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
     } else {
         // Non-inline: allocate a data block, write content, add to blob index
         let alloc = bitmap::BitmapAllocator::new(
-            sb.free_bitmap_start_lba, sb.data_pool_start_lba, sb.total_blocks,
+            sb.free_bitmap_start_lba,
+            sb.data_pool_start_lba,
+            sb.total_blocks,
         );
         let disk_lba = match alloc.alloc_block(bio) {
             Ok(lba) => lba,
@@ -491,7 +521,15 @@ fn handle_create(bio: &blkio::BlockIO, sb: &mut Superblock, msg: &libsynthos::ty
         }
 
         // Insert into blob B-tree
-        if blob::insert(bio, sb.blob_index_root_lba, &entry.content_hash, disk_lba, data_len as u32).is_err() {
+        if blob::insert(
+            bio,
+            sb.blob_index_root_lba,
+            &entry.content_hash,
+            disk_lba,
+            data_len as u32,
+        )
+        .is_err()
+        {
             return 8;
         }
     }
@@ -652,7 +690,9 @@ pub extern "C" fn _start() -> ! {
 
                 let mut map_ok = true;
                 for p in 0..num_pages {
-                    if memory::map_page(XFER_VADDR + p * 4096, frame_idx + p, flags, cap_idx as u64).is_err() {
+                    if memory::map_page(XFER_VADDR + p * 4096, frame_idx + p, flags, cap_idx as u64)
+                        .is_err()
+                    {
                         map_ok = false;
                         break;
                     }
@@ -661,7 +701,9 @@ pub extern "C" fn _start() -> ! {
                 let result = if !map_ok {
                     0
                 } else {
-                    let xfer = unsafe { UntypedRegion::new(XFER_VADDR as usize, (num_pages as usize) * 4096) };
+                    let xfer = unsafe {
+                        UntypedRegion::new(XFER_VADDR as usize, (num_pages as usize) * 4096)
+                    };
                     let fd_table = unsafe { &mut FD_TABLE };
                     if let Some(fd) = fd_table.get_mut(fd_idx) {
                         if fd.disk_lba == 0 && fd.inline_len > 0 {
@@ -712,9 +754,18 @@ pub extern "C" fn _start() -> ! {
                 let skip = msg.data[2 + prefix_len.min(60)];
                 let mut reply = [0u8; 64];
                 reply[0] = 0; // status
-                match catalog::list_prefix_into(&bio, sb.catalog_root_lba, prefix, skip, &mut reply[1..]) {
+                match catalog::list_prefix_into(
+                    &bio,
+                    sb.catalog_root_lba,
+                    prefix,
+                    skip,
+                    &mut reply[1..],
+                ) {
                     Ok(len) => ipc::reply(caller, &reply[..1 + len]).ok(),
-                    Err(_) => { reply[0] = 4; ipc::reply(caller, &reply[..1]).ok() },
+                    Err(_) => {
+                        reply[0] = 4;
+                        ipc::reply(caller, &reply[..1]).ok()
+                    }
                 };
             }
             FS_CMD_MKFS => {
@@ -723,7 +774,9 @@ pub extern "C" fn _start() -> ! {
                         sb = new_sb;
                         ipc::reply(caller, &[0]).ok();
                     }
-                    Err(_) => { ipc::reply(caller, &[1]).ok(); }
+                    Err(_) => {
+                        ipc::reply(caller, &[1]).ok();
+                    }
                 };
             }
             _ => {
@@ -736,5 +789,7 @@ pub extern "C" fn _start() -> ! {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     print_str(b"[FS] PANIC!\n");
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

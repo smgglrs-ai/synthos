@@ -263,7 +263,7 @@ mod verification {
         use catalyst_verified::MAX_MESSAGE_SIZE;
 
         // UserMessage structure size
-        const USER_MESSAGE_SIZE: usize = 24 + 64;  // from + to + len + data
+        const USER_MESSAGE_SIZE: usize = 24 + 64; // from + to + len + data
 
         // Property: Message data payload is 64 bytes
         assert_eq!(MAX_MESSAGE_SIZE, 64);

@@ -209,9 +209,9 @@ pub fn on_release(_lock: LockId) {
 #[cfg(feature = "debug-log")]
 fn level_of(lock_id: u8) -> u8 {
     match lock_id {
-        16 => 2,  // Ipc
-        15 => 1,  // PageTable
-        _ => 0,   // All leaf locks
+        16 => 2, // Ipc
+        15 => 1, // PageTable
+        _ => 0,  // All leaf locks
     }
 }
 

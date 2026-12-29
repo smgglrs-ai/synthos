@@ -14,7 +14,10 @@ fn main() {
 
     // Rerun if the ELF sources change
     for (elf, _) in elfs {
-        println!("cargo:rerun-if-changed={}", examples_dir.join(elf).display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            examples_dir.join(elf).display()
+        );
     }
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -33,7 +36,12 @@ fn main() {
         }
 
         let status = Command::new(&polymer_link)
-            .args(["link", &elf_path.to_string_lossy(), "-o", &poly_path.to_string_lossy()])
+            .args([
+                "link",
+                &elf_path.to_string_lossy(),
+                "-o",
+                &poly_path.to_string_lossy(),
+            ])
             .status()
             .unwrap_or_else(|e| panic!("Failed to run polymer-link: {e}"));
 
@@ -93,7 +101,10 @@ fn find_polymer_link(project_root: &Path) -> PathBuf {
         .expect("Failed to build polymer-link");
 
     if !status.success() {
-        panic!("Failed to build polymer-link (exit {})", status.code().unwrap_or(-1));
+        panic!(
+            "Failed to build polymer-link (exit {})",
+            status.code().unwrap_or(-1)
+        );
     }
 
     // Find the built binary

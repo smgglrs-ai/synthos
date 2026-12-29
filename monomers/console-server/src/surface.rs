@@ -1,9 +1,9 @@
 //! Console surface — renders text to an SHM pixel buffer for the compositor
 
-use libsynthos::{memory, capabilities, ipc};
-use libsynthos::display::{DisplayClient, SurfaceId, DamageRect, PIXEL_FORMAT_XRGB8888};
+use libsynthos::display::{DamageRect, DisplayClient, SurfaceId, PIXEL_FORMAT_XRGB8888};
 use libsynthos::types::ProcessId;
 use libsynthos::untyped::UntypedRegion;
+use libsynthos::{capabilities, ipc, memory};
 
 const SHM_VADDR: u64 = 0x6E00_0000_0000;
 
@@ -21,12 +21,18 @@ impl ConsoleSurface {
     pub fn create(width: u32, height: u32) -> Option<Self> {
         let client = match DisplayClient::connect() {
             Ok(c) => c,
-            Err(_) => { libsynthos::print::str(b"[CONSOLE] surface: display connect failed\n"); return None; }
+            Err(_) => {
+                libsynthos::print::str(b"[CONSOLE] surface: display connect failed\n");
+                return None;
+            }
         };
 
         let surface = match client.surface_create() {
             Ok(s) => s,
-            Err(_) => { libsynthos::print::str(b"[CONSOLE] surface: create failed\n"); return None; }
+            Err(_) => {
+                libsynthos::print::str(b"[CONSOLE] surface: create failed\n");
+                return None;
+            }
         };
 
         let stride = width * 4;
@@ -46,14 +52,22 @@ impl ConsoleSurface {
         let compositor_pid = client.pid();
         let granted_idx = match capabilities::grant(cap_idx as u64, compositor_pid) {
             Ok(i) => i as u32,
-            Err(_) => { libsynthos::print::str(b"[CONSOLE] surface: grant failed\n"); return None; }
+            Err(_) => {
+                libsynthos::print::str(b"[CONSOLE] surface: grant failed\n");
+                return None;
+            }
         };
 
-        client.set_buffer(
-            surface, granted_idx,
-            width as u16, height as u16,
-            stride as u16, PIXEL_FORMAT_XRGB8888,
-        ).ok()?;
+        client
+            .set_buffer(
+                surface,
+                granted_idx,
+                width as u16,
+                height as u16,
+                stride as u16,
+                PIXEL_FORMAT_XRGB8888,
+            )
+            .ok()?;
 
         client.set_transform(surface, 0, 0, width, height, 0).ok()?;
 
@@ -72,7 +86,9 @@ impl ConsoleSurface {
     }
 
     pub fn put_pixel(&self, x: u32, y: u32, r: u8, g: u8, b: u8) {
-        if x >= self.width || y >= self.height { return; }
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let offset = (y as usize) * (self.stride as usize) + (x as usize) * 4;
         self.buf.write_val::<u8>(offset, b);
         self.buf.write_val::<u8>(offset + 1, g);
@@ -81,10 +97,16 @@ impl ConsoleSurface {
     }
 
     pub fn commit(&self) {
-        self.client.damage_full(self.surface, self.width as u16, self.height as u16).ok();
+        self.client
+            .damage_full(self.surface, self.width as u16, self.height as u16)
+            .ok();
         self.client.commit(self.surface).ok();
     }
 
-    pub fn width(&self) -> u32 { self.width }
-    pub fn height(&self) -> u32 { self.height }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
 }

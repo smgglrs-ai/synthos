@@ -162,7 +162,9 @@ pub fn token_service_check(
     target: &[u8; 16],
 ) -> bool {
     let target_len = target.iter().position(|&b| b == 0).unwrap_or(16);
-    if target_len == 0 { return false; }
+    if target_len == 0 {
+        return false;
+    }
 
     let mut i = 0;
     while i < service_count as usize && i < MAX_TOKEN_SERVICES {
@@ -172,10 +174,15 @@ pub fn token_service_check(
             let mut eq = true;
             let mut j = 0;
             while j < svc_len {
-                if svc[j] != target[j] { eq = false; break; }
+                if svc[j] != target[j] {
+                    eq = false;
+                    break;
+                }
                 j += 1;
             }
-            if eq { return true; }
+            if eq {
+                return true;
+            }
         }
         i += 1;
     }
@@ -191,7 +198,10 @@ mod proofs {
     fn handshake_starts_at_await_hello() {
         let state = HandshakeState::AwaitHello;
         // Only HELLO (0x01) advances to AwaitToken
-        assert_eq!(handshake_transition(state, 0x01), HandshakeState::AwaitToken);
+        assert_eq!(
+            handshake_transition(state, 0x01),
+            HandshakeState::AwaitToken
+        );
         // Anything else → Rejected
         let other: u8 = kani::any();
         kani::assume(other != 0x01 && other != 0x08);
@@ -201,7 +211,10 @@ mod proofs {
     #[kani::proof]
     fn handshake_token_advances_to_established() {
         let state = HandshakeState::AwaitToken;
-        assert_eq!(handshake_transition(state, 0x03), HandshakeState::Established);
+        assert_eq!(
+            handshake_transition(state, 0x03),
+            HandshakeState::Established
+        );
     }
 
     #[kani::proof]

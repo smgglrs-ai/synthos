@@ -249,7 +249,9 @@ pub extern "C" fn _start() -> ! {
                                 // timer, so health can never go
                                 // ONLINE. If this prints, the
                                 // stability gate is broken.
-                                print(b"PATCHAGENT: BAD IMAGE CAME ONLINE (stability gate broken)\n");
+                                print(
+                                    b"PATCHAGENT: BAD IMAGE CAME ONLINE (stability gate broken)\n",
+                                );
                             }
                             Err(_) => {
                                 // The expected outcome: the rotation

@@ -9,9 +9,9 @@
 #![no_std]
 #![no_main]
 
-use libsynthos::process;
-use libsynthos::memory;
 use libsynthos::capabilities::{self, CapabilityInfo};
+use libsynthos::memory;
+use libsynthos::process;
 
 const USER_MAP_ADDR: u64 = 0x21F_0000;
 
@@ -95,7 +95,11 @@ fn print_hex(val: u64) {
     let mut v = val;
     for i in (0..16).rev() {
         let nibble = (v & 0xf) as u8;
-        buf[i] = if nibble < 10 { b'0' + nibble } else { b'a' + nibble - 10 };
+        buf[i] = if nibble < 10 {
+            b'0' + nibble
+        } else {
+            b'a' + nibble - 10
+        };
         v >>= 4;
     }
     process::debug_print(&buf).ok();
@@ -104,5 +108,7 @@ fn print_hex(val: u64) {
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo) -> ! {
     process::debug_print(b"[MEM-TEST] PANIC!\n").ok();
-    loop { core::hint::spin_loop(); }
+    loop {
+        core::hint::spin_loop();
+    }
 }

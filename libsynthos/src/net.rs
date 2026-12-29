@@ -180,11 +180,7 @@ impl NetClient {
                 slot_ptr,
                 2,
             );
-            core::ptr::copy_nonoverlapping(
-                dst_ip.as_ptr(),
-                slot_ptr.add(SLOT_DATA_OFFSET),
-                4,
-            );
+            core::ptr::copy_nonoverlapping(dst_ip.as_ptr(), slot_ptr.add(SLOT_DATA_OFFSET), 4);
             core::ptr::write(slot_ptr.add(SLOT_DATA_OFFSET + 4), protocol);
             if !payload.is_empty() {
                 core::ptr::copy_nonoverlapping(
@@ -196,8 +192,7 @@ impl NetClient {
             core::ptr::write_volatile(self.ring_vaddr as *mut u8, 1);
         }
 
-        let reply = ipc::call(self.server_pid, &[NET_CMD_IP_SEND])
-            .map_err(SendIpError::Syscall)?;
+        let reply = ipc::call(self.server_pid, &[NET_CMD_IP_SEND]).map_err(SendIpError::Syscall)?;
         match reply.data[0] {
             0 => Ok(()),
             3 => Err(SendIpError::ArpNeeded),
@@ -214,8 +209,12 @@ impl NetClient {
         let reply_len = reply.len as usize;
         while off + 11 <= reply_len && idx < 5 {
             if reply.data[off] == 1 {
-                entries[idx].0.copy_from_slice(&reply.data[off + 1..off + 5]);
-                entries[idx].1.copy_from_slice(&reply.data[off + 5..off + 11]);
+                entries[idx]
+                    .0
+                    .copy_from_slice(&reply.data[off + 1..off + 5]);
+                entries[idx]
+                    .1
+                    .copy_from_slice(&reply.data[off + 5..off + 11]);
                 entries[idx].2 = true;
                 idx += 1;
             }
@@ -563,7 +562,9 @@ pub struct NetControl {
 impl NetControl {
     pub fn connect() -> Result<Self, ControlError> {
         let pid = services::lookup(b"net0").map_err(|_| ControlError::Unavailable)?;
-        Ok(NetControl { server_pid: ProcessId::new(pid) })
+        Ok(NetControl {
+            server_pid: ProcessId::new(pid),
+        })
     }
 
     fn call(&self, request: &[u8]) -> Result<(), ControlError> {
@@ -578,12 +579,7 @@ impl NetControl {
         self.call(&encode_route(CMD_ROUTE_ADD, route))
     }
 
-    pub fn route_del(
-        &self,
-        network: [u8; 4],
-        prefix_len: u8,
-        vrf: u8,
-    ) -> Result<(), ControlError> {
+    pub fn route_del(&self, network: [u8; 4], prefix_len: u8, vrf: u8) -> Result<(), ControlError> {
         let route = RouteConfig {
             network,
             prefix_len,
@@ -696,7 +692,11 @@ impl NetControl {
     pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
         self.call(&encode_srv6_sid(
             CMD_SRV6_SID_DEL,
-            &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
+            &Srv6SidConfig {
+                sid: *sid,
+                flavor: 0,
+                port: 0,
+            },
         ))
     }
 
@@ -729,7 +729,9 @@ impl NetConfig {
             Some(pid) => Ok(NetConfig { policy_pid: pid }),
             None => {
                 let pid = services::lookup(b"policy").map_err(|_| ControlError::Unavailable)?;
-                Ok(NetConfig { policy_pid: ProcessId::new(pid) })
+                Ok(NetConfig {
+                    policy_pid: ProcessId::new(pid),
+                })
             }
         }
     }
@@ -741,8 +743,8 @@ impl NetConfig {
         let mut buf = [0u8; 64];
         buf[0] = POLICY_CMD_NET_CONFIG;
         buf[1..1 + request.len()].copy_from_slice(request);
-        let reply = ipc::call(self.policy_pid, &buf[..1 + request.len()])
-            .map_err(ControlError::Syscall)?;
+        let reply =
+            ipc::call(self.policy_pid, &buf[..1 + request.len()]).map_err(ControlError::Syscall)?;
         if reply.len == 0 {
             return Err(ControlError::Malformed);
         }
@@ -753,12 +755,7 @@ impl NetConfig {
         self.call(&encode_route(CMD_ROUTE_ADD, route))
     }
 
-    pub fn route_del(
-        &self,
-        network: [u8; 4],
-        prefix_len: u8,
-        vrf: u8,
-    ) -> Result<(), ControlError> {
+    pub fn route_del(&self, network: [u8; 4], prefix_len: u8, vrf: u8) -> Result<(), ControlError> {
         let route = RouteConfig {
             network,
             prefix_len,
@@ -871,7 +868,11 @@ impl NetConfig {
     pub fn srv6_sid_del(&self, sid: &[u8; 16]) -> Result<(), ControlError> {
         self.call(&encode_srv6_sid(
             CMD_SRV6_SID_DEL,
-            &Srv6SidConfig { sid: *sid, flavor: 0, port: 0 },
+            &Srv6SidConfig {
+                sid: *sid,
+                flavor: 0,
+                port: 0,
+            },
         ))
     }
 
@@ -942,17 +943,41 @@ mod verification {
     fn verify_encode_route6_layout() {
         let route = Route6Config {
             network: [
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
             ],
             prefix_len: kani::any(),
             next_hop: [
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
-                kani::any(), kani::any(), kani::any(), kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
+                kani::any(),
             ],
             port: kani::any(),
             vrf: kani::any(),

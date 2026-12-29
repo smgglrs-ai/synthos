@@ -18,8 +18,11 @@ pub fn sys_irq_register(vector: u64) -> u64 {
 
     match crate::interrupts::register_irq_forward(vector as u8, pid) {
         Ok(()) => {
-            crate::serial_println!("SYS_IRQ_REGISTER: PID {} registered for vector {}",
-                pid.as_u64(), vector);
+            crate::serial_println!(
+                "SYS_IRQ_REGISTER: PID {} registered for vector {}",
+                pid.as_u64(),
+                vector
+            );
             crate::interrupts::unmask_pic_irq(vector as u8);
             0
         }

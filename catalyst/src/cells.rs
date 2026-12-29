@@ -83,16 +83,17 @@ pub fn cell_has_cpus(cell_id: usize) -> bool {
     if cell_id >= MAX_CELLS {
         return false;
     }
-    (cell_id..crate::acpi::cpu_count().max(1)).step_by(MAX_CELLS).next().is_some()
+    (cell_id..crate::acpi::cpu_count().max(1))
+        .step_by(MAX_CELLS)
+        .next()
+        .is_some()
 }
 
 /// SYNTHOS-088: the CPUs of a cell present in THIS boot
 /// (interleaved map: cell c owns {c, c + MAX_CELLS} among the
 /// ACPI-discovered CPUs — at -smp 2 each cell has one CPU, at
 /// -smp 4 two).
-pub fn cell_cpus(
-    cell_id: usize,
-) -> core::iter::StepBy<core::ops::Range<usize>> {
+pub fn cell_cpus(cell_id: usize) -> core::iter::StepBy<core::ops::Range<usize>> {
     (cell_id..crate::acpi::cpu_count().max(1)).step_by(MAX_CELLS)
 }
 
@@ -568,8 +569,7 @@ pub fn reset_cell_for_rotation(cell_id: usize) -> Result<(), &'static str> {
     // replacement's fresh allocator marks it used — see memory::
     // install_grant_from_handoff); zero frames on a same-image
     // rotation.
-    let (image_block_base, image_block_frames) =
-        crate::loader::cell_image::image_block();
+    let (image_block_base, image_block_frames) = crate::loader::cell_image::image_block();
     crate::shared_region::write_handoff(
         CELLS[cell_id].frame_base_addr.load(Ordering::Acquire) as u64,
         CELLS[cell_id].frame_grant_frames.load(Ordering::Acquire) as u64,

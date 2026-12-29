@@ -26,14 +26,19 @@ pub fn query_info() -> Result<FramebufferInfo, SyscallError> {
             SYS_GET_INFO,
             INFO_GET_FRAMEBUFFER,
             buf.as_mut_ptr() as u64,
-            0, 0, 0, 0,
+            0,
+            0,
+            0,
+            0,
         )
     };
     if ret != 0 {
         return Err(SyscallError::from_code(ret));
     }
     Ok(FramebufferInfo {
-        base_addr: u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]),
+        base_addr: u64::from_le_bytes([
+            buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+        ]),
         stride: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
         width: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
         height: u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]),
@@ -58,7 +63,10 @@ impl Framebuffer {
                 SYS_GET_INFO,
                 INFO_GET_FRAMEBUFFER,
                 buf.as_mut_ptr() as u64,
-                0, 0, 0, 0,
+                0,
+                0,
+                0,
+                0,
             )
         };
         if ret != 0 {
@@ -66,7 +74,9 @@ impl Framebuffer {
         }
 
         let info = FramebufferInfo {
-            base_addr: u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]),
+            base_addr: u64::from_le_bytes([
+                buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7],
+            ]),
             stride: u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]),
             width: u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]),
             height: u32::from_le_bytes([buf[16], buf[17], buf[18], buf[19]]),
@@ -75,19 +85,16 @@ impl Framebuffer {
         };
 
         // Step 2: ask kernel to map framebuffer pages into our address space
-        let ret = unsafe {
-            syscall::invoke(
-                SYS_GET_INFO,
-                INFO_MAP_FRAMEBUFFER,
-                map_vaddr,
-                0, 0, 0, 0,
-            )
-        };
+        let ret =
+            unsafe { syscall::invoke(SYS_GET_INFO, INFO_MAP_FRAMEBUFFER, map_vaddr, 0, 0, 0, 0) };
         if ret >= 0xFFFF_FFFF_FFFF_FFF0 {
             return Err(SyscallError::from_code(ret));
         }
 
-        Ok(Framebuffer { info, virt_addr: map_vaddr })
+        Ok(Framebuffer {
+            info,
+            virt_addr: map_vaddr,
+        })
     }
 
     pub fn put_pixel(&self, x: u32, y: u32, r: u8, g: u8, b: u8) {
@@ -122,8 +129,12 @@ impl Framebuffer {
         }
     }
 
-    pub fn width(&self) -> u32 { self.info.width }
-    pub fn height(&self) -> u32 { self.info.height }
+    pub fn width(&self) -> u32 {
+        self.info.width
+    }
+    pub fn height(&self) -> u32 {
+        self.info.height
+    }
 }
 
 pub fn pixel_offset(x: u32, y: u32, stride: u32) -> usize {

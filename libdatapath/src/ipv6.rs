@@ -43,7 +43,10 @@ pub(crate) const MAX_EXT_HEADERS: usize = 2;
 /// True for a next-header value this router treats as an extension
 /// header to walk past.
 pub const fn is_ext_header(nh: u8) -> bool {
-    matches!(nh, EXT_HDR_HOP_BY_HOP | EXT_HDR_ROUTING | EXT_HDR_FRAGMENT | EXT_HDR_DEST_OPTS)
+    matches!(
+        nh,
+        EXT_HDR_HOP_BY_HOP | EXT_HDR_ROUTING | EXT_HDR_FRAGMENT | EXT_HDR_DEST_OPTS
+    )
 }
 
 /// The length in bytes of the extension header starting at `off`
@@ -244,10 +247,22 @@ mod verification {
 
     fn any_addr() -> [u8; 16] {
         [
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
-            kani::any(), kani::any(), kani::any(), kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
         ]
     }
 
@@ -363,14 +378,10 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(25)]
     fn verify_icmpv6_checksum_empty_body_is_pseudo_header() {
-        let mut src = [
-            0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        ];
+        let mut src = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         src[14] = kani::any();
         src[15] = kani::any();
-        let dst = [
-            0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-        ];
+        let dst = [0x20, 0x01, 0x0D, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
         let c = icmpv6_checksum(&src, &dst, 0, 58, &[]);
         // Rebuilding the pseudo-header as a flat buffer yields the same
         // value as the split accumulation. The pseudo-header is

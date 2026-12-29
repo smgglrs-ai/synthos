@@ -167,7 +167,13 @@ mod verification {
     use super::*;
 
     fn concrete_rule() -> RedirectRule {
-        RedirectRule { mask: 0xFF, value: 0x42, port: 1, queue: 3, vrf: 0 }
+        RedirectRule {
+            mask: 0xFF,
+            value: 0x42,
+            port: 1,
+            queue: 3,
+            vrf: 0,
+        }
     }
 
     #[kani::proof]
@@ -187,8 +193,20 @@ mod verification {
     #[kani::proof]
     fn verify_first_match_wins() {
         let mut t = RedirectTable::new();
-        let coarse = RedirectRule { mask: 0xF, value: 0x2, port: 1, queue: 0, vrf: 0 };
-        let specific = RedirectRule { mask: 0xFF, value: 0x12, port: 2, queue: 1, vrf: 0 };
+        let coarse = RedirectRule {
+            mask: 0xF,
+            value: 0x2,
+            port: 1,
+            queue: 0,
+            vrf: 0,
+        };
+        let specific = RedirectRule {
+            mask: 0xFF,
+            value: 0x12,
+            port: 2,
+            queue: 1,
+            vrf: 0,
+        };
         assert!(t.add_rule(coarse));
         assert!(t.add_rule(specific));
         // 0x112 matches both rules' classes; the earlier one wins.
@@ -198,7 +216,13 @@ mod verification {
     #[kani::proof]
     fn verify_match_all_and_vrf_scope() {
         let mut t = RedirectTable::new();
-        let catch_all = RedirectRule { mask: 0, value: 0, port: 1, queue: 0, vrf: 1 };
+        let catch_all = RedirectRule {
+            mask: 0,
+            value: 0,
+            port: 1,
+            queue: 0,
+            vrf: 1,
+        };
         assert!(t.add_rule(catch_all));
         // mask == 0 matches every hash in its VRF and none outside it.
         assert_eq!(t.lookup(0xDEAD_BEEF, 1), Some(catch_all));
@@ -212,7 +236,13 @@ mod verification {
         let hash: u32 = kani::any();
         let vrf: u8 = kani::any();
         kani::assume(value & !mask == 0);
-        let rule = RedirectRule { mask, value, port: 0, queue: 0, vrf };
+        let rule = RedirectRule {
+            mask,
+            value,
+            port: 0,
+            queue: 0,
+            vrf,
+        };
         // Membership in the class is exactly masked equality in the
         // same VRF.
         assert_eq!(rule_matches(rule, hash, vrf), (hash & mask) == value);
@@ -220,16 +250,46 @@ mod verification {
 
     #[kani::proof]
     fn verify_canonical_rules() {
-        assert!(is_canonical_rule(&RedirectRule { mask: 0xF0, value: 0x20, port: 0, queue: 0, vrf: 0 }));
-        assert!(!is_canonical_rule(&RedirectRule { mask: 0xF0, value: 0x02, port: 0, queue: 0, vrf: 0 }));
-        assert!(!is_canonical_rule(&RedirectRule { mask: 0, value: 0, port: 0, queue: 0, vrf: MAX_VRFS as u8 }));
+        assert!(is_canonical_rule(&RedirectRule {
+            mask: 0xF0,
+            value: 0x20,
+            port: 0,
+            queue: 0,
+            vrf: 0
+        }));
+        assert!(!is_canonical_rule(&RedirectRule {
+            mask: 0xF0,
+            value: 0x02,
+            port: 0,
+            queue: 0,
+            vrf: 0
+        }));
+        assert!(!is_canonical_rule(&RedirectRule {
+            mask: 0,
+            value: 0,
+            port: 0,
+            queue: 0,
+            vrf: MAX_VRFS as u8
+        }));
     }
 
     #[kani::proof]
     fn verify_add_replaces_same_identity() {
         let mut t = RedirectTable::new();
-        let a = RedirectRule { mask: 0xF, value: 0x1, port: 0, queue: 0, vrf: 0 };
-        let b = RedirectRule { mask: 0xF, value: 0x1, port: 2, queue: 7, vrf: 0 };
+        let a = RedirectRule {
+            mask: 0xF,
+            value: 0x1,
+            port: 0,
+            queue: 0,
+            vrf: 0,
+        };
+        let b = RedirectRule {
+            mask: 0xF,
+            value: 0x1,
+            port: 2,
+            queue: 7,
+            vrf: 0,
+        };
         assert!(t.add_rule(a));
         assert!(t.add_rule(b));
         // Same (mask, value, vrf): replaced, not duplicated.

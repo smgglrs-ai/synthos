@@ -52,11 +52,7 @@ pub fn capacity() -> Result<u64, SyscallError> {
     let server = get_server()?;
     let req = [BLK_CMD_CAPACITY];
     let reply = ipc::call(server, &req)?;
-    let cap_lo = u32::from_le_bytes([
-        reply.data[0], reply.data[1], reply.data[2], reply.data[3],
-    ]);
-    let cap_hi = u32::from_le_bytes([
-        reply.data[4], reply.data[5], reply.data[6], reply.data[7],
-    ]);
+    let cap_lo = u32::from_le_bytes([reply.data[0], reply.data[1], reply.data[2], reply.data[3]]);
+    let cap_hi = u32::from_le_bytes([reply.data[4], reply.data[5], reply.data[6], reply.data[7]]);
     Ok((cap_hi as u64) << 32 | cap_lo as u64)
 }
