@@ -31,6 +31,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          # catalyst-verified's manifest deps resolve into
+          # third_party/verus (the verus_builtin path dep) — without
+          # the submodule, cargo fmt cannot even enumerate targets
+          # there (fail closed: the gate must not skip roots whose
+          # graphs fail to resolve).
+          submodules: recursive
       # Four toolchains are pinned across the roots; pre-install each
       # with rustfmt (the roots' rust-toolchain.toml files also declare
       # it, so rustup would fetch on demand — pre-installing keeps the
@@ -53,3 +60,25 @@ jobs:
           components: rustfmt
       - name: fmt --check (every manifest root; vendor/third_party excluded)
         run: ./scripts/fmt-all.sh --check
+
+  clippy:
+    name: clippy (the main workspace, -D warnings)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: nightly-2026-12-21
+          components: clippy, rust-src
+      - name: clippy -D warnings (build-std custom target via .cargo/config.toml)
+        # The recorded classes (needless_range_loop,
+        # declare_interior_mutable_const, too_many_arguments) are
+        # workspace lints with rationale in Cargo.toml — everything
+        # else fails the build. Scope: the MAIN workspace's 4 members;
+        # the excluded workspaces (catalyst-verified, bootloader-*,
+        # libsynthos, monomers, tools) are follow-up rounds —
+        # recorded on org #10.
+        run: cargo clippy --workspace --no-deps -- -D warnings
