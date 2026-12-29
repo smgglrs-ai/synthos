@@ -6,6 +6,93 @@ on merge).
 
 ---
 
+**STATUS 2026-12-29 (main `f080840` — THE ORG #10 CLASS-1 QUALITY
+ROUND: fmt/clippy/dead-code/unused-deps/docs-drift; session = subagent
+of the master, repo-synthos leased for the round, waved in as the
+org #9 sweep released).**
+
+The largest class-1 surface in the org: synthos was never fmt- or
+clippy-gated, and the repo is ~29 separate cargo workspaces (the
+4-crate main workspace + 8 excluded dirs + 18 monomers + tools +
+examples; 96 manifest roots total per scripts/fmt-all.sh).
+
+- **fmt (`fd2431d` + the gate-fix `51579d2`)**: 250 files, 10184+/5444−
+  reflowed token-for-token across every root; vendor/ and third_party/
+  structurally excluded (upstream pins). bootloader-uefi's pin now
+  declares rustfmt (the gate must resolve the component or fail); the
+  four sub-workspace pins (tools x3 @stable, verus-verified @1.96.0)
+  declare it too. The fmt GATE (ci.yml, all 96 roots) took three
+  lessons to go green: the dtolnay action takes the toolchain in
+  `with.toolchain` not the ref; a fresh runner cache needs all four
+  toolchains pre-installed; and catalyst-verified's manifest resolves
+  verus_builtin from the submodule — the checkout needs
+  `submodules: recursive` (fail on style, not environment).
+- **clippy (`c742070`)**: the main workspace's 186-warning census →
+  ZERO beyond the recorded classes. --fix applied 39 (each diff hunk
+  reviewed; the five serial.rs `&mut *(&raw mut ...)` sites REVERTED —
+  the fix regresses to direct static-mut references; deref_addrof
+  misparses `&raw`); the rest hand-fixed: div_ceil/Range::contains/
+  same-type-cast/redundant-pattern classes, 19 additive Default impls
+  for the libdatapath tables, the doc lazy-continuation clusters
+  (blank-separator or reflowed line breaks), two orphaned-doc
+  graveyards deleted, constant debug-asserts upgraded to compile-time
+  `const` asserts. libdatapath + polymer-verify inherit the workspace
+  lints (the 2026-12-26 standing finding, paid). RECORDED classes with
+  rationale in Cargo.toml (the collectives kernel-idiom precedent):
+  needless_range_loop, declare_interior_mutable_const (the
+  static-array seeding idiom — atoms are not Copy; the const→static
+  conversion was tried and does not compile), too_many_arguments.
+- **dead code (`f6c8372`)**: PreemptGuard DELETED (unwired by the
+  exit-tail's recorded decision — a guard's Drop never runs on the
+  diverging path); CPUS_PER_CELL KEPT with its allow + rationale (the
+  deployed-contract value the verified models reference by name).
+- **unused deps (`f9966a1`)**: sha2/bootloader_api/proptest (root),
+  uart_16550/linked_list_allocator (root + catalyst), and the
+  workspace.package.repository field removed — every removal
+  source-grep-verified, the org#9 postcard pattern (explanatory
+  comments kept). The root getrandom copy removed (catalyst declares
+  it directly for the custom-backend impl); the paused-inheritance
+  trail recorded for Epic B.
+- **The clippy GATE (`f080840`)**: `cargo clippy --workspace --no-deps
+  -- -D warnings` on the pinned nightly joins ci.yml. Scope: the 4
+  main-workspace members. The excluded workspaces are NOT yet
+  clippy-burned — recorded on org #10 as the follow-up (their fmt IS
+  gated).
+
+**Verification (pre-push, per class):** `cargo build --workspace`
+(build-std custom target) green; `./scripts/run-tests.sh` ALL PASS
+(50/50) after every class; fmt --check green across all 96 roots; the
+clippy gate command exits 0. The PRE-PUSH VERUS GATE ran on fishtank
+(capped: MemoryMax=32G/SwapMax=0/Nice=15/RuntimeMaxSec) because the
+fmt touched the inline spec code: `run-verus.sh` completed under
+set -e — all 8 verified files green, zero errors. The CI battery
+(Kani full sweep + tier-0 + TLA+ + debt-gate + boot test + unit
+tests) runs per push; the Kani verdict-flip check vs the org#9
+baseline follows in the round comment on org #10.
+
+org #10 (class 1); round comment carries the numbers.
+
+**The CI battery on the final tree (`b4153a2`)**: the ci workflow
+(fmt gate + clippy gate with the example-ELF and polymer-link
+pre-builds) GREEN in 9m21s; cargo-deny GREEN; Tier-0 changed-harness
+gate GREEN (48s); Unit Tests GREEN (1m47s). **The Kani verdict-flip
+check vs the org#9 baseline: IDENTICAL — catalyst-verified 91 S / 2 F,
+bootloader-uefi-verify 10 S, polymer-format-verify 6 S, libdatapath
+179 S / 32 F, catalyst + harness-stubs toolchain-blocked —
+286 S / 34 F both sides, ZERO round-caused flips** (the artifact
+decode, run 52599743418; the Kani job's red is the STANDING 34
+pre-existing failures the org#9 round documented — the check step
+fails on any FAILED verdict). The TLA+ and boot-test jobs are the
+run's in-flight tail (the TLA timeout class is documented standing).
+
+**The V9 docs fix** (`faa328e`): README/CLAUDE.md front-page numbers
+machine-checked and corrected — 36K catalyst lines (36,334 measured),
+36 syscalls (the SYS_ constants), Kani 1,309 (the debt-gate count),
+Verus 317 (216+101), the kani-proofs.md per-package table rebuilt
+from the gate's own baseline. zola build green.
+
+org #10 (class 1); round comment carries the numbers.
+
 **STATUS 2026-12-29 (main `72fa51d` — THE ORG #9 DEPENDENCY-VERSIONS
 SWEEP ROUND: the supply-chain audit + hardening; session = subagent of
 the master, repo-synthos leased for the round; round comment
@@ -114,3 +201,5 @@ repo-synthos leased for the round).**
   full-sweep job (the 090 ladder) and the TLA+ 6h cancel. The tier-0
   job reds on any catalyst-compiling push until #7 lands; per-commit
   non-catalyst pushes stay green.
+---
+
