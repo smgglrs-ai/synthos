@@ -19,10 +19,10 @@ pc-keyboard.workspace = true
 # getrandom.workspace = true  # Temporarily disabled
 # heapless.workspace = true  # Temporarily disabled
 # bootloader_api.workspace = true  # Removed - using custom bootloader
-catalyst-verified = { path = "../catalyst-verified", default-features = false }
-polymer-format = { path = "../polymer-format", default-features = false, features = ["alloc"] }
-interfaces = { path = "../interfaces", default-features = false }
-polymer-verify = { path = "../polymer-verify" }
+catalyst-verified = { path = "../catalyst-verified", version = "0.1.0", default-features = false }
+polymer-format = { path = "../polymer-format", version = "0.1.0", default-features = false, features = ["alloc"] }
+interfaces = { path = "../interfaces", version = "0.1.0", default-features = false }
+polymer-verify = { path = "../polymer-verify", version = "0.1.0" }
 getrandom = { version = "0.4", default-features = false }
 
 # kani-verifier is installed separately, not as a dependency
