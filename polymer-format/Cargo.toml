@@ -2,6 +2,7 @@
 name = "polymer-format"
 version = "0.1.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 # No dependencies - pure no_std parsing
