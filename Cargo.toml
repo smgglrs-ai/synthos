@@ -13,28 +13,21 @@ version = "0.1.0"
 edition = "2021"
 authors = ["The Principal <principal@synthos.dev>"]
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/fabiendupont/synthos"
 
 [workspace.dependencies]
 # Core dependencies for kernel development
 spin = "0.12"
-linked_list_allocator = "0.10"
 # step_trait: Kani 0.69 passes --cfg kani to ALL crates, so x86_64's
 # own #[cfg(kani)] proof modules compile during verification; they
 # reference the Step impls this feature gates (E0433 otherwise).
 # Inert for normal builds: the Step impls it enables are dead code
 # for the kernel (never monomorphized into the binary).
 x86_64 = { version = "0.16.0-rc.0", features = ["abi_x86_interrupt", "step_trait"] }
-uart_16550 = "0.6"
 pic8259 = "0.11"
 pc-keyboard = "0.9"
 
-# Bootloader for x86_64 kernel development
-bootloader_api = "0.11"
-
 # Verification and testing - kani-verifier is installed separately via cargo install
 # kani-verifier = "latest" # Installed via cargo install, not as dependency
-proptest = "1.11"
 
 # Serialization for IPC
 serde = { version = "1.0", default-features = false, features = ["derive"] }
@@ -48,10 +41,15 @@ serde = { version = "1.0", default-features = false, features = ["derive"] }
 # serialization needs a wire format later, re-add deliberately with
 # default-features = false.
 
-# Cryptography for capabilities (ring temporarily disabled)
-# ring = { version = "0.17", default-features = false, features = ["alloc"] }
-sha2 = { version = "0.11", default-features = false }
-getrandom = { version = "0.4", default-features = false }
+# sha2 + bootloader_api + proptest REMOVED (org #10 class-1 round,
+# 2026-12-29): the same never-referenced class as postcard -- sha2's
+# catalyst inheritance was "temporarily disabled" since introduction,
+# bootloader_api was superseded by the custom bootloader (catalyst's
+# own comment), proptest was never inherited by any member. Re-add
+# deliberately if capabilities crypto / property testing return.
+# getrandom root declaration removed the same round: catalyst declares
+# it DIRECTLY (the custom-backend impl, getrandom_impl.rs) and no other
+# member inherits -- the root copy was un-inherited duplication.
 heapless = { version = "0.9", default-features = false, features = ["serde"] }
 
 

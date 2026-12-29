@@ -7,18 +7,18 @@ license.workspace = true
 
 [dependencies]
 spin.workspace = true
-linked_list_allocator.workspace = true
 x86_64.workspace = true
-uart_16550.workspace = true
 pic8259.workspace = true
 pc-keyboard.workspace = true
 # serde.workspace = true  # Temporarily disabled
 # postcard.workspace = true  # Temporarily disabled
 # ring.workspace = true  # Temporarily disabled
-# sha2.workspace = true  # Temporarily disabled
-# getrandom.workspace = true  # Temporarily disabled
+# sha2.workspace = true  # Temporarily disabled (root declaration removed org #10, 2026-12-29)
+# getrandom.workspace = true  # Temporarily disabled (root declaration removed org #10, 2026-12-29; catalyst declares it directly below)
 # heapless.workspace = true  # Temporarily disabled
 # bootloader_api.workspace = true  # Removed - using custom bootloader
+# uart_16550 + linked_list_allocator REMOVED (org #10 class-1, 2026-12-29):
+# inherited since introduction, never imported by any source file.
 catalyst-verified = { path = "../catalyst-verified", version = "0.1.0", default-features = false }
 polymer-format = { path = "../polymer-format", version = "0.1.0", default-features = false, features = ["alloc"] }
 interfaces = { path = "../interfaces", version = "0.1.0", default-features = false }
