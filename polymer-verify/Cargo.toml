@@ -5,4 +5,4 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-fips204 = { version = "0.4", default-features = false, features = ["ml-dsa-44"] }
+fips204 = { version = "0.5", default-features = false, features = ["ml-dsa-44"] }
