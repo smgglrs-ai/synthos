@@ -103,7 +103,7 @@ exits boot services, switches CR3 via a naked asm trampoline, and jumps to the k
 - **Static relocation model** — Polymer has no relocation support by design
 - **All statics must be const-initialized** (`Mutex::new()` is const fn)
 - **Post-quantum signatures** — ML-DSA-44 (FIPS 204) via ml-dsa crate
-- **Capability-native** — 16 syscalls with capability-based access control
+- **Capability-native** — 36 syscalls with capability-based access control
 - **Direct serial I/O** — kernel uses port 0x3F8 directly (no UEFI ConOut after boot)
 - **Typed pool allocator** — cross-disciplinary design (thermodynamics/biology/Noether), not buddy/slab from Linux legacy
 - **Dynamic frame allocator** — runtime-sized bitmap (no compile-time RAM cap); Verus proves the algorithm on a bounded instance, same code runs on the dynamic variant with a caller-provided bitmap; provenance tracked by the capability system, not a per-frame metadata table
@@ -130,11 +130,12 @@ via section headers (no relocations needed because of static relocation model).
 ## Syscall Interface
 | Range | Syscalls |
 |-------|----------|
-| 0x00-0x04 | exit, yield, sleep, get_pid, spawn |
+| 0x00-0x05 | exit, yield, sleep, get_pid, spawn, spawn_data |
+| 0x06-0x08 | rt_admit, rt_release, rt_utilization (SYNTHOS-082) |
 | 0x10-0x13 | send, receive, call, reply |
 | 0x30-0x34 | map, unmap, grant, revoke, shm_create |
 | 0x50-0x53 | cap_derive, cap_grant, cap_revoke, cap_identify |
-| 0x70-0x74 | io_in, io_out, irq_register, irq_ack, irq_wait |
+| 0x70-0x75 | io_in, io_out, irq_register, irq_ack, irq_wait, wait_events |
 | 0x80-0x84 | open, read, write, close, stat |
 | 0xF0-0xF2 | debug_print, get_time, get_info (subcommands: register_service, lookup_service, request_io_ports, program_manifest) |
 

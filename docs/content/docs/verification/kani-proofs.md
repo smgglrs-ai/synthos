@@ -7,14 +7,20 @@ SynthOS uses [Kani](https://model-checking.github.io/kani/) for bounded model ch
 
 ## Harness Overview
 
-The project contains 1,275 Kani harnesses distributed across the verified packages:
+The project contains 1,309 Kani harnesses (the debt-gate count at HEAD; `scripts/check-verification-coverage.sh` against `formal/contracts/coverage-baseline.yaml`) distributed across the harness-bearing packages:
 
 | Crate | Harnesses | What is Verified |
 |---|---|---|
-| `catalyst-verified` | 306 | Pure safe Rust algorithms: typed pool allocator, compartment lifecycle, capability types, memory region properties, size-class allocator |
-| `catalyst` | 487 | Kernel implementation: boot memory setup, scheduler state, IPC message queues, paging operations, syscall dispatch, process management, VMA tracking |
-| `bootloader-uefi-verify` | 10 | UEFI bootloader: Polymer binary parsing, page table construction, memory map handling, boot parameter validation |
+| `catalyst` | 492 | Kernel implementation: boot memory setup, scheduler state, IPC message queues, paging operations, syscall dispatch, process management, VMA tracking |
 | `libdatapath` | 327 | Verified packet dataplane: graph router termination and dispatch, IPv4 forwarding (TTL, checksum), longest-prefix FIB, ARP, conntrack, static NAT and NAPT (port allocation, incremental checksums, forward/reverse flows), ICMP errors, and end-to-end router behaviors |
+| `catalyst-verified` | 306 | Pure safe Rust algorithms: typed pool allocator, compartment lifecycle, capability types, memory region properties, size-class allocator |
+| `harness-stubs` | 95 | Stub types for verification |
+| `libsynthos` | 44 | User-space syscall wrapper library |
+| `interfaces` | 14 | Shared types (BootInfo, MemoryRegion) |
+| `bootloader-uefi-verify` | 10 | UEFI bootloader: Polymer binary parsing, page table construction, memory map handling, boot parameter validation |
+| `bootloader-uefi` | 9 | UEFI bootloader runtime |
+| `polymer-format` | 6 | Polymer binary format parser |
+| `polymer-format-verify` | 6 | Polymer binary format parser (verification build) |
 
 ### Verified Packages
 

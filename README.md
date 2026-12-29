@@ -1,9 +1,9 @@
 # SynthOS
 
 [![Verification](https://github.com/smgglrs-ai/synthos/actions/workflows/verification.yml/badge.svg)](https://github.com/smgglrs-ai/synthos/actions/workflows/verification.yml)
-[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-1,275-blue)](./docs/content/docs/verification/kani-proofs.md)
+[![Kani Harnesses](https://img.shields.io/badge/Kani_Harnesses-1,309-blue)](./docs/content/docs/verification/kani-proofs.md)
 [![TLA+ Specs](https://img.shields.io/badge/TLA+_Specs-53-green)](./formal/tla/)
-[![Verus Proofs](https://img.shields.io/badge/Verus_Proofs-278-purple)](./verus-verified/)
+[![Verus Proofs](https://img.shields.io/badge/Verus_Proofs-317-purple)](./verus-verified/)
 
 A formally verified microkernel operating system built from first principles, combining capability-based security with three-layer compositional verification (Verus, Kani, TLA+).
 
@@ -22,7 +22,7 @@ SynthOS is governed by six axioms:
 
 SynthOS boots to a graphical desktop with tiling/floating/fullscreen window management, mouse and keyboard input, login, shell, NVMe storage, igb networking, and 14 user-space servers — all capability-secured with post-quantum signatures (ML-DSA-44).
 
-**Kernel (Catalyst):** 24K lines of Rust. 33 syscalls covering process management, IPC, memory, capabilities, I/O, filesystem. Preemptive SMP scheduler. Demand paging. MSI-X interrupts.
+**Kernel (Catalyst):** 36K lines of Rust (36,334 in `catalyst/src` at HEAD). 36 syscalls covering process management, real-time scheduling, IPC, memory, capabilities, I/O, filesystem. Preemptive SMP scheduler. Demand paging. MSI-X interrupts.
 
 **User space:** 14 monomers (GPU driver, compositor, desktop session, console, storage server, network driver, input router, shell, login, credential store, policy server, CTP server, keyboard driver, mouse driver). 6 user programs.
 
@@ -32,8 +32,8 @@ Three complementary verification methods with a compositional contract registry:
 
 | Method | Tool | Coverage | What it proves |
 |--------|------|----------|----------------|
-| **Deductive** | [Verus](https://verus-lang.github.io/verus/) | 278 obligations at the last run-verus: 219 inline spec/proof functions in `catalyst-verified` + 60 proof functions in `verus-verified` | Properties hold for ALL inputs (unbounded) |
-| **Bounded** | [Kani](https://model-checking.github.io/kani/) | 1,275 proof harnesses (the swept set; basis in [kani-proofs.md](./docs/content/docs/verification/kani-proofs.md)) | Corner cases up to bounded input sizes |
+| **Deductive** | [Verus](https://verus-lang.github.io/verus/) | 317 spec/proof functions (the debt-gate count: 216 inline in `catalyst-verified` + 101 in `verus-verified`) | Properties hold for ALL inputs (unbounded) |
+| **Bounded** | [Kani](https://model-checking.github.io/kani/) | 1,309 proof harnesses (the debt-gate count; basis in [kani-proofs.md](./docs/content/docs/verification/kani-proofs.md)) | Corner cases up to bounded input sizes |
 | **Protocol** | [TLA+](https://lamport.azurewebsites.net/tla/tla.html) | 53 specs, 65 configs | Concurrent protocols, state machines |
 
 **Verified subsystems:** page frame allocator, typed pool allocator (thermodynamics-inspired), IPC, scheduler, paging, capabilities, sessions, IFC labels, compositor blend, CTP protocol, service graph, shared memory, interrupt forwarding, MSI-X, TLB shootdown, virtio-GPU, display protocol, preemption, sleep/wake.
@@ -57,8 +57,8 @@ cd bootloader-uefi && cargo build --release && cd ..
 ./scripts/run-tests.sh                        # Unit tests
 
 # Verify
-./scripts/run-kani.sh                         # Kani (1,275 harnesses)
-./scripts/run-verus.sh                        # Verus (278 obligations)
+./scripts/run-kani.sh                         # Kani (1,309 harnesses)
+./scripts/run-verus.sh                        # Verus (317 spec/proof fns)
 cd formal/tla && tlc -workers auto Scheduler_Interrupt_Atomicity.tla \
   -config Scheduler_Interrupt_Atomicity.cfg   # TLA+ (one spec)
 ```
@@ -87,8 +87,8 @@ UEFI firmware → synthos-boot.efi → catalyst.poly → user programs (.poly)
 
 | Component | Description |
 |-----------|-------------|
-| **Catalyst** | Microkernel: scheduler, IPC, paging, syscalls, interrupts (24K lines) |
-| **catalyst-verified** | Pure safe Rust: verified algorithms with inline Verus specs (13K lines) |
+| **Catalyst** | Microkernel: scheduler, IPC, paging, syscalls, interrupts (36K lines) |
+| **catalyst-verified** | Pure safe Rust: verified algorithms with inline Verus specs (18K lines) |
 | **Polymer format** | Custom binary format with ML-DSA-44 post-quantum signatures |
 | **libsynthos** | User-space syscall wrapper library (4.6K lines) |
 | **Monomers** | 14 user-space servers (11K lines) |
