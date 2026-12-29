@@ -97,6 +97,12 @@ impl ArpCache {
     }
 }
 
+impl Default for ArpCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Parse an Ethernet ARP frame. Returns None if too short, wrong
 /// ethertype, or not Ethernet/IPv4 ARP hardware.
 pub fn parse(frame: &[u8]) -> Option<ArpPacket> {

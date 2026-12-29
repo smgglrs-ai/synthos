@@ -74,5 +74,20 @@ x86_64 = { path = "vendor/x86_64-0.15.2" }
 [workspace.lints.rust]
 unexpected_cfgs = { level = "allow", check-cfg = ['cfg(kani)'] }
 
+[workspace.lints.clippy]
+# Kernel index loops: explicit `for i in 0..N` indexing is the
+# established idiom across the scheduler/dataplane hot paths (the
+# org's collectives precedent records the same ruling for kernels).
+needless_range_loop = "allow"
+# The static-array seeding idiom: `const I: AtomicU32 = ...; [I; N]` —
+# the const repeats BY VALUE in the initializer; a static cannot
+# replace it (atomics are not Copy) and array::from_fn is not
+# const-evaluable. Every flagged const is single-use (the same
+# initializer), never mutated through the binding.
+declare_interior_mutable_const = "allow"
+# Kernel entry points and protocol handlers take many parameters by
+# necessity (register-bank-width syscall ABI, frame layouts).
+too_many_arguments = "allow"
+
 [profile.dev.package."*"]
 opt-level = 2

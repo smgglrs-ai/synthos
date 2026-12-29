@@ -241,6 +241,11 @@ pub fn write_str_atomic_for(cpu: usize, s: &str) {
 /// This CPU's task slot for `pid`: resume a pending partial, bind a free
 /// slot, or (all slots hold interrupted partials) steal one by flushing
 /// its partial first. Only ever called from this slot's owning CPU.
+// The `&mut *(&raw mut ...)` form is deliberate: static-mut access
+// WITHOUT intermediate references (the edition-2024 direction; a bare
+// `&mut STATIC[i]` trips static_mut_refs). clippy::deref_addrof
+// misparses `&raw` as `&` and its suggestion would regress the idiom.
+#[allow(clippy::deref_addrof)]
 unsafe fn task_slot(cpu: usize, pid: u64) -> &'static mut LineSlot {
     let slots: &mut [LineSlot; SLOTS_PER_CPU] = unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
     // Resume this pid's pending partial (a line preempted mid-way).
@@ -272,6 +277,8 @@ unsafe fn task_slot(cpu: usize, pid: u64) -> &'static mut LineSlot {
 /// exit funnel — sys_exit_tail — runs on the dying process's CPU). Keeps
 /// a killed-mid-line partial from being concatenated into a future
 /// pid-reuse owner's line.
+// Same &raw-mut idiom + deref_addrof false positive as task_slot.
+#[allow(clippy::deref_addrof)]
 pub fn on_process_exit(pid: u64) {
     if !LINE_ATOMIC.load(Ordering::Relaxed) {
         return;
@@ -297,6 +304,8 @@ pub fn on_process_exit(pid: u64) {
 
 /// Flush every pending partial on this CPU (panic path — before the QEMU
 /// exit, no line may be stuck in a buffer).
+// Same &raw-mut idiom + deref_addrof false positive as task_slot.
+#[allow(clippy::deref_addrof)]
 pub fn flush() {
     if !LINE_ATOMIC.load(Ordering::Relaxed) {
         return;
@@ -323,6 +332,8 @@ pub fn flush() {
 }
 
 #[inline(never)]
+// Same &raw-mut idiom + deref_addrof false positive as task_slot.
+#[allow(clippy::deref_addrof)]
 pub fn write_byte(b: u8) {
     // Kani stub: the port I/O is inline asm (unsupported by Kani), and
     // the serial diagnostics added during SYNTHOS-080 debugging are

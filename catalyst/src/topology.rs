@@ -5,13 +5,13 @@
 //! A boot-time table with one entry per (possible) CPU:
 //!
 //!   - `class`:    speed-class id (u8). Class ids are assigned by
-//!                 the kernel in rank order; the meaning of a class
-//!                 is only "CPUs in the same class run at the same
-//!                 speed".
+//!     the kernel in rank order; the meaning of a class
+//!     is only "CPUs in the same class run at the same
+//!     speed".
 //!   - `capacity`: Q16.16 relative compute capacity, where the
-//!                 FASTEST class is the reference: `1 << CAP_SHIFT`
-//!                 (= 1.0). A core with capacity `1 << 15` (0.5)
-//!                 takes twice as long to execute the same work.
+//!     FASTEST class is the reference: `1 << CAP_SHIFT`
+//!     (= 1.0). A core with capacity `1 << 15` (0.5)
+//!     takes twice as long to execute the same work.
 //!
 //! ## Admission semantics (the item's locked design)
 //!
@@ -176,17 +176,17 @@ pub fn init() {
 /// uniform vCPUs, non-hybrid silicon) — a zero core type means "no
 /// heterogeneous topology evidence", the single-class world.
 fn cpuid_core_type() -> u32 {
-    let max_leaf = unsafe { core::arch::x86_64::__cpuid(0).eax };
+    let max_leaf = core::arch::x86_64::__cpuid(0).eax;
     if max_leaf < 0x1A {
         return 0;
     }
     // Hybrid detection requires CPUID.7.EBX[19] (HYBRID) too —
     // guard against leaves that exist but are not hybrid metadata.
-    let leaf7 = unsafe { core::arch::x86_64::__cpuid(7) };
+    let leaf7 = core::arch::x86_64::__cpuid(7);
     if leaf7.ebx & (1 << 19) == 0 {
         return 0;
     }
-    let leaf1a = unsafe { core::arch::x86_64::__cpuid(0x1A) };
+    let leaf1a = core::arch::x86_64::__cpuid(0x1A);
     (leaf1a.eax >> 24) & 0xFF
 }
 

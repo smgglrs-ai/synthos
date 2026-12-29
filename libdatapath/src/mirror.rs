@@ -54,6 +54,12 @@ impl Mirror {
     }
 }
 
+impl Default for Mirror {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

@@ -171,6 +171,12 @@ impl Fib {
     }
 }
 
+impl Default for Fib {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // IPv6 FIB
 // ---------------------------------------------------------------------------
@@ -310,6 +316,12 @@ impl Fib6 {
             i += 1;
         }
         best.map(|r| (r.next_hop, r.port))
+    }
+}
+
+impl Default for Fib6 {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

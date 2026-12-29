@@ -77,6 +77,12 @@ impl Rewriter {
     }
 }
 
+impl Default for Rewriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Apply a single rewrite in place. Bounds are checked before any byte
 /// is written: if `offset + data` does not fit inside the packet, the
 /// packet is left untouched and `Drop` is returned (a rewrite that

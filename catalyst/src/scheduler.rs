@@ -855,10 +855,8 @@ impl Scheduler {
         // SYNTHOS-088: designated-ticker only (shared state).
         if shared && has_rt {
             for i in 0..self.processes.len() {
-                let re_release = match self.processes[i].demoted_until_deadline {
-                    Some(d) if now >= d => true,
-                    _ => false,
-                };
+                let re_release =
+                    matches!(self.processes[i].demoted_until_deadline, Some(d) if now >= d);
                 if !re_release {
                     continue;
                 }
@@ -1144,9 +1142,8 @@ impl Scheduler {
         // and drop the wakeups (unblock_for_event on this cell's
         // tables finds no such PID).
         for fwd in crate::interrupts::irq_forwards_iter() {
-            if crate::cells::device_owner(
-                fwd.vector.load(core::sync::atomic::Ordering::Relaxed) as u8
-            ) != crate::cells::id()
+            if crate::cells::device_owner(fwd.vector.load(core::sync::atomic::Ordering::Relaxed))
+                != crate::cells::id()
             {
                 continue; // not ours: leave the pending flag for the owner
             }
@@ -2138,10 +2135,7 @@ pub fn mark_dead(pid: ProcessId) {
             let t = sched.processes[idx].rt.take();
             // SYNTHOS-088: capture the owner before the entry is
             // cleared (rt.take() ends the mutable borrow).
-            match t {
-                Some(t) => Some((t, sched.processes[idx].rt_cpu)),
-                None => None,
-            }
+            t.map(|t| (t, sched.processes[idx].rt_cpu))
         } else {
             None
         }
@@ -2228,11 +2222,7 @@ pub fn get_process_state(pid: ProcessId) -> Option<ProcessState> {
 
 pub fn get_security_label(pid: ProcessId) -> u64 {
     let idx = pid.as_u64() as usize;
-    if let Some(l) = label_read(idx) {
-        l
-    } else {
-        0
-    }
+    label_read(idx).unwrap_or_default()
 }
 
 pub fn set_console_pid(pid: ProcessId, console: u64) {

@@ -160,6 +160,12 @@ impl FlowTable {
     }
 }
 
+impl Default for FlowTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn flow_key_eq(a: &FlowKey, b: &FlowKey) -> bool {
     a.src_ip == b.src_ip
         && a.dst_ip == b.dst_ip

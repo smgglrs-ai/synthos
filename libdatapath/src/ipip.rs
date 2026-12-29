@@ -119,6 +119,12 @@ impl TunnelTable {
     }
 }
 
+impl Default for TunnelTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Encapsulate an IPv4 frame in place: prepend a 20-byte outer IPv4
 /// header addressed to `endpoint` from `our_ip`, protocol 4, TTL 64,
 /// with a freshly computed header checksum.
@@ -145,7 +151,7 @@ pub fn encapsulate(
     }
     // Total length must stay a u16; the inner total length already is.
     let inner_total = ((frame[16] as u16) << 8) | frame[17] as u16;
-    if inner_total > u16::MAX as u16 - OUTER_HDR_LEN as u16 {
+    if inner_total > u16::MAX - OUTER_HDR_LEN as u16 {
         return None;
     }
 

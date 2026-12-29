@@ -1286,11 +1286,11 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 Some(v) => v,
                 None => return ERR_OUT_OF_RESOURCES,
             };
-            if let Err(_) = crate::msix::configure_device_msix(device_index, vector, table_entry) {
+            if crate::msix::configure_device_msix(device_index, vector, table_entry).is_err() {
                 crate::msix::free_vector(vector);
                 return ERR_INVALID_ARGUMENT;
             }
-            if let Err(_) = crate::interrupts::register_irq_forward(vector, pid) {
+            if crate::interrupts::register_irq_forward(vector, pid).is_err() {
                 crate::msix::free_vector(vector);
                 return ERR_OUT_OF_RESOURCES;
             }
@@ -1392,7 +1392,7 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 None => return ERR_OUT_OF_RESOURCES,
             };
             let fb_size = (fb.stride as u64) * (fb.height as u64);
-            let num_pages = (fb_size + 4095) / 4096;
+            let num_pages = fb_size.div_ceil(4096);
             let page_flags = x86_64::structures::paging::PageTableFlags::PRESENT
                 | x86_64::structures::paging::PageTableFlags::WRITABLE
                 | x86_64::structures::paging::PageTableFlags::USER_ACCESSIBLE
@@ -1411,8 +1411,8 @@ fn sys_get_info(subcommand: u64, arg2: u64, arg3: u64, arg4: u64) -> u64 {
                 >::containing_address(x86_64::PhysAddr::new(page_phys));
                 unsafe {
                     let mut allocator = crate::paging::CatalystFrameAllocator;
-                    if let Err(_) =
-                        crate::paging::map_page_current_cr3(page, frame, page_flags, &mut allocator)
+                    if crate::paging::map_page_current_cr3(page, frame, page_flags, &mut allocator)
+                        .is_err()
                     {
                         return ERR_OUT_OF_RESOURCES;
                     }

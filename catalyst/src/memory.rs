@@ -29,15 +29,6 @@ fn cell() -> &'static crate::cells::Cell {
     crate::cells::current()
 }
 
-/// Base address of the managed memory region
-/// Frame numbers are offsets from this base
-
-/// Number of frames reserved for page table structures
-
-/// Dedicated frame allocator for page table structures (fixed-size, ≤512 frames)
-
-/// Base address of the page-table frame pool
-
 /// Memory management error types
 #[derive(Debug)]
 pub enum MemoryError {
@@ -132,9 +123,12 @@ pub fn init(boot_info: &'static BootInfo) {
     // the kernel image, bootloader structures, and UEFI allocations
     // all sit at high addresses (>= 0x3BB00000); low memory below
     // 1MB is BIOS/firmware. If a future platform places something
-    // at 6-16MB, this pool must move.
-    debug_assert!(PT_POOL_END > PT_POOL_BASE);
-    debug_assert!((PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE >= PT_POOL_FRAMES_PER_CELL);
+    // at 6-16MB, this pool must move. Compile-time sanity checks over
+    // the layout consts: a violated invariant is a BUILD failure,
+    // not a debug-boot panic (the constants are provably true today —
+    // debug_assert!(const) was the assertions_on_constants class).
+    const _: () = assert!(PT_POOL_END > PT_POOL_BASE);
+    const _: () = assert!((PT_POOL_END - PT_POOL_BASE) / PAGE_SIZE >= PT_POOL_FRAMES_PER_CELL);
     let pt_frames_per_cell = PT_POOL_FRAMES_PER_CELL; // 1280 (SYNTHOS-089)
 
     // The pool's allocator struct itself comes from the main allocator.
@@ -262,10 +256,10 @@ pub fn init(boot_info: &'static BootInfo) {
             let c1_base_addr = boot_info.frame_base_addr as usize + c1_start * PAGE_SIZE;
 
             // struct + bitmap pages from cell 0's grant (bootstrap).
-            let bitmap_words = (c1_count + 63) / 64;
+            let bitmap_words = c1_count.div_ceil(64);
             let struct_pages =
-                (core::mem::size_of::<DynamicPageFrameAllocator>() + PAGE_SIZE - 1) / PAGE_SIZE;
-            let bitmap_pages = (bitmap_words * 8 + PAGE_SIZE - 1) / PAGE_SIZE;
+                core::mem::size_of::<DynamicPageFrameAllocator>().div_ceil(PAGE_SIZE);
+            let bitmap_pages = (bitmap_words * 8).div_ceil(PAGE_SIZE);
             let grant_struct = allocate_contiguous_frames(struct_pages + bitmap_pages)
                 .expect("cell 1 grant: cannot allocate allocator struct");
 
@@ -543,10 +537,9 @@ pub fn install_grant_from_handoff(
         return Err("handoff grant is empty");
     }
     let cell = crate::cells::for_cpu(cell_id);
-    let bitmap_words = (frames + 63) / 64;
-    let struct_pages =
-        (core::mem::size_of::<DynamicPageFrameAllocator>() + PAGE_SIZE - 1) / PAGE_SIZE;
-    let bitmap_pages = (bitmap_words * 8 + PAGE_SIZE - 1) / PAGE_SIZE;
+    let bitmap_words = frames.div_ceil(64);
+    let struct_pages = core::mem::size_of::<DynamicPageFrameAllocator>().div_ceil(PAGE_SIZE);
+    let bitmap_pages = (bitmap_words * 8).div_ceil(PAGE_SIZE);
     let alloc_ptr = crate::paging::phys_to_virt(base) as *mut DynamicPageFrameAllocator;
     let bitmap_ptr = (base + struct_pages * PAGE_SIZE) as *mut u64;
     unsafe {
@@ -569,7 +562,7 @@ pub fn install_grant_from_handoff(
             {
                 return Err("handoff image block outside the grant");
             }
-            let s = ((image_block_base as usize - base) / PAGE_SIZE) as usize;
+            let s = (image_block_base as usize - base) / PAGE_SIZE;
             let e = s + image_block_frames as usize;
             if s < struct_pages + bitmap_pages {
                 return Err("handoff image block overlaps grant metadata");
@@ -687,7 +680,7 @@ pub unsafe fn free_contiguous_frames(addr: PhysAddr, count: usize) {
 }
 
 /// Allocate a physical page frame from the page-table pool
-
+///
 /// SYNTHOS-080 slice (n): the fixed low-identity PT-pool range
 /// (phys 6-16MB). Every frame `allocate_pt_frame` has ever handed out
 /// lies in [PT_POOL_BASE, PT_POOL_END); conversely, every page-table
@@ -782,7 +775,7 @@ pub fn cell_pt_pool_range(cell_id: usize) -> (usize, usize) {
 /// pool-membership for the recycler.)
 pub fn is_pt_pool_frame(phys: u64) -> bool {
     let p = phys as usize;
-    p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0
+    (PT_POOL_BASE..PT_POOL_END).contains(&p) && (p & 0xFFF) == 0
 }
 
 /// SYNTHOS-080 slice (n) REGRESSION FIX: per-pool-frame share counts
@@ -802,14 +795,14 @@ pub fn is_pt_pool_frame(phys: u64) -> bool {
 /// - every further clone adds 1
 /// - a dying tree's walk: count <= 1 -> this is the last reference,
 ///   free the subtree; count > 1 -> decrement and skip
+///
 /// This handles both orders: child-dies-first (observed regression:
 /// disk programs freed desktop-session's live LOAD_BUF tables) and
 /// creator-dies-first (desktop exits while its spawned programs still
 /// hold the inherited mappings).
-
 fn pool_frame_index(phys: u64) -> Option<usize> {
     let p = phys as usize;
-    if p >= PT_POOL_BASE && p < PT_POOL_END && (p & 0xFFF) == 0 {
+    if (PT_POOL_BASE..PT_POOL_END).contains(&p) && (p & 0xFFF) == 0 {
         Some((p - PT_POOL_BASE) / 4096)
     } else {
         None
@@ -915,21 +908,18 @@ pub fn allocate_pt_frame() -> Result<PhysAddr, MemoryError> {
         match allocator.as_ref() {
             Some(FixedAllocatorPtr(ptr)) => {
                 let alloc = unsafe { &mut **ptr };
-                match alloc.alloc() {
-                    Some(frame) => {
-                        let _count = cell()
-                            .pt_alloc_count
-                            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-                            + 1;
-                        let offset_addr = frame.to_phys_addr().as_usize();
-                        let absolute_addr =
-                            cell().pt_frame_base_addr.load(Ordering::Acquire) + offset_addr;
-                        unsafe {
-                            core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
-                        }
-                        return Ok(PhysAddr::new(absolute_addr));
+                if let Some(frame) = alloc.alloc() {
+                    let _count = cell()
+                        .pt_alloc_count
+                        .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+                        + 1;
+                    let offset_addr = frame.to_phys_addr().as_usize();
+                    let absolute_addr =
+                        cell().pt_frame_base_addr.load(Ordering::Acquire) + offset_addr;
+                    unsafe {
+                        core::ptr::write_bytes(absolute_addr as *mut u8, 0, 4096);
                     }
-                    None => {}
+                    return Ok(PhysAddr::new(absolute_addr));
                 }
             }
             None => return Err(MemoryError::AllocatorNotInitialized),

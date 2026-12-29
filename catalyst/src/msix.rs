@@ -10,7 +10,7 @@ const MSIX_CAP_ID: u8 = 0x11;
 const MSIX_VECTOR_START: u8 = 48;
 const MSIX_VECTOR_END: u8 = 254;
 const MSIX_VECTOR_COUNT: usize = (MSIX_VECTOR_END - MSIX_VECTOR_START + 1) as usize;
-const BITMAP_WORDS: usize = (MSIX_VECTOR_COUNT + 31) / 32;
+const BITMAP_WORDS: usize = MSIX_VECTOR_COUNT.div_ceil(32);
 
 static VECTOR_BITMAP: [AtomicU32; BITMAP_WORDS] = {
     const ZERO: AtomicU32 = AtomicU32::new(0);
@@ -66,7 +66,7 @@ pub fn allocate_vector() -> Option<u8> {
 }
 
 pub fn free_vector(vector: u8) {
-    if vector < MSIX_VECTOR_START || vector > MSIX_VECTOR_END {
+    if !(MSIX_VECTOR_START..=MSIX_VECTOR_END).contains(&vector) {
         return;
     }
     let idx = (vector - MSIX_VECTOR_START) as usize;

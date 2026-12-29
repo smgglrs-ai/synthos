@@ -108,6 +108,12 @@ impl DropCounters {
     }
 }
 
+impl Default for DropCounters {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn ip_checksum(data: &[u8]) -> u16 {
     crate::ipv4::checksum(data)
 }

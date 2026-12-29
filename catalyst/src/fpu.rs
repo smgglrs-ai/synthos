@@ -251,7 +251,7 @@ pub fn init() {
             in(reg) &MXCSR_INIT as *const u32 as usize,
             options(nostack, preserves_flags, readonly)
         );
-        let tmpl = &raw const TEMPLATE as *const FpuTemplate as usize;
+        let tmpl = &raw const TEMPLATE as usize;
         save_area(tmpl);
     }
 
@@ -296,7 +296,7 @@ unsafe fn save_area(area: usize) {
             core::arch::asm!(
                 "xsaveopt64 [rdi]",
                 in("rdi") area,
-                in("rax") (mask & 0xFFFF_FFFF) as u64,
+                in("rax") (mask & 0xFFFF_FFFF),
                 in("rdx") mask >> 32,
                 options(nostack)
             );
@@ -304,7 +304,7 @@ unsafe fn save_area(area: usize) {
             core::arch::asm!(
                 "xsave64 [rdi]",
                 in("rdi") area,
-                in("rax") (mask & 0xFFFF_FFFF) as u64,
+                in("rax") (mask & 0xFFFF_FFFF),
                 in("rdx") mask >> 32,
                 options(nostack)
             );
@@ -329,7 +329,7 @@ unsafe fn restore_area(area: usize) {
         core::arch::asm!(
             "xrstor64 [rdi]",
             in("rdi") area,
-            in("rax") (mask & 0xFFFF_FFFF) as u64,
+            in("rax") (mask & 0xFFFF_FFFF),
             in("rdx") mask >> 32,
             options(nostack)
         );

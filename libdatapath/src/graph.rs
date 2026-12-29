@@ -140,9 +140,8 @@ impl Graph {
         {
             return false;
         }
-        match &mut self.edges[from_idx] {
-            row => row[edge_idx] = Some(to),
-        }
+        let row = &mut self.edges[from_idx];
+        row[edge_idx] = Some(to);
         true
     }
 
@@ -185,6 +184,12 @@ impl Graph {
 
             hops += 1;
         }
+    }
+}
+
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

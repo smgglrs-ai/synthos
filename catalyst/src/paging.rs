@@ -49,8 +49,8 @@ pub const USER_HIGH_BASE: u64 = 0x5000_0000_0000; // PML4[160]+
 
 /// Is this vaddr a legal USER mapping target? (SYNTHOS-080 slice (m))
 pub fn user_vaddr_valid(vaddr: u64) -> bool {
-    (vaddr >= crate::loader::polymer::USER_MIN_VADDR && vaddr < USER_MAX_VADDR)
-        || (vaddr >= USER_HIGH_BASE && vaddr < PHYS_WINDOW_BASE)
+    (crate::loader::polymer::USER_MIN_VADDR..USER_MAX_VADDR).contains(&vaddr)
+        || (USER_HIGH_BASE..PHYS_WINDOW_BASE).contains(&vaddr)
 }
 
 /// SYNTHOS-080 slice (m): translate a physical address to the kernel's

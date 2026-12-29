@@ -226,6 +226,12 @@ impl Srv6Table {
     }
 }
 
+impl Default for Srv6Table {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(kani)]
 mod verification {
     use super::*;

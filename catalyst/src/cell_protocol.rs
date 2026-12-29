@@ -211,7 +211,7 @@ pub fn reset_channels() -> Result<(), &'static str> {
     }
     crate::shared_region::lock_channels();
     let st = state();
-    let result = (|| {
+    let result = {
         // 1. SNAPSHOT the undelivered messages (drain): read out
         //    every ring in full — the CellRing dequeue, applied
         //    by the authority (the capability check belongs to
@@ -257,7 +257,7 @@ pub fn reset_channels() -> Result<(), &'static str> {
             st.next_seq[c] = 1;
         }
         Ok(())
-    })();
+    };
     crate::shared_region::unlock_channels();
     result
 }

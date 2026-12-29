@@ -257,7 +257,7 @@ fn send_eoi(vector: u8) {
 /// Unmask a PIC IRQ so interrupts from that line are delivered.
 /// Called when a user-space process registers for a device IRQ vector.
 pub fn unmask_pic_irq(vector: u8) {
-    if vector < PIC_1_OFFSET || vector >= PIC_2_OFFSET + 8 {
+    if !(PIC_1_OFFSET..PIC_2_OFFSET + 8).contains(&vector) {
         return;
     }
 
@@ -1096,12 +1096,10 @@ extern "C" fn timer_interrupt_inner(saved: &SavedRegs, int_frame: &InterruptStac
         } else {
             use crate::scheduler::{perform_context_switch, schedule, yield_current};
             yield_current();
-            match schedule() {
-                SchedulerDecision::SwitchTo(next_pid) => unsafe {
-                    perform_context_switch(None, next_pid)
-                },
-                _ => {} // fall through to the trampoline's IRET
+            if let SchedulerDecision::SwitchTo(next_pid) = schedule() {
+                unsafe { perform_context_switch(None, next_pid) }
             }
+            // fall through to the trampoline's IRET
         }
         // isr_exit already ran above the preempt block; the diverging
         // paths never reach here, and the fall-through returns to the

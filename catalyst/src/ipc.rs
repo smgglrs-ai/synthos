@@ -236,7 +236,9 @@ impl MemCapTable {
             return Err(IpcError::CapabilityTableFull);
         }
         let row = self.row(pidx);
-        self.entries[row].get_mut(slot).map(|e| *e = Some(cap));
+        if let Some(e) = self.entries[row].get_mut(slot) {
+            *e = Some(cap);
+        }
         Ok(slot)
     }
 

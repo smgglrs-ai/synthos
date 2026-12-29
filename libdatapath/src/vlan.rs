@@ -215,10 +215,14 @@ impl VlanTable {
         if vid == 0 {
             return Some(false);
         }
-        match self.find(port, vid) {
-            Some(rule) => Some(rule.mode == VlanMode::Trunk),
-            None => None,
-        }
+        self.find(port, vid)
+            .map(|rule| rule.mode == VlanMode::Trunk)
+    }
+}
+
+impl Default for VlanTable {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

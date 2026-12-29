@@ -434,7 +434,7 @@ pub fn sample_health() {
         return;
     }
     let n = HEALTH.tick_mod.fetch_add(1, Ordering::Relaxed);
-    if n % MONITOR_EVERY != 0 {
+    if !n.is_multiple_of(MONITOR_EVERY) {
         return;
     }
     for c in 1..MAX_CELLS {

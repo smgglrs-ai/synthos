@@ -388,7 +388,7 @@ pub fn stage_image(data_ptr: u64, data_len: u64) -> Result<(), StageError> {
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
     if data_ptr
         .checked_add(data_len)
-        .map_or(true, |end| end >= USER_SPACE_MAX)
+        .is_none_or(|end| end >= USER_SPACE_MAX)
     {
         return Err(StageError::InvalidArgument);
     }
@@ -443,7 +443,7 @@ fn stage_from_copy(buf: *const u8, len: usize) -> Result<(), StageError> {
         // a KERNEL image has no such latitude.
         return reject(StageError::NotSigned);
     }
-    if let Err(_) = crate::loader::polymer::verify_kernel_image_signature(data) {
+    if crate::loader::polymer::verify_kernel_image_signature(data).is_err() {
         return reject(StageError::BadSignature);
     }
 

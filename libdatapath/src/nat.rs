@@ -135,6 +135,12 @@ impl NatTable {
     }
 }
 
+impl Default for NatTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Apply a single rule in place. Returns true if the packet matched
 /// and was rewritten (including checksum refresh).
 pub fn apply_rule(rule: NatRule, pkt: &mut [u8]) -> bool {
@@ -289,6 +295,12 @@ impl NaptTable {
             i += 1;
         }
         None
+    }
+}
+
+impl Default for NaptTable {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

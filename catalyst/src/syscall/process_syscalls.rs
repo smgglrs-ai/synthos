@@ -162,7 +162,7 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     const USER_SPACE_MAX: u64 = 0x0000_8000_0000_0000;
     if data_ptr
         .checked_add(data_len)
-        .map_or(true, |end| end >= USER_SPACE_MAX)
+        .is_none_or(|end| end >= USER_SPACE_MAX)
     {
         return ERR_INVALID_ARGUMENT;
     }
@@ -174,7 +174,7 @@ pub fn sys_spawn_data(data_ptr: u64, data_len: u64) -> u64 {
     // Copy binary into identity-mapped physical pages before spawn_from_bytes
     // switches CR3. The user pointer becomes invalid after the page table switch.
     let len = data_len as usize;
-    let num_pages = (len + 4095) / 4096;
+    let num_pages = len.div_ceil(4096);
 
     let phys_base = match crate::memory::allocate_contiguous_frames(num_pages) {
         Ok(addr) => addr.as_usize() as u64,

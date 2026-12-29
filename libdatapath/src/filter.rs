@@ -70,6 +70,12 @@ impl Filter {
     }
 }
 
+impl Default for Filter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Check a single rule against a packet. Short or malformed frames
 /// match nothing (fail-closed).
 pub fn rule_matches(rule: FilterRule, pkt: &[u8]) -> bool {

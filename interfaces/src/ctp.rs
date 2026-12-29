@@ -212,7 +212,7 @@ impl CapabilityToken {
         for i in 0..self.service_count as usize {
             let svc = &self.services[i];
             let svc_len = svc.iter().position(|&b| b == 0).unwrap_or(16);
-            if svc_len == name_len && &svc[..svc_len] == &name[..name_len] {
+            if svc_len == name_len && svc[..svc_len] == name[..name_len] {
                 return true;
             }
         }

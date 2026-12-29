@@ -39,7 +39,7 @@ static MAX_PROCESSES: AtomicUsize = AtomicUsize::new(DEFAULT_MAX_PROCESSES);
 /// reproducible for the verification workflow):
 /// - <= 1 GB: 64 (the historical value — no behavioral change on
 ///   small machines, including the 1G QEMU CI boot)
-/// - >  1 GB: 64 + 32 per additional GB, capped at the hard limit
+/// - \> 1 GB: 64 + 32 per additional GB, capped at the hard limit
 ///   (2 GB -> 96, 4 GB -> 160, >= 7 GB -> 256)
 fn derive_max_processes() -> usize {
     let (free_frames, used_frames) = crate::memory::get_memory_stats();

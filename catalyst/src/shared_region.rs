@@ -396,7 +396,7 @@ pub fn migration_take_atomic() -> Option<MigrationRecord> {
     if m.compare_exchange(MIGRATION_MAGIC, 0, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        let snap = unsafe { core::ptr::read(r as *const _ as *const MigrationRecord) };
+        let snap = unsafe { core::ptr::read(r) };
         Some(snap)
     } else {
         None

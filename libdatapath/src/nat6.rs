@@ -134,6 +134,12 @@ impl Nat6Table {
     }
 }
 
+impl Default for Nat6Table {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Apply one rule in place: rewrite the address and update the L4
 /// checksums incrementally. Returns true when the rule matched.
 pub fn apply_rule(rule: Nat6Rule, pkt: &mut [u8]) -> bool {

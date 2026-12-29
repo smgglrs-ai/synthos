@@ -111,6 +111,12 @@ impl NeighborCache {
     }
 }
 
+impl Default for NeighborCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Verify the ICMPv6 checksum of a complete NS/NA Ethernet frame.
 ///
 /// The pseudo-header is taken from the frame's own IPv6 header, so a
@@ -148,10 +154,7 @@ pub fn parse_ns_na(frame: &[u8]) -> Option<NdpPacket> {
     if frame.len() < NDP_FRAME_LEN {
         return None;
     }
-    let info = match crate::ipv6::parse(frame) {
-        Some(i) => i,
-        None => return None,
-    };
+    let info = crate::ipv6::parse(frame)?;
     if info.next_header != NEXT_HEADER_ICMP6 {
         return None;
     }

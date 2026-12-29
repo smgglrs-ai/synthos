@@ -149,6 +149,12 @@ impl RedirectTable {
     }
 }
 
+impl Default for RedirectTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The match predicate, isolated so the harnesses can check it
 /// directly.
 pub fn rule_matches(rule: RedirectRule, hash: u32, vrf: u8) -> bool {

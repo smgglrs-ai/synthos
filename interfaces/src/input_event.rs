@@ -157,11 +157,11 @@ impl TouchContact {
 // Accessibility input filters
 // ---------------------------------------------------------------------------
 
-/// Filter pipeline ordering (XKB convention):
-/// bounce keys → slow keys → sticky keys → keymap → repeat
-///
-/// Each filter is a pure function: (KeyEvent, &mut State) → Option<KeyEvent>
-/// None = event consumed (filtered out).
+// Filter pipeline ordering (XKB convention):
+// bounce keys → slow keys → sticky keys → keymap → repeat
+//
+// Each filter is a pure function: (KeyEvent, &mut State) → Option<KeyEvent>
+// None = event consumed (filtered out).
 
 pub const FILTER_BOUNCE_KEYS: u8 = 0;
 pub const FILTER_SLOW_KEYS: u8 = 1;

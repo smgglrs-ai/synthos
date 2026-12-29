@@ -123,6 +123,12 @@ impl VxlanTable {
     }
 }
 
+impl Default for VxlanTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Encapsulate an Ethernet frame in place: shift the whole frame right
 /// by 50 bytes and write the outer Ethernet (rewritten later by
 /// next-hop resolution), IPv4 (protocol 17, TTL 64, source `our_ip`,

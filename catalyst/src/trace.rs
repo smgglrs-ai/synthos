@@ -65,7 +65,7 @@ static TRACE_WRITE_IDX: [AtomicUsize; MAX_CPUS] = {
 
 static mut TRACE_BUFFERS: [[TraceEntry; BUFFER_SIZE]; MAX_CPUS] = {
     const ENTRY: TraceEntry = TraceEntry::zero();
-    const BUF: [TraceEntry; BUFFER_SIZE] = [ENTRY; BUFFER_SIZE];
+    static BUF: [TraceEntry; BUFFER_SIZE] = [ENTRY; BUFFER_SIZE];
     [BUF; MAX_CPUS]
 };
 

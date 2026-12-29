@@ -18,9 +18,9 @@
 //! STABILITY GATE. The old image is never overwritten — its code
 //! and data stay memory-resident; only cell 1's per-cell tables
 //! are re-carved. A patched rotation therefore STASHES the
-//! pre-rotation trampoline state (the old image's CR3 + ap_entry
-//! + generation) and a copy of the migration record BEFORE
-//! consuming them, so a REVERSE rotation is possible: if the
+//! pre-rotation trampoline state (the old image's CR3 +
+//! ap_entry + generation) and a copy of the migration record
+//! BEFORE consuming them, so a REVERSE rotation is possible: if the
 //! replacement does not come online within the bounded health
 //! window, the authority resets cell 1 again, restores the
 //! trampoline slots from the stash, re-SIPIs onto the OLD image,
@@ -86,10 +86,12 @@
 //!    a crashed agent between stage and rotate leaves admission
 //!    refused until reboot, the same one-shot-lifetime class as
 //!    the staged flag itself).
+//!
 //! The boot-time rotation (kernel_main, pre-start_scheduler)
 //! cannot affect RT tasks trivially: no user process exists and
 //! sys_rt_admit is a syscall — no admission can precede the
 //! scheduler.
+//!
 //! GAUNTLET: the rt_rotation_probe example (config-over-IPC)
 //! keeps admitted RT workers on every cell-0 CPU through the
 //! full stage->rotate->rollback chain; each worker classifies
@@ -402,7 +404,7 @@ fn execute_rollback(failed_generation: u64) -> Result<(), &'static str> {
     // 3. Channel epoch resets AGAIN — the drain machinery runs a
     //    second time (carried messages survive via the same
     //    carry-over; per-epoch seq restart tolerated by design).
-    cell_protocol::reset_channels().map_err(|e| e)?;
+    cell_protocol::reset_channels()?;
     cell_protocol::init_default_channels();
     let carried = cell_protocol::replay_carried();
     if carried > 0 {

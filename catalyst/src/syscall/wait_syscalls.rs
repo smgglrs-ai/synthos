@@ -94,7 +94,7 @@ pub fn sys_wait_events(src_ptr: u64, count: u64, mode: u64, result_ptr: u64) -> 
 
     // Phase 2: Nothing ready — save result_ptr and block
     wait.result_ptr = result_ptr;
-    if let Err(_) = crate::scheduler::install_wait_and_block(pid, wait) {
+    if crate::scheduler::install_wait_and_block(pid, wait).is_err() {
         return ERR_INVALID_ARGUMENT;
     }
 

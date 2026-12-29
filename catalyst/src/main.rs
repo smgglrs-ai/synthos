@@ -419,7 +419,7 @@ fn kernel_main(boot_info: &'static boot::BootInfo) -> ! {
         && cell_protocol::send(
             cell_protocol::CH_COMMANDS,
             cell_protocol::KIND_PING,
-            0xC0DE_Ce11,
+            0xC0DE_CE11,
         )
         .is_ok()
     {
