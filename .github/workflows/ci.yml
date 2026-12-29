@@ -31,17 +31,25 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@nightly-2026-12-21
+      # Four toolchains are pinned across the roots; pre-install each
+      # with rustfmt (the roots' rust-toolchain.toml files also declare
+      # it, so rustup would fetch on demand — pre-installing keeps the
+      # gate's runtime bounded and its failures attributable).
+      - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: nightly-2026-12-21
           components: rustfmt
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: stable
           components: rustfmt
-      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: nightly
           components: rustfmt
-      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: 1.96.0
           components: rustfmt
       - name: fmt --check (every manifest root; vendor/third_party excluded)
         run: ./scripts/fmt-all.sh --check
