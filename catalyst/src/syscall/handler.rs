@@ -433,7 +433,7 @@ fn sys_exit(code: u32) -> ! {
 
     if let Some(p) = pid {
         // SYNTHOS-088 RECOVERY: preemption is masked with an
-        // EXPLICIT disable/enable pair, NOT a PreemptGuard — the
+        // EXPLICIT disable/enable pair, never an RAII guard — the
         // exit tail DIVERGES (pivot + never-returning dispatch),
         // so a guard's Drop never runs and its leaked increment
         // permanently disabled timer preemption on this CPU.

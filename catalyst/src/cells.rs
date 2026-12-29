@@ -45,6 +45,11 @@ pub const MAX_CELLS: usize = 2;
 /// GLOBAL cpu id (each cell's Scheduler only ever sees its own
 /// CPUs' indices — equivalent to cell-local indexing, simpler to
 /// bound: MAX_CPUS).
+// dead_code allowed: this is the DEPLOYED-CONTRACT VALUE the
+// verified models reference by name (catalyst-verified/rt_model.rs +
+// verus-verified/rt_model.rs: "deployed cells::CPUS_PER_CELL = 2") —
+// load-bearing documentation linkage, not lapsed code.
+#[allow(dead_code)]
 pub const CPUS_PER_CELL: usize = 2;
 
 /// Static CPU -> cell topology — SYNTHOS-088: PARTITIONED 2x2.
