@@ -6,6 +6,58 @@ on merge).
 
 ---
 
+**STATUS 2026-12-29 (main `72fa51d` — THE ORG #9 DEPENDENCY-VERSIONS
+SWEEP ROUND: the supply-chain audit + hardening; session = subagent of
+the master, repo-synthos leased for the round; round comment
+issuecomment-8189026671).**
+
+- **The audit** (cargo-deny 0.21.0, the org shared default policy,
+  `--all-features` graph, verus submodule initialized): advisories,
+  bans AND licenses all FAILED on main. Every finding was FIXED or
+  ELIMINATED — zero tracked advisory exceptions remain; the gate runs
+  the shared default policy (`72fa51d`, first green run 52538342984,
+  `smgglrs-ai/.github/.github/workflows/cargo-deny.yml@v5` +
+  `submodules: recursive`).
+- **fips204 0.4.6 → 0.5.2** (`f74d206`): RUSTSEC-2026-0682 +
+  RUSTSEC-2026-0707 cleared — the ML-DSA-44 capability-signature core
+  (polymer-verify + the ctp-server monomer). Manifest-only: the verify
+  surface is shape-identical in 0.5.
+- **spin yanked pins cleared** (`61685bb`): 0.12.0 → 0.12.3 (catalyst)
+  + 0.9.8 → 0.9.9 (under heapless 0.7).
+- **postcard ELIMINATED** (`0ce35fe`): declared since the initial
+  commit, zero source references; its heapless-0.7 chain (heapless
+  0.7.17, atomic-polyfill — RUSTSEC unmaintained, spin 0.9, hash32
+  0.2) left the lock entirely. The tree unified: one heapless 0.9.x,
+  one hash32 0.3.1, one spin.
+- **heapless 0.9.3 → 0.9.4** (`76ce69d`): RUSTSEC-2026-0574..0582, the
+  nine unsound advisories, cleared in the now-unified tree.
+- **The 7 wildcard path deps versioned** (`fdf2b84`): catalyst's 4 +
+  catalyst-verified's verus trio (pin-coupled — a re-pin that changes
+  the verus package versions now fails resolution loudly).
+- **polymer-format + libdatapath licensed** (`aabe669`): MIT OR
+  Apache-2.0, the workspace convention.
+- **The Kani attribution is AIRTIGHT** (CI run 52538341479, artifact
+  decode): per-package verdicts IDENTICAL to the pre-round baseline —
+  catalyst-verified 91 S / 2 F, bootloader-uefi-verify 10 S,
+  polymer-format-verify 6 S, libdatapath 179 S / 32 F = 286 S / 34 F
+  both sides; catalyst + harness-stubs toolchain-blocked both sides
+  (Kani 0.67's rustc 1.93 vs the x86_64 0.16-rc.0 1.98 floor — org #6
+  / SYNTHOS-090 class). Zero round-caused verdict flips. The standing
+  Kani/TLA reds (34 genuine proof failures + the TLA timeout class)
+  predate the round and are NOT dependency debt — runs 51916166786 /
+  51916369537.
+- **Battery per commit**: `cargo build --workspace` (custom target,
+  build-std, pinned nightly-2026-12-21) + `./scripts/run-tests.sh`
+  (5+1+50) green throughout; Unit Tests + Verification-Debt Gate green
+  on every push.
+- **To org #10** (quality-class): the unused-workspace-dependency
+  warnings (bootloader_api/getrandom/proptest/sha2 + the repository
+  field; catalyst's 'temporarily disabled' comments carry re-enable
+  intent) and the missing [lints] inheritance in libdatapath /
+  polymer-verify.
+
+---
+
 **STATUS 2026-12-26 (main `1f7b9fc` — THE OWNER-DELEGATED MERGE ROUND:
 the dependency-ordered close-out of the 092/093/094 arc, sequenced on
 #3's comment issuecomment-8073418737; session = subagent of the master,
