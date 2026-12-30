@@ -353,8 +353,14 @@ jobs:
       - name: Build monomers and programs
         run: ./scripts/build-monomers.sh
 
+      # pipefail (2026-12-30 fix): the default shell is `bash -e` WITHOUT
+      # pipefail, so `script | tee` reported TEE's exit code — the step
+      # concluded success in the forced run while boot-test.log itself
+      # showed "✗ TEST FAILED". A vacuous PASS is worse than a FAIL; the
+      # step verdict must be the script's verdict.
       - name: Run boot tests
         run: |
+          set -o pipefail
           ./scripts/test-catalyst-boot.sh --headless | tee boot-test.log
 
       # MNIST step fix (2026-12-30): this step's run: block was a PLAIN

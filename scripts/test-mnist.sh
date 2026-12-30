@@ -44,7 +44,12 @@ if [ ! -x "$SYNTHFS_TOOL" ]; then
 fi
 
 # --- lean image -----------------------------------------------------------
-TMPDIR=$(mktemp -d /tmp/opencode/mnist-run.XXXX)
+# 2026-12-30 fix: the scratch parent (/tmp/opencode — the house scratch
+# dir on the dev hosts) does not exist on CI runners, and mktemp -d with a
+# template whose parent is missing FAILS, killing the script at line 47 of
+# the old version before any test ran. Create-or-fall-back.
+mkdir -p /tmp/opencode 2>/dev/null || true
+TMPDIR=$(mktemp -d /tmp/opencode/mnist-run.XXXX 2>/dev/null) || TMPDIR=$(mktemp -d)
 KEEP_LOG=""
 trap 'if [ -n "$KEEP_LOG" ]; then cp "$SERIAL" "$KEEP_LOG" 2>/dev/null; fi; rm -rf "$TMPDIR"; [ -n "$QEMU_PID" ] && kill $QEMU_PID 2>/dev/null || true' EXIT
 

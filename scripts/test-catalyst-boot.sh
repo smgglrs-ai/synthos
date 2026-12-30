@@ -376,8 +376,21 @@ QEMU_ARGS=(
 )
 
 if [ $HEADLESS -eq 1 ]; then
-    # Headless: try EGL for virgl, fall back to plain 2D
-    if qemu-system-x86_64 -display help 2>&1 | grep -q egl-headless; then
+    # Headless: try EGL for virgl, fall back to plain 2D.
+    # PROBE FIX (2026-12-30): `-display help` listing egl-headless only
+    # proves QEMU was COMPILED with EGL support — a bare CI runner lists
+    # it and still fails at runtime ("failed to initialize EGL", exit 1
+    # instantly: the forced-run finding at 0dd1ed4 — the boot test died
+    # before the first serial byte on the GH runner while the identical
+    # script passes on fishtank). Probe for real: a throwaway -machine
+    # none instance that SURVIVES its 2s timeout (rc=124) proves the EGL
+    # stack actually initializes; QEMU's own startup error exits != 124
+    # and the 2D fallback takes over.
+    egl_probe_rc=0
+    timeout 2 qemu-system-x86_64 -display egl-headless -machine none \
+        -nodefaults >/dev/null 2>&1 || egl_probe_rc=$?
+    if qemu-system-x86_64 -display help 2>&1 | grep -q egl-headless \
+       && [ "$egl_probe_rc" -eq 124 ]; then
         QEMU_ARGS+=(-device virtio-gpu-gl-pci,xres=1920,yres=1080)
         QEMU_ARGS+=(-display egl-headless)
     else
@@ -485,7 +498,16 @@ if [ $QEMU_EXIT -eq 33 ]; then
     # SYNTHOS-080: show the serial tail as evidence (the full log lives in
     # $TMPDIR/serial.log, which is removed below)
     if [ -f "$TMPDIR/serial.log" ]; then
-        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial.log
+        # Operator-convenience copy (2026-12-30 fix): the old unguarded
+        # `cp ... /tmp/opencode/last-serial.log` is FATAL under set -e on
+        # any host without the house scratch dir (CI runners) — it killed
+        # the script mid-report on the FAIL path (losing the serial tail
+        # evidence) and would have turned a PASSING boot into a failed
+        # step on the success path. Best-effort now; the tee'd stdout
+        # (boot-test.log, uploaded as the CI artifact) is the evidence
+        # of record.
+        mkdir -p /tmp/opencode 2>/dev/null || true
+        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial.log 2>/dev/null || true
         echo "--- serial tail ---"
         tail -10 "$TMPDIR/serial.log"
     fi
@@ -496,7 +518,12 @@ else
     # SYNTHOS-080: the serial log is the failure evidence — show it
     # on real failure exits too, not just the timeout path
     if [ -f "$TMPDIR/serial.log" ]; then
-        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial-fail.log
+        # Same 2026-12-30 fix as the success path: best-effort copy —
+        # an unguarded cp to /tmp/opencode is fatal under set -e on
+        # hosts without the house scratch dir (CI runners), and it
+        # destroyed the failure evidence in the 0dd1ed4 forced run.
+        mkdir -p /tmp/opencode 2>/dev/null || true
+        cp "$TMPDIR/serial.log" /tmp/opencode/last-serial-fail.log 2>/dev/null || true
         echo "--- serial tail (failure) ---"
         tail -25 "$TMPDIR/serial.log"
     fi
