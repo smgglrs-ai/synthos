@@ -15,15 +15,20 @@
 # budget), 67.9G (64G) and 86.3G (80G) — ~136G theoretical, beyond
 # the 125G box; -j4 died at 67.6G against the 64G cap; -j3 COMPLETED
 # all 487 harnesses at a 58.3G observed peak inside the sanctioned
-# 64G. -j8 remains available (TIER1_JOBS=8) only on hosts where
-# jobs x ~20G fits both the budget and physical RAM.
+# 64G. REFRESH (2026-12-30, the org #10 arc-sweep — Epic U's RSS
+# trace): -j3/64G now KILLS at a 64.37 GiB (67.5 GB) aggregate peak —
+# MPR's 31.9G rejoin (SYNTHOS-093) postdates the 58.3G measurement,
+# so the population no longer fits 64G at -j3. The budget default is
+# refreshed to 80G for the 125G host class; -j2/64G is the
+# smaller-host alternative. -j8 remains available (TIER1_JOBS=8)
+# only on hosts where jobs x ~20G fits both the budget and RAM.
 #
 # Usage:
 #   ./scripts/kani-tier1.sh                # touched crates vs merge-base with main
 #   ./scripts/kani-tier1.sh --base <ref>   # diff vs <ref>
 #   ./scripts/kani-tier1.sh catalyst catalyst-verified   # explicit crates
 #
-# Environment: TIER1_JOBS (default 8), plus everything
+# Environment: TIER1_JOBS (default 3), plus everything
 # run-kani-catalyst.sh honors (KANI_MEM_LIMIT, STOP-SWEEP, ...).
 
 set -u
@@ -72,10 +77,10 @@ for crate in "${CRATES[@]}"; do
     echo "=== Tier 1: verifying crate $crate (parallel, -j $TIER1_JOBS) ==="
     if [ "$crate" == "catalyst" ]; then
         # Full-crate parallel needs the measured-safe jobs/budget pair
-        # (sweep-070p: -j3 at 64G completed 487/487 at a 58.3G peak;
-        # -j4 and -j8 both breached 64G — see the header note and
+        # (the refreshed recipe: -j3 at 80G — sweep-070p's -j3/64G
+        # pair no longer fits the population; see the header note and
         # docs/VERIFICATION_TIERS.md).
-        KANI_MEM_LIMIT="${KANI_MEM_LIMIT:-64G}" KANI_JOBS="$TIER1_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
+        KANI_MEM_LIMIT="${KANI_MEM_LIMIT:-80G}" KANI_JOBS="$TIER1_JOBS" "$SCRIPT_DIR/run-kani-catalyst.sh" || rc=1
     else
         "$SCRIPT_DIR/run-kani.sh" -p "$crate" || rc=1
     fi

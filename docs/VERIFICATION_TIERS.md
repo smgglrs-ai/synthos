@@ -107,9 +107,11 @@ TCG-jitter patience.
 ./scripts/kani-tier2.sh
 ```
 
-The full parallel catalyst sweep (all harnesses, `-j 3` at the 64G
-budget — the measured-safe config; **measured 4 h 01 m on a
-contended box, ~2-2.5 h projected quiet**, vs 5 h 39 m serial) +
+The full parallel catalyst sweep (all harnesses, `-j 3` at the 80G
+budget — the refreshed measured-safe config for the 125G host class;
+see *The A/B Evidence* for the 2026-12-30 re-measurement that retired
+the -j3/64G pair; **measured 4 h 01 m on a contended box, ~2-2.5 h
+projected quiet**, vs 5 h 39 m serial) +
 the remaining Kani packages + the cells gauntlet **2x consecutive**.
 This is the sweep-070 class of run, at parallel-wall instead of
 serial-wall, plus the toolchain-refresh ladder's Kani line item —
@@ -154,15 +156,23 @@ The accepted cost: one pathological harness wastes the run's wall
 time. At parallel-wall runtimes that is an acceptable trade.
 
 **The jobs/budget pair is a measurement, not a dial** (the
-sweep-070p A/B series): the heavy-tail giants cost ~17G RSS each
-and cheap-first ordering runs them all concurrently at the end, so
-the aggregate peak is ~jobs × 17G. On the 125G fishtank: **-j8 is
-physically impossible** (~136G tail peak — it died at 53.3G, 67.9G
-and 86.3G against 50.5G/64G/80G budgets), **-j4 breaches the
-sanctioned 64G** (measured kill at 67.6G), and **-j3/64G completes**
-(58.3G observed peak). The tier wrappers therefore default to
-3 jobs / 64G; raising `TIER*_JOBS` requires a host where
-jobs × ~20G fits both the budget and physical RAM.
+sweep-070p A/B series, refreshed by the 2026-12-30 arc-sweep): the
+heavy-tail giants cost ~17G RSS each and cheap-first ordering runs
+them all concurrently at the end, so the aggregate peak is
+~jobs × 17G. On the 125G fishtank: **-j8 is physically impossible**
+(~136G tail peak — it died at 53.3G, 67.9G and 86.3G against
+50.5G/64G/80G budgets), **-j4 breaches the sanctioned 64G**
+(measured kill at 67.6G), and **-j3/64G completed at sweep-070p
+(58.3G observed peak) but NO LONGER fits the population**: the
+2026-12-30 arc-sweep (Epic U's RSS trace,
+`arc-sweep-20261230-rss.tsv` on fishtank) watched -j3/64G die at a
+67,495,144 KB = **64.37 GiB (67.5 GB decimal) aggregate peak**, 1h
+58m in at 391 verdicts — MPR's 31.9G rejoin (the SYNTHOS-093
+rescope) postdates the 58.3G measurement, so three aligned giants
+now sum past 64G. The refreshed pair: **-j3/80G on 125G hosts**
+(the tier wrappers' default), or **-j2/64G on smaller hosts**.
+Raising `TIER*_JOBS` requires a host where jobs × ~20G fits both
+the budget and physical RAM.
 
 The serial-mode defaults are unchanged: 32G cap, plain-text log
 (bit-identical to the historical sweep logs), STOP-SWEEP clean-stop
@@ -183,6 +193,7 @@ build, same `--default-unwind 10`, same watchdog discipline. Logs in
 | p3 (tail subset) | -j8, 80G | 15.5 m | +22 | 86.3G | watchdog kill |
 | p4 | -j4, 64G | 54 m | 364 | 67.6G | watchdog kill |
 | **p5** | **-j3, 64G** | **4 h 01 m** | **487 (471 / 16)** | **58.3G** | **COMPLETE** |
+| arc-sweep 2026-12-30 | -j3, 64G | 1 h 58 m | 391 (391 S / 0 F) | **64.37 GiB (67.5 GB)** | **watchdog kill — the recipe refresh** |
 
 **The verdict gate: 487/487 verdict-paired, ZERO flips.** The p5
 export-json (`run_state: COMPLETE`) and its text log both reconcile
@@ -200,7 +211,12 @@ all concurrently at the END of the sweep. So the aggregate peak is
 - **-j8 ≈ 136G theoretical — physically impossible on the 125G box**
   at any budget (not a policy question; a RAM question).
 - **-j4 needs 68G — over the sanctioned 64G cap** (measured kill).
-- **-j3 peaks at 58.3G — inside the cap: the measured-safe config.**
+- **-j3 peaked at 58.3G at sweep-070p — but the population moved:**
+  MPR's 31.9G rejoin (SYNTHOS-093) postdates that measurement, and
+  the 2026-12-30 arc-sweep measured **-j3 at 64.37 GiB (67.5 GB)
+  against the 64G budget — a kill**. The refreshed pair is
+  **-j3/80G** (the tier wrappers' default, 125G host class) or
+  **-j2/64G** (smaller hosts).
 
 **The wall-time finding:** p5's 4 h 01 m was measured under heavy
 ambient load (the -j8 runs showed the same ~2.1x per-harness
