@@ -286,10 +286,20 @@ jobs:
       - name: Check proof inventory against baseline
         run: ./scripts/check-verification-coverage.sh
 
+  # BOOT INDEPENDENCE (2026-12-30, the org #10 arc-sweep finding): this
+  # job used to carry `needs: [kani-verification, tla-verification,
+  # unit-tests]` — and since the Kani job is red-standing (the 34-F class)
+  # and the TLA+ job cancelled-standing (the IPCProtocol 6h class), the
+  # needs-gate silently skipped the boot job at EVERY recent tip. A
+  # fail-open skip: weeks of lost boot evidence — the arc-sweep's own
+  # fishtank run was the only boot proof at `fda3379`. Boot evidence is
+  # INDEPENDENT of the Kani/TLA verdicts: no `needs` here. A red Kani
+  # still reds its own job (and the run); this job's verdict stands on
+  # its own. Fail-closed semantics preserved: the fix decouples the
+  # evidence, it does not suppress any gate.
   build-test:
     name: Build & Boot Test
     runs-on: ubuntu-24.04
-    needs: [kani-verification, tla-verification, unit-tests]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
