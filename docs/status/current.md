@@ -142,11 +142,21 @@ all three (five commits, `0dd1ed4` → `3aade3f`).
 
 Battery: per commit — YAML parse + bash -n + zola build (30 pages, 0
 orphan) at the recipe commit; the six-spec TLC battery above; the EGL
-probe measured locally (rc=124 = healthy). CI at the tip: ci/deny
-green (fmt/clippy untouched by construction — no Rust in the diff);
-Kani red-standing (the 34, unchanged); TLA+ on the standing
-IPCProtocol-cancel trajectory; boot: EXECUTING independently with real
-verdicts — its runner verdict is the `3aade3f` run.
+probe measured locally (rc=124 = healthy).
+
+**ADDENDUM (the boot verdict, run 52713798404 at `41d41d0`)**: the
+boot job is GREEN in CI for the first time in its existence —
+**Run boot tests: REAL SUCCESS under pipefail ("QEMU exit code: 33
+(expected: 33 for success)", "✓ ALL TESTS PASSED") via the 2D
+fallback on the GH runner; Run MNIST inference test: SUCCESS ("[INFER]
+MNIST result: 12/12 correct, max logit deviation 0e-5", lean image
+booted, ~33s)**. The full onion the needs-gate hid: MNIST's
+plain-scalar fold, the vacuous tee pass, the EGL probe, the scratch-dir
+portability, and the hardcoded Fedora OVMF path (`41d41d0`) — five
+defects, all fail-open or instant-death, every one invisible while the
+job was skipped. ci + cargo-deny GREEN at the tip (52713798509,
+52713799665); the Kani/TLA arms carry their documented standing
+classes. The boot evidence per push is now real and independent.
 
 org #10 (the arc-sweep findings); issue #9 (the PageFaultLocking
 re-model follow-up).
