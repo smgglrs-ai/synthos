@@ -6,6 +6,60 @@ on merge).
 
 ---
 
+**STATUS 2026-12-30 (main `4aebaf6` — THE ORG #9 TOOLCHAIN-ALIGNMENT
+ROUND: the 2026-12-30 org ruling executed for synthos; session =
+subagent of the master, repo-synthos leased for the round; round
+comment issuecomment-8213810330).**
+
+The org-wide ruling: "align on most recent stable across the org" —
+the floor is rustc 1.101.0 (`4fe83d837`, 2026-12-22). synthos has no
+model-hub dependency, so no consumer floor forces lag; the honest
+scope was the roots already ON the stable floor but FLOATING.
+
+- **The three tools/ pins (`4aebaf6`)**: ctp-cli, polymer-link,
+  synthfs-tool carried `channel = "stable"` — resolving to whatever
+  the host's rustup holds (this laptop: a stale 1.99.1; a fresh
+  runner: 1.101.0). Now `1.101.0`, each with a one-line ruling
+  citation; the ci.yml fmt-job pre-install (`toolchain: stable`)
+  pinned to match (the other three pre-installs untouched). Zero
+  behavior change on any up-to-date host; reproducibility elsewhere.
+- **The recorded exceptions (documented, not forced)**: the main
+  workspace `nightly-2026-12-21` STAYS — catalyst/src/main.rs:7-8
+  declares `#![feature(abi_x86_interrupt)]` +
+  `#![feature(custom_test_frameworks)]`, hard nightly requirements;
+  bootloader-uefi's floating `"nightly"` STAYS but is NAMED the
+  repo's worst pin and the follow-up hardening candidate (a
+  bootloader re-pin cannot be cheaply verified — fail closed);
+  verus-verified `1.96.0` STAYS (Verus is version-coupled to that
+  rustc via third_party/verus); Kani 0.67.0 + nightly-2026-12-21 in
+  verification.yml untouched (its own decision record — the
+  SYNTHOS-090 ladder; org-wide Kani alignment is a separate
+  probe-gated round).
+- **Battery** (laptop, `~/.cargo/bin/cargo` so the pins resolve;
+  plain PATH cargo is Fedora 1.100.0 and ignores
+  rust-toolchain.toml): `cargo check` under 1.101.0 GREEN in all
+  three roots (ctp-cli 4.1s, polymer-link 6.6s, synthfs-tool 1.7s;
+  the surfaced manifest warnings are the org-#10-recorded
+  excluded-workspace classes, pre-existing); `fmt-all.sh --check`
+  GREEN across all 96 roots (all four pinned toolchains exercised;
+  the re-pinned roots under 1.101.0's rustfmt 1.11.0 = the
+  runner-stable rustfmt that gated them before — zero format drift
+  by construction); ci.yml YAML parse OK.
+- **CI at `4aebaf6`**: ci GREEN (run 52703965626 — the fmt gate ran
+  under the new 1.101.0 pins, clippy green); deny GREEN
+  (52703966713); tier-0 (nothing-to-do path — no changed .rs),
+  unit tests, debt-gate GREEN (52703965573). The Kani/TLA+/boot
+  arms carry the documented standing classes unchanged by
+  construction (zero source, zero manifests, zero Kani-resolved
+  toolchain in the diff): the 34 (the arc-sweep attribution 286 S /
+  34 F, run 52614349191; the Kani job redded identically on the
+  previous tip's docs-only push, 52690491337), the TLA+ 6h-cancel
+  class, the boot needs-gate skip.
+
+org #9 (toolchain alignment); the round comment carries the numbers.
+
+---
+
 **STATUS 2026-12-30 (main `fda3379` — THE ORG #10 ARC-CLASS FULL
 SWEEP: the fishtank battery on the quality round's landed tip;
 session = subagent of the master, fishtank-cpu leased, sweep logs
