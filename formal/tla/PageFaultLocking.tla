@@ -16,10 +16,22 @@
 (* - User-mode code never holds SCHEDULER                                *)
 (* - But what about demand paging in interrupt context?                   *)
 (*                                                                        *)
+(* VINTAGE NOTE (2026-12-30 triage): this spec models the OPP-4-ERA      *)
+(* fault path. The kernel has since moved again: interrupts.rs:641 now   *)
+(* spins on scheduler::current() (SYNTHOS-078 — replaced the OPP-4       *)
+(* try_lock skip because a user fault falling through to the kernel-     *)
+(* fault panic killed the whole system), and LOCK_ORDER.md's interrupt-  *)
+(* safety table ("try_lock (both)") is stale vs that code. The safety    *)
+(* argument for the CURRENT kernel is "user-mode faults hold no kernel   *)
+(* locks", not try_lock. The re-model of this spec against the current   *)
+(* path is the recorded follow-up; the round entry carries the numbers.  *)
+(*                                                                        *)
 (* Corresponds to:                                                        *)
 (*   catalyst/src/interrupts.rs:370    — scheduler::current() [lock]     *)
 (*   catalyst/src/interrupts.rs:372    — vma::find_vma_try()  [try_lock] *)
 (*   catalyst/src/interrupts.rs:422    — memory::allocate_frame() [lock] *)
+(* (line numbers as of the spec's authoring; the current file layout     *)
+(* differs — the fault handler is at interrupts.rs:597.)                  *)
 (*                                                                        *)
 (* Author: SynthOS Research Project                                      *)
 (* Version: Phase 28 CONVEROS                                            *)
@@ -132,6 +144,16 @@ PFLoop:
             end if;
         PFSchedGot:
             if deadlocked then
+                \* 2026-12-30 triage fix: release the scheduler lock if
+                \* this pass acquired it. The old path jumped to PFLoop
+                \* holding sched_lock="pf", so the next PFSchedCheck
+                \* blocked on pf's OWN leaked lock while main waited for
+                \* the same lock — the TLC deadlock the arc-sweep caught
+                \* (pc = [MainSchedAcq, PFSchedCheck], sched_lock="pf",
+                \* deadlocked=TRUE, nothing enabled).
+                if sched_lock = "pf" then
+                    sched_lock := "free";
+                end if;
                 goto PFLoop;
             end if;
         PFSchedRelease:
@@ -351,12 +373,16 @@ PFSchedCheck == /\ pc["pf"] = "PFSchedCheck"
 
 PFSchedGot == /\ pc["pf"] = "PFSchedGot"
               /\ IF deadlocked
-                    THEN /\ pc' = [pc EXCEPT !["pf"] = "PFLoop"]
+                    THEN /\ IF sched_lock = "pf"
+                               THEN /\ sched_lock' = "free"
+                               ELSE /\ TRUE
+                                    /\ UNCHANGED sched_lock
+                         /\ pc' = [pc EXCEPT !["pf"] = "PFLoop"]
                     ELSE /\ pc' = [pc EXCEPT !["pf"] = "PFSchedRelease"]
-              /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                              page_table_lock, main_holds_sched, 
-                              main_holds_frame, main_holds_vma, main_holds_pt, 
-                              deadlocked >>
+                         /\ UNCHANGED sched_lock
+              /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
+                              main_holds_sched, main_holds_frame, 
+                              main_holds_vma, main_holds_pt, deadlocked >>
 
 PFSchedRelease == /\ pc["pf"] = "PFSchedRelease"
                   /\ sched_lock' = "free"
@@ -434,5 +460,48 @@ Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(pagefault)
 
 \* END TRANSLATION
+
+(***************************************************************************
+ * INVARIANTS (2026-12-30 triage)
+ *
+ * The cfg was pcal.trans's empty template ("Add statements after
+ * this line") — the arc-sweep's run checked NOTHING but the
+ * deadlock: every invariant below was defined-but-unchecked, a
+ * vacuous gap. These wire the model's own bookkeeping:
+ ***************************************************************************)
+
+TypeOK ==
+    /\ sched_lock \in {"free", "main", "pf"}
+    /\ frame_lock \in {"free", "main", "pf"}
+    /\ vma_lock \in {"free", "main", "pf"}
+    /\ page_table_lock \in {"free", "main", "pf"}
+    /\ main_holds_sched \in BOOLEAN
+    /\ main_holds_frame \in BOOLEAN
+    /\ main_holds_vma \in BOOLEAN
+    /\ main_holds_pt \in BOOLEAN
+    /\ deadlocked \in BOOLEAN
+
+\* main's holder flags track exactly main's lock ownership: every
+\* acquire/release updates the lock and its flag in the same step
+\* (MainSchedAcq/MainSchedRel etc.), and pf never writes the flags
+\* nor assigns "main" to any lock. A violation here would mean the
+\* model's lock bookkeeping drifted from its lock state — the
+\* substrate every deadlock conclusion in this spec rests on.
+LockHoldersConsistent ==
+    /\ (sched_lock = "main") <=> main_holds_sched
+    /\ (frame_lock = "main") <=> main_holds_frame
+    /\ (vma_lock = "main") <=> main_holds_vma
+    /\ (page_table_lock = "main") <=> main_holds_pt
+
+\* NoDeadlock (== ~deadlocked) is DELIBERATELY NOT wired: the
+\* deadlocked flag is this spec's DEMONSTRATION instrument — the
+\* modeled OPP-4-era hazard (page fault fires while main holds
+\* SCHEDULER/FRAME_ALLOCATOR/PAGE_TABLE; scheduler::current() used
+\* lock(), not try_lock) is REACHABLE BY DESIGN, so the invariant
+\* would be permanently red. The kernel-side disposition is recorded
+\* with the 2026-12-30 round; the current-kernel re-model (SYNTHOS-
+\* 078 spin semantics: current() spins, safe because the handler
+\* holds no lock and user-mode faults hold no kernel locks) is the
+\* follow-up round.
 
 =============================================================================

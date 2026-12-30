@@ -18,7 +18,15 @@
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    NumCPUs     \* Number of CPUs
+    NumCPUs,     \* Number of CPUs
+    MaxPtVersion \* 2026-12-30 triage: bound on page-table version rounds.
+                 \* ptVersion' = ptVersion + 1 was the spec's only unbounded
+                 \* state: TLC ground 770M states / 30min and died on its
+                 \* 65535-state behavior limit ("TLC threw an unexpected
+                 \* exception" — the arc-sweep finding). Each shootdown round
+                 \* is state-independent of every other (the version counters
+                 \* are the only round-carrying state), so bounding the rounds
+                 \* loses no per-round invariant coverage.
 
 VARIABLES
     ptVersion,      \* Global page table version (monotonically increasing)
@@ -34,8 +42,8 @@ CPUs == 0..(NumCPUs - 1)
 (**************************************************************************)
 
 TypeOK ==
-    /\ ptVersion \in Nat
-    /\ tlbVersion \in [CPUs -> Nat]
+    /\ ptVersion \in 0..MaxPtVersion
+    /\ tlbVersion \in [CPUs -> 0..MaxPtVersion]
     /\ cpuState \in [CPUs -> {"idle", "modifying", "flushed_local",
                                "ipi_sent", "shootdown_done",
                                "ipi_received", "flushing"}]
@@ -57,10 +65,12 @@ Init ==
 (* Initiator Actions                                                      *)
 (**************************************************************************)
 
-\* A CPU begins modifying page tables
+\* A CPU begins modifying page tables (bounded: no new round once the
+\* version cap is reached — see MaxPtVersion)
 BeginModify(cpu) ==
     /\ cpuState[cpu] = "idle"
     /\ initiator = NumCPUs  \* No other shootdown in progress
+    /\ ptVersion < MaxPtVersion
     /\ cpuState' = [cpuState EXCEPT ![cpu] = "modifying"]
     /\ ptVersion' = ptVersion + 1
     /\ initiator' = cpu
@@ -114,6 +124,22 @@ FlushRemote(cpu) ==
 (* Next-State Relation                                                    *)
 (**************************************************************************)
 
+\* The bounded-rounds abstraction boundary (2026-12-30 triage): at
+\* the version cap, with no shootdown in progress, no IPIs in
+\* flight, everything idle, the modeled system has done all it can —
+\* behaviors beyond MaxPtVersion rounds are identical modulo version
+\* values. The stutter marks the boundary so TLC's deadlock check
+\* does not flag it; every OTHER quiescent state (a CPU stuck
+\* mid-shootdown, an undelivered IPI with no consumer) remains a
+\* real finding the check will catch.
+RoundsExhausted ==
+    /\ ptVersion = MaxPtVersion
+    /\ initiator = NumCPUs
+    /\ \A i \in CPUs :
+        /\ cpuState[i] = "idle"
+        /\ ~ipiPending[i]
+    /\ UNCHANGED <<ptVersion, tlbVersion, cpuState, initiator, ipiPending>>
+
 Next ==
     \E cpu \in CPUs :
         \/ BeginModify(cpu)
@@ -122,6 +148,7 @@ Next ==
         \/ ShootdownDone(cpu)
         \/ ReceiveIPI(cpu)
         \/ FlushRemote(cpu)
+    \/ RoundsExhausted
 
 Spec == Init /\ [][Next]_<<ptVersion, tlbVersion, cpuState, initiator, ipiPending>>
 

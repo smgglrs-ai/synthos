@@ -160,6 +160,21 @@ APSignalReady(i) ==
 (* Next-State Relation                                                    *)
 (**************************************************************************)
 
+\* Designed terminal states (2026-12-30 triage): the bounded startup
+\* protocol TERMINATES — "done" (all APs ready) and "timeout" (the
+\* designed bounded-timeout outcome that BSPTerminates names) have no
+\* successors by design, so TLC's deadlock check flagged them ("Error:
+\* Deadlock reached" — the arc-sweep finding). The stutter below marks
+\* both as explicit halted states. The timeout path is absorbing by
+\* design: no BSP retry is modeled, and an AP that has not left
+\* wait_for_sipi when the BSP times out stays dormant (the
+\* startup-failure outcome). Every pre-terminal state keeps full
+\* deadlock checking.
+Halted ==
+    /\ bspState \in {"done", "timeout"}
+    /\ UNCHANGED <<bspState, apState, trampolineInstalled,
+                    dataWritten, apStarted, waitCount>>
+
 Next ==
     \/ BSPInstallTrampoline
     \/ BSPWriteData
@@ -176,6 +191,7 @@ Next ==
         \/ APEnterLongMode(i)
         \/ APCallEntry(i)
         \/ APSignalReady(i)
+    \/ Halted
 
 Spec == Init /\ [][Next]_<<bspState, apState, trampolineInstalled,
                             dataWritten, apStarted, waitCount>>

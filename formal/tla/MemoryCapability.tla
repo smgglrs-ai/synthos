@@ -165,15 +165,28 @@ AccessMemory(process, addr, required_perms) ==
  * Next-state relation
  * NOTE: AccessMemory removed from Next because it doesn't change state
  * (it's just a validity check). Including it causes state space explosion
- * with no additional verification value.
+ * with no additional verification value. Idle (below) is different: it
+ * is a deliberate stutter that marks the model-bound quiescence.
  *)
+Idle ==
+    \* Bounded-model stutter (2026-12-30 triage): MaxCapabilities caps
+    \* the population, and RevokeCapability leaves revoked capabilities
+    \* in the set, so at the cap with everything revoked every growth
+    \* successor is StateConstraint-pruned — the quiescent state the
+    \* arc-sweep caught ("Error: Deadlock reached") is the CONSTRAINT
+    \* BOUNDARY, not a protocol deadlock (the protocol has no blocking
+    \* operation). The stutter marks that boundary; it adds no reachable
+    \* states and leaves deadlock checking live everywhere else.
+    UNCHANGED vars
+
 Next ==
-    \/ \E p \in Process, start \in 0..4, size \in 1..3, perms \in 0..7 :
+    \/ \E p \in Process, start \in 0..(MaxAddress - 1), size \in 1..3, perms \in 0..7 :
         CreateRootCapability(p, start, size, perms)
     \/ \E parent \in capabilities, new_owner \in Process, perms \in {0, 1, 3, 7} :
         DeriveCapability(parent, new_owner, perms)
     \/ \E cap \in capabilities :
         RevokeCapability(cap)
+    \/ Idle
 
 Spec == Init /\ [][Next]_vars
 

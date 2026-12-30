@@ -51,6 +51,10 @@ TypeInvariant ==
     /\ syscall_in_progress \in BOOLEAN
     /\ kernel_stack_used \in Nat
 
+UserCodeAddrs == {USER_STACK_BASE \div 2}   \* bounded canonical-user RIP witness
+UserRflagsVals == {0, 2}                    \* bounded RFLAGS witnesses (bit 1 = always-1)
+ReturnValVals == {0, 1, 2}                  \* bounded return values (success + error codes)
+
 -----------------------------------------------------------------------------
 (* Helper Predicates *)
 
@@ -64,13 +68,26 @@ InUserStack(addr) ==
     /\ addr >= USER_STACK_BASE
     /\ addr < USER_STACK_BASE + USER_STACK_SIZE
 
-\* Check if address is a canonical user address (low half)
+\* Check if address is a canonical user address (low half).
+\* (2026-12-30 triage) The real 64-bit boundary (2^47) is NOT
+\* representable: every TLC build in play caps integers at 2^31-1
+\* (probe: 2^31-1 accepted, 2^31 -> "TLC can't handle a number this
+\* big"; identical on tlc 2.20 / 2026.11.06 / the v1.8.0-tag
+\* 2026.12.27). The model's bounded address space (kernel stack at
+\* 2^20, user stack at 2^27, all register witnesses below 2^28) sits
+\* entirely inside the canonical low half, so every representable
+\* address is canonical-user by construction and NO kernel address
+\* is representable at all — NoKernelPointerLeakage holds
+\* structurally in this bounded model. The classification below
+\* stays explicit (and catches any future witness beyond the
+\* ceiling) instead of deleting the invariants.
 IsCanonicalUserAddr(addr) ==
-    addr < 2^47  \* Below 0x0000_8000_0000_0000
+    addr < 2147483647
 
-\* Check if address is a canonical kernel address (high half)
+\* Check if address is a canonical kernel address (high half) —
+\* unreachable in the bounded model (see IsCanonicalUserAddr's note).
 IsCanonicalKernelAddr(addr) ==
-    addr >= 2^63 - 2^47  \* At or above 0xFFFF_8000_0000_0000
+    addr >= 2147483647
 
 \* Valid syscall numbers
 ValidSyscallNum(num) ==
@@ -79,12 +96,22 @@ ValidSyscallNum(num) ==
 -----------------------------------------------------------------------------
 (* Initial State *)
 
+(*
+ * Bounded register domains (2026-12-30, the org #10 arc-sweep triage):
+ * the original Init/UserExecution/SyscallProcess assigned
+ * rcx, r11, rax from Nat — not TLC-enumerable ("the right side of
+ * \IN is not enumerable", the sweep's initial-state error at line
+ * 86). The exact values are irrelevant to every invariant: only
+ * their REGION (canonical user vs kernel) and their PRESERVATION
+ * matter. The finite witness sets above keep the model checkable
+ * without weakening any property.
+ *)
 Init ==
     /\ mode = "user"
     /\ privilege = 3
     /\ rsp \in {USER_STACK_BASE + USER_STACK_SIZE - 8}  \* Top of user stack
-    /\ rcx \in Nat
-    /\ r11 \in Nat
+    /\ rcx \in UserCodeAddrs
+    /\ r11 \in UserRflagsVals
     /\ rax \in 0..MAX_SYSCALL_NUM  \* User has set syscall number
     /\ saved_user_rsp = 0
     /\ saved_user_rip = 0
@@ -141,8 +168,8 @@ SyscallProcess ==
     \* Kernel may use stack (bounded)
     /\ kernel_stack_used' \in {kernel_stack_used, kernel_stack_used + 8, kernel_stack_used + 16}
     /\ kernel_stack_used' < KERNEL_STACK_SIZE
-    \* Return value set in RAX
-    /\ rax' \in Nat  \* Any value (0 = success, error codes otherwise)
+    \* Return value set in RAX (bounded — see Init's note)
+    /\ rax' \in ReturnValVals
     \* User context MUST be preserved
     /\ UNCHANGED <<mode, privilege, rsp, rcx, r11, saved_user_rsp,
                    saved_user_rip, saved_user_rflags, syscall_in_progress>>
@@ -182,10 +209,15 @@ UserExecution ==
     /\ mode = "user"
     /\ privilege = 3
     /\ ~syscall_in_progress
-    \* User can modify any registers
-    /\ rcx' \in Nat
-    /\ r11' \in Nat
-    /\ rax' \in 0..MAX_SYSCALL_NUM
+    \* User can modify any registers (bounded witnesses — see Init's note).
+    \* rax may exceed MAX_SYSCALL_NUM (2026-12-30 triage): with rax
+    \* bounded BY the same constant, ValidSyscallNum was vacuous — the
+    \* user could never pick an invalid syscall number, so SyscallEntry's
+    \* rejection path was unreachable. One witness beyond the bound gives
+    \* the guard teeth.
+    /\ rcx' \in UserCodeAddrs
+    /\ r11' \in UserRflagsVals
+    /\ rax' \in 0..(MAX_SYSCALL_NUM + 1)
     /\ rsp' \in {rsp, rsp - 8, rsp + 8}  \* Stack operations
     /\ InUserStack(rsp')
     /\ UNCHANGED <<mode, privilege, saved_user_rsp, saved_user_rip,
