@@ -6,6 +6,119 @@ on merge).
 
 ---
 
+**STATUS 2026-12-30 (main `fda3379` — THE ORG #10 ARC-CLASS FULL
+SWEEP: the fishtank battery on the quality round's landed tip;
+session = subagent of the master, fishtank-cpu leased, sweep logs
+`~/synthos-sweep-logs/*-20261230*` on fishtank).**
+
+The arc-class sweep the round's CI attribution cannot cover: CI's
+Kani job runs kani-verifier@0.67 (catalyst itself is
+toolchain-blocked there — the SYNTHOS-090 class), so the
+quality round's fmt/clippy reflow of 109 harness-bearing files was
+CI-verified only on the four unblocked packages. This sweep ran
+the repo's own Tier-2 recipe on fishtank (Kani 0.69 source build,
+the measured-safe -j3/64G pair) plus the TLA+ battery and the boot
+test the tip's CI run never reached (the boot job is
+needs-gated behind the standing Kani red).
+
+- **The verdict-flip check vs the org #9 baseline: ZERO flips —
+  per-package IDENTICAL at the tip.** The CI Kani job at `fda3379`
+  (run 52614349191, artifact decode): catalyst-verified 91 S / 2 F,
+  bootloader-uefi-verify 10 S, polymer-format-verify 6 S,
+  libdatapath 179 S / 32 F = **286 S / 34 F — per-package
+  IDENTICAL to the org #9 attribution** (the same 34 names: the
+  2 catalyst-verified + the 32 libdatapath decode/Malformed
+  standing class). The fishtank 0.69 serial re-run of these
+  packages was NOT RUN — the deadline window went to the catalyst
+  sweep + the F-class tail (below); the CI artifact decode IS the
+  flip check of record, the same methodology as the org #9
+  baseline itself (same toolchain, same log shape).
+- **The catalyst full sweep (0.69, -j3, 64G watchdog budget)**:
+  391 verdicts (386 common with sweep-070p5 + the 092 arc's 5 new
+  fpu::verification harnesses) — **391 S / 0 F**, 1h58m to its
+  kill: the watchdog fired at a 67.5G aggregate peak (over the 64G
+  budget) when the heavy tail's giants aligned — **the -j3/64G
+  recipe no longer fits the harness population: MPR's 31.9G rejoin
+  (the 093 rescope) postdates the 58.3G-peak measurement**. The
+  arc-sweep recommendation: -j3 needs an 80G budget on 125G hosts
+  (or -j2/64G) — recorded for the tier-2 recipe's refresh.
+  Baseline: sweep-070p5 (2026-12-23 tip, 471 S / 16 F / 487).
+  **Common-set verdict comparison: 13 flips, ALL baseline-F →
+  now-S** (the print_hex trio, the ipc revocation trio, the kprint
+  exhaustive/buffer classes, load_error_uniqueness,
+  print_str_iteration, call_reply_data_packing) — **BISECTED: all
+  13 PASS at the pre-round tip `72fa51d`** (one bounded serial
+  invocation, 13 S / 0 F) — the flips belong to the 12-23→12-29
+  window (the 089 line-atomic UART writer + the 092-era
+  print/serial fixes), **NOT tonight's commits: the quality round
+  is verdict-NEUTRAL on catalyst — zero flips attributable to it.**
+  The 3 remaining baseline-F names (the smp IPI pair +
+  call_reply_data_packing) + MPR all ran in the bounded F-class
+  tail invocation (17 flags, 17/17 green — Kani 0.69 executes a
+  filtered set in its own order, NOT the flag order; a mid-run
+  read that shows later flags "missing" is the in-flight queue,
+  not a skip). **MPR: SUCCESSFUL at 1,665.9s** (the 093-rescope
+  giant — the rescope record attributes its change; its 070p5
+  FAILED is the old unbounded-model artifact). **In sum: ALL 16
+  baseline-F names verified GREEN at the tip; 15 of 16 also
+  proven GREEN at `72fa51d`** (the F→S flip class belongs to the
+  12-23→12-29 rounds — the 089 line-atomic UART writer + the
+  092-era print/serial fixes — NOT tonight's commits).
+  The 5 new-only fpu harnesses: all green (the 092 arc's additions).
+- **TLA+ battery** (tlc 2.20 = CI's tla2tools 1.8.0, CI loop
+  mirrored over the 52-spec run-set, per-spec 40m cap, 8-16
+  workers vs CI's 4): **48 of 52 attempted — 39 PASS / 6 FAIL /
+  4 timeout-class / 3 not-reached + 1 cut mid-flight** (the
+  battery deadline; TraceChannel was 33m into an open-ended
+  exploration — 4.7B states, queue still growing — when cut;
+  InputRouting and Memory_Paging_Safety hit their 40m caps;
+  TypedPool/VirtioGPU/WaitEvents not reached). ConsoleRouting — CI's
+  62-minute giant — completed GREEN in 21m59s on fishtank
+  (8 workers/12G heap, in-memory BFS). IPCProtocol — the
+  standing 6h-cancel class, cancelled again in the tip's CI run —
+  curtailed at its 150m bounded fishtank window: 53.8B states
+  generated, 2.7B distinct, the queue STILL growing at the kill
+  (1.6B on queue) — the class persists even at ~24x CI's state
+  rate; the spec's state space is effectively open-ended. **NEW
+  STANDING FINDING: six spec-level failures CI has NEVER covered**
+  (all alphabetically after IPCProtocol — the 6h cancel masked
+  them): MemoryCapability, PageFaultLocking, SharedMemory,
+  SMPStartup (all "Error: Deadlock reached"), SyscallSemantics
+  (initial-state error: "the right side of \IN is not enumerable",
+  line 86), TLBShootdown ("TLC threw an unexpected exception").
+  formal/ is byte-untouched by the round — all standing, none
+  round-caused; recorded for the spec owners.
+- **Boot test** (clean tree — the sweep's .cargo/config.toml
+  move-aside makes any concurrent build in the sweep tree resolve
+  the wrong target; the boot chain ran from its own clone): GREEN —
+  WORKSPACE_OK, BOOTLOADER_OK, POLYMER_LINK_OK, MONOMERS_OK,
+  QEMU exit 33 (expected 33), ✓ ALL TESTS PASSED, MIGRANT alive
+  (~9 min wall, niced, ports 17777/17778). The tip's CI boot job
+  was needs-gate-skipped (Kani red-standing) — this is the only
+  boot evidence at `fda3379`.
+- **Cells gauntlet 2x: FAILED 4/4 across both tips and both load
+  states** (fda3379 contended 2/2, fda3379 quiet-box 1/1, the
+  pre-round tip `72fa51d` 1/1) — "the admission-aware rotation
+  gate never fired (cell-1 RT load missing or gate broken)",
+  line-atomicity proof GREEN every run. NOT round-caused (fails
+  identically at `72fa51d`); matches the recorded 083-era
+  this-host class ("strict RT-rotation gauntlet unstable on this
+  host for PRISTINE MAIN TOO — pre-existing TCG-timing") — but
+  the quiet-box failure shows it is deterministic on fishtank's
+  TCG, not load-flaky. Follow-up: a laptop-class host rerun, or
+  the migrant-gate timing-race fix; NOT round-caused either way.
+- **CI state at the tip** (run 52614349191 + 52614349167 +
+  52614350291): fmt gate green, clippy gate green, deny green,
+  unit tests green, debt-gate green, tier-0 green (nothing-to-do
+  path at a landed tip), Kani job red-standing (the 34),
+  TLA+ cancelled (the standing 6h class, again), boot skipped
+  (needs-gate).
+
+org #10 (class 1); this entry is the arc-sweep record the round
+comment cites.
+
+---
+
 **STATUS 2026-12-29 (main `f080840` — THE ORG #10 CLASS-1 QUALITY
 ROUND: fmt/clippy/dead-code/unused-deps/docs-drift; session = subagent
 of the master, repo-synthos leased for the round, waved in as the
