@@ -357,13 +357,16 @@ jobs:
         run: |
           ./scripts/test-catalyst-boot.sh --headless | tee boot-test.log
 
+      # MNIST step fix (2026-12-30): this step's run: block was a PLAIN
+      # multi-line scalar (the `|` was missing), so YAML folded the whole
+      # script into one line — "syntax error near unexpected token `then'",
+      # exit 2, every run. It was never seen because the boot job was
+      # needs-gate-skipped (Kani red-standing) since the gate existed.
+      # Restored as a block scalar; the default bash -e propagates the
+      # script's exit code — the if/fi wrapper was redundant as well.
       - name: Run MNIST inference test
-        run: ./scripts/test-mnist.sh --timeout 600
-          if [ $? -ne 0 ]; then
-            echo "❌ Boot test failed"
-            exit 1
-          fi
-          echo "✅ Boot test passed"
+        run: |
+          ./scripts/test-mnist.sh --timeout 600
 
       - name: Upload boot test results
         uses: actions/upload-artifact@v4
