@@ -6,6 +6,153 @@ on merge).
 
 ---
 
+**STATUS 2026-12-30 (main `3aade3f` — THE VERIFICATION-INFRASTRUCTURE
+REPAIR ROUND: the three org #10 arc-sweep findings executed; session =
+subagent of the master, repo-synthos leased, round citation org #10
+issuecomment-8211636784).**
+
+The arc-sweep surfaced three infrastructure defects; this round fixes
+all three (five commits, `0dd1ed4` → `3aade3f`).
+
+- **The boot needs-gate fix (`0dd1ed4`)**: build-test carried
+  `needs: [kani-verification, tla-verification, unit-tests]` — with the
+  Kani job red-standing (the 34) and TLA+ cancelled-standing
+  (IPCProtocol 6h), the gate silently skipped the boot job at every
+  recent tip (fail-open: weeks of lost evidence; the sweep's fishtank
+  run was the only boot proof at `fda3379`). The needs gate is REMOVED
+  — boot verdicts now stand on their own; a red Kani still reds its
+  own job and the run. **Gate evidence: the forced run 52706317486
+  shows both jobs' independent verdicts — Kani `completed failure`
+  (the standing 34, unchanged) + Build & Boot `completed` (executed).**
+  Executing the job for the first time in its life EXPOSED three more
+  latent defects, each fixed:
+  1. the MNIST step was a PLAIN multi-line scalar (the block-scalar
+     `|` missing) — YAML folded the script into one line, "syntax
+     error near unexpected token `then`", exit 2, never ran anything
+     (`c0d3509`);
+  2. the boot-tests step was a VACUOUS PASS — `script | tee` under
+     bash -e (no pipefail) reported TEE's exit code: the step
+     concluded success while boot-test.log showed "✗ TEST FAILED
+     (wrong exit code)" — `set -o pipefail` now (`3aade3f`);
+  3. the runner's QEMU died instantly (exit 1, zero serial bytes): the
+     egl-headless selection trusted `-display help` (which lists the
+     backend whenever QEMU was COMPILED with EGL, runner or not). The
+     probe now requires a throwaway `-machine none` instance to
+     SURVIVE its 2s timeout (rc=124): real EGL hosts keep
+     virtio-gpu-gl; bare runners take the script's existing 2D
+     fallback (`3aade3f`). Same commit: the unguarded
+     `cp … /tmp/opencode/…` operator-convenience sites (absent dir on
+     runners = fatal under set -e, destroyed the failure evidence AND
+     would have failed a passing boot) are best-effort now;
+     test-mnist.sh's `mktemp -d /tmp/opencode/...` (dead at line 47
+     on runners) creates-or-falls-back. The runner's REAL boot
+     verdict lands in the run at `3aade3f`.
+- **The Kani recipe refresh (`5c746ac`)**: -j3/64G no longer fits the
+  harness population — the sweep watched it die at a 67,495,144 KB =
+  64.37 GiB (67.5 GB decimal) aggregate peak, 1h58m in at 391
+  verdicts, because MPR's 31.9G rejoin (SYNTHOS-093) postdates the
+  58.3G-peak sweep-070p5 measurement (Epic U's RSS trace
+  `arc-sweep-20261230-rss.tsv` on fishtank). The tier wrappers
+  (kani-tier1.sh, kani-tier2.sh) default `KANI_MEM_LIMIT` to **80G**
+  now; docs/VERIFICATION_TIERS.md carries the re-measurement in the
+  recipe section, the jobs/budget section, the A/B table (new
+  arc-sweep row) and the memory-finding bullets; testing.md updated;
+  **-j2/64G documented as the smaller-host alternative**; the stale
+  "default 8" header comments corrected (the wrappers default 3). CI
+  arms unaffected by construction: kani-verification is serial
+  run-kani.sh (4G per-invocation, 16G runner), tier-0 is serial
+  12G with MPR skip-listed (the 31.9G giant never reaches it). The
+  recipe moves the budget, not any verdict (parallelism is
+  verdict-neutral per the sweep-070p reconciliation); the standing
+  34-F class is untouched.
+- **The TLA six-spec triage (`ac6d3d4`)** — every disposition
+  reproduced, attributed, fixed or recorded (the sweep's failures in
+  `~/synthos-sweep-logs/tla-arc-sweep-20261230/` on fishtank):
+  - **MemoryCapability** (deadlock): the quiescent state is the
+    StateConstraint boundary (MaxCapabilities caps a monotone
+    population; every growth successor pruned once all capabilities
+    are revoked) — a modeling boundary, not a protocol deadlock. Also
+    fixed a coverage bug: Next hardcoded `start \in 0..4` while
+    MaxAddress=6 (regions 5-6 permanently unallocatable). Idle
+    stutter + full-space quantifier + RootCapabilitiesIsolated wired
+    (defined-but-unchecked = vacuous). **126,961 distinct states,
+    complete, no error.**
+  - **PageFaultLocking** (deadlock): SPEC BUG — PFSchedGot's
+    deadlocked branch jumped to PFLoop WITHOUT releasing sched_lock;
+    the next PFSchedCheck blocked on pf's own leaked lock while main
+    waited for the same lock (the sweep's trace state). PlusCal fixed
+    + regenerated with pcal.trans; the empty template cfg now wires
+    TypeOK + LockHoldersConsistent (the sweep's run checked NOTHING
+    but the deadlock); SPECIFICATION Spec with WF fairness GREEN
+    (the post-hazard spin releases every pass post-fix). NoDeadlock
+    stays unwired BY DESIGN — the flag is the spec's OPP-4-era hazard
+    demonstration (reachable by construction). **194 states.**
+    Recorded: the spec models the OPP-4-ERA path; the kernel now spins
+    (SYNTHOS-078, interrupts.rs:641 — LOCK_ORDER.md's "try_lock
+    (both)" interrupt table is stale vs the code, vma.rs:186 `.lock()`
+    included); verified NO ABBA in the current demand_page
+    (allocate_frame's guard releases before map_page_current_cr3 —
+    LOCK_ORDER.md's nesting-map line reads nested but is sequential).
+    The current-kernel re-model is the follow-up (issue #9).
+  - **SharedMemory** (deadlock): bounded-lifecycle exhaustion —
+    handles are never reused (monotone nextHandle), so the
+    all-destroyed state has no successors. Idle stutter + a
+    StateConstraint bounding refcount (it counts attach EVENTS —
+    verified against catalyst-verified/shared_memory.rs attach() and
+    shm_server handle_attach; re-attach is legal, so the unbounded
+    loop ranged 0..255 and exploded to 74M+ states/850s-timeout) +
+    MaxHandles 4→2. **8,191 states.**
+  - **SMPStartup** (deadlock): designed terminals — BSPTimeout is the
+    bounded-timeout outcome BSPTerminates NAMES; "done" is terminal
+    too. Halted stutter marks both (timeout absorbing: no retry
+    modeled). **50 states.**
+  - **SyscallSemantics** (non-enumerable `\IN`): rcx/r11/rax assigned
+    from Nat in Init/UserExecution/SyscallProcess. Bounded witness
+    domains + three LATENT bugs the non-enumerable Init had masked:
+    (a) `2^63`/`2^47` overflow in the canonical-address predicates,
+    (b) **TLC's integer ceiling is 2^31-1 on every build in play**
+    (probed: fishtank's 2.20 rev 30ec586, the laptop's 2026.11.06,
+    and the v1.8.0-tag jar the CI URL serves TODAY — 2026.12.27 rev
+    52a6ba2; 2^31-1 accepted, 2^31 "TLC can't handle a number this
+    big" — 64-bit address arithmetic is inexpressible; specs must
+    abstract), (c) ValidSyscallNum was vacuous (rax bounded BY
+    MAX_SYSCALL_NUM; the rejection path unreachable — now one witness
+    beyond the bound). Cfg constants bounded per the house Kani
+    reduced-bounds pattern (the original 255/4096/65536 never ran;
+    the first complete run generated 1.16B states). **432 states.**
+  - **TLBShootdown** (TLC exception): `ptVersion' = ptVersion + 1` was
+    the only unbounded state — 770M states, 30min, dead on TLC's
+    65535-state behavior limit. MaxPtVersion=3 bounds the rounds
+    (round-independent protocol) + RoundsExhausted terminal stutter
+    (narrow guard — any OTHER quiescent state remains a real finding)
+    + ShootdownEnsuresCoherence wired. **34 states.**
+  - **Battery** (the CI-pinned v1.8.0-tag jar, 8 workers, complete
+    exploration, "Model checking completed. No error has been found."
+    ×6): MemoryCapability 9,215,606 gen / 126,961 distinct;
+    PageFaultLocking 426/194; SharedMemory 88,016/8,191; SMPStartup
+    86/50; SyscallSemantics 5,360/432; TLBShootdown 39/34 — zero
+    states left on queue in every run. The six remain CI-masked
+    behind IPCProtocol's standing 6h cancel (alphabetical loop order)
+    — the battery is the coverage of record until that class is
+    fixed.
+- **Standing toolchain finding**: the `v1.8.0` release URL serves a
+  MOVING build (2026.12.27 rev 52a6ba2 today vs the sweep's 2.20 rev
+  30ec586 from the same URL family) — CI's TLA toolchain is not
+  pinned to bytes; reproducibility requires a content-pinned jar.
+
+Battery: per commit — YAML parse + bash -n + zola build (30 pages, 0
+orphan) at the recipe commit; the six-spec TLC battery above; the EGL
+probe measured locally (rc=124 = healthy). CI at the tip: ci/deny
+green (fmt/clippy untouched by construction — no Rust in the diff);
+Kani red-standing (the 34, unchanged); TLA+ on the standing
+IPCProtocol-cancel trajectory; boot: EXECUTING independently with real
+verdicts — its runner verdict is the `3aade3f` run.
+
+org #10 (the arc-sweep findings); issue #9 (the PageFaultLocking
+re-model follow-up).
+
+---
+
 **STATUS 2026-12-30 (main `4aebaf6` — THE ORG #9 TOOLCHAIN-ALIGNMENT
 ROUND: the 2026-12-30 org ruling executed for synthos; session =
 subagent of the master, repo-synthos leased for the round; round
