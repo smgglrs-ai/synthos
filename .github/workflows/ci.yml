@@ -6,7 +6,7 @@
 # collectives enforces with `-p tp-ring`.
 #
 # Four toolchains are pinned across the roots (rust-toolchain.toml):
-# nightly-2026-12-21 (main), nightly (bootloader-uefi), stable (tools),
+# nightly-2026-12-21 (main), nightly (bootloader-uefi), 1.101.0 (tools),
 # 1.96.0 (verus-verified) — every one needs rustfmt installed or the
 # gate fails on a toolchain error rather than a fmt diff (fail closed).
 name: ci
@@ -48,7 +48,10 @@ jobs:
           components: rustfmt
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          # 1.101.0 = the stable floor per the 2026-12-30 org toolchain
+          # ruling; matches the three tools/ pins (previously "stable",
+          # which floated with the runner's rustup).
+          toolchain: 1.101.0
           components: rustfmt
       - uses: dtolnay/rust-toolchain@stable
         with:
