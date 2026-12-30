@@ -156,7 +156,12 @@ portability, and the hardcoded Fedora OVMF path (`41d41d0`) — five
 defects, all fail-open or instant-death, every one invisible while the
 job was skipped. ci + cargo-deny GREEN at the tip (52713798509,
 52713799665); the Kani/TLA arms carry their documented standing
-classes. The boot evidence per push is now real and independent.
+classes. **The flip-check (the Kani job's artifact decode, run
+52713798404): 286 S / 34 F — IDENTICAL to the org #9 baseline and the
+arc-sweep attribution; ZERO flips from the recipe change** (by
+construction: CI's Kani arm is the serial run-kani.sh path, untouched
+by the tier-wrapper budget move — verified, not assumed). The boot
+evidence per push is now real and independent.
 
 org #10 (the arc-sweep findings); issue #9 (the PageFaultLocking
 re-model follow-up).
