@@ -2,11 +2,13 @@
 # dependency versions sweep).
 #
 # Calls the org's reusable workflow (smgglrs-ai/.github/.github/workflows/
-# cargo-deny.yml@v5 — v5 adds the submodules input this repo needs: the
+# cargo-deny.yml@v6 — v5 added the submodules input this repo needs: the
 # graph resolves catalyst -> catalyst-verified -> verus_builtin et al.,
-# path deps into the third_party/verus submodule) with the SHARED DEFAULT
-# policy (no `config` input): the 2026-12-29 sweep cleared EVERY advisory
-# on the --all-features graph with fixes, leaving ZERO tracked exceptions —
+# path deps into the third_party/verus submodule; v6 adds the container
+# toolchain floor, rust-version 1.101.0 by default) with the SHARED
+# DEFAULT policy (no `config` input): the 2026-12-29 sweep cleared EVERY
+# advisory on the --all-features graph with fixes, leaving ZERO tracked
+# exceptions —
 #   - fips204 0.4.6 -> 0.5.2 (RUSTSEC-2026-0682/0707, vulnerabilities)
 #   - heapless 0.9.3 -> 0.9.4 (RUSTSEC-2026-0574..0582, nine unsound)
 #   - spin yanked pins cleared (0.12.0 -> 0.12.3; the 0.9.x copy died
@@ -42,13 +44,17 @@ concurrency:
 
 jobs:
   deny:
-    uses: smgglrs-ai/.github/.github/workflows/cargo-deny.yml@v5
+    uses: smgglrs-ai/.github/.github/workflows/cargo-deny.yml@v6
     with:
       # The verus submodule crates are path deps into third_party/ — the
       # graph needs the submodule present to resolve, same as every other
       # job in this repo's CI.
       submodules: recursive
       # No `config` input: the shared default policy. No `policy-ref`
-      # override: its default (v5) IS this call's pin. No `arguments`
+      # override: its default (v6) IS this call's pin. No `arguments`
       # override: the default --all-features gates the maximal graph.
       command: check advisories bans licenses sources
+      # No `rust-version` override: this repo's rust-toolchain.toml
+      # nightly-2026-12-21 pin takes precedence in the container (the
+      # entrypoint installs it for the metadata resolve); the v6 floor
+      # default exists for unpinned callers (org #10 R2's blocker class).
