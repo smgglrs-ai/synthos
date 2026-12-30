@@ -78,8 +78,31 @@ mcopy -i "$TMPDIR/esp.img" -s "$TMPDIR/esp/EFI" :: 2>/dev/null
 SERIAL="$TMPDIR/serial.log"
 echo "Booting lean image (silicon + infer), timeout ${TIMEOUT}s..."
 
+# Find 4M OVMF firmware (2026-12-30 fix): was HARDCODED to the Fedora
+# qcow2 path — on the Ubuntu CI runner (/usr/share/OVMF/OVMF_CODE_4M.fd,
+# raw) QEMU died before the first serial byte ("Could not open
+# /usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2"). Same lookup + fallbacks as
+# test-catalyst-boot.sh.
+OVMF_CODE=""
+OVMF_FORMAT="raw"
+if [ -f "/usr/share/OVMF/OVMF_CODE_4M.fd" ]; then
+    OVMF_CODE="/usr/share/OVMF/OVMF_CODE_4M.fd"
+    OVMF_FORMAT="raw"
+elif [ -f "/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2" ]; then
+    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2"
+    OVMF_FORMAT="qcow2"
+elif [ -f "/usr/share/edk2/ovmf/OVMF_CODE_4M.fd" ]; then
+    OVMF_CODE="/usr/share/edk2/ovmf/OVMF_CODE_4M.fd"
+    OVMF_FORMAT="raw"
+else
+    echo "ERROR: 4M OVMF firmware not found. Install with:"
+    echo "  Ubuntu/Debian: sudo apt install ovmf"
+    echo "  Fedora/RHEL:   sudo dnf install edk2-ovmf"
+    exit 1
+fi
+
 qemu-system-x86_64 \
-    -drive if=pflash,format=qcow2,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2 \
+    -drive if=pflash,format=$OVMF_FORMAT,readonly=on,file="$OVMF_CODE" \
     -drive format=raw,file="$TMPDIR/esp.img" \
     -drive id=disk0,file="$TMPDIR/disk.raw",format=raw,if=none \
     -device nvme,serial=synthos0,drive=disk0 \
