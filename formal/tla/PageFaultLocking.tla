@@ -1,66 +1,179 @@
 -------------------- MODULE PageFaultLocking --------------------
 (**************************************************************************)
-(* PlusCal Concurrency Spec: Page Fault Interrupt Lock Safety (OPP-4/5)  *)
+(* PlusCal Concurrency Spec: Page Fault Interrupt Lock Safety (078)      *)
 (*                                                                        *)
-(* Models the page fault handler's lock acquisition in interrupt context. *)
-(* Checks for self-deadlock when a page fault interrupts code that holds  *)
-(* SCHEDULER or FRAME_ALLOCATOR locks.                                    *)
+(* Re-modeled 2026-12-31 against the SYNTHOS-078 kernel (issue #9, the   *)
+(* owner's 2026-12-31 ruling: KERNEL IS TRUTH — the model reflects the   *)
+(* code, not the aspiration). Supersedes the OPP-4-era model (try_lock   *)
+(* + skip-on-contention + the sticky `deadlocked` flag; that vintage     *)
+(* lives in git history at ac6d3d4).                                      *)
 (*                                                                        *)
-(* Key insight: The page fault handler calls scheduler::current() which   *)
-(* uses SCHEDULER.lock() (not try_lock). If the interrupted code holds   *)
-(* SCHEDULER, this deadlocks on a single CPU.                            *)
+(* THE MODELED PATH — catalyst/src/interrupts.rs:597 page_fault_handler, *)
+(* user-mode fault branch, at tip b05f6df:                                *)
 (*                                                                        *)
-(* In the real kernel, this is mitigated because:                         *)
-(* - User-mode page faults reach scheduler::current(); kernel faults     *)
-(*   take the panic path                                                  *)
-(* - User-mode code never holds SCHEDULER                                *)
-(* - But what about demand paging in interrupt context?                   *)
+(*   isr_enter (605)                       no lock (depth counter)        *)
+(*   [debug-log] try_current (607-621)     SPIN on SCHEDULER — runs      *)
+(*                                         BEFORE the from_user gate     *)
+(*   from_user = (cs & 3) == 3 (630-632)   the gate this spec's P1       *)
+(*                                         premise is named after        *)
+(*   scheduler::current() (641)            SPIN (scheduler.rs:1749-1752:  *)
+(*                                         cell().scheduler.lock())      *)
+(*   vma::find_vma (643)                   SPIN (vma.rs:186 .lock())     *)
+(*   vma_type match (645-651)              Stack|Anonymous -> demand;    *)
+(*                                         everything else -> kill tail  *)
+(*   demand_page (735):                                                     *)
+(*     translate_current_cr3 (747)         NO lock (paging.rs:703 CR3    *)
+(*                                         walk)                         *)
+(*     memory::allocate_frame (754)        SPIN (memory.rs:356-357       *)
+(*                                         .lock(); guard dropped at     *)
+(*                                         return — sequential w.r.t.    *)
+(*                                         the map, not nested)          *)
+(*     paging::map_page_current_cr3        NO PAGE_TABLE mutex (the      *)
+(*                                         (773)                          function at paging.rs:717 walks  *)
+(*                                         the active CR3; the only lock *)
+(*                                         inside is PT_FRAME_ALLOCATOR  *)
+(*                                         via CatalystFrameAllocator    *)
+(*                                         (paging.rs:1052-1058 ->       *)
+(*                                         memory.rs:901-906 .lock()))   *)
+(*     vma::record_mapped_page (786)       SPIN (vma.rs:209 .lock())     *)
+(*   success: isr_exit + IRET (647-649)    unfreezes the interrupted     *)
+(*                                         context                       *)
+(*   no-VMA / demand failure: kill tail    COARSENED — see below         *)
+(*   (653-717)                                                               *)
+(*   kernel-mode fault: panic (722-728)    absorbing halt                 *)
 (*                                                                        *)
-(* VINTAGE NOTE (2026-12-30 triage): this spec models the OPP-4-ERA      *)
-(* fault path. The kernel has since moved again: interrupts.rs:641 now   *)
-(* spins on scheduler::current() (SYNTHOS-078 — replaced the OPP-4       *)
-(* try_lock skip because a user fault falling through to the kernel-     *)
-(* fault panic killed the whole system), and LOCK_ORDER.md's interrupt-  *)
-(* safety table ("try_lock (both)") is stale vs that code. The safety    *)
-(* argument for the CURRENT kernel is "user-mode faults hold no kernel   *)
-(* locks", not try_lock. The re-model of this spec against the current   *)
-(* path is the recorded follow-up; the round entry carries the numbers.  *)
+(* THE SAFETY PREMISES — the code's recorded argument, made explicit as  *)
+(* model assumptions, each checkable:                                     *)
 (*                                                                        *)
-(* Corresponds to:                                                        *)
-(*   catalyst/src/interrupts.rs:370    — scheduler::current() [lock]     *)
-(*   catalyst/src/interrupts.rs:372    — vma::find_vma_try()  [try_lock] *)
-(*   catalyst/src/interrupts.rs:422    — memory::allocate_frame() [lock] *)
-(* (line numbers as of the spec's authoring; the current file layout     *)
-(* differs — the fault handler is at interrupts.rs:597.)                  *)
+(*   P1 (the from_user gate): a user-mode fault (CS.RPL=3) interrupts    *)
+(*      user-mode context, which holds no kernel locks. interrupts.rs:   *)
+(*      635-640: "safe here because the handler holds no lock yet and    *)
+(*      scheduler critical sections are short leaf sections". On this   *)
+(*      CPU the spun locks are necessarily free; cross-CPU holders are   *)
+(*      excluded by P2. CHECKED: UserModeHoldsNoLocks (the kernel never  *)
+(*      irets to user holding a lock).                                   *)
+(*                                                                        *)
+(*   P2 (leaf sections): every lock the handler spins on is held only    *)
+(*      across short, non-blocking critical sections — a sibling CPU's   *)
+(*      holder always releases (vma.rs:171-177: "short, non-blocking     *)
+(*      critical sections"; scheduler.rs:1764-1765: "scheduler critical  *)
+(*      sections never block"). MODELED: the othercpu process runs only  *)
+(*      the nesting shapes of LOCK_ORDER.md's map and never blocks while *)
+(*      holding any lock the handler spins on. CONSEQUENCE: every spin  *)
+(*      terminates — CHECKED as the response property PFTerminates,      *)
+(*      under SpecSF: the release follows from the leaf-section premise  *)
+(*      (WF suffices — every hold window ends in an unconditional step), *)
+(*      and the spinner winning a re-test is strong fairness — the       *)
+(*      explicit fair-arbitration assumption.                            *)
+(*                                                                        *)
+(*   P3 (handler holds nothing across acquisitions): each spin site is   *)
+(*      entered holding no lock — all Rust guards drop at function       *)
+(*      return, so SCHEDULER is released before find_vma runs, FRAME_    *)
+(*      ALLOCATOR before map_page_current_cr3, etc. (interrupts.rs:637-  *)
+(*      640 "the handler holds no lock yet"; vma.rs:176-177 "holds no    *)
+(*      other lock while acquiring this one"). CHECKED:                  *)
+(*      PfAcquiresLockFree.                                               *)
+(*                                                                        *)
+(* THE FREEZE: the handler runs with IF=0 on IST1 — the interrupted      *)
+(* context CANNOT take steps until the handler returns. The previous     *)
+(* (OPP-4-era) spec let the interleaving run on, which masks exactly     *)
+(* the self-deadlock hazard a spinning handler re-introduces: a spin     *)
+(* against a lock held by the frozen context never terminates, on any   *)
+(* CPU count. PFFire captures the interrupted context's identity in      *)
+(* pf_active; every main action is freeze-guarded.                       *)
+(*                                                                        *)
+(* NEGATIVE CONTROLS (the SYNTHOS-087 house idiom, cf.                   *)
+(* SchedulerIPC_LockOrder's Unguarded):                                   *)
+(*                                                                        *)
+(*   Unguarded = TRUE  — the from_user gate is deleted: the spin path    *)
+(*   runs against kernel contexts too. TLC must violate                  *)
+(*   NoFrozenHolderSpin (the frozen-holder spin witness): P1 is          *)
+(*   load-bearing. PageFaultLocking-negative.cfg.                         *)
+(*                                                                        *)
+(*   DebugLog = TRUE   — the debug-log diagnostic (interrupts.rs:607-621)*)
+(*   is compiled in. It spins on try_current() BEFORE the from_user      *)
+(*   gate, so a kernel fault interrupting a SCHEDULER holder hangs the   *)
+(*   machine instead of reaching the panic — P1 does not hold at that    *)
+(*   site. A REAL code finding, not a premise deletion.                  *)
+(*   PageFaultLocking-debug-negative.cfg.                                 *)
+(*                                                                        *)
+(* COARSENING / ABSTRACTION (recorded, each with its code citation):     *)
+(*                                                                        *)
+(*   - The kill tail (interrupts.rs:653-717: four unregister_* leaf      *)
+(*     calls, then the multi-CPU idle-stack pivot, then sys_exit_tail —  *)
+(*     syscall/handler.rs:528-580) is one atomic step. Its lock sites    *)
+(*     are sequential leaf acquisitions from a lock-free state plus one  *)
+(*     same-direction IPC -> SCHEDULER nesting (ipc::send), the class    *)
+(*     SchedulerIPC_LockOrder guards; the opposite-order waiter that     *)
+(*     would make it a hazard was removed by the SYNTHOS-087 audit       *)
+(*     (that spec's negative control is its witness). The tail never     *)
+(*     returns (context switch); the model resumes main's loop as the    *)
+(*     post-switch fresh context.                                        *)
+(*   - demand_page's three failure exits (allocate_frame Err at 754-757, *)
+(*     map Err at 780-782, record false at 786-788) all return with      *)
+(*     every guard dropped; the kill tail then runs lock-free. Failure   *)
+(*     is modeled by PFKill reachable from the vma match; the lock       *)
+(*     protocol of a failing demand_page is identical to a succeeding    *)
+(*     one up to the exit point.                                         *)
+(*   - The sibling CPU's own interrupt paths are out of scope:           *)
+(*     othercpu is a lock-holding adversary only (its pf/timer would     *)
+(*     mirror this CPU's). The timer on THIS CPU is out of scope:        *)
+(*     timer_interrupt (scheduler.rs:2483-2512) is a real try_lock with  *)
+(*     PENDING_TICKS deferral (OPP-2/OPP-4), and try_drain_irq_wakeups   *)
+(*     (scheduler.rs:1716-1721) likewise try_locks — neither spins.      *)
+(*   - Allocation success/failure, page contents, and address arithmetic *)
+(*     are abstracted (TLC's integer ceiling is 2^31-1 on every build in *)
+(*     play — the 2026-12-30 round record).                              *)
+(*                                                                        *)
+(* THE VERDICT INSTRUMENT: TLC's structural deadlock check plus the      *)
+(* PFTerminates response property (under SpecSF) decide the spin        *)
+(* question; NoFrozenHolderSpin is the frozen-holder witness the        *)
+(* negative controls must violate (non-vacuity proof for the green      *)
+(* side).                                                                *)
 (*                                                                        *)
 (* Author: SynthOS Research Project                                      *)
-(* Version: Phase 28 CONVEROS                                            *)
+(* Version: Phase 28 CONVEROS — SYNTHOS-078 re-model (issue #9)          *)
 (**************************************************************************)
 
 EXTENDS Naturals, TLC
 
+CONSTANTS
+    Unguarded,  \* SYNTHOS-087 negative control: TRUE deletes the from_user
+                \* gate — the spin path runs against kernel contexts too.
+    DebugLog    \* TRUE compiles in the debug-log diagnostic spin
+                \* (interrupts.rs:607-621) that runs BEFORE the gate.
+
+Ctx == {"main", "othercpu", "pf"}
+LockHolders == Ctx \cup {"free"}
+
 (* --algorithm PageFaultLocking
 
 variables
+    \* The four locks the handler spins on, plus the two it never takes
+    \* (ipc_lock, page_table_lock) — held only by the kernel contexts,
+    \* per LOCK_ORDER.md's nesting map.
     sched_lock = "free",
-    frame_lock = "free",
     vma_lock = "free",
+    frame_lock = "free",
+    pt_frame_lock = "free",
+    ipc_lock = "free",
     page_table_lock = "free",
-    \* Track what the main thread is doing
-    main_holds_sched = FALSE,
-    main_holds_frame = FALSE,
-    main_holds_vma = FALSE,
-    main_holds_pt = FALSE,
-    \* Track deadlock
-    deadlocked = FALSE;
-
-define
-    NoDeadlock == ~deadlocked
-end define;
+    \* Per-context hold bookkeeping (the substrate of HoldersConsistent)
+    holds_sched = [c \in Ctx |-> FALSE],
+    holds_vma = [c \in Ctx |-> FALSE],
+    holds_frame = [c \in Ctx |-> FALSE],
+    holds_pt = [c \in Ctx |-> FALSE],
+    holds_ipc = [c \in Ctx |-> FALSE],
+    holds_ptm = [c \in Ctx |-> FALSE],
+    \* This CPU: what runs when no interrupt is active, and the freeze.
+    cpu_mode = "kernel",
+    pf_active = "none",
+    halted = FALSE;
 
 \* ================================================================
-\* MAIN — models the kernel thread executing various operations
-\* Each operation acquires one or more locks
+\* MAIN — this CPU's context: user phases and the kernel critical
+\* sections a page fault can interrupt. Every action is freeze-
+\* guarded (the interrupted context cannot take steps).
 \* ================================================================
 
 fair process main = "main"
@@ -68,134 +181,291 @@ begin
 MainLoop:
     while TRUE do
         either
-            \* Operation 1: scheduler::block() — holds SCHEDULER
-            MainSchedAcq:
+            \* ---- the user phase: IRET to user, user code, syscall entry.
+            \* UserModeHoldsNoLocks checks the iret discipline (P1).
+            UserIret:
+                await pf_active = "none";
+                cpu_mode := "user";
+            UserRun:
+                await pf_active = "none";
+                skip;
+                cpu_mode := "kernel";
+        or
+            \* ---- scheduler critical section (SCHEDULER leaf)
+            SchedAcq:
+                await pf_active = "none";
                 await sched_lock = "free";
                 sched_lock := "main";
-                main_holds_sched := TRUE;
-            MainSchedWork:
+                holds_sched["main"] := TRUE;
+            SchedWork:
+                await pf_active = "none";
                 skip;
-            MainSchedRel:
+            SchedRel:
+                await pf_active = "none";
                 sched_lock := "free";
-                main_holds_sched := FALSE;
+                holds_sched["main"] := FALSE;
         or
-            \* Operation 2: memory::allocate_frame() — holds FRAME_ALLOCATOR
-            MainFrameAcq:
-                await frame_lock = "free";
-                frame_lock := "main";
-                main_holds_frame := TRUE;
-            MainFrameWork:
-                skip;
-            MainFrameRel:
-                frame_lock := "free";
-                main_holds_frame := FALSE;
-        or
-            \* Operation 3: paging::map_page() — holds PAGE_TABLE then FRAME_ALLOCATOR
-            MainPTAcq:
-                await page_table_lock = "free";
-                page_table_lock := "main";
-                main_holds_pt := TRUE;
-            MainPTFrameAcq:
-                await frame_lock = "free";
-                frame_lock := "main";
-                main_holds_frame := TRUE;
-            MainPTFrameRel:
-                frame_lock := "free";
-                main_holds_frame := FALSE;
-            MainPTRel:
-                page_table_lock := "free";
-                main_holds_pt := FALSE;
-        or
-            \* Operation 4: VMA operations — holds VMA
-            MainVmAcq:
+            \* ---- VMA_TABLE leaf (add/cleanup/record)
+            VmaAcq:
+                await pf_active = "none";
                 await vma_lock = "free";
                 vma_lock := "main";
-                main_holds_vma := TRUE;
-            MainVmWork:
+                holds_vma["main"] := TRUE;
+            VmaWork:
+                await pf_active = "none";
                 skip;
-            MainVmRel:
+            VmaRel:
+                await pf_active = "none";
                 vma_lock := "free";
-                main_holds_vma := FALSE;
+                holds_vma["main"] := FALSE;
+        or
+            \* ---- ipc::share_memory: IPC -> FRAME_ALLOCATOR (nested,
+            \* LOCK_ORDER.md nesting map)
+            IpcAcq:
+                await pf_active = "none";
+                await ipc_lock = "free";
+                ipc_lock := "main";
+                holds_ipc["main"] := TRUE;
+            IpcFrameAcq:
+                await pf_active = "none";
+                await frame_lock = "free";
+                frame_lock := "main";
+                holds_frame["main"] := TRUE;
+            IpcFrameWork:
+                await pf_active = "none";
+                skip;
+            IpcFrameRel:
+                await pf_active = "none";
+                frame_lock := "free";
+                holds_frame["main"] := FALSE;
+            IpcRel:
+                await pf_active = "none";
+                ipc_lock := "free";
+                holds_ipc["main"] := FALSE;
+        or
+            \* ---- paging::map_page: PAGE_TABLE -> PT_FRAME_ALLOCATOR
+            \* (nested, LOCK_ORDER.md nesting map)
+            PtAcq:
+                await pf_active = "none";
+                await page_table_lock = "free";
+                page_table_lock := "main";
+                holds_ptm["main"] := TRUE;
+            PtFrameAcq:
+                await pf_active = "none";
+                await pt_frame_lock = "free";
+                pt_frame_lock := "main";
+                holds_pt["main"] := TRUE;
+            PtFrameWork:
+                await pf_active = "none";
+                skip;
+            PtFrameRel:
+                await pf_active = "none";
+                pt_frame_lock := "free";
+                holds_pt["main"] := FALSE;
+            PtRel:
+                await pf_active = "none";
+                page_table_lock := "free";
+                holds_ptm["main"] := FALSE;
         end either;
     end while;
 end process;
 
 \* ================================================================
-\* PAGE_FAULT — models page fault interrupting the main thread
-\* Fires non-deterministically. Models the lock acquisition chain
-\* in the page fault handler.
-\*
-\* The key question: does it self-deadlock?
+\* OTHERCPU — the sibling CPU: the P2 counterpart. Never frozen
+\* (this CPU's pf cannot interrupt it). Runs only the nesting
+\* shapes of LOCK_ORDER.md's map: its SCHEDULER/VMA sections are
+\* leaves, and the only holds-across-a-wait are IPC (awaiting
+\* FRAME) and PAGE_TABLE (awaiting PT_FRAME) — neither of which
+\* the handler ever spins on, so no holder-across-a-block can
+\* delay a handler spin.
+\* ================================================================
+
+fair process othercpu = "othercpu"
+begin
+OtherLoop:
+    while TRUE do
+        either
+            OSchedAcq:
+                await sched_lock = "free";
+                sched_lock := "othercpu";
+                holds_sched["othercpu"] := TRUE;
+            OSchedWork:
+                skip;
+            OSchedRel:
+                sched_lock := "free";
+                holds_sched["othercpu"] := FALSE;
+        or
+            OVmaAcq:
+                await vma_lock = "free";
+                vma_lock := "othercpu";
+                holds_vma["othercpu"] := TRUE;
+            OVmaWork:
+                skip;
+            OVmaRel:
+                vma_lock := "free";
+                holds_vma["othercpu"] := FALSE;
+        or
+            OIpcAcq:
+                await ipc_lock = "free";
+                ipc_lock := "othercpu";
+                holds_ipc["othercpu"] := TRUE;
+            OIpcFrameAcq:
+                await frame_lock = "free";
+                frame_lock := "othercpu";
+                holds_frame["othercpu"] := TRUE;
+            OIpcFrameWork:
+                skip;
+            OIpcFrameRel:
+                frame_lock := "free";
+                holds_frame["othercpu"] := FALSE;
+            OIpcRel:
+                ipc_lock := "free";
+                holds_ipc["othercpu"] := FALSE;
+        or
+            OPtAcq:
+                await page_table_lock = "free";
+                page_table_lock := "othercpu";
+                holds_ptm["othercpu"] := TRUE;
+            OPtFrameAcq:
+                await pt_frame_lock = "free";
+                pt_frame_lock := "othercpu";
+                holds_pt["othercpu"] := TRUE;
+            OPtFrameWork:
+                skip;
+            OPtFrameRel:
+                pt_frame_lock := "free";
+                holds_pt["othercpu"] := FALSE;
+            OPtRel:
+                page_table_lock := "free";
+                holds_ptm["othercpu"] := FALSE;
+        end either;
+    end while;
+end process;
+
+\* ================================================================
+\* PAGE_FAULT — the interrupt on this CPU. Fires, freezes the
+\* interrupted context (IF=0 on IST1), runs the SYNTHOS-078
+\* handler chain, unfreezes (IRET) or diverges (kill tail) or
+\* halts (kernel-fault panic).
 \* ================================================================
 
 fair process pagefault = "pf"
 begin
 PFLoop:
     while TRUE do
-        \* Page fault fires — check if we would self-deadlock
-        PFSchedCheck:
-            \* scheduler::current() uses lock(), not try_lock
-            if main_holds_sched then
-                \* DEADLOCK: main holds SCHEDULER, page fault tries to lock it
-                deadlocked := TRUE;
-            else
+        \* The fault fires: freezes the current context; from_user is
+        \* its identity (interrupts.rs:630-632). The await models
+        \* IF=0-in-handler: no nested faults on this CPU.
+        PFFire:
+            await pf_active = "none";
+            pf_active := cpu_mode;
+        \* interrupts.rs:607-621 — the debug-log diagnostic. try_current()
+        \* SPINS (scheduler.rs:1760-1766; the try_lock era ended with
+        \* SYNTHOS-078) and this site is BEFORE the from_user gate.
+        PFDebug:
+            if DebugLog then
                 await sched_lock = "free";
                 sched_lock := "pf";
+                holds_sched["pf"] := TRUE;
             end if;
-        PFSchedGot:
-            if deadlocked then
-                \* 2026-12-30 triage fix: release the scheduler lock if
-                \* this pass acquired it. The old path jumped to PFLoop
-                \* holding sched_lock="pf", so the next PFSchedCheck
-                \* blocked on pf's OWN leaked lock while main waited for
-                \* the same lock — the TLC deadlock the arc-sweep caught
-                \* (pc = [MainSchedAcq, PFSchedCheck], sched_lock="pf",
-                \* deadlocked=TRUE, nothing enabled).
-                if sched_lock = "pf" then
-                    sched_lock := "free";
+        PFDebugRel:
+            \* try_current's guard drops at return — the held window is
+            \* one state, like every other site below.
+            if DebugLog then
+                sched_lock := "free";
+                holds_sched["pf"] := FALSE;
+            end if;
+        \* interrupts.rs:634 — the gate. kernel-mode fault: panic
+        \* (absorbing halt, interrupts.rs:722-728). Unguarded deletes
+        \* the gate and runs the spin path against kernel contexts.
+        PFModeGate:
+            if pf_active # "user" then
+                if Unguarded then
+                    goto PFSchedAcq;
+                else
+                    halted := TRUE;
+                    goto PFHalt;
                 end if;
-                goto PFLoop;
             end if;
-        PFSchedRelease:
-            \* Got scheduler lock — release it (we only need current PID)
+        \* interrupts.rs:641 — scheduler::current() spins.
+        PFSchedAcq:
+            await sched_lock = "free";
+            sched_lock := "pf";
+            holds_sched["pf"] := TRUE;
+        PFSchedHeld:
+            skip;
+        PFSchedRel:
             sched_lock := "free";
-        PFVmaCheck:
-            \* vma::find_vma_try() uses try_lock — safe
-            if vma_lock # "free" then
-                \* try_lock failed — no VMA found, skip demand paging
-                goto PFDone;
-            else
-                vma_lock := "pf";
-            end if;
-        PFVmaGot:
-            \* Read VMA info, release
+            holds_sched["pf"] := FALSE;
+        \* interrupts.rs:643 / vma.rs:186 — find_vma spins.
+        PFVmaAcq:
+            await vma_lock = "free";
+            vma_lock := "pf";
+            holds_vma["pf"] := TRUE;
+        PFVmaHeld:
+            skip;
+        PFVmaRel:
             vma_lock := "free";
-        PFDemandPage:
-            \* demand_page() calls memory::allocate_frame() — lock()
-            if main_holds_frame then
-                \* DEADLOCK: main holds FRAME_ALLOCATOR, page fault tries to lock it
-                deadlocked := TRUE;
-                goto PFDone;
-            else
-                await frame_lock = "free";
-                frame_lock := "pf";
-            end if;
-        PFFrameGot:
-            \* Got frame — now need PAGE_TABLE to map it
-            \* demand_page calls paging::map_page_current_cr3
-            if main_holds_pt then
-                \* DEADLOCK: main holds PAGE_TABLE, page fault tries to lock it
-                deadlocked := TRUE;
-                frame_lock := "free";
-                goto PFDone;
-            else
-                await page_table_lock = "free";
-                page_table_lock := "pf";
-            end if;
-        PFMapDone:
-            page_table_lock := "free";
-            frame_lock := "free";
-        PFDone:
+            holds_vma["pf"] := FALSE;
+        \* interrupts.rs:645-651 — the vma_type match: Stack|Anonymous
+        \* demand-pages; no VMA or another type takes the kill tail.
+        PFVmaMatch:
+            either
+                PFFrameAcq:
+                    \* interrupts.rs:754 / memory.rs:356 — allocate_frame
+                    \* spins; the guard drops at return (sequential
+                    \* w.r.t. the map — NOT nested).
+                    await frame_lock = "free";
+                    frame_lock := "pf";
+                    holds_frame["pf"] := TRUE;
+                PFFrameHeld:
+                    skip;
+                PFFrameRel:
+                    frame_lock := "free";
+                    holds_frame["pf"] := FALSE;
+                PFMapAcq:
+                    \* interrupts.rs:773 -> CatalystFrameAllocator ->
+                    \* memory.rs:901 allocate_pt_frame spins. The only
+                    \* lock inside map_page_current_cr3 — the PAGE_TABLE
+                    \* mutex is never taken on this path (paging.rs:717
+                    \* walks the active CR3).
+                    await pt_frame_lock = "free";
+                    pt_frame_lock := "pf";
+                    holds_pt["pf"] := TRUE;
+                PFMapHeld:
+                    skip;
+                PFMapRel:
+                    pt_frame_lock := "free";
+                    holds_pt["pf"] := FALSE;
+                PFRecordAcq:
+                    \* interrupts.rs:786 / vma.rs:209 — record_mapped_page
+                    \* spins (second VMA_TABLE acquisition).
+                    await vma_lock = "free";
+                    vma_lock := "pf";
+                    holds_vma["pf"] := TRUE;
+                PFRecordHeld:
+                    skip;
+                PFRecordRel:
+                    vma_lock := "free";
+                    holds_vma["pf"] := FALSE;
+                PFIret:
+                    \* interrupts.rs:647-649 — isr_exit + IRET: unfreeze.
+                    \* (demand_page failure exits coarsened here too —
+                    \* they reach the kill tail lock-free, same as
+                    \* PFKill below.)
+                    pf_active := "none";
+            or
+                PFKill:
+                    \* The kill tail (coarsened): interrupts.rs:653-717.
+                    \* Never returns in the code (context switch); the
+                    \* model resumes main's loop as the fresh context.
+                    pf_active := "none";
+            end either;
+    end while;
+PFHalt:
+    \* The kernel-fault panic (interrupts.rs:728) — absorbing stutter.
+    while TRUE do
+        HaltStep:
             skip;
     end while;
 end process;
@@ -203,305 +473,746 @@ end process;
 end algorithm; *)
 
 \* BEGIN TRANSLATION (chksum(pcal) = "none")
-VARIABLES pc, sched_lock, frame_lock, vma_lock, page_table_lock, 
-          main_holds_sched, main_holds_frame, main_holds_vma, main_holds_pt, 
-          deadlocked
+VARIABLES pc, sched_lock, vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+          page_table_lock, holds_sched, holds_vma, holds_frame, holds_pt, 
+          holds_ipc, holds_ptm, cpu_mode, pf_active, halted
 
-(* define statement *)
-NoDeadlock == ~deadlocked
+vars == << pc, sched_lock, vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+           page_table_lock, holds_sched, holds_vma, holds_frame, holds_pt, 
+           holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-
-vars == << pc, sched_lock, frame_lock, vma_lock, page_table_lock, 
-           main_holds_sched, main_holds_frame, main_holds_vma, main_holds_pt, 
-           deadlocked >>
-
-ProcSet == {"main"} \cup {"pf"}
+ProcSet == {"main"} \cup {"othercpu"} \cup {"pf"}
 
 Init == (* Global variables *)
         /\ sched_lock = "free"
-        /\ frame_lock = "free"
         /\ vma_lock = "free"
+        /\ frame_lock = "free"
+        /\ pt_frame_lock = "free"
+        /\ ipc_lock = "free"
         /\ page_table_lock = "free"
-        /\ main_holds_sched = FALSE
-        /\ main_holds_frame = FALSE
-        /\ main_holds_vma = FALSE
-        /\ main_holds_pt = FALSE
-        /\ deadlocked = FALSE
+        /\ holds_sched = [c \in Ctx |-> FALSE]
+        /\ holds_vma = [c \in Ctx |-> FALSE]
+        /\ holds_frame = [c \in Ctx |-> FALSE]
+        /\ holds_pt = [c \in Ctx |-> FALSE]
+        /\ holds_ipc = [c \in Ctx |-> FALSE]
+        /\ holds_ptm = [c \in Ctx |-> FALSE]
+        /\ cpu_mode = "kernel"
+        /\ pf_active = "none"
+        /\ halted = FALSE
         /\ pc = [self \in ProcSet |-> CASE self = "main" -> "MainLoop"
+                                        [] self = "othercpu" -> "OtherLoop"
                                         [] self = "pf" -> "PFLoop"]
 
 MainLoop == /\ pc["main"] = "MainLoop"
-            /\ \/ /\ pc' = [pc EXCEPT !["main"] = "MainSchedAcq"]
-               \/ /\ pc' = [pc EXCEPT !["main"] = "MainFrameAcq"]
-               \/ /\ pc' = [pc EXCEPT !["main"] = "MainPTAcq"]
-               \/ /\ pc' = [pc EXCEPT !["main"] = "MainVmAcq"]
-            /\ UNCHANGED << sched_lock, frame_lock, vma_lock, page_table_lock, 
-                            main_holds_sched, main_holds_frame, main_holds_vma, 
-                            main_holds_pt, deadlocked >>
+            /\ \/ /\ pc' = [pc EXCEPT !["main"] = "UserIret"]
+               \/ /\ pc' = [pc EXCEPT !["main"] = "SchedAcq"]
+               \/ /\ pc' = [pc EXCEPT !["main"] = "VmaAcq"]
+               \/ /\ pc' = [pc EXCEPT !["main"] = "IpcAcq"]
+               \/ /\ pc' = [pc EXCEPT !["main"] = "PtAcq"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                            ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                            cpu_mode, pf_active, halted >>
 
-MainSchedAcq == /\ pc["main"] = "MainSchedAcq"
-                /\ sched_lock = "free"
-                /\ sched_lock' = "main"
-                /\ main_holds_sched' = TRUE
-                /\ pc' = [pc EXCEPT !["main"] = "MainSchedWork"]
-                /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
-                                main_holds_frame, main_holds_vma, 
-                                main_holds_pt, deadlocked >>
+UserIret == /\ pc["main"] = "UserIret"
+            /\ pf_active = "none"
+            /\ cpu_mode' = "user"
+            /\ pc' = [pc EXCEPT !["main"] = "UserRun"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                            ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                            pf_active, halted >>
 
-MainSchedWork == /\ pc["main"] = "MainSchedWork"
-                 /\ TRUE
-                 /\ pc' = [pc EXCEPT !["main"] = "MainSchedRel"]
-                 /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                                 page_table_lock, main_holds_sched, 
-                                 main_holds_frame, main_holds_vma, 
-                                 main_holds_pt, deadlocked >>
+UserRun == /\ pc["main"] = "UserRun"
+           /\ pf_active = "none"
+           /\ TRUE
+           /\ cpu_mode' = "kernel"
+           /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
+           /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                           ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                           holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                           pf_active, halted >>
 
-MainSchedRel == /\ pc["main"] = "MainSchedRel"
-                /\ sched_lock' = "free"
-                /\ main_holds_sched' = FALSE
-                /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
-                /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
-                                main_holds_frame, main_holds_vma, 
-                                main_holds_pt, deadlocked >>
+SchedAcq == /\ pc["main"] = "SchedAcq"
+            /\ pf_active = "none"
+            /\ sched_lock = "free"
+            /\ sched_lock' = "main"
+            /\ holds_sched' = [holds_sched EXCEPT !["main"] = TRUE]
+            /\ pc' = [pc EXCEPT !["main"] = "SchedWork"]
+            /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                            page_table_lock, holds_vma, holds_frame, holds_pt, 
+                            holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-MainFrameAcq == /\ pc["main"] = "MainFrameAcq"
-                /\ frame_lock = "free"
-                /\ frame_lock' = "main"
-                /\ main_holds_frame' = TRUE
-                /\ pc' = [pc EXCEPT !["main"] = "MainFrameWork"]
-                /\ UNCHANGED << sched_lock, vma_lock, page_table_lock, 
-                                main_holds_sched, main_holds_vma, 
-                                main_holds_pt, deadlocked >>
+SchedWork == /\ pc["main"] = "SchedWork"
+             /\ pf_active = "none"
+             /\ TRUE
+             /\ pc' = [pc EXCEPT !["main"] = "SchedRel"]
+             /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                             ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                             holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                             cpu_mode, pf_active, halted >>
 
-MainFrameWork == /\ pc["main"] = "MainFrameWork"
-                 /\ TRUE
-                 /\ pc' = [pc EXCEPT !["main"] = "MainFrameRel"]
-                 /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                                 page_table_lock, main_holds_sched, 
-                                 main_holds_frame, main_holds_vma, 
-                                 main_holds_pt, deadlocked >>
+SchedRel == /\ pc["main"] = "SchedRel"
+            /\ pf_active = "none"
+            /\ sched_lock' = "free"
+            /\ holds_sched' = [holds_sched EXCEPT !["main"] = FALSE]
+            /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
+            /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                            page_table_lock, holds_vma, holds_frame, holds_pt, 
+                            holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-MainFrameRel == /\ pc["main"] = "MainFrameRel"
-                /\ frame_lock' = "free"
-                /\ main_holds_frame' = FALSE
-                /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
-                /\ UNCHANGED << sched_lock, vma_lock, page_table_lock, 
-                                main_holds_sched, main_holds_vma, 
-                                main_holds_pt, deadlocked >>
+VmaAcq == /\ pc["main"] = "VmaAcq"
+          /\ pf_active = "none"
+          /\ vma_lock = "free"
+          /\ vma_lock' = "main"
+          /\ holds_vma' = [holds_vma EXCEPT !["main"] = TRUE]
+          /\ pc' = [pc EXCEPT !["main"] = "VmaWork"]
+          /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                          page_table_lock, holds_sched, holds_frame, holds_pt, 
+                          holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-MainPTAcq == /\ pc["main"] = "MainPTAcq"
-             /\ page_table_lock = "free"
-             /\ page_table_lock' = "main"
-             /\ main_holds_pt' = TRUE
-             /\ pc' = [pc EXCEPT !["main"] = "MainPTFrameAcq"]
-             /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                             main_holds_sched, main_holds_frame, 
-                             main_holds_vma, deadlocked >>
+VmaWork == /\ pc["main"] = "VmaWork"
+           /\ pf_active = "none"
+           /\ TRUE
+           /\ pc' = [pc EXCEPT !["main"] = "VmaRel"]
+           /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                           ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                           holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                           cpu_mode, pf_active, halted >>
 
-MainPTFrameAcq == /\ pc["main"] = "MainPTFrameAcq"
-                  /\ frame_lock = "free"
-                  /\ frame_lock' = "main"
-                  /\ main_holds_frame' = TRUE
-                  /\ pc' = [pc EXCEPT !["main"] = "MainPTFrameRel"]
-                  /\ UNCHANGED << sched_lock, vma_lock, page_table_lock, 
-                                  main_holds_sched, main_holds_vma, 
-                                  main_holds_pt, deadlocked >>
+VmaRel == /\ pc["main"] = "VmaRel"
+          /\ pf_active = "none"
+          /\ vma_lock' = "free"
+          /\ holds_vma' = [holds_vma EXCEPT !["main"] = FALSE]
+          /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
+          /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                          page_table_lock, holds_sched, holds_frame, holds_pt, 
+                          holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-MainPTFrameRel == /\ pc["main"] = "MainPTFrameRel"
-                  /\ frame_lock' = "free"
-                  /\ main_holds_frame' = FALSE
-                  /\ pc' = [pc EXCEPT !["main"] = "MainPTRel"]
-                  /\ UNCHANGED << sched_lock, vma_lock, page_table_lock, 
-                                  main_holds_sched, main_holds_vma, 
-                                  main_holds_pt, deadlocked >>
+IpcAcq == /\ pc["main"] = "IpcAcq"
+          /\ pf_active = "none"
+          /\ ipc_lock = "free"
+          /\ ipc_lock' = "main"
+          /\ holds_ipc' = [holds_ipc EXCEPT !["main"] = TRUE]
+          /\ pc' = [pc EXCEPT !["main"] = "IpcFrameAcq"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          page_table_lock, holds_sched, holds_vma, holds_frame, 
+                          holds_pt, holds_ptm, cpu_mode, pf_active, halted >>
 
-MainPTRel == /\ pc["main"] = "MainPTRel"
-             /\ page_table_lock' = "free"
-             /\ main_holds_pt' = FALSE
-             /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
-             /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                             main_holds_sched, main_holds_frame, 
-                             main_holds_vma, deadlocked >>
+IpcFrameAcq == /\ pc["main"] = "IpcFrameAcq"
+               /\ pf_active = "none"
+               /\ frame_lock = "free"
+               /\ frame_lock' = "main"
+               /\ holds_frame' = [holds_frame EXCEPT !["main"] = TRUE]
+               /\ pc' = [pc EXCEPT !["main"] = "IpcFrameWork"]
+               /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_vma, 
+                               holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
 
-MainVmAcq == /\ pc["main"] = "MainVmAcq"
-             /\ vma_lock = "free"
-             /\ vma_lock' = "main"
-             /\ main_holds_vma' = TRUE
-             /\ pc' = [pc EXCEPT !["main"] = "MainVmWork"]
-             /\ UNCHANGED << sched_lock, frame_lock, page_table_lock, 
-                             main_holds_sched, main_holds_frame, main_holds_pt, 
-                             deadlocked >>
+IpcFrameWork == /\ pc["main"] = "IpcFrameWork"
+                /\ pf_active = "none"
+                /\ TRUE
+                /\ pc' = [pc EXCEPT !["main"] = "IpcFrameRel"]
+                /\ UNCHANGED << sched_lock, vma_lock, frame_lock, 
+                                pt_frame_lock, ipc_lock, page_table_lock, 
+                                holds_sched, holds_vma, holds_frame, holds_pt, 
+                                holds_ipc, holds_ptm, cpu_mode, pf_active, 
+                                halted >>
 
-MainVmWork == /\ pc["main"] = "MainVmWork"
+IpcFrameRel == /\ pc["main"] = "IpcFrameRel"
+               /\ pf_active = "none"
+               /\ frame_lock' = "free"
+               /\ holds_frame' = [holds_frame EXCEPT !["main"] = FALSE]
+               /\ pc' = [pc EXCEPT !["main"] = "IpcRel"]
+               /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_vma, 
+                               holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
+
+IpcRel == /\ pc["main"] = "IpcRel"
+          /\ pf_active = "none"
+          /\ ipc_lock' = "free"
+          /\ holds_ipc' = [holds_ipc EXCEPT !["main"] = FALSE]
+          /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          page_table_lock, holds_sched, holds_vma, holds_frame, 
+                          holds_pt, holds_ptm, cpu_mode, pf_active, halted >>
+
+PtAcq == /\ pc["main"] = "PtAcq"
+         /\ pf_active = "none"
+         /\ page_table_lock = "free"
+         /\ page_table_lock' = "main"
+         /\ holds_ptm' = [holds_ptm EXCEPT !["main"] = TRUE]
+         /\ pc' = [pc EXCEPT !["main"] = "PtFrameAcq"]
+         /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                         ipc_lock, holds_sched, holds_vma, holds_frame, 
+                         holds_pt, holds_ipc, cpu_mode, pf_active, halted >>
+
+PtFrameAcq == /\ pc["main"] = "PtFrameAcq"
+              /\ pf_active = "none"
+              /\ pt_frame_lock = "free"
+              /\ pt_frame_lock' = "main"
+              /\ holds_pt' = [holds_pt EXCEPT !["main"] = TRUE]
+              /\ pc' = [pc EXCEPT !["main"] = "PtFrameWork"]
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                              page_table_lock, holds_sched, holds_vma, 
+                              holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
+
+PtFrameWork == /\ pc["main"] = "PtFrameWork"
+               /\ pf_active = "none"
+               /\ TRUE
+               /\ pc' = [pc EXCEPT !["main"] = "PtFrameRel"]
+               /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                               ipc_lock, page_table_lock, holds_sched, 
+                               holds_vma, holds_frame, holds_pt, holds_ipc, 
+                               holds_ptm, cpu_mode, pf_active, halted >>
+
+PtFrameRel == /\ pc["main"] = "PtFrameRel"
+              /\ pf_active = "none"
+              /\ pt_frame_lock' = "free"
+              /\ holds_pt' = [holds_pt EXCEPT !["main"] = FALSE]
+              /\ pc' = [pc EXCEPT !["main"] = "PtRel"]
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                              page_table_lock, holds_sched, holds_vma, 
+                              holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
+
+PtRel == /\ pc["main"] = "PtRel"
+         /\ pf_active = "none"
+         /\ page_table_lock' = "free"
+         /\ holds_ptm' = [holds_ptm EXCEPT !["main"] = FALSE]
+         /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
+         /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                         ipc_lock, holds_sched, holds_vma, holds_frame, 
+                         holds_pt, holds_ipc, cpu_mode, pf_active, halted >>
+
+main == MainLoop \/ UserIret \/ UserRun \/ SchedAcq \/ SchedWork
+           \/ SchedRel \/ VmaAcq \/ VmaWork \/ VmaRel \/ IpcAcq
+           \/ IpcFrameAcq \/ IpcFrameWork \/ IpcFrameRel \/ IpcRel \/ PtAcq
+           \/ PtFrameAcq \/ PtFrameWork \/ PtFrameRel \/ PtRel
+
+OtherLoop == /\ pc["othercpu"] = "OtherLoop"
+             /\ \/ /\ pc' = [pc EXCEPT !["othercpu"] = "OSchedAcq"]
+                \/ /\ pc' = [pc EXCEPT !["othercpu"] = "OVmaAcq"]
+                \/ /\ pc' = [pc EXCEPT !["othercpu"] = "OIpcAcq"]
+                \/ /\ pc' = [pc EXCEPT !["othercpu"] = "OPtAcq"]
+             /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                             ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                             holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                             cpu_mode, pf_active, halted >>
+
+OSchedAcq == /\ pc["othercpu"] = "OSchedAcq"
+             /\ sched_lock = "free"
+             /\ sched_lock' = "othercpu"
+             /\ holds_sched' = [holds_sched EXCEPT !["othercpu"] = TRUE]
+             /\ pc' = [pc EXCEPT !["othercpu"] = "OSchedWork"]
+             /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                             page_table_lock, holds_vma, holds_frame, holds_pt, 
+                             holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
+
+OSchedWork == /\ pc["othercpu"] = "OSchedWork"
               /\ TRUE
-              /\ pc' = [pc EXCEPT !["main"] = "MainVmRel"]
-              /\ UNCHANGED << sched_lock, frame_lock, vma_lock, 
-                              page_table_lock, main_holds_sched, 
-                              main_holds_frame, main_holds_vma, main_holds_pt, 
-                              deadlocked >>
+              /\ pc' = [pc EXCEPT !["othercpu"] = "OSchedRel"]
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                              ipc_lock, page_table_lock, holds_sched, 
+                              holds_vma, holds_frame, holds_pt, holds_ipc, 
+                              holds_ptm, cpu_mode, pf_active, halted >>
 
-MainVmRel == /\ pc["main"] = "MainVmRel"
-             /\ vma_lock' = "free"
-             /\ main_holds_vma' = FALSE
-             /\ pc' = [pc EXCEPT !["main"] = "MainLoop"]
-             /\ UNCHANGED << sched_lock, frame_lock, page_table_lock, 
-                             main_holds_sched, main_holds_frame, main_holds_pt, 
-                             deadlocked >>
+OSchedRel == /\ pc["othercpu"] = "OSchedRel"
+             /\ sched_lock' = "free"
+             /\ holds_sched' = [holds_sched EXCEPT !["othercpu"] = FALSE]
+             /\ pc' = [pc EXCEPT !["othercpu"] = "OtherLoop"]
+             /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                             page_table_lock, holds_vma, holds_frame, holds_pt, 
+                             holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-main == MainLoop \/ MainSchedAcq \/ MainSchedWork \/ MainSchedRel
-           \/ MainFrameAcq \/ MainFrameWork \/ MainFrameRel \/ MainPTAcq
-           \/ MainPTFrameAcq \/ MainPTFrameRel \/ MainPTRel \/ MainVmAcq
-           \/ MainVmWork \/ MainVmRel
+OVmaAcq == /\ pc["othercpu"] = "OVmaAcq"
+           /\ vma_lock = "free"
+           /\ vma_lock' = "othercpu"
+           /\ holds_vma' = [holds_vma EXCEPT !["othercpu"] = TRUE]
+           /\ pc' = [pc EXCEPT !["othercpu"] = "OVmaWork"]
+           /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                           page_table_lock, holds_sched, holds_frame, holds_pt, 
+                           holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
+
+OVmaWork == /\ pc["othercpu"] = "OVmaWork"
+            /\ TRUE
+            /\ pc' = [pc EXCEPT !["othercpu"] = "OVmaRel"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                            ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                            cpu_mode, pf_active, halted >>
+
+OVmaRel == /\ pc["othercpu"] = "OVmaRel"
+           /\ vma_lock' = "free"
+           /\ holds_vma' = [holds_vma EXCEPT !["othercpu"] = FALSE]
+           /\ pc' = [pc EXCEPT !["othercpu"] = "OtherLoop"]
+           /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                           page_table_lock, holds_sched, holds_frame, holds_pt, 
+                           holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
+
+OIpcAcq == /\ pc["othercpu"] = "OIpcAcq"
+           /\ ipc_lock = "free"
+           /\ ipc_lock' = "othercpu"
+           /\ holds_ipc' = [holds_ipc EXCEPT !["othercpu"] = TRUE]
+           /\ pc' = [pc EXCEPT !["othercpu"] = "OIpcFrameAcq"]
+           /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                           page_table_lock, holds_sched, holds_vma, 
+                           holds_frame, holds_pt, holds_ptm, cpu_mode, 
+                           pf_active, halted >>
+
+OIpcFrameAcq == /\ pc["othercpu"] = "OIpcFrameAcq"
+                /\ frame_lock = "free"
+                /\ frame_lock' = "othercpu"
+                /\ holds_frame' = [holds_frame EXCEPT !["othercpu"] = TRUE]
+                /\ pc' = [pc EXCEPT !["othercpu"] = "OIpcFrameWork"]
+                /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                                page_table_lock, holds_sched, holds_vma, 
+                                holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                                pf_active, halted >>
+
+OIpcFrameWork == /\ pc["othercpu"] = "OIpcFrameWork"
+                 /\ TRUE
+                 /\ pc' = [pc EXCEPT !["othercpu"] = "OIpcFrameRel"]
+                 /\ UNCHANGED << sched_lock, vma_lock, frame_lock, 
+                                 pt_frame_lock, ipc_lock, page_table_lock, 
+                                 holds_sched, holds_vma, holds_frame, holds_pt, 
+                                 holds_ipc, holds_ptm, cpu_mode, pf_active, 
+                                 halted >>
+
+OIpcFrameRel == /\ pc["othercpu"] = "OIpcFrameRel"
+                /\ frame_lock' = "free"
+                /\ holds_frame' = [holds_frame EXCEPT !["othercpu"] = FALSE]
+                /\ pc' = [pc EXCEPT !["othercpu"] = "OIpcRel"]
+                /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                                page_table_lock, holds_sched, holds_vma, 
+                                holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                                pf_active, halted >>
+
+OIpcRel == /\ pc["othercpu"] = "OIpcRel"
+           /\ ipc_lock' = "free"
+           /\ holds_ipc' = [holds_ipc EXCEPT !["othercpu"] = FALSE]
+           /\ pc' = [pc EXCEPT !["othercpu"] = "OtherLoop"]
+           /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                           page_table_lock, holds_sched, holds_vma, 
+                           holds_frame, holds_pt, holds_ptm, cpu_mode, 
+                           pf_active, halted >>
+
+OPtAcq == /\ pc["othercpu"] = "OPtAcq"
+          /\ page_table_lock = "free"
+          /\ page_table_lock' = "othercpu"
+          /\ holds_ptm' = [holds_ptm EXCEPT !["othercpu"] = TRUE]
+          /\ pc' = [pc EXCEPT !["othercpu"] = "OPtFrameAcq"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, holds_sched, holds_vma, holds_frame, 
+                          holds_pt, holds_ipc, cpu_mode, pf_active, halted >>
+
+OPtFrameAcq == /\ pc["othercpu"] = "OPtFrameAcq"
+               /\ pt_frame_lock = "free"
+               /\ pt_frame_lock' = "othercpu"
+               /\ holds_pt' = [holds_pt EXCEPT !["othercpu"] = TRUE]
+               /\ pc' = [pc EXCEPT !["othercpu"] = "OPtFrameWork"]
+               /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_vma, 
+                               holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
+
+OPtFrameWork == /\ pc["othercpu"] = "OPtFrameWork"
+                /\ TRUE
+                /\ pc' = [pc EXCEPT !["othercpu"] = "OPtFrameRel"]
+                /\ UNCHANGED << sched_lock, vma_lock, frame_lock, 
+                                pt_frame_lock, ipc_lock, page_table_lock, 
+                                holds_sched, holds_vma, holds_frame, holds_pt, 
+                                holds_ipc, holds_ptm, cpu_mode, pf_active, 
+                                halted >>
+
+OPtFrameRel == /\ pc["othercpu"] = "OPtFrameRel"
+               /\ pt_frame_lock' = "free"
+               /\ holds_pt' = [holds_pt EXCEPT !["othercpu"] = FALSE]
+               /\ pc' = [pc EXCEPT !["othercpu"] = "OPtRel"]
+               /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_vma, 
+                               holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
+
+OPtRel == /\ pc["othercpu"] = "OPtRel"
+          /\ page_table_lock' = "free"
+          /\ holds_ptm' = [holds_ptm EXCEPT !["othercpu"] = FALSE]
+          /\ pc' = [pc EXCEPT !["othercpu"] = "OtherLoop"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, holds_sched, holds_vma, holds_frame, 
+                          holds_pt, holds_ipc, cpu_mode, pf_active, halted >>
+
+othercpu == OtherLoop \/ OSchedAcq \/ OSchedWork \/ OSchedRel \/ OVmaAcq
+               \/ OVmaWork \/ OVmaRel \/ OIpcAcq \/ OIpcFrameAcq
+               \/ OIpcFrameWork \/ OIpcFrameRel \/ OIpcRel \/ OPtAcq
+               \/ OPtFrameAcq \/ OPtFrameWork \/ OPtFrameRel \/ OPtRel
 
 PFLoop == /\ pc["pf"] = "PFLoop"
-          /\ pc' = [pc EXCEPT !["pf"] = "PFSchedCheck"]
-          /\ UNCHANGED << sched_lock, frame_lock, vma_lock, page_table_lock, 
-                          main_holds_sched, main_holds_frame, main_holds_vma, 
-                          main_holds_pt, deadlocked >>
+          /\ pc' = [pc EXCEPT !["pf"] = "PFFire"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                          holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                          cpu_mode, pf_active, halted >>
 
-PFSchedCheck == /\ pc["pf"] = "PFSchedCheck"
-                /\ IF main_holds_sched
-                      THEN /\ deadlocked' = TRUE
-                           /\ UNCHANGED sched_lock
-                      ELSE /\ sched_lock = "free"
-                           /\ sched_lock' = "pf"
-                           /\ UNCHANGED deadlocked
-                /\ pc' = [pc EXCEPT !["pf"] = "PFSchedGot"]
-                /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
-                                main_holds_sched, main_holds_frame, 
-                                main_holds_vma, main_holds_pt >>
+PFFire == /\ pc["pf"] = "PFFire"
+          /\ pf_active = "none"
+          /\ pf_active' = cpu_mode
+          /\ pc' = [pc EXCEPT !["pf"] = "PFDebug"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                          holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                          cpu_mode, halted >>
 
-PFSchedGot == /\ pc["pf"] = "PFSchedGot"
-              /\ IF deadlocked
-                    THEN /\ IF sched_lock = "pf"
-                               THEN /\ sched_lock' = "free"
-                               ELSE /\ TRUE
-                                    /\ UNCHANGED sched_lock
-                         /\ pc' = [pc EXCEPT !["pf"] = "PFLoop"]
-                    ELSE /\ pc' = [pc EXCEPT !["pf"] = "PFSchedRelease"]
-                         /\ UNCHANGED sched_lock
-              /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
-                              main_holds_sched, main_holds_frame, 
-                              main_holds_vma, main_holds_pt, deadlocked >>
+PFDebug == /\ pc["pf"] = "PFDebug"
+           /\ IF DebugLog
+                 THEN /\ sched_lock = "free"
+                      /\ sched_lock' = "pf"
+                      /\ holds_sched' = [holds_sched EXCEPT !["pf"] = TRUE]
+                 ELSE /\ TRUE
+                      /\ UNCHANGED << sched_lock, holds_sched >>
+           /\ pc' = [pc EXCEPT !["pf"] = "PFDebugRel"]
+           /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                           page_table_lock, holds_vma, holds_frame, holds_pt, 
+                           holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
 
-PFSchedRelease == /\ pc["pf"] = "PFSchedRelease"
-                  /\ sched_lock' = "free"
-                  /\ pc' = [pc EXCEPT !["pf"] = "PFVmaCheck"]
-                  /\ UNCHANGED << frame_lock, vma_lock, page_table_lock, 
-                                  main_holds_sched, main_holds_frame, 
-                                  main_holds_vma, main_holds_pt, deadlocked >>
+PFDebugRel == /\ pc["pf"] = "PFDebugRel"
+              /\ IF DebugLog
+                    THEN /\ sched_lock' = "free"
+                         /\ holds_sched' = [holds_sched EXCEPT !["pf"] = FALSE]
+                    ELSE /\ TRUE
+                         /\ UNCHANGED << sched_lock, holds_sched >>
+              /\ pc' = [pc EXCEPT !["pf"] = "PFModeGate"]
+              /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                              page_table_lock, holds_vma, holds_frame, 
+                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
 
-PFVmaCheck == /\ pc["pf"] = "PFVmaCheck"
-              /\ IF vma_lock # "free"
-                    THEN /\ pc' = [pc EXCEPT !["pf"] = "PFDone"]
-                         /\ UNCHANGED vma_lock
-                    ELSE /\ vma_lock' = "pf"
-                         /\ pc' = [pc EXCEPT !["pf"] = "PFVmaGot"]
-              /\ UNCHANGED << sched_lock, frame_lock, page_table_lock, 
-                              main_holds_sched, main_holds_frame, 
-                              main_holds_vma, main_holds_pt, deadlocked >>
+PFModeGate == /\ pc["pf"] = "PFModeGate"
+              /\ IF pf_active # "user"
+                    THEN /\ IF Unguarded
+                               THEN /\ pc' = [pc EXCEPT !["pf"] = "PFSchedAcq"]
+                                    /\ UNCHANGED halted
+                               ELSE /\ halted' = TRUE
+                                    /\ pc' = [pc EXCEPT !["pf"] = "PFHalt"]
+                    ELSE /\ pc' = [pc EXCEPT !["pf"] = "PFSchedAcq"]
+                         /\ UNCHANGED halted
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                              ipc_lock, page_table_lock, holds_sched, 
+                              holds_vma, holds_frame, holds_pt, holds_ipc, 
+                              holds_ptm, cpu_mode, pf_active >>
 
-PFVmaGot == /\ pc["pf"] = "PFVmaGot"
+PFSchedAcq == /\ pc["pf"] = "PFSchedAcq"
+              /\ sched_lock = "free"
+              /\ sched_lock' = "pf"
+              /\ holds_sched' = [holds_sched EXCEPT !["pf"] = TRUE]
+              /\ pc' = [pc EXCEPT !["pf"] = "PFSchedHeld"]
+              /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                              page_table_lock, holds_vma, holds_frame, 
+                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
+
+PFSchedHeld == /\ pc["pf"] = "PFSchedHeld"
+               /\ TRUE
+               /\ pc' = [pc EXCEPT !["pf"] = "PFSchedRel"]
+               /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                               ipc_lock, page_table_lock, holds_sched, 
+                               holds_vma, holds_frame, holds_pt, holds_ipc, 
+                               holds_ptm, cpu_mode, pf_active, halted >>
+
+PFSchedRel == /\ pc["pf"] = "PFSchedRel"
+              /\ sched_lock' = "free"
+              /\ holds_sched' = [holds_sched EXCEPT !["pf"] = FALSE]
+              /\ pc' = [pc EXCEPT !["pf"] = "PFVmaAcq"]
+              /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                              page_table_lock, holds_vma, holds_frame, 
+                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
+
+PFVmaAcq == /\ pc["pf"] = "PFVmaAcq"
+            /\ vma_lock = "free"
+            /\ vma_lock' = "pf"
+            /\ holds_vma' = [holds_vma EXCEPT !["pf"] = TRUE]
+            /\ pc' = [pc EXCEPT !["pf"] = "PFVmaHeld"]
+            /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                            page_table_lock, holds_sched, holds_frame, 
+                            holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                            pf_active, halted >>
+
+PFVmaHeld == /\ pc["pf"] = "PFVmaHeld"
+             /\ TRUE
+             /\ pc' = [pc EXCEPT !["pf"] = "PFVmaRel"]
+             /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                             ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                             holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                             cpu_mode, pf_active, halted >>
+
+PFVmaRel == /\ pc["pf"] = "PFVmaRel"
             /\ vma_lock' = "free"
-            /\ pc' = [pc EXCEPT !["pf"] = "PFDemandPage"]
-            /\ UNCHANGED << sched_lock, frame_lock, page_table_lock, 
-                            main_holds_sched, main_holds_frame, main_holds_vma, 
-                            main_holds_pt, deadlocked >>
+            /\ holds_vma' = [holds_vma EXCEPT !["pf"] = FALSE]
+            /\ pc' = [pc EXCEPT !["pf"] = "PFVmaMatch"]
+            /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                            page_table_lock, holds_sched, holds_frame, 
+                            holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                            pf_active, halted >>
 
-PFDemandPage == /\ pc["pf"] = "PFDemandPage"
-                /\ IF main_holds_frame
-                      THEN /\ deadlocked' = TRUE
-                           /\ pc' = [pc EXCEPT !["pf"] = "PFDone"]
-                           /\ UNCHANGED frame_lock
-                      ELSE /\ frame_lock = "free"
-                           /\ frame_lock' = "pf"
-                           /\ pc' = [pc EXCEPT !["pf"] = "PFFrameGot"]
-                           /\ UNCHANGED deadlocked
-                /\ UNCHANGED << sched_lock, vma_lock, page_table_lock, 
-                                main_holds_sched, main_holds_frame, 
-                                main_holds_vma, main_holds_pt >>
+PFVmaMatch == /\ pc["pf"] = "PFVmaMatch"
+              /\ \/ /\ pc' = [pc EXCEPT !["pf"] = "PFFrameAcq"]
+                 \/ /\ pc' = [pc EXCEPT !["pf"] = "PFKill"]
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                              ipc_lock, page_table_lock, holds_sched, 
+                              holds_vma, holds_frame, holds_pt, holds_ipc, 
+                              holds_ptm, cpu_mode, pf_active, halted >>
 
-PFFrameGot == /\ pc["pf"] = "PFFrameGot"
-              /\ IF main_holds_pt
-                    THEN /\ deadlocked' = TRUE
-                         /\ frame_lock' = "free"
-                         /\ pc' = [pc EXCEPT !["pf"] = "PFDone"]
-                         /\ UNCHANGED page_table_lock
-                    ELSE /\ page_table_lock = "free"
-                         /\ page_table_lock' = "pf"
-                         /\ pc' = [pc EXCEPT !["pf"] = "PFMapDone"]
-                         /\ UNCHANGED << frame_lock, deadlocked >>
-              /\ UNCHANGED << sched_lock, vma_lock, main_holds_sched, 
-                              main_holds_frame, main_holds_vma, main_holds_pt >>
+PFFrameAcq == /\ pc["pf"] = "PFFrameAcq"
+              /\ frame_lock = "free"
+              /\ frame_lock' = "pf"
+              /\ holds_frame' = [holds_frame EXCEPT !["pf"] = TRUE]
+              /\ pc' = [pc EXCEPT !["pf"] = "PFFrameHeld"]
+              /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                              page_table_lock, holds_sched, holds_vma, 
+                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
 
-PFMapDone == /\ pc["pf"] = "PFMapDone"
-             /\ page_table_lock' = "free"
-             /\ frame_lock' = "free"
-             /\ pc' = [pc EXCEPT !["pf"] = "PFDone"]
-             /\ UNCHANGED << sched_lock, vma_lock, main_holds_sched, 
-                             main_holds_frame, main_holds_vma, main_holds_pt, 
-                             deadlocked >>
+PFFrameHeld == /\ pc["pf"] = "PFFrameHeld"
+               /\ TRUE
+               /\ pc' = [pc EXCEPT !["pf"] = "PFFrameRel"]
+               /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                               ipc_lock, page_table_lock, holds_sched, 
+                               holds_vma, holds_frame, holds_pt, holds_ipc, 
+                               holds_ptm, cpu_mode, pf_active, halted >>
 
-PFDone == /\ pc["pf"] = "PFDone"
-          /\ TRUE
+PFFrameRel == /\ pc["pf"] = "PFFrameRel"
+              /\ frame_lock' = "free"
+              /\ holds_frame' = [holds_frame EXCEPT !["pf"] = FALSE]
+              /\ pc' = [pc EXCEPT !["pf"] = "PFMapAcq"]
+              /\ UNCHANGED << sched_lock, vma_lock, pt_frame_lock, ipc_lock, 
+                              page_table_lock, holds_sched, holds_vma, 
+                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                              pf_active, halted >>
+
+PFMapAcq == /\ pc["pf"] = "PFMapAcq"
+            /\ pt_frame_lock = "free"
+            /\ pt_frame_lock' = "pf"
+            /\ holds_pt' = [holds_pt EXCEPT !["pf"] = TRUE]
+            /\ pc' = [pc EXCEPT !["pf"] = "PFMapHeld"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                            page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                            pf_active, halted >>
+
+PFMapHeld == /\ pc["pf"] = "PFMapHeld"
+             /\ TRUE
+             /\ pc' = [pc EXCEPT !["pf"] = "PFMapRel"]
+             /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                             ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                             holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                             cpu_mode, pf_active, halted >>
+
+PFMapRel == /\ pc["pf"] = "PFMapRel"
+            /\ pt_frame_lock' = "free"
+            /\ holds_pt' = [holds_pt EXCEPT !["pf"] = FALSE]
+            /\ pc' = [pc EXCEPT !["pf"] = "PFRecordAcq"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, ipc_lock, 
+                            page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_ipc, holds_ptm, cpu_mode, 
+                            pf_active, halted >>
+
+PFRecordAcq == /\ pc["pf"] = "PFRecordAcq"
+               /\ vma_lock = "free"
+               /\ vma_lock' = "pf"
+               /\ holds_vma' = [holds_vma EXCEPT !["pf"] = TRUE]
+               /\ pc' = [pc EXCEPT !["pf"] = "PFRecordHeld"]
+               /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_frame, 
+                               holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
+
+PFRecordHeld == /\ pc["pf"] = "PFRecordHeld"
+                /\ TRUE
+                /\ pc' = [pc EXCEPT !["pf"] = "PFRecordRel"]
+                /\ UNCHANGED << sched_lock, vma_lock, frame_lock, 
+                                pt_frame_lock, ipc_lock, page_table_lock, 
+                                holds_sched, holds_vma, holds_frame, holds_pt, 
+                                holds_ipc, holds_ptm, cpu_mode, pf_active, 
+                                halted >>
+
+PFRecordRel == /\ pc["pf"] = "PFRecordRel"
+               /\ vma_lock' = "free"
+               /\ holds_vma' = [holds_vma EXCEPT !["pf"] = FALSE]
+               /\ pc' = [pc EXCEPT !["pf"] = "PFIret"]
+               /\ UNCHANGED << sched_lock, frame_lock, pt_frame_lock, ipc_lock, 
+                               page_table_lock, holds_sched, holds_frame, 
+                               holds_pt, holds_ipc, holds_ptm, cpu_mode, 
+                               pf_active, halted >>
+
+PFIret == /\ pc["pf"] = "PFIret"
+          /\ pf_active' = "none"
           /\ pc' = [pc EXCEPT !["pf"] = "PFLoop"]
-          /\ UNCHANGED << sched_lock, frame_lock, vma_lock, page_table_lock, 
-                          main_holds_sched, main_holds_frame, main_holds_vma, 
-                          main_holds_pt, deadlocked >>
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                          holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                          cpu_mode, halted >>
 
-pagefault == PFLoop \/ PFSchedCheck \/ PFSchedGot \/ PFSchedRelease
-                \/ PFVmaCheck \/ PFVmaGot \/ PFDemandPage \/ PFFrameGot
-                \/ PFMapDone \/ PFDone
+PFKill == /\ pc["pf"] = "PFKill"
+          /\ pf_active' = "none"
+          /\ pc' = [pc EXCEPT !["pf"] = "PFLoop"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                          holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                          cpu_mode, halted >>
 
-Next == main \/ pagefault
+PFHalt == /\ pc["pf"] = "PFHalt"
+          /\ pc' = [pc EXCEPT !["pf"] = "HaltStep"]
+          /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                          ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                          holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                          cpu_mode, pf_active, halted >>
+
+HaltStep == /\ pc["pf"] = "HaltStep"
+            /\ TRUE
+            /\ pc' = [pc EXCEPT !["pf"] = "PFHalt"]
+            /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                            ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                            holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                            cpu_mode, pf_active, halted >>
+
+pagefault == PFLoop \/ PFFire \/ PFDebug \/ PFDebugRel \/ PFModeGate
+                \/ PFSchedAcq \/ PFSchedHeld \/ PFSchedRel \/ PFVmaAcq
+                \/ PFVmaHeld \/ PFVmaRel \/ PFVmaMatch \/ PFFrameAcq
+                \/ PFFrameHeld \/ PFFrameRel \/ PFMapAcq \/ PFMapHeld
+                \/ PFMapRel \/ PFRecordAcq \/ PFRecordHeld \/ PFRecordRel
+                \/ PFIret \/ PFKill \/ PFHalt \/ HaltStep
+
+Next == main \/ othercpu \/ pagefault
 
 Spec == /\ Init /\ [][Next]_vars
         /\ WF_vars(main)
+        /\ WF_vars(othercpu)
         /\ WF_vars(pagefault)
 
 \* END TRANSLATION
 
 (***************************************************************************
- * INVARIANTS (2026-12-30 triage)
+ * SPEC OF RECORD — SpecSF.
  *
- * The cfg was pcal.trans's empty template ("Add statements after
- * this line") — the arc-sweep's run checked NOTHING but the
- * deadlock: every invariant below was defined-but-unchecked, a
- * vacuous gap. These wire the model's own bookkeeping:
+ * TLC's first liveness run found the flicker-starvation lasso: the
+ * sibling can release-and-reacquire a spun lock forever, so the
+ * handler's action is only INTERMITTENTLY enabled — weak fairness
+ * (the PlusCal `fair process` default, WF_vars(pagefault)) does not
+ * exclude a behavior where the spinner never wins a re-test. Spin
+ * semantics — the handler keeps re-testing the lock until it wins —
+ * is STRONG fairness: []<>ENABLED => <> action. That is the second
+ * half of P2's consequence and an explicit model assumption about
+ * the interconnect/sibling arbitration (the kernel's comment claims
+ * "short leaf sections" guarantee release; the spinner winning a
+ * re-test is the fairness rider). WF remains sufficient for main
+ * and othercpu: every hold window the handler depends on ends in
+ * an UNCONDITIONAL step, which weak fairness does force.
+ *
+ * The generated Spec (WF for all three processes) stays untouched
+ * above; SpecSF is the derived spec the cfgs check.
+ ***************************************************************************)
+
+SpecSF == /\ Init /\ [][Next]_vars
+          /\ WF_vars(main)
+          /\ WF_vars(othercpu)
+          /\ SF_vars(pagefault)
+
+(***************************************************************************
+ * INVARIANTS AND PROPERTIES — the premises made checkable.
  ***************************************************************************)
 
 TypeOK ==
-    /\ sched_lock \in {"free", "main", "pf"}
-    /\ frame_lock \in {"free", "main", "pf"}
-    /\ vma_lock \in {"free", "main", "pf"}
-    /\ page_table_lock \in {"free", "main", "pf"}
-    /\ main_holds_sched \in BOOLEAN
-    /\ main_holds_frame \in BOOLEAN
-    /\ main_holds_vma \in BOOLEAN
-    /\ main_holds_pt \in BOOLEAN
-    /\ deadlocked \in BOOLEAN
+    /\ sched_lock \in LockHolders
+    /\ vma_lock \in LockHolders
+    /\ frame_lock \in LockHolders
+    /\ pt_frame_lock \in LockHolders
+    /\ ipc_lock \in {"free", "main", "othercpu"}
+    /\ page_table_lock \in {"free", "main", "othercpu"}
+    /\ cpu_mode \in {"user", "kernel"}
+    /\ pf_active \in {"none", "user", "kernel"}
+    /\ halted \in BOOLEAN
+    /\ \A c \in Ctx :
+          /\ holds_sched[c] \in BOOLEAN
+          /\ holds_vma[c] \in BOOLEAN
+          /\ holds_frame[c] \in BOOLEAN
+          /\ holds_pt[c] \in BOOLEAN
+          /\ holds_ipc[c] \in BOOLEAN
+          /\ holds_ptm[c] \in BOOLEAN
 
-\* main's holder flags track exactly main's lock ownership: every
-\* acquire/release updates the lock and its flag in the same step
-\* (MainSchedAcq/MainSchedRel etc.), and pf never writes the flags
-\* nor assigns "main" to any lock. A violation here would mean the
-\* model's lock bookkeeping drifted from its lock state — the
-\* substrate every deadlock conclusion in this spec rests on.
-LockHoldersConsistent ==
-    /\ (sched_lock = "main") <=> main_holds_sched
-    /\ (frame_lock = "main") <=> main_holds_frame
-    /\ (vma_lock = "main") <=> main_holds_vma
-    /\ (page_table_lock = "main") <=> main_holds_pt
+\* The per-context hold flags track exactly that context's lock
+\* ownership: every acquire/release updates the lock and its flag
+\* in the same step. A violation means the model's bookkeeping
+\* drifted from its lock state — the substrate every conclusion
+\* below rests on (the 2026-12-30 round's PFSchedGot leak was
+\* exactly this class of drift, in the OPP-4-era model).
+HoldersConsistent ==
+    \A c \in Ctx :
+        /\ (sched_lock = c) <=> holds_sched[c]
+        /\ (vma_lock = c) <=> holds_vma[c]
+        /\ (frame_lock = c) <=> holds_frame[c]
+        /\ (pt_frame_lock = c) <=> holds_pt[c]
+        /\ (ipc_lock = c) <=> holds_ipc[c]
+        /\ (page_table_lock = c) <=> holds_ptm[c]
 
-\* NoDeadlock (== ~deadlocked) is DELIBERATELY NOT wired: the
-\* deadlocked flag is this spec's DEMONSTRATION instrument — the
-\* modeled OPP-4-era hazard (page fault fires while main holds
-\* SCHEDULER/FRAME_ALLOCATOR/PAGE_TABLE; scheduler::current() used
-\* lock(), not try_lock) is REACHABLE BY DESIGN, so the invariant
-\* would be permanently red. The kernel-side disposition is recorded
-\* with the 2026-12-30 round; the current-kernel re-model (SYNTHOS-
-\* 078 spin semantics: current() spins, safe because the handler
-\* holds no lock and user-mode faults hold no kernel locks) is the
-\* follow-up round.
+\* P1's substrate: the kernel never returns to user mode holding a
+\* lock. When cpu_mode = "user" the frozen-able context owns nothing,
+\* so a user-mode fault's spins can only ever face cross-CPU holders
+\* (P2's bounded ones) — this is the premise that makes the
+\* SYNTHOS-078 spin sound on a single CPU.
+UserModeHoldsNoLocks ==
+    cpu_mode = "user"
+        => /\ holds_sched["main"] = FALSE
+           /\ holds_vma["main"] = FALSE
+           /\ holds_frame["main"] = FALSE
+           /\ holds_pt["main"] = FALSE
+           /\ holds_ipc["main"] = FALSE
+           /\ holds_ptm["main"] = FALSE
+
+\* P3: the handler enters every acquisition site holding no lock
+\* (all Rust guards drop at function return). A violation would be
+\* a handler-side leak — the class that could turn a cross-lock
+\* spin into a cycle.
+PfHoldsNothing ==
+    /\ holds_sched["pf"] = FALSE
+    /\ holds_vma["pf"] = FALSE
+    /\ holds_frame["pf"] = FALSE
+    /\ holds_pt["pf"] = FALSE
+    /\ holds_ipc["pf"] = FALSE
+    /\ holds_ptm["pf"] = FALSE
+
+PfAcquiresLockFree ==
+    pc["pf"] \in {"PFDebug", "PFSchedAcq", "PFVmaAcq",
+                  "PFFrameAcq", "PFMapAcq", "PFRecordAcq"}
+        => PfHoldsNothing
+
+\* The frozen-holder spin witness — THE hazard the premises exclude:
+\* the handler spinning on a lock held by the interrupted (frozen)
+\* context, which can never release it. The green cfg must satisfy
+\* NoFrozenHolderSpin; the negative cfgs must VIOLATE it (proving
+\* the check bites and the premises are load-bearing). The PFDebug
+\* disjunct carries DebugLog: with the diagnostic compiled out, that
+\* label is a pass-through no-op, not a spin.
+FrozenSpinHazard ==
+    \/ /\ pc["pf"] = "PFDebug"     /\ DebugLog /\ sched_lock = "main"
+    \/ /\ pc["pf"] = "PFSchedAcq"  /\ sched_lock = "main"
+    \/ /\ pc["pf"] = "PFVmaAcq"    /\ vma_lock = "main"
+    \/ /\ pc["pf"] = "PFFrameAcq"  /\ frame_lock = "main"
+    \/ /\ pc["pf"] = "PFMapAcq"    /\ pt_frame_lock = "main"
+    \/ /\ pc["pf"] = "PFRecordAcq" /\ vma_lock = "main"
+
+NoFrozenHolderSpin == ~FrozenSpinHazard
+
+\* P2's consequence, as a response property under the fair spec:
+\* every handler firing either returns to the interrupted context
+\* or halts the machine — a spin, once started, always terminates.
+\* (The halt disjunct absorbs the kernel-fault panic branch, which
+\* legitimately never returns.)
+PFTerminates ==
+    [] ( (pf_active # "none" /\ ~halted)
+             => <>(pf_active = "none" \/ halted) )
 
 =============================================================================

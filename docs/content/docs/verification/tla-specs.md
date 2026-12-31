@@ -41,7 +41,7 @@ There are over 50 TLA+ specification files defining 115+ properties across the v
 | `Memory_Paging_Safety.tla` | PageTableIsolation, MappingConsistency | Virtual memory paging safety at the page table level |
 | `PageTable.tla` | EntryConsistency, FlagCorrectness | Page table entry structure and flag manipulation |
 | `PageTableIsolation.tla` | CrossProcessIsolation, KernelMappingIntegrity | Per-process page table isolation and kernel mapping protection |
-| `PageFaultLocking.tla` | NoDeadlock, LockOrderConsistency | Lock ordering during page fault handling |
+| `PageFaultLocking.tla` | TypeOK, HoldersConsistent, UserModeHoldsNoLocks, PfAcquiresLockFree, NoFrozenHolderSpin, PFTerminates | SYNTHOS-078 page-fault spin safety: the from_user gate (P1), leaf sections (P2), and handler-holds-nothing (P3) premises, checked against the freeze semantics; negative cfgs witness each premise |
 | `SharedMemory.tla` | RegionConservation, RefcountNonNeg, DestroyRequiresZeroRefcount, HandleMonotonicity | Shared memory regions with reference counting and capability-based access |
 
 ### Security and Capabilities
