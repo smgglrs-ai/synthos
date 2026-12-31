@@ -43,11 +43,15 @@ jobs:
         with:
           toolchain: nightly-2026-12-21
 
-      - name: Install Kani
-        run: |
-          cargo install --locked kani-verifier@0.69.0
-          cargo kani setup
-
+      # INSTALL ORDER (the #7 round's second fix, 2027-01-01): the
+      # Install Kani step MUST come after the cache restore — the
+      # cache carries ~/.cargo/bin (a previous run's kani binary),
+      # and on the first run after a version bump the restore
+      # CLOBBERED the freshly-installed pin (found live: run
+      # 53055375839 installed 0.69.0 then swept under the cached
+      # 0.67.0 — "Kani Rust Verifier 0.67.0" in its own artifact).
+      # With install-after-cache the pin always wins; the job-end
+      # cache save persists it for subsequent runs.
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
         with:
@@ -58,6 +62,11 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier@0.69.0
+          cargo kani setup
 
       - name: Run Kani verification
         run: |
@@ -80,6 +89,19 @@ jobs:
 
       - name: Check verification results
         run: |
+          # FAIL-CLOSED VERSION ASSERTION (the #7 clobber fix): the
+          # first post-bump run swept under the cache-restored stale
+          # binary (its own artifact said "Kani Rust Verifier
+          # 0.67.0"). A stale-binary run must never pass silently —
+          # assert the pin, fail on anything else.
+          if grep -q "Kani Rust Verifier 0.67" kani-output.log; then
+            echo "❌ stale Kani binary ran (cache clobber class) — expected 0.69.0"
+            exit 1
+          fi
+          if ! grep -q "Kani Rust Verifier 0.69.0" kani-output.log; then
+            echo "❌ expected Kani Rust Verifier 0.69.0 not found in the sweep log"
+            exit 1
+          fi
           if grep -q "VERIFICATION:- FAILED" kani-output.log; then
             echo "❌ Kani verification failed"
             exit 1
@@ -121,11 +143,10 @@ jobs:
         with:
           toolchain: nightly-2026-12-21
 
-      - name: Install Kani
-        run: |
-          cargo install --locked kani-verifier@0.69.0
-          cargo kani setup
-
+      # INSTALL ORDER: install AFTER the cache restore (the #7
+      # clobber fix — see the kani-verification job's comment; the
+      # tier-0 job's cache carries the same stale-binary class and
+      # a catalyst-compiling push would have re-hit the MSRV wall).
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
         with:
@@ -136,6 +157,11 @@ jobs:
             ~/.cargo/git/db/
             target/
           key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install Kani
+        run: |
+          cargo install --locked kani-verifier@0.69.0
+          cargo kani setup
 
       # catalyst's build.rs panics without examples/hello*.elf, which
       # are generated (untracked) — same pre-step as build-test; the

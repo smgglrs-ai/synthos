@@ -30,9 +30,11 @@ fi
 
 INSTALLED_VERSION=$(cargo kani --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | head -1)
 if [ "$INSTALLED_VERSION" != "$EXPECTED_KANI_VERSION" ]; then
-    echo "Warning: Kani version mismatch — installed ${INSTALLED_VERSION}, expected ${EXPECTED_KANI_VERSION}"
-    echo "Install pinned version: cargo install kani-verifier@${EXPECTED_KANI_VERSION}"
-    echo "Proceeding anyway..."
+    # FAIL CLOSED (the #7 round, 2027-01-01): see scripts/run-kani.sh —
+    # a mismatched binary refuses the run instead of warning.
+    echo "Error: Kani version mismatch — installed ${INSTALLED_VERSION}, expected ${EXPECTED_KANI_VERSION} — refusing to run (fail closed)" >&2
+    echo "Install pinned version: cargo install kani-verifier@${EXPECTED_KANI_VERSION}" >&2
+    exit 1
 fi
 
 cd "$PROJECT_ROOT"

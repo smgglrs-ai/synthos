@@ -113,9 +113,14 @@ fi
 
 INSTALLED_VERSION=$(cargo kani --version 2>/dev/null | grep -oP '\d+\.\d+\.\d+' | head -1)
 if [ "$INSTALLED_VERSION" != "$EXPECTED_KANI_VERSION" ]; then
-    echo "Warning: Kani version mismatch — installed ${INSTALLED_VERSION}, expected ${EXPECTED_KANI_VERSION}"
-    echo "Install pinned version: cargo install kani-verifier@${EXPECTED_KANI_VERSION}"
-    echo "Proceeding anyway..."
+    # FAIL CLOSED (the #7 round, 2027-01-01): this used to warn and
+    # proceed — the exact path that let run 53055375839 sweep under a
+    # stale cache-restored 0.67 binary after the workflow had pinned
+    # 0.69 (that binary cannot compile catalyst: the MSRV wall this
+    # round fixes). A mismatched binary refuses the run.
+    echo "Error: Kani version mismatch — installed ${INSTALLED_VERSION}, expected ${EXPECTED_KANI_VERSION} — refusing to run (fail closed)" >&2
+    echo "Install pinned version: cargo install kani-verifier@${EXPECTED_KANI_VERSION}" >&2
+    exit 1
 fi
 
 # Backup workspace config
