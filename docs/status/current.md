@@ -6,6 +6,74 @@ on merge).
 
 ---
 
+**STATUS 2026-12-31 (main `41c1ba5` — THE #10 FIX ROUND: the debug-log
+spin bug the re-model found, executed; session = subagent of the master,
+repo-synthos leased; witness flipped red→green, standing verdicts
+reproduced; issue #10 closed with the before/after).**
+
+The pre-gate page-fault diagnostic no longer spins — the fix the
+PageFaultLocking model demanded, proven by the witness cfg's violation
+clearing.
+
+- **The fix**: interrupts.rs:607-642 (the `#[cfg(feature = "debug-log")]`
+  diagnostic) now reads `per_cpu::current_pid()` (GS:[32]) instead of
+  `scheduler::try_current()`. The old call SPINS on the SCHEDULER lock
+  and ran BEFORE the from_user gate, so premise P1 did not hold at that
+  site: a kernel fault interrupting a SCHEDULER holder spun against a
+  lock its frozen (IF=0) holder could never release — a silent hang
+  instead of the designed panic (interrupts.rs:745-751), debug-log builds
+  only. The per-CPU slot is per-CPU-owned state maintained at the single
+  switch-in funnel (perform_context_switch, scheduler.rs:2714); the
+  scheduler mutex protects the struct, not this CPU's slot, so a plain
+  read cannot face a frozen holder. `try_current()` is REMOVED (its
+  single caller was this site; the SYNTHOS-078 doc comment that
+  misnamed a spin "try" went with it). Release path untouched: the
+  post-gate spins and their P1/P2/P3 argument are unchanged.
+- **The model follows the code**: PageFaultLocking.tla's PFDebug/
+  PFDebugRel steps are lock-free no-ops now (PlusCal regenerated with
+  pcal.trans); FrozenSpinHazard's PFDebug disjunct went WITH the spin
+  (being at that label while the frozen holder owns SCHEDULER is safe —
+  pf needs no lock there); all shifted line citations re-anchored
+  (kernel + model + LOCK_ORDER.md). DebugLog stays the build selector
+  of record; the cfg-level switch now selects between lock-protocol-
+  identical builds — that identity IS the fix's semantic content.
+- **THE WITNESS FLIPPED**: PageFaultLocking-debug-negative.cfg
+  (Unguarded=FALSE, DebugLog=TRUE, INVARIANT NoFrozenHolderSpin —
+  constants and invariant UNTOUCHED) ran red pre-fix (VIOLATED at
+  PFDebug, 431/232 states, 130 queued, depth 6 — the #9 record) and now
+  runs GREEN: "Model checking completed. No error has been found."
+  5,930 generated / 2,233 distinct / 0 queued / depth 29 — IDENTICAL
+  counts to the release-path green cfg: with the diagnostic lock-free,
+  the debug-log build explores the same lock-protocol state space as
+  the release build. The cfg is now the standing regression tripwire
+  for the debug path (re-adding a lock there reddens it at that site).
+- **Standing verdicts reproduced (both TLC builds in play — the laptop
+  2026.11.06 jar and the CI-pinned v1.8.0-tag asset, which upstream
+  re-cut today: rev 52a6ba2 → 7695719, drift recorded)**: green cfg
+  No-error 5,930/2,233/29 with PFTerminates proven (bit-identical to
+  the #9 record); Unguarded negative control STILL VIOLATES
+  NoFrozenHolderSpin at PFSchedAcq (8-state trace: frozen main holding
+  SCHEDULER, pf_active="kernel" — the same witness state as the #9
+  battery; search-depth/at-detection stats drift with exploration
+  order, the violation site and shape do not). P1 is load-bearing; the
+  check bites. Logs: target/tla-battery/pfl-010/.
+- **Rust gates**: `cargo build --workspace` green; the changed surface
+  builds (`cargo build -p catalyst --features debug-log`); host unit
+  tests green (50 catalyst tests, all crates pass); fmt-all 96 roots
+  clean; clippy -D warnings clean. No numerics touched — a pure
+  locking-surface fix.
+- **Docs**: LOCK_ORDER.md's defect row → FIXED row (with the flip
+  witness), the try_current historical note closed out, the P2
+  citation re-anchored to the surviving claim, tla-specs.md's
+  PageFaultLocking row carries the flip; zola build green (30 pages,
+  0 orphan). CI at the new tip: fmt/clippy/unit-tests/verification-
+  debt/build-test green, tier-0 changed-file harnesses green (the
+  scheduler.rs harnesses ran against the deletion); the standing Kani
+  34-F and TLA IPCProtocol-6h classes unchanged (recorded standing,
+  not caused by this diff).
+
+---
+
 **STATUS 2026-12-31 (main `79999f6` — THE PAGEFAULTLOCKING RE-MODEL ROUND:
 issue #9 executed under the owner's 2026-12-31 ruling KERNEL IS TRUTH;
 session = subagent of the master, repo-synthos leased, round commits
