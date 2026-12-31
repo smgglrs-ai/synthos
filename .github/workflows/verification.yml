@@ -43,15 +43,17 @@ jobs:
         with:
           toolchain: nightly-2026-12-21
 
-      # INSTALL ORDER (the #7 round's second fix, 2027-01-01): the
-      # Install Kani step MUST come after the cache restore — the
-      # cache carries ~/.cargo/bin (a previous run's kani binary),
-      # and on the first run after a version bump the restore
-      # CLOBBERED the freshly-installed pin (found live: run
-      # 53055375839 installed 0.69.0 then swept under the cached
-      # 0.67.0 — "Kani Rust Verifier 0.67.0" in its own artifact).
-      # With install-after-cache the pin always wins; the job-end
-      # cache save persists it for subsequent runs.
+      # CACHE KEY (the #7 round's clobber fix, v2): the key carries
+      # the Kani pin. The cache holds ~/.cargo/bin — a key keyed on
+      # Cargo.lock alone let the first post-bump run restore the
+      # previous Kani binary over the new pin (run 53055375839
+      # swept under the cached 0.67.0), and the reorder alone made
+      # cargo install fail closed on "binary already exists" (run
+      # 53058403047, exit 101) — the honest error. With the pin in
+      # the key: a bump is always a clean miss; the same-version
+      # install takes the warm skip path; a forgotten key bump on a
+      # future version change fails LOUDLY (the 101) instead of
+      # silently sweeping under the wrong binary.
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
         with:
@@ -61,7 +63,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-kani-0.69.0-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install Kani
         run: |
@@ -143,10 +145,12 @@ jobs:
         with:
           toolchain: nightly-2026-12-21
 
-      # INSTALL ORDER: install AFTER the cache restore (the #7
-      # clobber fix — see the kani-verification job's comment; the
-      # tier-0 job's cache carries the same stale-binary class and
-      # a catalyst-compiling push would have re-hit the MSRV wall).
+      # CACHE KEY + INSTALL ORDER (the #7 clobber fix, v2 — see the
+      # kani-verification job's comment): the pin rides the cache
+      # key (a bump = a clean miss, never a stale-binary restore),
+      # and the install runs after the restore so the pin wins
+      # whenever both exist. A same-version restore takes the warm
+      # skip path; a mismatch fails loudly (cargo install exit 101).
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
         with:
@@ -156,7 +160,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-kani-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-kani-0.69.0-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Install Kani
         run: |
