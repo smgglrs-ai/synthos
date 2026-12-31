@@ -606,9 +606,26 @@ extern "x86-interrupt" fn page_fault_handler(
 
     #[cfg(feature = "debug-log")]
     {
-        let cur = crate::scheduler::try_current()
-            .map(|p| p.as_u64())
-            .unwrap_or(0);
+        // #10 (the PageFaultLocking.tla re-model round): this
+        // diagnostic runs BEFORE the from_user gate, so it enjoys
+        // none of the handler's spin-safety premises — P1 (a
+        // user-mode fault interrupts a context that holds no kernel
+        // locks) says nothing about the KERNEL contexts that reach
+        // this line. It used to call try_current(), which SPINS on
+        // the scheduler lock (SYNTHOS-078): a kernel fault
+        // interrupting a SCHEDULER holder then spun against a lock
+        // its frozen (IF=0) holder could never release — a silent
+        // hang instead of the designed kernel-fault panic below.
+        // The per-CPU current slot (GS:[32]) answers the same
+        // question — whose context is this CPU in? — with NO lock:
+        // it is per-CPU-owned state, maintained at the single
+        // switch-in funnel (perform_context_switch,
+        // scheduler.rs:2714); the scheduler mutex protects the
+        // struct, not this CPU's slot. 0 = kernel/boot (the slot
+        // also survives into the idle loop — a diagnostic label,
+        // exact enough for a log line whose kernel-fault path
+        // panics anyway).
+        let cur = crate::per_cpu::current_pid();
         let cr3: u64;
         unsafe {
             core::arch::asm!("mov {}, cr3", out(reg) cr3);
@@ -632,12 +649,18 @@ extern "x86-interrupt" fn page_fault_handler(
     let from_user = (cs & 3) == 3;
 
     if from_user {
-        // Spin rather than give up (SYNTHOS-078): try_current()'s try_lock
-        // returned None when another CPU held the scheduler lock (timer
-        // tick, yield, schedule), making a user fault fall through to the
-        // kernel-fault panic below and killing the whole system. current()
-        // spins; that is safe here because the handler holds no lock yet
-        // and scheduler critical sections are short leaf sections.
+        // Spin rather than give up (SYNTHOS-078): the pre-078
+        // try_lock returned None when another CPU held the scheduler
+        // lock (timer tick, yield, schedule), making a user fault
+        // fall through to the kernel-fault panic below and killing
+        // the whole system. current() spins; that is safe here —
+        // AFTER the from_user gate — because a user-mode fault
+        // interrupts a context that holds no kernel locks (P1), the
+        // handler holds no lock yet, and scheduler critical
+        // sections are short leaf sections. The gate is
+        // load-bearing: NoFrozenHolderSpin (PageFaultLocking.tla)
+        // is violated without it, and issue #10 was exactly one
+        // spin placed before it.
         if let Some(pid) = crate::scheduler::current() {
             // Check if a VMA covers the faulting address (demand paging)
             let vma_found = crate::vma::find_vma(pid, fault_addr);

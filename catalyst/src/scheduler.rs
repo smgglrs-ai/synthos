@@ -1750,17 +1750,6 @@ pub fn current() -> Option<ProcessId> {
     cell().scheduler.lock().current()
 }
 
-/// Get current running process without blocking.
-/// Returns None if no process is running on this CPU.
-///
-/// Note: this SPINS on the scheduler lock (formerly try_lock — a failed
-/// try in the page fault handler was fatal, see SYNTHOS-078). Safe from
-/// interrupt context: handler paths call it before acquiring any other
-/// lock, and scheduler critical sections never block.
-pub fn try_current() -> Option<ProcessId> {
-    cell().scheduler.lock().current()
-}
-
 /// Get remaining quantum
 pub fn quantum_remaining() -> TimeQuantum {
     cell().scheduler.lock().quantum_remaining()

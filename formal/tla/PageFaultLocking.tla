@@ -12,54 +12,58 @@
 (* user-mode fault branch, at tip b05f6df:                                *)
 (*                                                                        *)
 (*   isr_enter (605)                       no lock (depth counter)        *)
-(*   [debug-log] try_current (607-621)     SPIN on SCHEDULER — runs      *)
-(*                                         BEFORE the from_user gate     *)
-(*   from_user = (cs & 3) == 3 (630-632)   the gate this spec's P1       *)
+(*   [debug-log] per_cpu::current_pid      NO lock (GS:[32] per-CPU read  *)
+(*   (607-642)                             — FIXED by #10; pre-#10 this   *)
+(*                                         site SPIN on SCHEDULER, before*)
+(*                                         the from_user gate)           *)
+(*   from_user = (cs & 3) == 3 (647-649)   the gate this spec's P1       *)
 (*                                         premise is named after        *)
-(*   scheduler::current() (641)            SPIN (scheduler.rs:1749-1752:  *)
+(*   scheduler::current() (664)            SPIN (scheduler.rs:1749-1751:  *)
 (*                                         cell().scheduler.lock())      *)
-(*   vma::find_vma (643)                   SPIN (vma.rs:186 .lock())     *)
-(*   vma_type match (645-651)              Stack|Anonymous -> demand;    *)
+(*   vma::find_vma (666)                   SPIN (vma.rs:186 .lock())     *)
+(*   vma_type match (668-674)              Stack|Anonymous -> demand;    *)
 (*                                         everything else -> kill tail  *)
-(*   demand_page (735):                                                     *)
-(*     translate_current_cr3 (747)         NO lock (paging.rs:703 CR3    *)
+(*   demand_page (758):                                                     *)
+(*     translate_current_cr3 (770)         NO lock (paging.rs:703 CR3    *)
 (*                                         walk)                         *)
-(*     memory::allocate_frame (754)        SPIN (memory.rs:356-357       *)
+(*     memory::allocate_frame (777)        SPIN (memory.rs:356-357       *)
 (*                                         .lock(); guard dropped at     *)
 (*                                         return — sequential w.r.t.    *)
 (*                                         the map, not nested)          *)
 (*     paging::map_page_current_cr3        NO PAGE_TABLE mutex (the      *)
-(*                                         (773)                          function at paging.rs:717 walks  *)
+(*                                         (796)                          function at paging.rs:717 walks  *)
 (*                                         the active CR3; the only lock *)
 (*                                         inside is PT_FRAME_ALLOCATOR  *)
 (*                                         via CatalystFrameAllocator    *)
 (*                                         (paging.rs:1052-1058 ->       *)
 (*                                         memory.rs:901-906 .lock()))   *)
-(*     vma::record_mapped_page (786)       SPIN (vma.rs:209 .lock())     *)
-(*   success: isr_exit + IRET (647-649)    unfreezes the interrupted     *)
+(*     vma::record_mapped_page (809)       SPIN (vma.rs:209 .lock())     *)
+(*   success: isr_exit + IRET (670-672)    unfreezes the interrupted     *)
 (*                                         context                       *)
 (*   no-VMA / demand failure: kill tail    COARSENED — see below         *)
-(*   (653-717)                                                               *)
-(*   kernel-mode fault: panic (722-728)    absorbing halt                 *)
+(*   (676-740)                                                               *)
+(*   kernel-mode fault: panic (745-751)    absorbing halt                 *)
 (*                                                                        *)
 (* THE SAFETY PREMISES — the code's recorded argument, made explicit as  *)
 (* model assumptions, each checkable:                                     *)
 (*                                                                        *)
 (*   P1 (the from_user gate): a user-mode fault (CS.RPL=3) interrupts    *)
 (*      user-mode context, which holds no kernel locks. interrupts.rs:   *)
-(*      635-640: "safe here because the handler holds no lock yet and    *)
-(*      scheduler critical sections are short leaf sections". On this   *)
-(*      CPU the spun locks are necessarily free; cross-CPU holders are   *)
+(*      652-663: "safe here — AFTER the from_user gate — because a      *)
+(*      user-mode fault interrupts a context that holds no kernel locks  *)
+(*      (P1), the handler holds no lock yet, and scheduler critical     *)
+(*      sections are short leaf sections". On this CPU the spun locks    *)
+(*      are necessarily free; cross-CPU holders are                      *)
 (*      excluded by P2. CHECKED: UserModeHoldsNoLocks (the kernel never  *)
-(*      irets to user holding a lock).                                   *)
+(*      irets to user holding a lock).                                    *)
 (*                                                                        *)
 (*   P2 (leaf sections): every lock the handler spins on is held only    *)
 (*      across short, non-blocking critical sections — a sibling CPU's   *)
 (*      holder always releases (vma.rs:171-177: "short, non-blocking     *)
-(*      critical sections"; scheduler.rs:1764-1765: "scheduler critical  *)
-(*      sections never block"). MODELED: the othercpu process runs only  *)
-(*      the nesting shapes of LOCK_ORDER.md's map and never blocks while *)
-(*      holding any lock the handler spins on. CONSEQUENCE: every spin  *)
+(*      critical sections"; interrupts.rs:652-663: "scheduler critical   *)
+(*      sections are short leaf sections"). MODELED: the othercpu runs    *)
+(*      only the nesting shapes of LOCK_ORDER.md's map and never blocks   *)
+(*      while holding any lock the handler spins on. CONSEQUENCE: every  *)
 (*      terminates — CHECKED as the response property PFTerminates,      *)
 (*      under SpecSF: the release follows from the leaf-section premise  *)
 (*      (WF suffices — every hold window ends in an unconditional step), *)
@@ -69,8 +73,8 @@
 (*   P3 (handler holds nothing across acquisitions): each spin site is   *)
 (*      entered holding no lock — all Rust guards drop at function       *)
 (*      return, so SCHEDULER is released before find_vma runs, FRAME_    *)
-(*      ALLOCATOR before map_page_current_cr3, etc. (interrupts.rs:637-  *)
-(*      640 "the handler holds no lock yet"; vma.rs:176-177 "holds no    *)
+(*      ALLOCATOR before map_page_current_cr3, etc. (interrupts.rs:652-  *)
+(*      663 "the handler holds no lock yet"; vma.rs:176-177 "holds no    *)
 (*      other lock while acquiring this one"). CHECKED:                  *)
 (*      PfAcquiresLockFree.                                               *)
 (*                                                                        *)
@@ -90,16 +94,21 @@
 (*   NoFrozenHolderSpin (the frozen-holder spin witness): P1 is          *)
 (*   load-bearing. PageFaultLocking-negative.cfg.                         *)
 (*                                                                        *)
-(*   DebugLog = TRUE   — the debug-log diagnostic (interrupts.rs:607-621)*)
-(*   is compiled in. It spins on try_current() BEFORE the from_user      *)
-(*   gate, so a kernel fault interrupting a SCHEDULER holder hangs the   *)
-(*   machine instead of reaching the panic — P1 does not hold at that    *)
-(*   site. A REAL code finding, not a premise deletion.                  *)
-(*   PageFaultLocking-debug-negative.cfg.                                 *)
+(*   DebugLog = TRUE   — the debug-log diagnostic (interrupts.rs:607-642)*)
+(*   is compiled in. FIXED (#10): it reads the per-CPU current slot      *)
+(*   (per_cpu::current_pid, GS:[32]) LOCK-FREE. The pre-#10 diagnostic   *)
+(*   spun on the scheduler lock BEFORE the from_user gate — P1 does not  *)
+(*   hold there — so a kernel fault interrupting a SCHEDULER holder      *)
+(*   hung the machine instead of reaching the designed panic. A REAL     *)
+(*   code finding (not a premise deletion):                              *)
+(*   PageFaultLocking-debug-negative.cfg witnessed the NoFrozenHolderSpin*)
+(*   violation at PFDebug (depth 6) and now runs green — the flip at     *)
+(*   that site is the fix's proof, and the cfg is the standing           *)
+(*   regression tripwire for the debug path.                             *)
 (*                                                                        *)
 (* COARSENING / ABSTRACTION (recorded, each with its code citation):     *)
 (*                                                                        *)
-(*   - The kill tail (interrupts.rs:653-717: four unregister_* leaf      *)
+(*   - The kill tail (interrupts.rs:676-740: four unregister_* leaf      *)
 (*     calls, then the multi-CPU idle-stack pivot, then sys_exit_tail —  *)
 (*     syscall/handler.rs:528-580) is one atomic step. Its lock sites    *)
 (*     are sequential leaf acquisitions from a lock-free state plus one  *)
@@ -118,7 +127,7 @@
 (*   - The sibling CPU's own interrupt paths are out of scope:           *)
 (*     othercpu is a lock-holding adversary only (its pf/timer would     *)
 (*     mirror this CPU's). The timer on THIS CPU is out of scope:        *)
-(*     timer_interrupt (scheduler.rs:2483-2512) is a real try_lock with  *)
+(*     timer_interrupt (scheduler.rs:2472-2501) is a real try_lock with  *)
 (*     PENDING_TICKS deferral (OPP-2/OPP-4), and try_drain_irq_wakeups   *)
 (*     (scheduler.rs:1716-1721) likewise try_locks — neither spins.      *)
 (*   - Allocation success/failure, page contents, and address arithmetic *)
@@ -140,8 +149,10 @@ EXTENDS Naturals, TLC
 CONSTANTS
     Unguarded,  \* SYNTHOS-087 negative control: TRUE deletes the from_user
                 \* gate — the spin path runs against kernel contexts too.
-    DebugLog    \* TRUE compiles in the debug-log diagnostic spin
-                \* (interrupts.rs:607-621) that runs BEFORE the gate.
+    DebugLog    \* TRUE compiles in the debug-log diagnostic
+                \* (interrupts.rs:607-642) that runs BEFORE the gate;
+                \* #10 made it lock-free (per_cpu::current_pid,
+                \* GS:[32]) — a no-op in the lock protocol now.
 
 Ctx == {"main", "othercpu", "pf"}
 LockHolders == Ctx \cup {"free"}
@@ -354,29 +365,39 @@ begin
 PFLoop:
     while TRUE do
         \* The fault fires: freezes the current context; from_user is
-        \* its identity (interrupts.rs:630-632). The await models
+        \* its identity (interrupts.rs:647-649). The await models
         \* IF=0-in-handler: no nested faults on this CPU.
         PFFire:
             await pf_active = "none";
             pf_active := cpu_mode;
-        \* interrupts.rs:607-621 — the debug-log diagnostic. try_current()
-        \* SPINS (scheduler.rs:1760-1766; the try_lock era ended with
-        \* SYNTHOS-078) and this site is BEFORE the from_user gate.
+        \* interrupts.rs:607-642 — the debug-log diagnostic, LOCK-FREE
+        \* since #10: it reads the per-CPU current slot
+        \* (per_cpu::current_pid, GS:[32]; maintained at the single
+        \* switch-in funnel perform_context_switch, scheduler.rs:2714)
+        \* instead of spinning on the scheduler lock — the lock
+        \* protects the struct, not this CPU's slot, so a plain read
+        \* cannot face a frozen holder. PRE-#10 this site spun on
+        \* try_current() BEFORE the from_user gate; the
+        \* PageFaultLocking-debug-negative.cfg witness VIOLATED
+        \* NoFrozenHolderSpin here (depth 6) and now runs green —
+        \* the violation clearing at THIS site is the fix's proof.
+        \* The steps remain (the diagnostic is compiled in and runs
+        \* under DebugLog=TRUE) but touch no lock: both builds are
+        \* lock-protocol-identical now, which IS the fix's semantic
+        \* content. If a future change makes the pre-gate
+        \* diagnostic take a lock again, re-model the acquisition
+        \* here and re-add the PFDebug disjunct to FrozenSpinHazard
+        \* — the witness cfg reddens at this site again.
         PFDebug:
             if DebugLog then
-                await sched_lock = "free";
-                sched_lock := "pf";
-                holds_sched["pf"] := TRUE;
+                skip;
             end if;
         PFDebugRel:
-            \* try_current's guard drops at return — the held window is
-            \* one state, like every other site below.
             if DebugLog then
-                sched_lock := "free";
-                holds_sched["pf"] := FALSE;
+                skip;
             end if;
-        \* interrupts.rs:634 — the gate. kernel-mode fault: panic
-        \* (absorbing halt, interrupts.rs:722-728). Unguarded deletes
+        \* interrupts.rs:651 — the gate. kernel-mode fault: panic
+        \* (absorbing halt, interrupts.rs:745-751). Unguarded deletes
         \* the gate and runs the spin path against kernel contexts.
         PFModeGate:
             if pf_active # "user" then
@@ -387,7 +408,7 @@ PFLoop:
                     goto PFHalt;
                 end if;
             end if;
-        \* interrupts.rs:641 — scheduler::current() spins.
+        \* interrupts.rs:664 — scheduler::current() spins.
         PFSchedAcq:
             await sched_lock = "free";
             sched_lock := "pf";
@@ -397,7 +418,7 @@ PFLoop:
         PFSchedRel:
             sched_lock := "free";
             holds_sched["pf"] := FALSE;
-        \* interrupts.rs:643 / vma.rs:186 — find_vma spins.
+        \* interrupts.rs:666 / vma.rs:186 — find_vma spins.
         PFVmaAcq:
             await vma_lock = "free";
             vma_lock := "pf";
@@ -407,12 +428,12 @@ PFLoop:
         PFVmaRel:
             vma_lock := "free";
             holds_vma["pf"] := FALSE;
-        \* interrupts.rs:645-651 — the vma_type match: Stack|Anonymous
+        \* interrupts.rs:668-674 — the vma_type match: Stack|Anonymous
         \* demand-pages; no VMA or another type takes the kill tail.
         PFVmaMatch:
             either
                 PFFrameAcq:
-                    \* interrupts.rs:754 / memory.rs:356 — allocate_frame
+                    \* interrupts.rs:777 / memory.rs:356 — allocate_frame
                     \* spins; the guard drops at return (sequential
                     \* w.r.t. the map — NOT nested).
                     await frame_lock = "free";
@@ -424,7 +445,7 @@ PFLoop:
                     frame_lock := "free";
                     holds_frame["pf"] := FALSE;
                 PFMapAcq:
-                    \* interrupts.rs:773 -> CatalystFrameAllocator ->
+                    \* interrupts.rs:796 -> CatalystFrameAllocator ->
                     \* memory.rs:901 allocate_pt_frame spins. The only
                     \* lock inside map_page_current_cr3 — the PAGE_TABLE
                     \* mutex is never taken on this path (paging.rs:717
@@ -438,7 +459,7 @@ PFLoop:
                     pt_frame_lock := "free";
                     holds_pt["pf"] := FALSE;
                 PFRecordAcq:
-                    \* interrupts.rs:786 / vma.rs:209 — record_mapped_page
+                    \* interrupts.rs:809 / vma.rs:209 — record_mapped_page
                     \* spins (second VMA_TABLE acquisition).
                     await vma_lock = "free";
                     vma_lock := "pf";
@@ -449,21 +470,21 @@ PFLoop:
                     vma_lock := "free";
                     holds_vma["pf"] := FALSE;
                 PFIret:
-                    \* interrupts.rs:647-649 — isr_exit + IRET: unfreeze.
+                    \* interrupts.rs:670-672 — isr_exit + IRET: unfreeze.
                     \* (demand_page failure exits coarsened here too —
                     \* they reach the kill tail lock-free, same as
                     \* PFKill below.)
                     pf_active := "none";
             or
                 PFKill:
-                    \* The kill tail (coarsened): interrupts.rs:653-717.
+                    \* The kill tail (coarsened): interrupts.rs:676-740.
                     \* Never returns in the code (context switch); the
                     \* model resumes main's loop as the fresh context.
                     pf_active := "none";
             end either;
     end while;
 PFHalt:
-    \* The kernel-fault panic (interrupts.rs:728) — absorbing stutter.
+    \* The kernel-fault panic (interrupts.rs:751) — absorbing stutter.
     while TRUE do
         HaltStep:
             skip;
@@ -868,27 +889,23 @@ PFFire == /\ pc["pf"] = "PFFire"
 
 PFDebug == /\ pc["pf"] = "PFDebug"
            /\ IF DebugLog
-                 THEN /\ sched_lock = "free"
-                      /\ sched_lock' = "pf"
-                      /\ holds_sched' = [holds_sched EXCEPT !["pf"] = TRUE]
+                 THEN /\ TRUE
                  ELSE /\ TRUE
-                      /\ UNCHANGED << sched_lock, holds_sched >>
            /\ pc' = [pc EXCEPT !["pf"] = "PFDebugRel"]
-           /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
-                           page_table_lock, holds_vma, holds_frame, holds_pt, 
-                           holds_ipc, holds_ptm, cpu_mode, pf_active, halted >>
+           /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                           ipc_lock, page_table_lock, holds_sched, holds_vma, 
+                           holds_frame, holds_pt, holds_ipc, holds_ptm, 
+                           cpu_mode, pf_active, halted >>
 
 PFDebugRel == /\ pc["pf"] = "PFDebugRel"
               /\ IF DebugLog
-                    THEN /\ sched_lock' = "free"
-                         /\ holds_sched' = [holds_sched EXCEPT !["pf"] = FALSE]
+                    THEN /\ TRUE
                     ELSE /\ TRUE
-                         /\ UNCHANGED << sched_lock, holds_sched >>
               /\ pc' = [pc EXCEPT !["pf"] = "PFModeGate"]
-              /\ UNCHANGED << vma_lock, frame_lock, pt_frame_lock, ipc_lock, 
-                              page_table_lock, holds_vma, holds_frame, 
-                              holds_pt, holds_ipc, holds_ptm, cpu_mode, 
-                              pf_active, halted >>
+              /\ UNCHANGED << sched_lock, vma_lock, frame_lock, pt_frame_lock, 
+                              ipc_lock, page_table_lock, holds_sched, 
+                              holds_vma, holds_frame, holds_pt, holds_ipc, 
+                              holds_ptm, cpu_mode, pf_active, halted >>
 
 PFModeGate == /\ pc["pf"] = "PFModeGate"
               /\ IF pf_active # "user"
@@ -1184,6 +1201,9 @@ PfHoldsNothing ==
     /\ holds_ipc["pf"] = FALSE
     /\ holds_ptm["pf"] = FALSE
 
+\* PFDebug stays in the acquisition-site set post-#10: the
+\* diagnostic is lock-free, so the property holds there trivially —
+\* and the site stays under P3's eye if it ever acquires again.
 PfAcquiresLockFree ==
     pc["pf"] \in {"PFDebug", "PFSchedAcq", "PFVmaAcq",
                   "PFFrameAcq", "PFMapAcq", "PFRecordAcq"}
@@ -1192,12 +1212,18 @@ PfAcquiresLockFree ==
 \* The frozen-holder spin witness — THE hazard the premises exclude:
 \* the handler spinning on a lock held by the interrupted (frozen)
 \* context, which can never release it. The green cfg must satisfy
-\* NoFrozenHolderSpin; the negative cfgs must VIOLATE it (proving
+\* NoFrozenHolderSpin; the negative cfg must VIOLATE it (proving
 \* the check bites and the premises are load-bearing). The PFDebug
-\* disjunct carries DebugLog: with the diagnostic compiled out, that
-\* label is a pass-through no-op, not a spin.
+\* disjunct is GONE WITH THE FIX (#10): the pre-gate diagnostic is
+\* a lock-free per-CPU read now, so being at that label while the
+\* frozen holder owns SCHEDULER is SAFE — pf needs no lock there,
+\* and both build modes are lock-protocol-identical. The Unguarded
+\* negative control still violates at PFSchedAcq: the check bites,
+\* P1 is load-bearing. If a future change re-adds a lock to the
+\* pre-gate diagnostic, re-model the spin at PFDebug and put this
+\* disjunct back (with its DebugLog conjunct) — the debug-negative
+\* cfg, now the fix's flip witness, reddens at that site again.
 FrozenSpinHazard ==
-    \/ /\ pc["pf"] = "PFDebug"     /\ DebugLog /\ sched_lock = "main"
     \/ /\ pc["pf"] = "PFSchedAcq"  /\ sched_lock = "main"
     \/ /\ pc["pf"] = "PFVmaAcq"    /\ vma_lock = "main"
     \/ /\ pc["pf"] = "PFFrameAcq"  /\ frame_lock = "main"
