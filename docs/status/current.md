@@ -6,6 +6,87 @@ on merge).
 
 ---
 
+**STATUS 2026-12-31 (main `79999f6` — THE PAGEFAULTLOCKING RE-MODEL ROUND:
+issue #9 executed under the owner's 2026-12-31 ruling KERNEL IS TRUTH;
+session = subagent of the master, repo-synthos leased, round commits
+`79999f6` + the record commit; kernel-fix follow-up filed as synthos#10).**
+
+The spec now models the SYNTHOS-078 kernel, and the proof decided.
+
+- **The re-model (`79999f6`)**: the old PageFaultLocking.tla modeled the
+  OPP-4-era protocol (try_current() try_lock, skip-on-contention, the
+  sticky `deadlocked` flag) while the kernel spins — interrupts.rs:641
+  `scheduler::current()`, vma.rs:186 `find_vma` `.lock()`. The new PlusCal
+  (regenerated with pcal.trans) models the code, with line citations at
+  every site: the FREEZE (the handler runs IF=0 on IST1, so the
+  interrupted context cannot take steps — PFFire captures the interrupted
+  identity in pf_active, every main action is freeze-guarded; the old
+  model's free interleaving masked exactly the self-deadlock hazard a
+  spinning handler re-introduces), the full user-fault chain (debug
+  diagnostic → gate → current() → find_vma → allocate_frame →
+  CatalystFrameAllocator→allocate_pt_frame → record_mapped_page →
+  IRET/kill/panic), and the code's recorded safety argument as explicit
+  premises: P1 the from_user gate (CHECKED: UserModeHoldsNoLocks), P2
+  leaf sections (CHECKED: PFTerminates), P3 handler-holds-nothing
+  (CHECKED: PfAcquiresLockFree).
+- **Two model bugs the harness caught before anything landed** (the
+  negative-control discipline working as designed): (a) the witness
+  invariant's PFDebug disjunct needed its DebugLog conjunct — with the
+  diagnostic compiled out that label is a pass-through no-op, not a spin;
+  (b) TLC's first liveness run found the FLICKER-STARVATION LASSO: a
+  sibling CPU release-and-reacquiring a spun lock forever keeps the
+  handler's action only intermittently enabled, which weak fairness
+  (PlusCal's `fair process` default) does NOT exclude — spin semantics
+  ("keeps re-testing until it wins") is STRONG fairness. SpecSF (WF for
+  main/othercpu, SF for the handler) is the derived spec of record; the
+  fair-arbitration assumption is now explicit alongside P2.
+- **THE PROOF'S ANSWER**: PageFaultLocking.cfg (the audited kernel,
+  Unguarded=FALSE, DebugLog=FALSE) — "Model checking completed. No error
+  has been found." **5,930 generated / 2,233 distinct / 0 left on queue,
+  depth 29; no structural deadlock; PFTerminates PROVEN. THE RELEASE
+  PATH STANDS**, within P1+P2+P3+fair-spin. Verified on BOTH TLC builds
+  in play (the CI-pinned v1.8.0-tag jar 2026.12.27 rev 52a6ba2 and the
+  laptop's 2026.11.06 rev c058b21 — identical verdict and counts;
+  logs in target/tla-battery/pfl-078/).
+- **The real finding (synthos#10)**: PageFaultLocking-debug-negative.cfg
+  (DebugLog=TRUE) VIOLATES NoFrozenHolderSpin at PFDebug — the debug-log
+  diagnostic (interrupts.rs:607-621) spins on try_current() BEFORE the
+  from_user gate, so a kernel fault interrupting a SCHEDULER holder
+  HANGS the machine instead of reaching the designed panic (P1 does not
+  hold at that site; release/default builds unaffected). Premise
+  bisected, trace recorded, kernel fix filed as synthos#10 (candidate:
+  read the per-CPU current slot lock-free — the lock protects the
+  struct, not this CPU's slot).
+- **Non-vacuity proven**: PageFaultLocking-negative.cfg (Unguarded=TRUE,
+  the SYNTHOS-087 premise-deletion idiom) VIOLATES NoFrozenHolderSpin
+  (frozen main holding SCHEDULER, pf spinning at PFSchedAcq, depth 10) —
+  P1 is load-bearing and the green verdict is earned, not vacuous.
+- **LOCK_ORDER.md refreshed**: the interrupt-safety table now carries
+  the SYNTHOS-078 reality (the spin rows + premises; the timer's
+  try_lock+PENDING_TICKS intact at scheduler.rs:2495;
+  try_drain_irq_wakeups' real try_lock at scheduler.rs:1716; the
+  try_current() name is historical — it spins now), the stale OPP-4
+  "try_lock (both)" row marked historical, OPP-5's residual
+  ("RISK: if interrupted while held") DECIDED under the spin semantics
+  (P1+P2: a user fault cannot interrupt this CPU's holder; a cross-CPU
+  holder releases in bounded time), and the nesting-map demand_page()
+  line corrected to the code's five SEQUENTIAL leaf acquisitions —
+  map_page_current_cr3 takes NO PAGE_TABLE mutex (paging.rs:717 walks
+  the active CR3).
+- **Battery**: diff-scoped — the other five battery specs untouched;
+  spot-checks reproduce the 2026-12-30 standing verdicts exactly
+  (SMPStartup 86/50, TLBShootdown 39/34, SyscallSemantics 5,360/432,
+  SharedMemory 88,016/8,191 — MemoryCapability cited from the standing
+  record, 9,215,606/126,961); zola build green (30 pages, 0 orphan;
+  the tla-specs.md PageFaultLocking row updated to the actual checked
+  properties). CI at `79999f6`: the new negative cfgs sit
+  alphabetically after IPCProtocol's standing 6h cancel — CI-masked
+  like every PageFaultLocking cfg; the battery of record remains the
+  coverage until that class is fixed (the Kani 34-F standing class
+  likewise untouched — no Rust code changed this round).
+
+---
+
 **STATUS 2026-12-30 (main `3aade3f` — THE VERIFICATION-INFRASTRUCTURE
 REPAIR ROUND: the three org #10 arc-sweep findings executed; session =
 subagent of the master, repo-synthos leased, round citation org #10
