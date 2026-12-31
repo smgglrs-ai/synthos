@@ -9,17 +9,24 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# NOTE (2026-12-24): the tier cadence (docs/VERIFICATION_TIERS.md,
-# scripts/kani-tier0.sh / kani-tier1.sh / kani-tier2.sh) is wired at
-# Tier 0: the tier0-changed-harnesses job below runs the per-commit
-# gate in 0.67-COMPATIBLE mode (KANI_COMPAT=0.67 — no
-# --harness-timeout; heavy-harness deferral via the in-repo skip
-# list in scripts/kani-tier0.sh, reported loudly per harness). The
-# authoritative gate remains the kani-verification full sweep
-# below. Decision record: smgglrs-ai/synthos#3. Adopting Kani 0.69
-# in CI (restoring --harness-timeout as the dynamic deferral
-# mechanism, retiring the skip list) is the SYNTHOS-090
-# toolchain-refresh follow-up — deliberately not this change.
+# NOTE (2026-12-24; updated by the #7 round, 2027-01-01): the tier
+# cadence (docs/VERIFICATION_TIERS.md, scripts/kani-tier0.sh /
+# kani-tier1.sh / kani-tier2.sh) is wired at Tier 0: the
+# tier0-changed-harnesses job below runs the per-commit gate in
+# skip-list mode (KANI_COMPAT=0.67 — the selector name is
+# historical; the 0.67 binary and its flag-compat rationale are
+# retired, and the list is load-bearing for the 45m job budget).
+# The authoritative gate remains the kani-verification sweep
+# below. Decision records: smgglrs-ai/synthos#3, smgglrs-ai/synthos#7.
+#
+# KANI 0.69 (issue #7's fix, the SYNTHOS-090 ladder rung): both
+# jobs install kani-verifier@0.69.0. Its bundled analysis
+# toolchain is beta-2026-12-22 (Rust 1.102) — clearing the
+# x86_64@0.16.0-rc.0 MSRV (rustc 1.98) that kani-0.67's bundled
+# 1.93-nightly tripped on every catalyst compile. The flip-check
+# discipline applies across the move: verdict deltas vs the
+# 0.67-recorded 286 S / 34 F baseline are version-bound until
+# attributed otherwise (the alignment round's finding).
 
 jobs:
   kani-verification:
@@ -38,7 +45,7 @@ jobs:
 
       - name: Install Kani
         run: |
-          cargo install --locked kani-verifier@0.67.0
+          cargo install --locked kani-verifier@0.69.0
           cargo kani setup
 
       - name: Cache Cargo dependencies
@@ -55,7 +62,20 @@ jobs:
       - name: Run Kani verification
         run: |
           echo "::group::Kani Verification Output"
-          ./scripts/run-kani.sh | tee kani-output.log
+          # CI-scale sweep (the #7 round): 0.69 compiles EVERY arm
+          # for the first time, but the runner cannot HOST the
+          # catalyst arm (verify_multiple_process_registration
+          # alone peaks 31.9G vs the runner's 16G; the 391-harness
+          # arm is hours of wall on 2 cores) — the authoritative
+          # catalyst sweep is fishtank's Tier-2 recipe, and
+          # per-commit catalyst deltas gate via the tier-0 job.
+          # harness-stubs is a flat stub-file corpus, not a
+          # workspace member (its arm never resolved under 0.67
+          # either — the toolchain-block attribution class).
+          echo "kani-sweep: catalyst arm NOT RUN at CI scale (fishtank-authoritative; tier-0 gates per-commit deltas)"
+          echo "kani-sweep: harness-stubs arm NOT RUN (flat stub corpus, not a workspace member)"
+          KANI_SWEEP_PKGS="catalyst-verified bootloader-uefi-verify polymer-format-verify libdatapath" \
+            ./scripts/run-kani.sh | tee kani-output.log
           echo "::endgroup::"
 
       - name: Check verification results
@@ -77,15 +97,14 @@ jobs:
 
   # Tier 0 — the per-commit changed-file gate (issue smgglrs-ai/synthos#3).
   # Build + host tests + the Kani harnesses defined in the CHANGED
-  # FILES, minutes-scale. Runs in 0.67-COMPATIBLE mode against the
-  # same kani-verifier@0.67.0 pin as the kani-verification job:
-  # KANI_COMPAT=0.67 omits --harness-timeout (parseable on 0.67 but
-  # its classic-path semantics are unvalidated — the 091 flag
-  # archaeology) and defers the known heavy harnesses via the
-  # scripts/kani-tier0.sh skip list — loudly, never silently. The
-  # full sweep below stays the authoritative gate; adopting 0.69
-  # (which validates the dynamic timeout and can retire the skip
-  # list) is the SYNTHOS-090 ladder.
+  # FILES, minutes-scale. Runs in skip-list mode (KANI_COMPAT=0.67 —
+  # the selector name is historical; the list is load-bearing for
+  # the 45m job budget: the 19 measured giants would each burn a
+  # full --harness-timeout before dynamic deferral, busting the
+  # budget, while the static list defers them at zero cost — see
+  # scripts/kani-tier0.sh) against the same kani-verifier@0.69.0
+  # pin as the kani-verification job (the #7 fix). The full sweep
+  # above stays the authoritative gate.
   tier0-changed-harnesses:
     name: Tier 0 — Changed-File Harnesses
     runs-on: ubuntu-latest
@@ -104,7 +123,7 @@ jobs:
 
       - name: Install Kani
         run: |
-          cargo install --locked kani-verifier@0.67.0
+          cargo install --locked kani-verifier@0.69.0
           cargo kani setup
 
       - name: Cache Cargo dependencies

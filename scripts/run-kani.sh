@@ -11,21 +11,24 @@
 
 set -e
 
-# Kani-0.69 enablement (2026-12-22): prefer the SOURCE-BUILT install
+# Kani-0.69 enablement (2026-12-22; the #7 round made 0.69 the
+# universal pin 2027-01-01): prefer the SOURCE-BUILT install
 # (~/kani-src-root, built against the repo-pinned nightly
 # nightly-2026-12-21; see ~/synthos-sweep-logs/kani-src-build*.log on
-# fishtank) when present, else fall back to the crates.io 0.67.0
-# install so hosts without the source build keep working. The
-# source-built tree is required for the 0.69 sweeps (parallel-by-
-# default behavior, corrected atomic model, no implicit default
-# unwind bound — the pml4 CAS-loop divergence).
+# fishtank) when present; every other host (CI included) uses the
+# crates.io kani-verifier@0.69.0 install — the pin verification.yml
+# now installs. The 0.67.0 fallback is RETIRED: its bundled rustc
+# 1.93-nightly is the wall that blocked every catalyst compile
+# (x86_64@0.16.0-rc.0 requires rustc 1.98 — issue #7); 0.69's
+# bundled beta-2026-12-22 (Rust 1.102) clears it. The source-built
+# tree stays preferred for the heavy sweeps (built against the
+# repo-pinned nightly; parallel mode, corrected atomic model, no
+# implicit default unwind bound — the pml4 CAS-loop divergence).
 if [ -d "$HOME/kani-src-root/kani-0.69.0/bin" ]; then
     export KANI_HOME="${KANI_HOME:-$HOME/kani-src-root}"
     export PATH="$KANI_HOME/kani-0.69.0/bin:$PATH"
-    EXPECTED_KANI_VERSION="0.69.0"
-else
-    EXPECTED_KANI_VERSION="0.67.0"
 fi
+EXPECTED_KANI_VERSION="0.69.0"
 
 MEM_LIMIT="${KANI_MEM_LIMIT:-4G}"
 
@@ -184,9 +187,22 @@ run_kani_pkg() {
 
 # Run Kani with provided arguments or default to all harnesses
 if [ $# -eq 0 ]; then
-    echo "Running all Kani harnesses across all packages..."
+    # KANI_SWEEP_PKGS (the #7 round, 2027-01-01): override the
+    # sweep's package set. Default = the full six-arm list (hosts
+    # with the capacity for the catalyst arm — fishtank's Tier-2
+    # recipe). CI sets the four CI-scale packages: under 0.69 the
+    # catalyst arm COMPILES everywhere for the first time (the
+    # #7 wall cleared), but the 16G/2-core runner cannot HOST it —
+    # verify_multiple_process_registration alone peaks 31.9G (the
+    # 093 slim model) and the 391-harness arm is hours of wall.
+    # harness-stubs is a flat stub-file corpus, not a workspace
+    # member — its sweep arm never resolved. The authoritative
+    # catalyst sweep is fishtank's; per-commit catalyst deltas
+    # gate via the tier-0 changed-file job.
+    SWEEP_PKGS="${KANI_SWEEP_PKGS:-catalyst-verified catalyst bootloader-uefi-verify polymer-format-verify harness-stubs libdatapath}"
+    echo "Running Kani harnesses across: $SWEEP_PKGS"
     # Run each package with harnesses sequentially
-    for pkg in catalyst-verified catalyst bootloader-uefi-verify polymer-format-verify harness-stubs libdatapath; do
+    for pkg in $SWEEP_PKGS; do
         run_kani_pkg "$pkg"
     done
 else
@@ -234,13 +250,22 @@ else
         pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
             mv "$pkg_config" "$pkg_backup"
-            # EXIT-SAFE (2026-12-22 finding): a failing run (e.g. a
-            # mistyped --harness filter) used to `exit 1` past the
-            # restore, leaving the package config moved aside. Always
-            # restore; propagate the real rc.
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'"
-            local rc
-            rc=$?
+            # EXIT-SAFE v2 (the #7 round, 2027-01-01 — two latent
+            # bugs found in the run-51861888484 libsynthos rc=143
+            # forensics): (1) `local` is invalid outside a function
+            # — this block is top-level, so a SUCCESSFUL run died at
+            # `local rc` under set -e (exit 1, restore skipped);
+            # (2) set -e aborted a FAILING run at the run_capped
+            # line BEFORE the restore — the package config stayed
+            # moved-aside (only the ROOT config has a self-heal).
+            # The if-shape suppresses set -e for the invocation,
+            # captures the REAL exit code, and ALWAYS restores
+            # before propagating it.
+            if run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'"; then
+                rc=0
+            else
+                rc=$?
+            fi
             mv "$pkg_backup" "$pkg_config"
             exit "$rc"
         else

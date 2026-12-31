@@ -68,13 +68,15 @@ Honest gaps, by design:
 - **Substring filters** — a bare harness name colliding across
   modules runs both harnesses: more work, never less coverage.
 
-**0.67-compatible mode (CI, 2026-12-24).** CI pins
-kani-verifier@0.67.0 (`tier0-changed-harnesses` in
-verification.yml); `--harness-timeout` parses there behind
-`-Z unstable-options` but its classic-path semantics are
-unvalidated (the 091 flag archaeology).
-`KANI_COMPAT=0.67` therefore omits it and switches the wrapper to
-the in-repo
+**Skip-list mode (CI, 2026-12-24; re-baselined by the #7 round,
+2027-01-01).** CI pins kani-verifier@0.69.0 (both Kani jobs in
+verification.yml — the #7 fix; its bundled beta-2026-12-22 / Rust
+1.102 toolchain clears the `x86_64@0.16.0-rc.0` MSRV that
+0.67's bundled 1.93-nightly tripped on every catalyst compile).
+The tier-0 job keeps `KANI_COMPAT=0.67` as its MODE SELECTOR —
+the name is historical, the 0.67-flag-compat rationale retired
+with the binary. The mode omits `--harness-timeout` and switches
+the wrapper to the in-repo
 `TIER0_DEFERRED` skip list — the tempura kani.yml SKIP-table
 pattern: every entry carries its measured reason (the
 runaway-audit top-20 VTs), the deferral report is loud and
@@ -82,9 +84,12 @@ per-harness, and a stale entry (renamed/deleted harness) refuses
 the run. An unknown giant not in the list fails the gate closed
 (watchdog or job budget) — the fix is recording it with its
 measured reason. `--dry-run` resolves and reports the run/deferred
-sets without building. Adopting Kani 0.69 in CI (the SYNTHOS-090
-ladder) restores the dynamic timeout and can retire the list; see
-smgglrs-ai/synthos#3.
+sets without building. The list's RETIREMENT (contemplated by the
+090 ladder) is refused by arithmetic: the 45m CI job cannot host
+dynamic-timeout deferral of the 19 measured giants (each burns its
+full `--harness-timeout` before deferring — 19 x 10m alone busts
+the budget), while the static list defers them at zero cost. See
+smgglrs-ai/synthos#3 and smgglrs-ai/synthos#7.
 
 ### Tier 1 — per merge (minutes–4 h, crate-dependent)
 

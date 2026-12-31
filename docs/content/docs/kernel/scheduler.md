@@ -224,9 +224,11 @@ item):
   states, 0 violations; non-vacuous — the witness is violated at
   full speed). Kani harnesses `verify_wcet_effective` and
   `verify_class_aware_first_fit` pin the deployed pure decisions
-  (deferred to a Kani-capable host: the 090 toolchain refresh
-  pinned x86_64 0.16-rc, whose rustc gate rejects Kani 0.67's
-  bundled rustc — recorded in the 083 ledger).
+  (deferred to a Kani-capable host at the time: the 090 toolchain
+  refresh pinned x86_64 0.16-rc, whose rustc gate rejected Kani
+  0.67's bundled rustc — recorded in the 083 ledger; RESOLVED by
+  the Kani 0.69 adoption, issue #7, and paid by the fishtank
+  sweep).
 - **Gauntlet**: `scripts/test-rt-deadlines.sh` phase 3 (opt-in
   `SYNTHOS_RT_HETERO=1`) boots the synthetic-asymmetric kernel at
   `-smp 4`: a fast-only masked admit succeeds (and can only land

@@ -6,15 +6,16 @@
 
 set -e
 
-# Kani-0.69 enablement (2026-12-22): see scripts/run-kani.sh — prefer
-# the source-built install when present, else keep 0.67.0 compat.
+# Kani-0.69 enablement (2026-12-22; the #7 round made 0.69 the
+# universal pin 2027-01-01): see scripts/run-kani.sh — prefer the
+# source-built install when present; every other host (CI included)
+# uses the crates.io kani-verifier@0.69.0 pin. The 0.67.0 fallback
+# is retired with the wall it carried (issue #7).
 if [ -d "$HOME/kani-src-root/kani-0.69.0/bin" ]; then
     export KANI_HOME="${KANI_HOME:-$HOME/kani-src-root}"
     export PATH="$KANI_HOME/kani-0.69.0/bin:$PATH"
-    EXPECTED_KANI_VERSION="0.69.0"
-else
-    EXPECTED_KANI_VERSION="0.67.0"
 fi
+EXPECTED_KANI_VERSION="0.69.0"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"

@@ -15,22 +15,25 @@
 #     bare name colliding across modules runs BOTH harnesses —
 #     more work, never less coverage.
 #   - Heavy harnesses are DEFERRED to Tier 1, never silently:
-#       * default (the Kani 0.69 source build): --harness-timeout
-#         (TIER0_TIMEOUT, default 10m) is the binding deferral
+#       * default (Kani 0.69, --harness-timeout capable):
+#         TIER0_TIMEOUT (default 10m) is the binding deferral
 #         mechanism — a harness that times out is reported loudly
 #         and re-covered at Tier 1.
-#       * KANI_COMPAT=0.67 (the crates.io kani-verifier@0.67.0 that
-#         CI pins — smgglrs-ai/synthos#3): --harness-timeout parses
-#         there behind -Z unstable-options but its classic-path
-#         semantics are UNVALIDATED (the 091 flag archaeology), so
-#         the mode omits it and defers via the explicit in-repo
-#         TIER0_DEFERRED skip list below with a loud per-harness
-#         report — the tempura kani.yml SKIP-table pattern. An
-#         UNKNOWN giant that is not listed breaches TIER0_MEM_LIMIT
-#         or the job budget and fails the gate CLOSED; the fix is
-#         recording it here with its measured reason. Adopting
-#         Kani 0.69 in CI (the SYNTHOS-090 refresh ladder) restores
-#         the dynamic timeout and can retire the list.
+#       * KANI_COMPAT=0.67 (the CI-budget mode; the selector name
+#         is historical — the 091 flag archaeology retired with
+#         the 0.67 binary in the #7 round, 2027-01-01): defers via
+#         the explicit in-repo TIER0_DEFERRED skip list below with
+#         a loud per-harness report — the tempura kani.yml
+#         SKIP-table pattern. THIS IS THE CI MODE, AND THE LIST IS
+#         LOAD-BEARING FOR THE JOB BUDGET, not a version shim: the
+#         45m tier-0 job cannot host dynamic-timeout deferral of
+#         the 19 measured giants (each burns its full
+#         --harness-timeout before deferring — 19 x 10m alone
+#         busts the budget), while the static list defers them at
+#         zero cost. An UNKNOWN giant not in the list breaches
+#         TIER0_MEM_LIMIT or the job budget and fails the gate
+#         CLOSED; the fix is recording it here with its measured
+#         reason.
 #
 # Usage:
 #   ./scripts/kani-tier0.sh                      # diff vs merge-base with main
@@ -39,12 +42,12 @@
 #   ./scripts/kani-tier0.sh --dry-run [...]      # resolve + report the run/deferred
 #                                                 # sets only: no build, no tests, no Kani
 #
-# Environment: TIER0_TIMEOUT (per-harness, default 10m — 0.69 mode
-# only), TIER0_MEM_LIMIT (per-run serial watchdog, default 16G —
+# Environment: TIER0_TIMEOUT (per-harness, default 10m — default
+# mode only), TIER0_MEM_LIMIT (per-run serial watchdog, default 16G —
 # sized so the TIMEOUT, not run-kani.sh's 4G default cap, is the
 # binding deferral mechanism), KANI_DEFAULT_UNWIND (default 10,
-# same pin as the sweeps), KANI_COMPAT=0.67 (0.67-compatible mode,
-# see above).
+# same pin as the sweeps), KANI_COMPAT=0.67 (the CI-budget
+# skip-list mode, see above).
 
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -186,12 +189,24 @@ fi
 declare -A PKG_HARNESSES
 declare -A PKG_DEFERRED
 declare -A PKG_HAS_FILES
+# TOTAL_PKGS (the #7 round): a scalar emptiness counter. bash 5.3
+# under `set -u` treats a declared-but-empty associative array as
+# UNBOUND in ${#arr[@]} — the dry-run and post-build emptiness
+# checks printed "unbound variable" errors into an otherwise-green
+# log whenever the changed-file set mapped to zero Kani packages
+# (found live 2027-01-01 via a --dry-run with a non-package file
+# list). The scalar is version-agnostic; the arrays stay as they
+# were for the non-empty paths.
+TOTAL_PKGS=0
 TOTAL_DEFERRED=0
 for f in "${FILES[@]}"; do
     [ -f "$f" ] || continue
     pkg=$(pkg_for_file "$f")
     [ -z "$pkg" ] && continue
-    PKG_HAS_FILES[$pkg]=1
+    if [ -z "${PKG_HAS_FILES[$pkg]:-}" ]; then
+        PKG_HAS_FILES[$pkg]=1
+        TOTAL_PKGS=$((TOTAL_PKGS + 1))
+    fi
     while read -r h; do
         [ -n "$h" ] || continue
         if [ "${KANI_COMPAT:-}" = "0.67" ] && [ -n "${TIER0_DEFERRED[$h]:-}" ]; then
@@ -209,7 +224,7 @@ done
 # checks above (unresolvable base, stale table) still fire.
 if [ "$DRY_RUN" = "1" ]; then
     echo "=== Tier 0: DRY RUN — no build, no host tests, no Kani ==="
-    if [ ${#PKG_HAS_FILES[@]} -eq 0 ]; then
+    if [ "$TOTAL_PKGS" -eq 0 ]; then
         echo "=== Tier 0: no Kani packages touched — build + host tests only ==="
     else
         for pkg in "${!PKG_HAS_FILES[@]}"; do
@@ -232,7 +247,7 @@ echo "=== Tier 0: host tests ==="
 "$SCRIPT_DIR/run-tests.sh" --quiet || { echo "kani-tier0: HOST TESTS FAILED"; exit 1; }
 
 rc=0
-if [ ${#PKG_HAS_FILES[@]} -eq 0 ]; then
+if [ "$TOTAL_PKGS" -eq 0 ]; then
     echo "=== Tier 0: no Kani packages touched — build + host tests only ==="
     exit 0
 fi
