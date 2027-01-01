@@ -6,6 +6,84 @@ on merge).
 
 ---
 
+**STATUS 2027-01-01b (main `b8c2d33` — THE #11 ROUND: the 7 new
+proof-debt harnesses triaged. The irq_forward family hypothesis HELD —
+one root cause, proven, fixed, 5/5 F→S. The framebuffer one
+reclassified toolchain-bound with proof (not slow debt — a CBMC
+conversion divergence). fake_quant confirmed reference-green/CI-budget.
+The triage's systemic find: the shadowing defect is repo-wide and the
+sweep watchdog silently drops ~235 harnesses — filed as #12; session =
+subagent of the master, repo-synthos + fishtank-cpu leased).**
+
+- **The irq_forward family (5 of 7) — ONE root cause, CONFIRMED,
+  FIXED, all 5 landed.** Every failing block (CI run 53077315552 +
+  fishtank `pmt-20270101-051221-fourpkg.log` agree) shows the same
+  signature: `unwinding assertion loop 0` FAILED + ~130-210
+  UNDETERMINED downstream checks. Mechanism: the `#[cfg(kani)] mod
+  consts` shrink (`MAX_IRQ_FORWARDS = 4`) was **dead code** — `use
+  consts::*` is a glob import and the `verus!` block's `pub const
+  MAX_IRQ_FORWARDS = 16` shadows it at module scope, so Kani built
+  16-entry tables whose scan loops ran 16 iterations into the
+  pinned `--default-unwind 10`. Fix (`b8c2d33`): the bound is a cfg
+  pair INSIDE `verus!` (16 production/Verus, 4 Kani; Verus never
+  sets cfg(kani), Kani never runs Verus — each mode sees one
+  definition), outer dead consts + glob import deleted. Flip check
+  (Kani 0.69.0 source build / CBMC 6.11.0, fishtank,
+  `--default-unwind 10`): all five S at 0.025-0.052s, zero `Not
+  unwinding` lines (`/tmp/opencode/irq-flip.log` on fishtank); the
+  CI tier-0 job GREEN on the landed commit (run 53128543030: the
+  changed-file universe 9 verified / 1 loudly deferred, debt gate +
+  unit tests green).
+- **framebuffer::verify_pixel_offset_within_fb — RECLASSIFIED
+  toolchain-bound, not proof debt.** The property is proven
+  (slack = stride*(height−y) − 4x ≥ 4 > 3); all six peripheral
+  overflow checks verify UNSAT in ms under the same toolchain; the
+  only CBMC-reported violation (via `--stop-on-fail`) is the
+  by-design non-blocking reachability meta-check (Kani's coverage
+  `assert(false)`, `codegen_reachability_check`), on a fully-valid
+  path (x=2047, y=2047, stride=8192, w=2048, h=2048 — the corner
+  where the assert holds by margin 1). The assert's
+  product-vs-product relation spins CBMC's conversion pipeline
+  BEFORE any solver call — 6.8 AND 6.11, slice-formula on/off,
+  object-bits 16/8; a slack-subtraction restructure was probed and
+  also spins (probe reverted, not landed); the sibling
+  no_overflow (product-vs-CONSTANT) verifies in 0.005s.
+  Unrunnable-by-construction at ANY budget → joined
+  `TIER0_DEFERRED` with the measured reason (`b8c2d33`, the
+  asm-barrier entry pattern). Evidence: `/tmp/opencode/fb-*` on
+  fishtank.
+- **operators::verify_fake_quant_roundtrip — reference-green,
+  CI-budget class.** Re-verified same-session on fishtank (Kani
+  0.69.0 source build / CBMC 6.11.0, `--default-unwind 10`):
+  **VERIFICATION SUCCESSFUL at 615.571s solver time**
+  (`/tmp/opencode/fq-rerun.log`; LEG 2's uncontended 503s — the
+  same profile, nice-10 under parallel load). The CI 15m
+  `KANI_HARNESS_TIMEOUT` deferral is the honest disposition for the
+  2-core runner; the harness already shapes its ranges for
+  solvability (its own comment records why). Not proof debt.
+- **The systemic find (filed as #12):** the same verus!-const
+  shadowing lives in 16 more catalyst-verified modules — ramfs is
+  the proven second victim, and its dead-shrunk fat model
+  (128/16/256 vs the intended 4/4/4) blows the 4G `run_capped`
+  watchdog, which kills the WHOLE catalyst-verified sweep arm
+  mid-ramfs: **~120 catalyst-verified + ~115 libdatapath harnesses
+  never ran in both the fishtank LEG 2 and CI run 53077315552**
+  (module-order tail; both artifacts show the identical watchdog
+  lines). An unrun harness is a vacuous pass — the sweep's green
+  counts overstate coverage until #12's round. Hygiene note filed
+  with it: the kill-path self-heal covers only the ROOT
+  `.cargo/config.toml`; a package-level config can orphan.
+- **Standing red after this round:** the CI sweep stays red by the
+  34 code-bound F + the two env-gated deferrals (fb, fake_quant) —
+  **36 F, down from 41**; the flips are the round's delta. #6
+  (asm-barrier, now 8 libsynthos harnesses) is a different class:
+  none of the 7 crosses real asm.
+- **Board state**: #11 closed (this round, 5 fixed + 1 reclassified
+  + 1 confirmed, all with evidence); #12 filed and queued (the
+  pattern-wide shrink restoration + sweep isolation); #6 unchanged.
+
+---
+
 **STATUS 2027-01-01 (main `73e236b` — THE #7 ROUND: the Kani version
 move executed, the standing Tier-0 X red cleared, six infra-class
 defects found and fixed on the way, the deferred fishtank battery
