@@ -12,34 +12,24 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const PAGE_SIZE: usize = 4096;
-    pub const HEAP_START: usize = 0x50_0000;
-    pub const MAX_HEAP_PAGES: usize = 64;
-    pub const MAX_HEAP_SIZE: usize = 64 * 4096;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const PAGE_SIZE: usize = 4096;
-    pub const HEAP_START: usize = 0x50_0000;
-    pub const MAX_HEAP_PAGES: usize = 4;
-    pub const MAX_HEAP_SIZE: usize = 4 * 4096;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values.
+// Heap bounds: PAGE_SIZE and HEAP_START are mode-invariant; the page
+// count is 64 in production and under Verus, 4 under Kani. Both arms
+// live INSIDE verus! — an exec const declared in this block shadows
+// any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01).
 pub const PAGE_SIZE: usize = 4096;
 pub const HEAP_START: usize = 0x50_0000;
+#[cfg(not(kani))]
 pub const MAX_HEAP_PAGES: usize = 64;
+#[cfg(not(kani))]
 pub const MAX_HEAP_SIZE: usize = 64 * 4096; // MAX_HEAP_PAGES * PAGE_SIZE
+#[cfg(kani)]
+pub const MAX_HEAP_PAGES: usize = 4;
+#[cfg(kani)]
+pub const MAX_HEAP_SIZE: usize = 4 * 4096; // MAX_HEAP_PAGES * PAGE_SIZE
 
 // ============================================================================
 // Types
