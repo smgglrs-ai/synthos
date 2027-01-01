@@ -16,31 +16,23 @@ use vstd::array::ArrayAdditionalSpecFns;
 #[allow(dead_code)]
 const PAGE_SIZE: usize = 4096;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_REGIONS: usize = 8;
-    pub const MAX_SHM_PAGES: usize = 16;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_REGIONS: usize = 3;
-    pub const MAX_SHM_PAGES: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. During normal build, builtin_macros keeps these
-// (they're exec consts), but they shadow the outer consts only inside verus!{}.
-// During Verus verification, these are the authoritative values.
+// Shared-memory bounds: 8 regions / 16 pages in production and under
+// Verus, 3 / 4 under Kani. Both arms live INSIDE verus! — an exec const
+// declared in this block shadows any same-named glob import at module
+// scope, so the old `#[cfg(kani)] mod consts` + `use consts::*` shrink
+// never applied (#12 sweep, 2027-01-01). shared_memory is in the
+// never-ran tail behind ramfs — its 11 harnesses get their first
+// true-shrink run this round.
+#[cfg(not(kani))]
 pub const MAX_REGIONS: usize = 8;
+#[cfg(not(kani))]
 pub const MAX_SHM_PAGES: usize = 16;
+#[cfg(kani)]
+pub const MAX_REGIONS: usize = 3;
+#[cfg(kani)]
+pub const MAX_SHM_PAGES: usize = 4;
 
 // ============================================================================
 // Types
