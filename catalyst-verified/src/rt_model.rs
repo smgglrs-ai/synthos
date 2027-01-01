@@ -36,29 +36,23 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::arithmetic::div_mod::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_RT_TASKS: usize = 4;
-    pub const EDF_CAP: usize = 4;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_RT_TASKS: usize = 2;
-    pub const EDF_CAP: usize = 2;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Verus-authoritative constants — shadow the cfg-gated consts from
-// `mod consts` during Verus verification (spawn.rs pattern).
+// RT-task bounds: 4 in production and under Verus, 2 under Kani. Both
+// arms live INSIDE verus! — an exec const declared in this block
+// shadows any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01). rt_model carries no Kani harnesses (29
+// Verus proofs only — the #11 table), so this restores a shrink with
+// no harness to re-verdict; the pattern class dies regardless.
+#[cfg(not(kani))]
 pub const MAX_RT_TASKS: usize = 4;
+#[cfg(not(kani))]
 pub const EDF_CAP: usize = 4;
+#[cfg(kani)]
+pub const MAX_RT_TASKS: usize = 2;
+#[cfg(kani)]
+pub const EDF_CAP: usize = 2;
 
 /// Fixed-point shift for utilization bookkeeping (Q32.32), matching
 /// the deployed UTIL_SHIFT = 32.
