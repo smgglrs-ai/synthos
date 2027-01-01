@@ -368,6 +368,7 @@ mod verification {
     }
 
     #[kani::proof]
+    #[kani::unwind(16)]
     fn verify_is_vxlan_rejects_other_traffic() {
         let inner = make_inner();
         // A plain IPv4 frame is not VXLAN.
@@ -384,6 +385,7 @@ mod verification {
     }
 
     #[kani::proof]
+    #[kani::unwind(56)]
     fn verify_decapsulate_rejects_fragment() {
         let inner = make_inner();
         let mut buf = [0u8; 128];
