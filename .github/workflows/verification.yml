@@ -110,10 +110,15 @@ jobs:
           SWEEP_RC=$?
           echo "sweep rc=$SWEEP_RC — full log in the artifact; tail:"
           tail -20 kani-output.log || true
-          exit $SWEEP_RC
-          echo "::endgroup::"
+          echo "SWEEP_RC=$SWEEP_RC" >> "$GITHUB_ENV"
+          # No exit here (the #12 fail-closed accounting): the sweep's
+          # rc now carries RED arms (deaths, coverage holes, real
+          # failures) instead of the old always-0 — the Check step
+          # below runs ALWAYS and owns the combined verdict so the
+          # counted diagnostics land in the same run even on red.
 
       - name: Check verification results
+        if: always()
         run: |
           # FAIL-CLOSED VERSION ASSERTION (the #7 clobber fix): the
           # first post-bump run swept under the cache-restored stale
@@ -126,6 +131,27 @@ jobs:
           fi
           if ! grep -q "Kani Rust Verifier 0.69.0" kani-output.log; then
             echo "❌ expected Kani Rust Verifier 0.69.0 not found in the sweep log"
+            exit 1
+          fi
+          # FAIL-CLOSED COVERAGE ASSERTION (the #12 vacuous-pass fix):
+          # the runner records SWEEP-ARM-RED for any arm that died
+          # mid-run, never ran, or lost verdicts — an unrun harness is
+          # a RED, never a silent skip. The old shape let a
+          # watchdog-killed leg report rc=0 and counted only the
+          # verdicts it happened to produce.
+          if grep -q "SWEEP-ARM-RED" kani-output.log; then
+            echo "❌ sweep arm(s) RED — unrun/failed harnesses recorded, never a silent skip:"
+            grep "SWEEP-ARM-RED" kani-output.log || true
+            exit 1
+          fi
+          # FAIL-CLOSED COMPLETION ASSERTION: SWEEP-GREEN is the
+          # runner's end-of-run completion marker — it is printed
+          # ONLY after every arm finished and accounted clean. A log
+          # without it means the sweep was cut short (watchdog kill,
+          # runner kill, crash): the prefix's verdicts are NOT the
+          # sweep's coverage — fail closed.
+          if ! grep -q "^SWEEP-GREEN:" kani-output.log; then
+            echo "❌ sweep never reached its SWEEP-GREEN completion line — the run was cut short; unrun harnesses are RED, never a silent skip"
             exit 1
           fi
           if grep -q "VERIFICATION:- FAILED" kani-output.log; then
