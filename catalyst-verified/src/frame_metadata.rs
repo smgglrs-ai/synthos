@@ -12,29 +12,21 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_FRAMES: usize = 65536;
-    pub const BITMAP_WORDS: usize = 1024; // MAX_FRAMES / 64
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_FRAMES: usize = 8;
-    pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. Shadow the outer consts only inside verus!{}.
+// Frame-table bounds: 65536 frames / 1024 bitmap words in production and
+// under Verus, 8 / 1 under Kani. Both arms live INSIDE verus! — an exec
+// const declared in this block shadows any same-named glob import at
+// module scope, so the old `#[cfg(kani)] mod consts` + `use consts::*`
+// shrink never applied (#12 sweep, 2027-01-01).
+#[cfg(not(kani))]
 pub const MAX_FRAMES: usize = 65536;
-pub const BITMAP_WORDS: usize = 1024;
+#[cfg(not(kani))]
+pub const BITMAP_WORDS: usize = 1024; // MAX_FRAMES / 64
+#[cfg(kani)]
+pub const MAX_FRAMES: usize = 8;
+#[cfg(kani)]
+pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
 
 /// Usage tag for a physical frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
