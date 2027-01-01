@@ -299,6 +299,15 @@ jobs:
 
       - name: Verify all TLA+ specifications
         run: |
+          # pipefail (the 0.70 round's probe finding, 2027-01-01 — the
+          # same class as the boot-test step's 2026-12-30 fix): without
+          # it the `if tlc ... | tee` below branched on TEE's exit
+          # status — tee succeeds even when tlc is killed (OOM, crash)
+          # — so the FAILED else-branch was dead code and a killed
+          # spec without an "Error:" line in its log was counted as
+          # CHECKED: a vacuous pass. With pipefail the step verdict is
+          # tlc's verdict.
+          set -o pipefail
           cd formal/tla
           FAILED=0
           CHECKED=0

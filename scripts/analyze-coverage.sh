@@ -316,7 +316,19 @@ if [ "$RUN_KANI" = true ]; then
     echo "Running: cargo kani -p $KANI_CRATE --coverage -Zsource-coverage"
     echo ""
 
-    if cargo kani -p "$KANI_CRATE" --coverage -Zsource-coverage 2>&1 | tee "$COVERAGE_DIR/kani-output.log"; then
+    # RC CAPTURE FIX (the 0.70 round, 2027-01-01 — same class as the
+    # run-kani.sh batch block): the if-shape branched on TEE's exit
+    # status — tee succeeds even when cargo kani dies — so the
+    # "coverage had some issues" branch was dead code and a failed run
+    # reported "completed successfully". Bare pipeline + immediate
+    # PIPESTATUS[0] read; set -e suspended for the pair (the kani-tier0
+    # .sh:303 idiom).
+    set +e
+    cargo kani -p "$KANI_CRATE" --coverage -Zsource-coverage 2>&1 | tee "$COVERAGE_DIR/kani-output.log"
+    KANI_RC=${PIPESTATUS[0]}
+    set -e
+
+    if [ "$KANI_RC" -eq 0 ]; then
         echo ""
         echo -e "${GREEN}Kani coverage completed successfully!${NC}"
 
