@@ -78,7 +78,6 @@ jobs:
 
       - name: Run Kani verification
         run: |
-          echo "::group::Kani Verification Output"
           # CI-scale sweep (the #7 round): 0.69 compiles EVERY arm
           # for the first time, but the runner cannot HOST the
           # catalyst arm (verify_multiple_process_registration
@@ -91,18 +90,27 @@ jobs:
           # either — the toolchain-block attribution class).
           echo "kani-sweep: catalyst arm NOT RUN at CI scale (fishtank-authoritative; tier-0 gates per-commit deltas)"
           echo "kani-sweep: harness-stubs arm NOT RUN (flat stub corpus, not a workspace member)"
-          # KANI_HARNESS_TIMEOUT=15m (the #7 round's fourth finding):
-          # the 0.69 bundle's CBMC 6.11 blows up ctp_protocol::proofs::
-          # token_service_match_found (0.24 s under 0.67/CBMC 6.8 —
-          # 51+ min under 0.19 here before the run was cancelled).
-          # The cap defers wall-class harnesses LOUDLY ("CBMC timed
-          # out") and the batch continues; the 0.67 baseline's
-          # slowest four-package harness (verify_activations_totality,
-          # 579 s) stays in-sweep with margin. Fishtank's authoritative
-          # sweeps leave the cap unset (MPR legitimately runs 57m).
+          # SWEEP OUTPUT GOES TO THE FILE, NOT THE RUNNER'S LOG PIPE
+          # (the #7 round's fifth finding): two CI runs froze
+          # mid-sweep with the log stream stalled at the same
+          # harness region and no CBMC timeout marker, while the
+          # same binary + harness verified in 0.14 s on fishtank —
+          # the runner's log-ingest pipe is the wedge candidate
+          # (the freeze hit mid-stdout-write both times). The
+          # artifact carries the full log (the flip-check's
+          # evidence surface); the step's own stdout stays bounded
+          # (echoes + a tail). KANI_HARNESS_TIMEOUT=15m stays as
+          # the belt for genuine solve walls (the 0.67 baseline's
+          # slowest four-package harness, verify_activations_totality
+          # at 579 s, stays in-sweep with margin; fishtank's
+          # authoritative sweeps leave the cap unset — MPR runs 57m).
           KANI_HARNESS_TIMEOUT=15m \
             KANI_SWEEP_PKGS="catalyst-verified bootloader-uefi-verify polymer-format-verify libdatapath" \
-            ./scripts/run-kani.sh | tee kani-output.log
+            ./scripts/run-kani.sh > kani-output.log 2>&1
+          SWEEP_RC=$?
+          echo "sweep rc=$SWEEP_RC — full log in the artifact; tail:"
+          tail -20 kani-output.log || true
+          exit $SWEEP_RC
           echo "::endgroup::"
 
       - name: Check verification results
