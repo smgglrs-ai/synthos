@@ -245,25 +245,35 @@ pub fn write_str_atomic_for(cpu: usize, s: &str) {
 // WITHOUT intermediate references (the edition-2024 direction; a bare
 // `&mut STATIC[i]` trips static_mut_refs). clippy::deref_addrof
 // misparses `&raw` as `&` and its suggestion would regress the idiom.
+//
+// The returns escape through the slot POINTER (as_mut_ptr), never
+// the slice borrow: the `&'static mut` return type extends any
+// escaped element-of-`slots` borrow to 'static, which makes every
+// LATER `slots` access an E0499 under the beta-2026-12-22 borrowck
+// (kani-verifier@0.69's bundled toolchain) even though the pinned
+// nightly-2026-12-21 accepts the old shape — the divergence found
+// by the synthos#7 probe (2027-01-01). The pointer form compiles
+// under both; behavior is identical.
 #[allow(clippy::deref_addrof)]
 unsafe fn task_slot(cpu: usize, pid: u64) -> &'static mut LineSlot {
     let slots: &mut [LineSlot; SLOTS_PER_CPU] = unsafe { &mut *(&raw mut TASK_SLOTS[cpu]) };
+    let slot_ptr = slots.as_mut_ptr();
     // Resume this pid's pending partial (a line preempted mid-way).
-    for s in slots.iter_mut() {
-        if s.pid == pid {
-            return s;
+    for i in 0..slots.len() {
+        if slots[i].pid == pid {
+            return unsafe { &mut *slot_ptr.add(i) };
         }
     }
     // Bind a free slot.
-    for s in slots.iter_mut() {
-        if s.len == 0 {
-            s.pid = pid;
-            return s;
+    for i in 0..slots.len() {
+        if slots[i].len == 0 {
+            slots[i].pid = pid;
+            return unsafe { &mut *slot_ptr.add(i) };
         }
     }
     // Steal: flush the first pending partial as its own (fragmentary but
     // claim-atomic) line and rebind.
-    let s = &mut slots[0];
+    let s = unsafe { &mut *slot_ptr };
     let len = s.len;
     if len > 0 {
         write_line_atomic(cpu, &s.buf[..len]);
