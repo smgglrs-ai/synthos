@@ -12,23 +12,6 @@ use builtin_macros::*;
 
 use crate::types::ProcessId;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_SERVICE_NAME_LEN: usize = 16;
-    pub const MAX_SERVICES: usize = 16;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_SERVICE_NAME_LEN: usize = 4;
-    pub const MAX_SERVICES: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceError {
     InvalidName,
@@ -74,9 +57,23 @@ impl Default for ServiceRegistry {
 
 verus! {
 
-// Constants for Verus verification — shadow outer cfg-gated consts.
+// Registry bounds: 16 in production and under Verus, 4 under Kani.
+// Both arms live INSIDE verus! — an exec const declared in this block
+// shadows any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01). The struct declarations ABOVE this block
+// resolve to these module-scope consts too (the verus! hoist), so the
+// array types follow the cfg pair in every mode. service_registry is
+// in the never-ran tail behind ramfs — its 5 harnesses get their first
+// true-shrink run this round.
+#[cfg(not(kani))]
 pub const MAX_SERVICE_NAME_LEN: usize = 16;
+#[cfg(not(kani))]
 pub const MAX_SERVICES: usize = 16;
+#[cfg(kani)]
+pub const MAX_SERVICE_NAME_LEN: usize = 4;
+#[cfg(kani)]
+pub const MAX_SERVICES: usize = 4;
 
 // ============================================================================
 // Specifications
