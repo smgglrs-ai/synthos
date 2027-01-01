@@ -14,23 +14,6 @@ use vstd::array::ArrayAdditionalSpecFns;
 
 use crate::types::ProcessId;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
-    pub const MAX_PROCESSES: usize = 256;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
-    pub const MAX_PROCESSES: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IoCapError {
     ProcessNotFound,
@@ -41,10 +24,16 @@ pub enum IoCapError {
 
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. Shadow the outer consts only inside verus!{}.
+// Table bounds: 4 capabilities per process in every mode; 256 processes
+// in production and under Verus, 4 under Kani. Both arms live INSIDE
+// verus! — an exec const declared in this block shadows any same-named
+// glob import at module scope, so the old `#[cfg(kani)] mod consts` +
+// `use consts::*` shrink never applied (#12 sweep, 2027-01-01).
 pub const MAX_IO_CAPABILITIES_PER_PROCESS: usize = 4;
+#[cfg(not(kani))]
 pub const MAX_PROCESSES: usize = 256;
+#[cfg(kani)]
+pub const MAX_PROCESSES: usize = 4;
 
 // ============================================================================
 // Types
