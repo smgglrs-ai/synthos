@@ -19,31 +19,21 @@ use builtin_macros::*;
 // Constants — cfg-gated for Kani (small) vs production (full)
 // ---------------------------------------------------------------------------
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_SURFACES: usize = 64;
-    pub const MAX_DAMAGE_RECTS: usize = 32;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_SURFACES: usize = 4;
-    pub const MAX_DAMAGE_RECTS: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. During normal build, builtin_macros keeps these
-// (they're exec consts), but they shadow the outer consts only inside verus!{}.
-// During Verus verification, these are the authoritative values.
+// Model-size bounds: 64 surfaces / 32 damage rects in production and
+// under Verus, 4 / 4 under Kani. Both arms live INSIDE verus! — an exec
+// const declared in this block shadows any same-named glob import at
+// module scope, so the old `#[cfg(kani)] mod consts` + `use consts::*`
+// shrink never applied (#12 sweep, 2027-01-01).
+#[cfg(not(kani))]
 pub const MAX_SURFACES: usize = 64;
+#[cfg(not(kani))]
 pub const MAX_DAMAGE_RECTS: usize = 32;
+#[cfg(kani)]
+pub const MAX_SURFACES: usize = 4;
+#[cfg(kani)]
+pub const MAX_DAMAGE_RECTS: usize = 4;
 
 // ===========================================================================
 // Alpha blending — Porter-Duff src-over, premultiplied alpha
