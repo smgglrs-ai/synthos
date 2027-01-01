@@ -13,24 +13,12 @@ use builtin_macros::*;
 pub const MAX_DEVICES: usize = 8;
 pub const MAX_HOTKEYS: usize = 8;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_QUEUED: usize = 32;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_QUEUED: usize = 32;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — shadow the outer consts.
+// Queue bound (mode-invariant): the historical `#[cfg(kani)] mod
+// consts` pair carried the SAME value — this module never had a live
+// shrink (the #12 census records it value-neutral; the dead outer
+// consts + glob import were deleted so the pattern class is gone).
 pub const MAX_QUEUED: usize = 32;
 
 // ===========================================================================

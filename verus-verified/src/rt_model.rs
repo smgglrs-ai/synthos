@@ -30,27 +30,13 @@
 use vstd::arithmetic::div_mod::*;
 use vstd::prelude::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_RT_TASKS: usize = 4;
-    pub const EDF_CAP: usize = 4;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_RT_TASKS: usize = 2;
-    pub const EDF_CAP: usize = 2;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Verus-authoritative constants — shadow the cfg-gated consts from
-// `mod consts` during Verus verification (spawn.rs pattern).
+// RT-task bounds (4/4). The #12 sweep deleted this file's dead outer
+// `mod consts` pair + glob import: verus-verified carries no Kani
+// harnesses (the mirror is Verus-only — run-verus.sh), so the kani
+// arm was inert cruft, and an exec const declared in this block
+// shadows a glob import at module scope anyway (the #11 root cause).
 pub const MAX_RT_TASKS: usize = 4;
 pub const EDF_CAP: usize = 4;
 

@@ -11,17 +11,12 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
-#[allow(dead_code)]
-mod consts {
-    pub const MAX_VMAS_PER_PROCESS: usize = 8;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — shadow outer consts.
+// VMA-table bound (mode-invariant): the outer `mod consts` carried no
+// cfg pair at all — this module never had a shrink (the #12 census
+// records it value-neutral; the dead outer const + glob import were
+// deleted so the pattern class is gone).
 pub const MAX_VMAS_PER_PROCESS: usize = 8;
 
 #[derive(Clone, Copy)]

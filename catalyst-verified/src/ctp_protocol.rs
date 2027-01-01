@@ -11,31 +11,12 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const CTP_FRAME_HEADER_SIZE: usize = 5;
-    pub const CTP_MAX_PAYLOAD: usize = 4096;
-    pub const MAX_TOKEN_SUBJECT: usize = 32;
-    pub const MAX_TOKEN_SERVICES: usize = 8;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const CTP_FRAME_HEADER_SIZE: usize = 5;
-    pub const CTP_MAX_PAYLOAD: usize = 4096;
-    pub const MAX_TOKEN_SUBJECT: usize = 32;
-    pub const MAX_TOKEN_SERVICES: usize = 8;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — same names as the cfg-gated consts outside.
-// During Verus verification, these are the authoritative values.
+// Protocol bounds (mode-invariant): the historical `#[cfg(kani)] mod
+// consts` pair carried the SAME values — this module never had a live
+// shrink (the #12 census records it value-neutral; the dead outer
+// consts + glob import were deleted so the pattern class is gone).
 pub const CTP_FRAME_HEADER_SIZE: usize = 5;
 pub const CTP_MAX_PAYLOAD: usize = 4096;
 pub const MAX_TOKEN_SUBJECT: usize = 32;

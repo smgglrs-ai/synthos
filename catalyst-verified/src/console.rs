@@ -9,27 +9,12 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_COLS: usize = 160;
-    pub const MAX_ROWS: usize = 75;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_COLS: usize = 160;
-    pub const MAX_ROWS: usize = 75;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — same values as the cfg-gated consts
-// outside. Shadow them inside verus!{} so Verus sees them as exec consts.
+// Display bounds (mode-invariant): the historical `#[cfg(kani)] mod
+// consts` pair carried the SAME values — this module never had a live
+// shrink (the #12 census records it value-neutral; the dead outer
+// consts + glob import were deleted so the pattern class is gone).
 pub const MAX_COLS: usize = 160;
 pub const MAX_ROWS: usize = 75;
 
