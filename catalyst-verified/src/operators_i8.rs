@@ -22,26 +22,16 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_I8_ELEMS: usize = 4096;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_I8_ELEMS: usize = 64;
-}
-
-#[allow(unused_imports)]
-pub use consts::*;
-
 verus! {
 
 // cfg-gated inside verus! (SYNTHOS-080 slice (k)): specs and the
 // struct must see the SAME value, and the Kani harnesses are
 // calibrated to the small (64) bound — same pattern as tensor.rs.
+// (The #12 sweep deleted the redundant outer `mod consts` +
+// `pub use consts::*` pair this file carried: an exec const declared
+// in this block shadows a glob import at module scope, so the outer
+// arms were dead code in every mode — the shrink here was already
+// live, the census records it.)
 #[cfg(not(kani))]
 pub const MAX_I8_ELEMS: usize = 4096;
 #[cfg(kani)]

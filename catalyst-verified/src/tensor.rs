@@ -25,26 +25,6 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    /// Maximum element capacity of a single tensor.
-    /// 4096 f32 elements = 16 KiB — fits one frame, matches the
-    /// shared-memory page granularity the silicon monomer will use.
-    pub const MAX_TENSOR_ELEMS: usize = 4096;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    // Small capacity for bounded model checking: all shape/stride
-    // combinations remain enumerable within Kani's unwind bounds.
-    pub const MAX_TENSOR_ELEMS: usize = 64;
-}
-
-#[allow(unused_imports)]
-pub use consts::*;
-
 // vstd prelude provides SpecIndex (spec array indexing in ensures)
 // and the proof-mode traits the mirrored contracts use
 // (SYNTHOS-080 slice (k): body ported from verus-verified/src/tensor.rs).
@@ -57,7 +37,11 @@ verus! {
 /// cfg-gated inside verus! (SYNTHOS-080 slice (k)): specs and the
 /// struct must see the SAME value, and the Kani harnesses are
 /// calibrated to the small (64) bound. cfg inside verus! selects
-/// per build, matching the outer cfg consts exactly.
+/// per build. (The #12 sweep deleted the redundant outer
+/// `mod consts` + `pub use consts::*` pair this file carried: an
+/// exec const declared in this block shadows a glob import at module
+/// scope, so the outer arms were dead code in every mode — the
+/// shrink here was already live, the census records it.)
 #[cfg(not(kani))]
 pub const MAX_TENSOR_ELEMS: usize = 4096;
 #[cfg(kani)]
