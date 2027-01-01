@@ -6,6 +6,73 @@ on merge).
 
 ---
 
+**STATUS 2027-01-01c (main `3145064` — THE #12 ROUND: the shadowing-defect
+sweep — the pattern class EXTINCT across every first-party crate (20
+carriers: 13 live dead-shrinks fixed, 3 census overcounts recorded-negative,
+5 beyond-census carriers found and deleted); the ramfs vacuous-pass fix
+PROVEN — the 7.8G sweep-killer harness verifies in 2.2s under the SAME 4G
+watchdog; the runner now fails closed (an unrun harness is a RED, never a
+silent skip); the never-ran 154 harnesses ALL carry verdicts now. Session =
+subagent of the master, repo-synthos + fishtank-cpu leased).**
+
+- **The sweep (17 commits, `30ce8c6`..`05eb2ec`):** the `#[cfg(kani)] mod
+  consts` + `use consts::*` + verus!-redeclaration pattern — the #11 root
+  cause — eliminated with the cfg-pair-INSIDE-verus! shape (`b8c2d33`).
+  13 live dead-shrinks fixed: compartment, compositor, frame_metadata,
+  heap_allocator, io_capabilities, ramfs, rt_model, service_graph,
+  service_registry, shared_memory, size_class_allocator, spawn, typed_pool.
+  Recorded-negative: interrupts (both cfg arms identical — no shrink ever
+  existed), tensor + operators_i8 (the cfg pair already lived inside
+  verus! — the shrink was live; dead outer arms deleted). Beyond the
+  census, found and deleted: console, ctp_protocol, input_routing, vma,
+  verus-verified/rt_model (value-neutral carriers). One masked defect the
+  restoration exposed, exactly as designed: Compartment::new's pools
+  literal was arity-hardcoded to the production bound and only compiled
+  under Kani because the dead shrink made Kani see the same 4 — fixed
+  mode-generically (TypedPool gains the crate-standard derive(Clone, Copy)).
+- **The ramfs proof (the watchdog class, resolved at the root):**
+  verify_fd_capacity_bounded: 653k symex steps / 20,389 VCCs / 7.8G RSS →
+  watchdog kill → whole-arm death → 154 silently-unrun harnesses in both
+  authoritative #7 sweeps — now 8,844 steps / 757 VCCs / VERIFICATION
+  SUCCESSFUL in 2.2s wall, same --default-unwind 10 pin, same 4G watchdog
+  (source-built Kani 0.69 / CBMC 6.11).
+- **The gates (fishtank `pmt-20270101-1230-sweep12.log` + the tail/giant
+  re-runs, tree `05eb2ec`; CI run 53131923722 mirrors it exactly):**
+  catalyst-verified 305 verdicts (303 S / 2 F — activations_totality
+  stable-F, pixel_offset the #11-proven CBMC divergence, 45m-belt-deferred;
+  CI's 15m belt also defers fake_quant) — the arm COMPLETED for the first
+  time under 0.69. Flip-check vs the LEG 2 baseline: 185 re-run, ZERO
+  missing, 6 flips ALL F→S and attributed (irq_forward ×5 = `b8c2d33`;
+  compositor::verify_damage_accumulate_bounded = the fat 64-rect model —
+  a standing F the shadowing defect had authored). The never-ran cv tail:
+  120 first-ever verdicts, 0 F. libdatapath: the 211-verdict common set
+  verdict-IDENTICAL to LEG 2; the tail re-ran 33 first-ever verdicts
+  (27 S / 6 F — vlan 4 + vxlan 2 first-contact findings, recorded);
+  the arm-killing router giant (verify_propagated_instances_agree_and_
+  isolate) VERIFIED SUCCESSFUL at 64G headroom (~17 min, 6.18M steps,
+  440k VCCs) — a structural giant like MPR, the property holds; both
+  prior deaths were watchdog caps, not the harness. The honest never-ran
+  census: 154 harnesses (120 cv + 34 libdatapath), not ~235 — the old
+  estimate counted all 83 router harnesses when 82 had run. Standing F
+  after the round: 40 (cv 2 + libdatapath 38) — 6 resolved, 6 newly
+  discovered, fail-closed both ways.
+- **The runner (vacuous-pass class, closed — `0312aba` + `f291b1c`):**
+  batch arms capture the real rc and classify SWEEP-ARM-RED (no-run /
+  mid-arm death / completed-with-failures); the sweep exits non-zero on
+  any RED — LEG 2's runner log proves the old shape: rc=0 with two
+  watchdog kills in it. KANI_PER_HARNESS=1: per-harness run_capped groups
+  + a discovered==classified coverage assertion (measured ~31
+  min/invocation — the kani-compiler pass dominates; the tail-re-run tool,
+  not the full-arm vehicle). Package-config self-heal (the orphaned-backup
+  finding); harness-stubs dropped from the default list (no Cargo.toml);
+  CI's Check step runs always() and requires the SWEEP-GREEN completion
+  line. CI at the tip: tier-0 changed-file gate, debt gate, unit tests,
+  Build&Boot, docs — ALL GREEN; the kani-verification job red-standing,
+  now NAMING its arms. CLAUDE.md + kani-proofs.md now teach the
+  cfg-pair-inside-verus! rule (`3145064`).
+
+---
+
 **STATUS 2027-01-01b (main `b8c2d33` — THE #11 ROUND: the 7 new
 proof-debt harnesses triaged. The irq_forward family hypothesis HELD —
 one root cause, proven, fixed, 5/5 F→S. The framebuffer one
