@@ -151,7 +151,7 @@ impl Compartment {
             c.active == false,
     {
         Compartment {
-            pools: [None, None, None, None],
+            pools: [None; MAX_POOLS],
             num_pools: 0,
             active: false,
         }

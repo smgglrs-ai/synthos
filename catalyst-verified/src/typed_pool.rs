@@ -62,6 +62,15 @@ impl SlotHandle {
     }
 }
 
+// Clone+Copy (the #12 sweep): every field is Copy (u64 arrays +
+// usize counters) and the model passes pools by value in places
+// (compartment's Option<TypedPool> specs) — the derive matches the
+// crate's own FileEntry/FdEntry/SlotHandle pattern and lets
+// compartment's pools literal be the mode-generic [None; MAX_POOLS]
+// (the old 4-element literal was arity-hardcoded to the production
+// bound and only compiled because the dead shrink made Kani see the
+// same value).
+#[derive(Clone, Copy)]
 pub struct TypedPool {
     pub backing_pages: [u64; MAX_BACKING_PAGES],
     pub num_pages: usize,
