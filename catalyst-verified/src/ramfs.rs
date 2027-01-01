@@ -14,39 +14,37 @@ use crate::types::ProcessId;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_FILES: usize = 128;
-    pub const MAX_NAME_LEN: usize = 32;
-    pub const MAX_FDS_PER_PROCESS: usize = 16;
-    pub const MAX_PROCESSES: usize = 256;
-    pub const MAX_DATA_SIZE: usize = 64;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_FILES: usize = 4;
-    pub const MAX_NAME_LEN: usize = 8;
-    pub const MAX_FDS_PER_PROCESS: usize = 4;
-    pub const MAX_PROCESSES: usize = 4;
-    pub const MAX_DATA_SIZE: usize = 64;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. During normal build, builtin_macros keeps these
-// (they're exec consts), but they shadow the outer consts only inside verus!{}.
-// During Verus verification, these are the authoritative values.
+// Model-size bounds: production values in production and under Verus,
+// the calibrated small model under Kani. Both arms must live INSIDE
+// verus! — an exec const declared in this block shadows any same-named
+// glob import at module scope, so the old `#[cfg(kani)] mod consts` +
+// `use consts::*` shrink NEVER APPLIED: Kani built the fat model
+// (128 files / 16 fds / 256 processes) whose fds table made
+// verify_fd_capacity_bounded peak at 7.8G RSS, past the sweep's 4G
+// watchdog — killing the WHOLE catalyst-verified arm mid-ramfs and
+// silencing its module-order tail (~120 harnesses vacuous-passed in
+// both authoritative sweeps; #12, the round this fix belongs to).
+#[cfg(not(kani))]
 pub const MAX_FILES: usize = 128;
+#[cfg(not(kani))]
 pub const MAX_NAME_LEN: usize = 32;
+#[cfg(not(kani))]
 pub const MAX_FDS_PER_PROCESS: usize = 16;
+#[cfg(not(kani))]
 pub const MAX_PROCESSES: usize = 256;
+#[cfg(not(kani))]
+pub const MAX_DATA_SIZE: usize = 64;
+#[cfg(kani)]
+pub const MAX_FILES: usize = 4;
+#[cfg(kani)]
+pub const MAX_NAME_LEN: usize = 8;
+#[cfg(kani)]
+pub const MAX_FDS_PER_PROCESS: usize = 4;
+#[cfg(kani)]
+pub const MAX_PROCESSES: usize = 4;
+#[cfg(kani)]
 pub const MAX_DATA_SIZE: usize = 64;
 
 // ============================================================================
@@ -501,7 +499,9 @@ mod verification {
         // Two distinct non-zero byte names (duplicates are rejected
         // with FileExists; zero/empty names are rejected as invalid).
         // Two API-level creates is the tractable budget: the model
-        // carries the full fds table ([FdEntry; 16] x MAX_PROCESSES)
+        // carries the full fds table ([FdEntry; MAX_FDS_PER_PROCESS] x
+        // MAX_PROCESSES — 4 x 4 under Kani now that the cfg pair inside
+        // verus! makes the shrink live; it was 16 x 256 = the 7.8G blowup)
         // and every SSA version of `fs` clones it — duplicate_name_
         // rejected (also two creates) is the passing precedent.
         let names: [u8; 2] = [1, 2];
@@ -516,8 +516,10 @@ mod verification {
     #[kani::proof]
     // Full-table rejection (SYNTHOS-080 slice (g)): with every slot
     // active, create_file must return OutOfFiles. The prefill is
-    // white-box (pub fields) to avoid 128 full API calls; create_file
-    // still executes both of its real scans over the full table.
+    // white-box (pub fields) to avoid full API calls (4 under the
+    // now-live Kani shrink — 128 while the shadowing kept it dead);
+    // create_file still executes both of its real scans over the
+    // full table.
     #[kani::unwind(135)]
     fn verify_file_full_rejected() {
         let mut fs = RamFsModel::new();
@@ -597,10 +599,13 @@ mod verification {
     }
 
     #[kani::proof]
-    // open_fd's exhaustion loop runs MAX_FDS_PER_PROCESS (16)
-    // iterations, but the single create_file call scans MAX_FILES
-    // (128) slots — concrete fill loops, full unwind is cheap
-    // (SYNTHOS-080 slice (g); unwind(5) starved them).
+    // open_fd's exhaustion loop runs MAX_FDS_PER_PROCESS (4 under
+    // the now-live Kani shrink — 16 while the shadowing kept it
+    // dead) iterations, but the single create_file call scans
+    // MAX_FILES (4) slots — concrete fill loops, full unwind is
+    // cheap (SYNTHOS-080 slice (g); unwind(5) starved them;
+    // unwind(135) was sized for the fat model and stays as
+    // headroom).
     #[kani::unwind(135)]
     fn verify_fd_capacity_bounded() {
         let mut fs = RamFsModel::new();
