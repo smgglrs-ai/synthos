@@ -6,6 +6,107 @@ on merge).
 
 ---
 
+**STATUS 2027-01-02 (main `da836fb` — THE KANI 0.70 BUMP ROUND: the
+bump BLOCKED on upstream — 0.70.0 does not exist; the #7 queue
+note's "lands 2027-01-01" misread upstream RELEASE.md's "Release PR
+opens" date for a ship date. The guards verified with live negative
+controls; the round's real finding: the sweep accounting's
+`if cmd | tee` shape left the completed-with-failures class dead —
+SWEEP-GREEN could print over FAILED verdicts — fixed, plus the same
+vacuous-pass class in the TLA+ gate. Session = subagent of the
+master; repo-synthos + fishtank-cpu leased, deadline 2027-01-02
+05:00 CET.)**
+
+- **The premise check (five upstream surfaces, all verified
+  2027-01-01 ~23:00 CET):** crates.io newest = 0.69.0 (published
+  2026-12-22); GitHub latest release = kani-0.69.0; tags end at
+  kani-0.69.0; main-branch CHANGELOG tops at [0.69.0] with no
+  Unreleased section; and RELEASE.md — the "release table" the #7
+  close cited — says: "Kani releases twice a month, on the 1st and
+  the 15th. On those dates a workflow opens the release PR. The
+  release ships once a maintainer has reviewed it, usually within a
+  few days." The table row `| 0.70.0 | 2027-01-01 | a dated beta of
+  Rust 1.102 |` is the PR-OPEN date. True to the table, the release
+  PR — model-checking/kani#5477, "Bump Kani version to 0.70.0" —
+  opened 2027-01-01T14:06:47Z; it sat OPEN through this round's
+  window. 0.69.0's same-day ship (PR #5398 16:22Z → publish
+  21:59Z) was the fast edge, not the rule.
+- **Why the bump did not land (fail-closed):** a pin to a version
+  that is not on crates.io kills both verification.yml kani jobs at
+  `cargo install --locked --force kani-verifier@0.70.0` on every
+  push — including the tier-0 per-commit gate, currently GREEN and
+  load-bearing. That is a self-inflicted CI outage with no upside;
+  the flip-check has no binary to run against. The bump stays
+  queued; it is unblocked the moment 0.70.0 reaches crates.io. Note
+  for that round: 0.70's toolchain stays in the 1.102 dated-beta
+  family — no MSRV-wall risk (x86_64@0.16.0-rc.0's rust-version 1.98
+  remains cleared).
+- **The guards verified (fishtank, `~/probe-kit-070`, the negative
+  controls):** (1) the version-refusal — the REAL source-built 0.69
+  binary against a scratch pin of 0.70.0 (the exact future
+  stale-cache shape) refuses verbatim, exit 1, before any
+  verification; the matching binary passes the gate — 7/7. (2) the
+  CI Check-step assertions, extracted verbatim from the workflow
+  plus the planned post-bump variant, against synthetic logs: the
+  0.67-stale, the realistic post-bump 0.69-stale, SWEEP-ARM-RED,
+  cut-short, and FAILED cases all fail closed; the matching-version
+  green cases pass — 8/8. (3) the cache-key rotation is structural
+  (the key embeds the pin; restore-then-install---force means the
+  pin wins whatever the cache holds — #7's live proof, run
+  53077315552).
+- **The round's real finding — the accounting's dead rc (landed
+  `046e15e`):** the batch arm's `if kani_pkg_invoke ... | tee`
+  branched on TEE's status — tee succeeds even when the arm died or
+  failed — so rc was ALWAYS 0, the else's PIPESTATUS[0] was
+  unreachable, and the completed-with-failures class never fired:
+  SWEEP-GREEN could print over FAILED verdicts. Live proof: the
+  sweep12 catalyst-verified arm (305 verdicts, 2 F) classified
+  GREEN; the run's only SWEEP-ARM-RED was libdatapath's count-based
+  coverage class; CI's own VERIFICATION:- FAILED grep kept the job
+  honestly red. No standing verdict invalidated (the #12 census is
+  grep-derived) — but the accounting class the #12 close describes
+  was only two-thirds real. Fix: the bare-pipeline +
+  PIPESTATUS[0] idiom kani-tier0.sh:303 already uses; lands the
+  three-class RED split (no-run / coverage / completed-with-
+  failures) the #12 close and the 2027-01-01 entry describe.
+  Probe: 4 synthetic classes through the REAL script — the old
+  script classified the failures class GREEN (vacuous); the fixed
+  script 13/13 with rc=101/143/1 captured through the tee; bisect
+  T1-T4 isolated the loss to the if-pipeline shape (run_capped's
+  wait propagates correctly); real-kani smoke: polymer-format-
+  verify sweep mode, source-built 0.69/CBMC 6.11, 6/6 SUCCESSFUL,
+  SWEEP-GREEN, rc=0 (`smoke070-20270101-pfv.log`).
+- **Same class, two more sites (landed `da836fb`):** the TLA+ step
+  (`if tlc | tee` — the FAILED else was dead code; a killed tlc
+  without an "Error:" line was counted CHECKED: a vacuous pass in
+  the TLA+ gate, the IPCProtocol 6h class's exact risk shape) —
+  fixed with the step-level pipefail the boot-test step
+  established 2026-12-30; analyze-coverage.sh (`if cargo kani
+  --coverage | tee` — a failed run printed "completed
+  successfully!") — the same PIPESTATUS fix. The `if cmd | tee`
+  class is now extinct across the repo (only kani-tier0.sh:302
+  remains, which already used the correct idiom).
+- **The bump's one-commit surface (the census):** verification.yml
+  L72+L212 cache keys, L76+L216 install pins, the Check-step
+  assertion greps/messages (rotate the stale marker 0.67→0.69 and
+  the expected version), comments L22-29/L179;
+  run-kani.sh L27-29 (source-build path) + L31 (EXPECTED_KANI_
+  VERSION); run-kani-catalyst.sh L14-16 + L18. The tier0/tier1
+  comments citing measured-under-0.69 numbers are historical
+  records and stay. fishtank's authoritative sweep needs a 0.70
+  binary (source-build into ~/kani-src-root/kani-0.70.0 or the
+  crates.io install — the scripts fall back to PATH when the
+  src-root dir is absent).
+- **CI at the tip (`da836fb`):** tier-0 changed-file gate GREEN
+  (the nothing-to-do path — .sh/.yml diff, no .rs), debt gate
+  GREEN; the kani-verification job's sweep still running at this
+  writing (hours on 2 cores — its artifact carries the first live
+  CI-scale SWEEP-ARM-RED(rc=...) lines the fix produces); TLA+,
+  Unit Tests, Build & Boot as usual. The commit gate ran green on
+  both commits (`046e15e`, `da836fb`).
+
+---
+
 **STATUS 2027-01-01e (main `babb529` — THE VLAN/VXLAN FIRST-CONTACT
 TRIAGE: the #12 tail's 6 F all root-caused and flipped F→S — two
 families, two authoring-debt mechanisms, zero production-code
