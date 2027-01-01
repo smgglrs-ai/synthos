@@ -6,6 +6,57 @@ on merge).
 
 ---
 
+**STATUS 2027-01-01d (main `e9131cb` — THE TOOL-GATING WAVE-IN: the org's
+2027-01-01 commit-gate ruling (practice 22, `org@e8b7581`) lands in
+synthos — `.githooks/pre-commit` mirroring ci.yml's fmt + clippy jobs
+plus actionlint; the debt pass measured BOTH ARMS GREEN at `06d0c39`
+(fmt 0 findings across 96 roots; clippy 0 findings over the main
+workspace under `-D warnings` + build-std) — no debt round spawned.
+Session = subagent of the master's wave-in; repo-synthos lease held by
+the orchestrator, fishtank NOT needed.)**
+
+- **The gate (`e9131cb`):** `.githooks/pre-commit` — fmt arm ALWAYS
+  (`./scripts/fmt-all.sh --check`, ~6s, the CI script verbatim); clippy
+  arm when `*.rs`/`Cargo.toml`/`Cargo.lock` staged — ci.yml's exact
+  three steps (polymer-link prebuild → example-ELF prebuild → `cargo
+  clippy --workspace --no-deps -- -D warnings` under build-std);
+  actionlint arm for staged workflow yml. Kani (both `verification.yml`
+  jobs — the catalyst arm fishtank-authoritative), TLA+, unit tests,
+  Build&Boot, the verification-debt gate: documented in the hook header
+  as CI/fishtank-class, NEVER mirrored, NEVER run — the laptop Kani/
+  cbmc ban is org law. Fail-closed throughout: missing tool → install
+  one-liner + block; `--no-verify` forbidden for agent commits. Setup
+  once per clone: `git config core.hooksPath .githooks` (CLAUDE.md +
+  docs/content/docs/development/building.md teach it).
+- **The ambient-cargo trap (found live at wiring, the org #9 class):**
+  `/usr/bin/cargo` (Fedora 1.100.0) precedes the rustup shim on this
+  laptop and IGNORES rust-toolchain.toml — under it the examples
+  prebuild reds E0463 (no build-std, wrong toolchain) while
+  polymer-link silently builds unpinned. The hook prepends the rustup
+  shim dir to PATH so every nested cargo resolves its per-root pin
+  exactly like CI; the first ambient-cargo measurements were discarded
+  and re-run under the pins.
+- **The debt pass (laptop-legal, on evidence):** the clippy job's steps
+  are plain cargo builds — no Kani/cbmc (the absolute laptop ban is
+  untouched) — measured ~15s warm, 13-14G RAM available throughout;
+  fishtank NOT claimed (no stacking on the concurrent noren gate push).
+  fmt 0 / clippy 0 at `06d0c39` — the prior org #10 class-1 fmt round
+  holds; nothing to clear, nothing to record as debt.
+- **Negative controls (all fired, all torn down, zero tree residue):**
+  (a) unformatted `.rs` mod-declared in interfaces → commit BLOCKED by
+  the fmt arm with the script's diff; (b) fmt-clean `.rs` carrying
+  `clippy::approx_constant` → BLOCKED by the clippy arm (the arm ran
+  the full ci.yml sequence: polymer-link + example-ELF prebuilds +
+  clippy) — and the fmt arm caught the control's own mod-line placement
+  first (`reorder_modules`): the gate is stricter than its author, as
+  it should be; (c) workflow yml missing `runs-on` → BLOCKED by
+  actionlint; (d) the real commits then landed clean through the hook
+  (`e9131cb` + this one). Teardown per the ruling: `git rm --cached` +
+  rm. `scripts/run-kani.sh` — the prior session's foreign mid-edit file
+  — untouched throughout, carried by NO commit.
+
+---
+
 **STATUS 2027-01-01c (main `3145064` — THE #12 ROUND: the shadowing-defect
 sweep — the pattern class EXTINCT across every first-party crate (20
 carriers: 13 live dead-shrinks fixed, 3 census overcounts recorded-negative,
