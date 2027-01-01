@@ -14,25 +14,23 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::array::ArrayAdditionalSpecFns;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_IRQ_FORWARDS: usize = 16;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_IRQ_FORWARDS: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — shadow the cfg-gated consts outside.
+// Table-size bound: 16 in production and under Verus, 4 under Kani.
+// Both arms must live INSIDE verus! — an exec const declared in this
+// block shadows any same-named glob import at module scope, so the
+// old `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied:
+// Kani built 16-entry tables whose scan loops (register/ack/notify/
+// has_pending) ran 16 iterations into the sweeps' pinned
+// --default-unwind 10 and failed their unwinding assertions — the one
+// root cause behind all 5 irq_forward harness failures (#11 triage,
+// 2027-01-01). The cfg pair here makes the bound mode-true again:
+// Kani never runs Verus and Verus never sets cfg(kani), so each mode
+// sees exactly one definition.
+#[cfg(not(kani))]
 pub const MAX_IRQ_FORWARDS: usize = 16;
+#[cfg(kani)]
+pub const MAX_IRQ_FORWARDS: usize = 4;
 
 // ============================================================================
 // Types
