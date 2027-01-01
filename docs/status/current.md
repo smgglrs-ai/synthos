@@ -6,6 +6,82 @@ on merge).
 
 ---
 
+**STATUS 2027-01-01e (main `babb529` — THE VLAN/VXLAN FIRST-CONTACT
+TRIAGE: the #12 tail's 6 F all root-caused and flipped F→S — two
+families, two authoring-debt mechanisms, zero production-code
+change; plus activations_totality repaired — its 5 NaN failures
+were reachable counterexamples of the input model, now
+VERIFICATION SUCCESSFUL at 442s. Session = subagent of the master,
+repo-synthos + fishtank-cpu leased.)**
+
+- **The vlan family (4/4) — one root cause, confirmed, fixed at
+  `ca6e0b7`:** all four first-contact F
+  (`verify_classify_untagged`, `verify_classify_tagged_reports_vid`,
+  `verify_classify_rejects_reserved_vids`,
+  `verify_strip_rejects_untagged`) carried the identical signature
+  (unwinding assertion loop 0 at vlan.rs:320 in the shared `frame`
+  model fn, every downstream check UNDETERMINED) — the #11
+  irq_forward SHAPE, different mechanism: no dead cfg(kani) shrink
+  (the libdatapath bound pair is live), just the model fn's
+  `while i < 64` payload fill (50 trips) against the sweep's
+  `--default-unwind 10` pin, in exactly the four `frame`-calling
+  harnesses lacking the `#[kani::unwind]` their 70/60-annotated
+  siblings carry. All four fully concrete — the properties held by
+  evaluation; the unwinding assertion was the sole failing check.
+  The fill loop was pointless authoring: `[payload; 64]` produces
+  the identical array with zero loops, so the four became
+  loop-free at the default pin and every `frame` caller shed 50
+  symbolic iterations (measured: `verify_tag_roundtrip` 0.95s →
+  0.67s, `verify_strip_tag_shifts_payload` 0.95s → 0.83s).
+- **The vxlan pair (2/2) — one root cause, confirmed, fixed at
+  `35b17cd`:** both (`verify_is_vxlan_rejects_other_traffic`,
+  `verify_decapsulate_rejects_fragment`) failed the identical
+  single check — unwinding assertion loop 0 at ipv4.rs:28 in
+  `ipv4::checksum`: the RFC-1071 accumulate loop runs 10 trips on
+  a 20-byte header slice; the pin proves at most 9 (the decap
+  harness additionally crosses `encapsulate`'s 42-trip shift). The
+  checksum loop is production code with a documented bounded
+  design — the fix is the missing per-harness bound, exactly the
+  mechanism the passing siblings (unwind(56)/unwind(8)) use: decap
+  → `#[kani::unwind(56)]` (the sibling value for its call graph),
+  is_vxlan → `#[kani::unwind(16)]` (tight: its call graph bottoms
+  out at checksum's 10 trips + the fixed 8-trip fold).
+- **The flip-check (fishtank, source-built Kani 0.69 / CBMC 6.11,
+  `--default-unwind 10`, the tail run's exact batch invocation
+  `--harness vlan:: --harness srv6:: --harness vxlan::`):** before
+  33 verdicts 27 S / 6 F (the #12 tail run,
+  `pmt-20270101-1330-tail.log`; re-measured invocation-matched at
+  round start, `triage12-20270101-baseline.log`); after at
+  `babb529` **"Complete - 33 successfully verified harnesses, 0
+  failures, 33 total"** (`triage12-20270101-landed.log`) — 6 flips
+  F→S, zero S→F, the 27 standing S unchanged incl. all annotated
+  siblings. Both changes confined to `#[cfg(kani)] mod
+  verification` — production builds never compile them.
+- **activations_totality (`babb529`) — the NaN failures were
+  reachable, not slow:** the harness fed 8 raw `kani::any()` f32s
+  (every bit pattern) into softmax_row/layernorm_row and stood F on
+  5 float-NaN checks (softmax_row:135; layernorm_row:168/176/193/
+  194; VT 484.5s, the #12 sweep) — reachable by construction
+  (Inf−Inf, Inf+(−Inf), Inf×0), while the intended property HELD
+  (every panic/OOB check green). The authoring debt was the input
+  model: totality is about tensor CONTENTS, finite in every real
+  workload. Fix: each element assumed finite with |x| ≤ 1e15 — 11
+  orders above any real activation magnitude, 7 below the overflow
+  edge (worst intermediate: layernorm's vsum ≤ 32·B² ≈ 3.2e31 ≪
+  f32::MAX) — **VERIFICATION SUCCESSFUL, 0 failures, VT 441.6s**
+  (45m belt respected; the harness joins TIER0_DEFERRED with its
+  measured reason — past the list's own 402s calibration; the
+  fishtank sweep arm is authoritative). Verus/normal builds
+  unaffected (activations.rs is not under verus!, SYNTHOS-080).
+- **The ledger:** the #12-recorded 40-F standing class → **33**
+  (the 6 first-contact F + activations_totality resolved). Evidence
+  trail on fishtank: `~/synthos-sweep-logs/triage12-20270101-
+  {baseline,afterfix,landed,activations,landed-activations}.log` +
+  the two patch files. #12's record updated with the triage close.
+
+
+---
+
 **STATUS 2027-01-01d (main `e9131cb` — THE TOOL-GATING WAVE-IN: the org's
 2027-01-01 commit-gate ruling (practice 22, `org@e8b7581`) lands in
 synthos — `.githooks/pre-commit` mirroring ci.yml's fmt + clippy jobs
