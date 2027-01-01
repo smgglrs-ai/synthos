@@ -21,35 +21,27 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_BACKING_PAGES: usize = 16;
-    pub const MAX_SLOTS: usize = 256;
-    pub const BITMAP_WORDS: usize = 4; // 256 / 64
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_BACKING_PAGES: usize = 2;
-    pub const MAX_SLOTS: usize = 8;
-    pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. During normal build, builtin_macros keeps these
-// (they're exec consts), but they shadow the outer consts only inside verus!{}.
-// During Verus verification, these are the authoritative values.
+// Pool-size bounds: 16 backing pages / 256 slots in production and under
+// Verus, 2 / 8 under Kani. Both arms must live INSIDE verus! — an exec
+// const declared in this block shadows any same-named glob import at
+// module scope, so the old `#[cfg(kani)] mod consts` + `use consts::*`
+// shrink never applied and Kani built the fat tables (#12 sweep,
+// 2027-01-01; the irq_forward root cause, #11).
 pub const PAGE_SIZE: usize = 4096;
+#[cfg(not(kani))]
 pub const MAX_BACKING_PAGES: usize = 16;
+#[cfg(not(kani))]
 pub const MAX_SLOTS: usize = 256;
+#[cfg(not(kani))]
 pub const BITMAP_WORDS: usize = 4; // 256 / 64
+#[cfg(kani)]
+pub const MAX_BACKING_PAGES: usize = 2;
+#[cfg(kani)]
+pub const MAX_SLOTS: usize = 8;
+#[cfg(kani)]
+pub const BITMAP_WORDS: usize = 1; // 8 / 64, rounded up
 
 // ============================================================================
 // Types
