@@ -364,11 +364,17 @@ PYEOF
             [ -z "$h" ] && continue
             [ "$h" == "__BARE_NAMES__" ] && continue
             h_log=$(mktemp /tmp/opencode/kani-h-XXXXXX.log 2>/dev/null || mktemp)
-            if kani_pkg_invoke --harness "$h" $exact_flag 2>&1 | tee "$h_log" >> "$arm_log"; then
-                h_rc=0
-            else
-                h_rc=${PIPESTATUS[0]}
-            fi
+            # RC CAPTURE FIX (the 0.70 round, 2027-01-01): the old
+            # if-shape branched on TEE's exit status — tee succeeds even
+            # when the harness died — so h_rc never carried the real rc
+            # (the DIED forensics line printed rc=0 for killed
+            # harnesses). Bare pipeline + immediate PIPESTATUS[0] read,
+            # the kani-tier0.sh:303 idiom. set -e suspended for the
+            # pair so the isolation loop keeps classifying neighbors.
+            set +e
+            kani_pkg_invoke --harness "$h" $exact_flag 2>&1 | tee "$h_log" >> "$arm_log"
+            h_rc=${PIPESTATUS[0]}
+            set -e
             if grep -q "CBMC timed out" "$h_log"; then
                 verdict="DEFERRED"
                 n_defer=$((n_defer + 1))
@@ -413,28 +419,50 @@ PYEOF
     fi
 
     # BATCH mode (default): one invocation, fail-closed accounting.
+    # RC CAPTURE FIX (the 0.70 round's probe finding, 2027-01-01): the
+    # old if-shape branched on TEE's exit status — tee succeeds even
+    # when the arm died or failed, so rc was ALWAYS 0, the
+    # completed-with-failures class never fired, and SWEEP-GREEN could
+    # print over FAILED verdicts (live: the sweep12 catalyst-verified
+    # arm — 305 verdicts, 2 F — classified GREEN; only the count-based
+    # classes fired; CI's own VERIFICATION:- FAILED grep is what kept
+    # the job honestly red). The bare pipeline + immediate
+    # PIPESTATUS[0] read mirrors kani-tier0.sh:303. set -e is suspended
+    # for the pair: a tee failure (broken artifact write) must not
+    # abort the remaining arms — it lands in this arm's counts and the
+    # arm is RED.
     local rc=0
-    if kani_pkg_invoke "$@" 2>&1 | tee "$arm_log"; then
-        rc=0
-    else
-        rc=${PIPESTATUS[0]}
-    fi
+    set +e
+    kani_pkg_invoke "$@" 2>&1 | tee "$arm_log"
+    rc=${PIPESTATUS[0]}
+    set -e
     local n_checks n_verdicts
     n_checks=$(grep -c "^Checking harness " "$arm_log" || true)
     n_verdicts=$(grep -c "^VERIFICATION:- " "$arm_log" || true)
-    if [ "$rc" -ne 0 ] || [ "$n_checks" -eq 0 ]; then
-        # The arm died mid-run, failed to compile, or carries real
-        # proof failures — all RED, all loud. The coverage hole is
-        # NAMED: every harness after the last verdict is unrun.
-        echo "SWEEP-ARM-RED: $pkg — rc=$rc, $n_checks checked, $n_verdicts verdicted; the tail after the last verdict is UNRUN = RED, never a silent skip" >&2
-        sweep_record_red "$pkg(rc=$rc)"
+    # Three RED classes, each loud and each distinct:
+    #   (1) nothing ran (compile/launch failure) — the WHOLE arm is unrun;
+    #   (2) mid-arm death (watchdog kill, timeout wall) — checks exist
+    #       without verdicts: the tail after the last verdict is UNRUN;
+    #   (3) completed with failures — every verdict present, some are
+    #       FAILED (recorded findings, the standing-red class).
+    # The old code exited 0 through all three (the `|| echo` swallow).
+    if [ "$n_checks" -eq 0 ]; then
+        echo "SWEEP-ARM-RED: $pkg — rc=$rc and ZERO harnesses ran (compile/launch failure — the whole arm is unrun = RED, never a silent skip)" >&2
+        sweep_record_red "$pkg(no-run)"
         cat "$arm_log" >> "${KANI_ARM_APPEND:-/dev/null}" 2>/dev/null || true
         rm -f "$arm_log"
         return 1
     fi
     if [ "$n_verdicts" -lt "$n_checks" ]; then
-        echo "SWEEP-ARM-RED: $pkg — $((n_checks - n_verdicts)) checked harness(es) produced no verdict (mid-arm death class — unrun = RED, never a silent skip)" >&2
+        echo "SWEEP-ARM-RED: $pkg — rc=$rc, $n_checks checked but only $n_verdicts verdicted: the arm DIED mid-run and the tail after the last verdict is UNRUN = RED, never a silent skip" >&2
         sweep_record_red "$pkg(coverage)"
+        cat "$arm_log" >> "${KANI_ARM_APPEND:-/dev/null}" 2>/dev/null || true
+        rm -f "$arm_log"
+        return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        echo "SWEEP-ARM-RED: $pkg — arm completed all $n_verdicts verdicts but exited rc=$rc (recorded findings — see the FAILED lines)" >&2
+        sweep_record_red "$pkg(rc=$rc)"
         cat "$arm_log" >> "${KANI_ARM_APPEND:-/dev/null}" 2>/dev/null || true
         rm -f "$arm_log"
         return 1
