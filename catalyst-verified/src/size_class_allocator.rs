@@ -15,56 +15,32 @@ use builtin::*;
 #[allow(unused_imports)]
 use builtin_macros::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const PAGE_SIZE: usize = 4096;
-    pub const MAX_PAGES_PER_CLASS: usize = 8;
-    pub const NUM_CLASSES: usize = 8;
-
-    const fn slots_per_page(slot_size: usize) -> usize {
-        PAGE_SIZE / slot_size
-    }
-
-    const fn max_slots(slot_size: usize) -> usize {
-        slots_per_page(slot_size) * MAX_PAGES_PER_CLASS
-    }
-
-    pub const MAX_BITMAP_WORDS: usize = max_slots(32).div_ceil(64);
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const PAGE_SIZE: usize = 4096;
-    pub const MAX_PAGES_PER_CLASS: usize = 2;
-    pub const NUM_CLASSES: usize = 8;
-
-    const fn slots_per_page(slot_size: usize) -> usize {
-        PAGE_SIZE / slot_size
-    }
-
-    const fn max_slots(slot_size: usize) -> usize {
-        slots_per_page(slot_size) * MAX_PAGES_PER_CLASS
-    }
-
-    pub const MAX_BITMAP_WORDS: usize = (max_slots(32) + 63) / 64;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 const SIZE_CLASSES: [usize; 8] = [32, 64, 128, 256, 512, 1024, 2048, 4096];
 
 verus! {
 
-// Constants for Verus verification — production values, same names as the
-// cfg-gated consts outside. During normal build, builtin_macros keeps these
-// (they're exec consts), but they shadow the outer consts only inside verus!{}.
-// During Verus verification, these are the authoritative values.
+// Pool bounds: PAGE_SIZE and NUM_CLASSES are mode-invariant;
+// MAX_PAGES_PER_CLASS is 8 in production and under Verus, 2 under
+// Kani. Both arms live INSIDE verus! — an exec const declared in this
+// block shadows any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01). MAX_BITMAP_WORDS follows the page count:
+// max_slots(32) = (PAGE_SIZE/32) * MAX_PAGES_PER_CLASS bitmap bits,
+// div 64 per word — 1024/64 = 16 words at 8 pages, 256/64 = 4 words
+// at 2 pages. size_class_allocator is in the never-ran tail behind
+// ramfs — its 11 harnesses get their first true-shrink run this round.
 pub const PAGE_SIZE: usize = 4096;
+#[cfg(not(kani))]
 pub const MAX_PAGES_PER_CLASS: usize = 8;
+#[cfg(not(kani))]
 pub const MAX_BITMAP_WORDS: usize = 16; // max_slots(32) / 64 = 128*8/64 = 16
+#[cfg(not(kani))]
+pub const NUM_CLASSES: usize = 8;
+#[cfg(kani)]
+pub const MAX_PAGES_PER_CLASS: usize = 2;
+#[cfg(kani)]
+pub const MAX_BITMAP_WORDS: usize = 4; // max_slots(32) / 64 = 128*2/64 = 4
+#[cfg(kani)]
 pub const NUM_CLASSES: usize = 8;
 
 // ============================================================================
