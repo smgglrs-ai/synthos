@@ -18,21 +18,6 @@ use crate::types::ProcessId;
 
 pub const MAX_PROGRAMS: usize = 64;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_PROCESSES: usize = 256;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_PROCESSES: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnError {
     InvalidIndex,
@@ -44,11 +29,18 @@ pub enum SpawnError {
 
 verus! {
 
-// Verus-authoritative constant — shadows the cfg-gated const from `mod consts`
-// during Verus verification, same as typed_pool.rs pattern.
-// SYNTHOS-080: hard cap raised 64 -> 256 (matches the non-kani cfg const;
-// the effective limit is boot-derived and clamped to this).
+// Process-table bound: 256 in production and under Verus, 4 under Kani.
+// Both arms live INSIDE verus! — an exec const declared in this block
+// shadows any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01). SYNTHOS-080 raised the production hard cap
+// 64 -> 256 (the effective limit is boot-derived and clamped to this).
+// spawn is in the never-ran tail behind ramfs — its 3 harnesses get
+// their first true-shrink run this round.
+#[cfg(not(kani))]
 pub const MAX_PROCESSES: usize = 256;
+#[cfg(kani)]
+pub const MAX_PROCESSES: usize = 4;
 
 // ============================================================================
 // Types
@@ -279,12 +271,13 @@ mod verification {
     }
 
     #[kani::proof]
-    // Exhaustion loop runs MAX_PROCESSES (256, the verus! shadow
-    // const) iterations and allocate_raw's scan is also bounded by
-    // it — both concrete fill loops (the harness state is fully
-    // concrete; no symbolic forking), so the full unwind is cheap.
-    // unwind(5) starved them (pre-existing failure; SYNTHOS-080
-    // slice (g)).
+    // Exhaustion loop runs MAX_PROCESSES iterations and allocate_raw's
+    // scan is also bounded by it — both concrete fill loops (the
+    // harness state is fully concrete; no symbolic forking), so the
+    // full unwind is cheap. unwind(260) starved them at the fat 256
+    // bound (pre-existing failure; SYNTHOS-080 slice (g)) and is
+    // kept as headroom: the #12 cfg pair restores the Kani shrink
+    // (4), so the loop exits at 4 well inside the bound.
     #[kani::unwind(260)]
     fn verify_pid_allocation_bounded() {
         let mut alloc = PidAllocator::new();
