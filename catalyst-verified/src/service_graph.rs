@@ -19,25 +19,19 @@ pub const MAX_SERVICE_NAME_LEN: usize = 16;
 pub const MAX_REQUIRES: usize = 8;
 pub const MAX_WANTS: usize = 4;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_MONOMERS: usize = 32;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_MONOMERS: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — shadow outer cfg-gated consts.
+// Graph bounds: MAX_MONOMERS is 32 in production and under Verus, 4 under
+// Kani. Both arms live INSIDE verus! — an exec const declared in this
+// block shadows any same-named glob import at module scope, so the old
+// `#[cfg(kani)] mod consts` + `use consts::*` shrink never applied
+// (#12 sweep, 2027-01-01). service_graph sits in the never-ran tail
+// behind ramfs — its 5 harnesses get their first true-shrink run this
+// round.
+#[cfg(not(kani))]
 pub const MAX_MONOMERS: usize = 32;
+#[cfg(kani)]
+pub const MAX_MONOMERS: usize = 4;
 
 // ============================================================================
 // Types
