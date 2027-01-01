@@ -67,7 +67,7 @@ When adding or modifying code in `catalyst-verified/`:
 5. **Ensures/requires** on exec functions: `pub fn alloc(&mut self) -> ... requires ... ensures ...`
 6. **`&mut self` postconditions** use `old(self)`/`final(self)` — never bare `self` in ensures
 7. **Loops** need `decreases` clause and use `while` (not `for`); use `x = x + 1` (not `+=`)
-8. **Constants** inside `verus!{}` shadow the `#[cfg(kani)]`-gated outer consts (production values)
+8. **Mode-specific constants** (a Kani model shrink) are a `#[cfg(not(kani))]`/`#[cfg(kani)]` pair INSIDE `verus!{}` — never `mod consts` + glob import outside (an exec const inside `verus!{}` shadows a glob import at module scope, so an outer `#[cfg(kani)]` shrink is dead code; #12)
 9. **Functions too complex for Verus** (iterators, closures, if-let chains) stay outside `verus!{}`
 10. **`assume()`** is acceptable for known Z3 limitations — always document why
 

@@ -30,8 +30,18 @@ When run without arguments, `run-kani.sh` verifies all packages that contain har
 - `catalyst` -- microkernel
 - `bootloader-uefi-verify` -- bootloader verification harnesses
 - `polymer-format-verify` -- Polymer binary format parser
-- `harness-stubs` -- stub types for verification
 - `libdatapath` -- data path library
+
+(`harness-stubs` is a flat stub-file corpus with no Cargo.toml — it is not a
+sweep arm; its stub files are consumed by the packages above.)
+
+The sweep is fail-closed (the #12 accounting): every package arm's real exit
+code is captured, an arm that dies mid-run (watchdog kill, timeout wall) or
+never starts is a loud `SWEEP-ARM-RED` and the sweep exits non-zero — an
+unrun harness is a RED, never a silent skip. `KANI_PER_HARNESS=1` switches an
+arm to per-harness isolation: each harness runs in its own memory-capped
+process group (one giant's kill costs one recorded verdict, never the arm's
+tail) and every discovered harness must end the run classified.
 
 ## How Harnesses Work
 
@@ -108,10 +118,16 @@ harness:
    many trips, why that bound. Check called functions too — the loop that needs
    the bound is often inside the code under test (`print_str`'s byte iteration,
    `alloc_slice`'s zeroing), not the harness body.
-3. **Watch cfg(kani) const shrinkage.** If the harness loops over a `MAX_*` const,
-   confirm the cfg(kani) value, not the deployed one, and that the annotation (if
-   any) matches it. `MAX_QUEUE_SIZE` is 64 deployed, 4 under Kani; `MAX_QUEUED`
-   is 32 in BOTH.
+3. **Watch cfg(kani) const shrinkage — and declare it INSIDE `verus!{}`.** If the
+   harness loops over a `MAX_*` const, confirm the cfg(kani) value, not the
+   deployed one, and that the annotation (if any) matches it. `MAX_QUEUE_SIZE`
+   is 64 deployed, 4 under Kani; `MAX_QUEUED` is 32 in BOTH. The shrink MUST be
+   a `#[cfg(not(kani))]`/`#[cfg(kani)]` pair on the const INSIDE the `verus!{}`
+   block — never an outer `#[cfg(kani)] mod consts` + `use consts::*;` pair: an
+   exec const declared inside `verus!{}` shadows a same-named glob import at
+   module scope, so an outer shrink is dead code in every mode (the #12 defect:
+   13 modules ran fat models for months; ramfs's blew the sweep watchdog and
+   silently unran ~235 harnesses).
 4. **No symbolic-u64 division or modulo** in any reachable path (harness or
    callee). CBMC bit-blasts the divider: one symbolic divisor turned
    `verify_admission_accepts` into a 7-hour harness (1,446 s even after range
