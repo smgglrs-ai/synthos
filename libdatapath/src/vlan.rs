@@ -310,17 +310,18 @@ mod verification {
     }
 
     /// A 64-byte untagged frame with an inner ethertype.
+    ///
+    /// Loop-free fill: a `while i < 64` fill loop here would need a
+    /// 50-trip unwind in every caller — beyond the sweep's
+    /// `--default-unwind 10` pin for unannotated harnesses. The
+    /// `[payload; 64]` init produces the identical array (the
+    /// header writes cover 0..14) with zero loops.
     fn frame(ethertype: u16, payload: u8) -> [u8; 64] {
-        let mut f = [0u8; 64];
+        let mut f = [payload; 64];
         f[0..6].copy_from_slice(&[0xAA; 6]);
         f[6..12].copy_from_slice(&[0xBB; 6]);
         f[12] = (ethertype >> 8) as u8;
         f[13] = ethertype as u8;
-        let mut i = 14;
-        while i < 64 {
-            f[i] = payload;
-            i += 1;
-        }
         f
     }
 
