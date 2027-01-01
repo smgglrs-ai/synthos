@@ -20,28 +20,21 @@ use builtin_macros::*;
 
 use crate::typed_pool::TypedPool;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    pub const MAX_POOLS: usize = 4;
-    pub const MAX_TOTAL_PAGES: usize = 16;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const MAX_POOLS: usize = 2;
-    pub const MAX_TOTAL_PAGES: usize = 4;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — same names shadow the cfg-gated consts.
+// Compartment bounds: 4 pools / 16 total pages in production and under
+// Verus, 2 / 4 under Kani. Both arms live INSIDE verus! — an exec const
+// declared in this block shadows any same-named glob import at module
+// scope, so the old `#[cfg(kani)] mod consts` + `use consts::*` shrink
+// never applied (#12 sweep, 2027-01-01).
+#[cfg(not(kani))]
 pub const MAX_POOLS: usize = 4;
+#[cfg(not(kani))]
 pub const MAX_TOTAL_PAGES: usize = 16;
+#[cfg(kani)]
+pub const MAX_POOLS: usize = 2;
+#[cfg(kani)]
+pub const MAX_TOTAL_PAGES: usize = 4;
 
 // Required for spec-level array indexing (c.pools[i] in spec fns).
 #[allow(unused_imports)]
