@@ -6,6 +6,142 @@ on merge).
 
 ---
 
+**STATUS 2027-01-01 (main `73e236b` — THE #7 ROUND: the Kani version
+move executed, the standing Tier-0 X red cleared, six infra-class
+defects found and fixed on the way, the deferred fishtank battery
+paid; session = subagent of the master, repo-synthos + fishtank-cpu
+leased — the battery yielded once to the R8 sibling and re-ran from
+the warm cache).**
+
+The wall this issue carried: kani-verifier@0.67's bundled analysis
+toolchain (rustc 1.93-nightly) trips cargo's build-time MSRV check on
+`x86_64@0.16.0-rc.0` (rust-version 1.98, catalyst's dep since the
+090 refresh `dd4ed6b`) — every catalyst-compiling push redded the
+tier-0 job at the compile since `e0f1442` (three occurrences, two
+tips verified identical). The fix per the issue's own framing: **the
+Kani version move, 0.67.0 → 0.69.0 in BOTH verification.yml jobs**
+(`2801036`) — 0.69's bundled beta-2026-12-22 (the first Rust 1.102
+beta) clears the 1.98 floor by construction (upstream hera-core hit
+the identical wall and resolved the same way). The x86_64 pin-back
+path was REFUSED with the judgment recorded: neither cheaper (it
+reverts the 090 refresh's paging.rs API migrations — Tier-0
+surfaces) nor gate-equivalent (un-does the Step-trait debt class;
+diverges the tree from the basis the fishtank Tier-2 recipe
+verified). 0.69 is what the apparatus is already calibrated against
+— the skip-list VT measurements, the -j3/80G recipe, the 091
+--harness-timeout validation. The org-wide "0.67 stays" ruling was
+the alignment round's scoping decision, deferring to this repo's own
+090-ladder record; the tempura probe that gated org-wide alignment
+ran green (0.69+1.101.0 accepted end-to-end) — tempura keeps its
+own pin, its trio walls are its tracked debt.
+
+- **The six findings (the wall had walls — each found live, each
+  fixed forward):** (1) the MSRV wall itself; (2) **the cache
+  clobber** — the workflow installed Kani BEFORE the cache restore,
+  and the cache (keyed on Cargo.lock, unchanged by the version move)
+  carries `~/.cargo/bin`: the first run swept under the restored
+  0.67 with a 0.69 pin (its own artifact said "Kani Rust Verifier
+  0.67.0" — the flip-check against the baseline was thereby
+  0.67-vs-0.67 and is RETRACTED); (3) **the registry-less cache** —
+  `~/.cargo/bin` is cached without cargo's install registry, so a
+  restored binary makes `cargo install` fail closed (101) or a
+  same-key restore silently win — final shape (`94eb180`): restore
+  FIRST, then `cargo install --locked --force` — the pin
+  structurally always wins, the key carries the pin for warmth, the
+  check step asserts the version line and run-kani.sh REFUSES on
+  mismatch (was warn+proceed); (4) **the runner log-pipe wedge** —
+  two CI sweeps froze mid-run at the same harness region with no
+  CBMC-timeout marker while the same harness verified in 0.14 s on
+  fishtank (the probe's arm-2) — the sweep now writes the artifact
+  file directly (`73e236b`), and `KANI_HARNESS_TIMEOUT` (`ba3c959`,
+  env-gated, unset = the historical behavior; fishtank's
+  authoritative sweeps stay uncapped — MPR runs 57m) is the belt for
+  genuine solve walls; (5) **the beta borrowck divergence** — the
+  probe found beta-1.102 rejects `task_slot`'s 'static-escaped slice
+  borrows (E0499 x2, serial.rs:258/:266) that the pinned
+  nightly-1.103 accepts; fixed via as_mut_ptr escapes (`68b10fa`),
+  gated by the probe's rerun + the CI compile; (6) **the discovery
+  delta** — 0.19 discovers +92 catalyst-verified harnesses the 0.67
+  arm never ran (0.68+'s autoharness work): new coverage, not flips.
+
+- **The central gate MET**: the tier-0 job **GREEN on a
+  catalyst-compiling push — the FIRST EVER in CI** (run 53077315552
+  at `73e236b`: serial.rs's changed-file universe, 4 harness flags →
+  5 verified 0 failures under "Kani Rust Verifier 0.69.0"). **The
+  standing red is cleared.** Multi--harness accumulation CONFIRMED
+  on the crates.io 0.19. The skip-list mode RETAINED
+  (`KANI_COMPAT=0.67`, the selector name historical): the 090-ladder
+  retirement idea is refused by arithmetic — the 45m job cannot host
+  dynamic-timeout deferral of the 19 measured giants (19 x 10m busts
+  the budget); the static list defers at zero cost. CI sweeps the
+  four CI-scale packages (`KANI_SWEEP_PKGS`); the catalyst arm
+  cannot run on a 16G/2-core runner (MPR peaks 31.9G) —
+  fishtank-authoritative, per-commit deltas via the tier-0 gate.
+
+- **The flip-checks — ZERO flips anywhere it counts:** vs the
+  standing 286 S / 34 F baseline (0.67-recorded), the crates.io-0.19
+  CI sweep reproduced all 320 common verdicts IDENTICALLY
+  (name-for-name; the 34-F class is now proven CODE-BOUND across
+  three toolchains: 1.93-nightly/CBMC 6.8, beta-1.102/CBMC 6.11,
+  nightly-1.103/CBMC 6.11). CI totals: 371 S / 41 F (39 proven F +
+  2 15m-cap timeout deferrals). The +92 new catalyst-verified
+  harnesses: 83 S / 7 new F / 2 timeout-class — **the 7 are NEW
+  PROOF DEBT** (framebuffer::verify_pixel_offset_within_fb,
+  irq_forward x5, operators::verify_fake_quant_roundtrip), recorded
+  on the board (issue #11). The fishtank like-for-like (LEG 2,
+  source-build 0.19): the SAME 412-harness population, ONE delta —
+  fake_quant_roundtrip, CI's timeout artifact, genuinely green on
+  fishtank.
+
+- **The fishtank payment (the deferred battery, -j3/80G recipe,
+  source-build 0.19, tip `73e236b`):** **LEG 1 — catalyst 492 S /
+  0 F** ("Complete - 492 successfully verified harnesses, 0
+  failures, 492 total"; 4h41m; MPR green at 1,876.7s under -j3
+  contention; the arc-sweep common set: ZERO flips; the +101
+  population growth = 0.19's broader discovery) — **the three
+  accumulated rounds (the boot-chain CI fixes, the TLA re-model,
+  the #10 debug-spin fix) and the E0499 fix all verify green; the
+  payment is paid.** LEG 2 — the four packages 372 S / 40 F (the
+  like-for-like above). LEG 3 — libsynthos full set (never before
+  swept, no baseline existed): 36 S / 8 F — the 8 are the
+  syscall::invoke asm-barrier class (the 2 known from #6 plus 6
+  newly-observed admission-family harnesses; the #6 extraction fix
+  owns them — recorded there). The rc=143 exit-path tripwire DID
+  NOT FIRE under 0.19 (the LEG-3 arm completed with a clean
+  propagate-the-real-rc exit — the `local`-at-top-level and
+  set-e-restore-skip bugs found in its 0.67-era forensics are fixed,
+  `2801036`).
+
+- **The rc=143 secondary wall (#7's own), dispositioned:** the
+  51861888484 artifact decode shows the libsynthos batch COMPLETED
+  green (2/2, "Complete" line) and the 143 hit the EXIT path; no
+  watchdog line; verdicts stood. TERM source unexplained, bounded to
+  the 0.67-era wrapper stack — CLOSED WITH THE VERSION (0.67 is out
+  of CI entirely); the 0.19 runs are the tripwire.
+
+- **The lease incident (recorded for the protocol's ledger):** my
+  fishtank-cpu claim was externally released THREE times mid-run
+  (~03:54, ~05:39, ~06:21 — a reaper pattern, claims live and
+  freshly touched each time); the R8 sibling claimed at 03:56 while
+  LEG 1 was 5 minutes in; I yielded on the touch-failure signal
+  (STOP-SWEEP → LEG 1 exited cleanly with 112 partials preserved →
+  the chain + the orphaned LEG-2 driver tree killed BY PID; R8's
+  export untouched) and re-ran the full battery from the warm cache
+  when the box freed. The touch-failure = yield-trigger discipline
+  held; the reaper behavior goes to the master's claim-hygiene
+  review.
+
+- **The gates:** fmt/clippy/deny/unit/debt/boot all green at
+  `73e236b` (the E0499 fix passes clippy -D warnings); the
+  kani-verification job carries the standing F-class red (the 34
+  code-bound + the 7 new debt + 2 timeout-class deferrals) — the
+  honest red, now under the version the whole apparatus uses.
+
+Round record: this entry; issue #7 closed with the numbers and the
+six walls' dispositions; issue #11 filed for the new proof debt;
+issue #6's scope extended by the 6 new asm-barrier observations
+(recorded in the #7 close).
+
 **STATUS 2026-12-31 (main `41c1ba5` — THE #10 FIX ROUND: the debug-log
 spin bug the re-model found, executed; session = subagent of the master,
 repo-synthos leased; witness flipped red→green, standing verdicts
