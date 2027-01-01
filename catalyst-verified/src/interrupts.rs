@@ -11,29 +11,13 @@ use builtin_macros::*;
 #[allow(unused_imports)]
 use vstd::prelude::*;
 
-#[allow(dead_code)]
-#[cfg(not(kani))]
-mod consts {
-    /// Primary PIC offset (x86-64 standard remapping, above CPU exceptions)
-    pub const PIC_1_OFFSET: u8 = 32;
-    /// Secondary PIC offset (8 vectors above primary)
-    pub const PIC_2_OFFSET: u8 = PIC_1_OFFSET + 8;
-}
-
-#[allow(dead_code)]
-#[cfg(kani)]
-mod consts {
-    pub const PIC_1_OFFSET: u8 = 32;
-    pub const PIC_2_OFFSET: u8 = 40;
-}
-
-#[allow(unused_imports)]
-use consts::*;
-
 verus! {
 
-// Constants for Verus verification — same values, shadowing the cfg-gated
-// consts outside. During Verus verification, these are the authoritative values.
+// PIC remap offsets (x86-64 standard, above CPU exceptions). Mode-
+// invariant: the historical `#[cfg(kani)] mod consts` pair carried the
+// SAME values, so this module never had a live shrink — the #12 census
+// records it value-neutral; the dead outer consts + glob import were
+// deleted so the pattern class is gone outright.
 pub const PIC_1_OFFSET: u8 = 32;
 pub const PIC_2_OFFSET: u8 = 40; // 32 + 8
 
