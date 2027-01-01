@@ -150,6 +150,22 @@ standalone_pkgs="catalyst-verified bootloader-uefi-verify polymer-format-verify 
 # the other packages build without it.
 CATALYST_KANI_EXTRA="-Z unstable-options --ignore-global-asm"
 
+# KANI_HARNESS_TIMEOUT (the #7 round, 2027-01-01): when set, every
+# sweep/single-package invocation passes -Z unstable-options
+# --harness-timeout <value> — a harness that exceeds it defers
+# LOUDLY ("CBMC timed out") and the batch continues. Motivation:
+# the 0.69 bundle's CBMC 6.11 blows up ctp_protocol::proofs::
+# token_service_match_found (0.24s under 0.67/CBMC 6.8 -> 51+ min
+# under 0.19 on the CI runner — the version-bound wall class the
+# org-wide Kani alignment round warned about); without a cap one
+# pathological harness wedges the whole sweep. UNSET = the
+# historical behavior (no flag) — fishtank's authoritative sweeps
+# stay unbounded there (MPR legitimately runs 57m).
+HARNESS_TIMEOUT_ARGS=()
+if [ -n "${KANI_HARNESS_TIMEOUT:-}" ]; then
+    HARNESS_TIMEOUT_ARGS=(-Z unstable-options --harness-timeout "$KANI_HARNESS_TIMEOUT")
+fi
+
 run_kani_pkg() {
     local pkg="$1"; shift
     if echo "$standalone_pkgs" | grep -qw "$pkg"; then
@@ -166,11 +182,11 @@ run_kani_pkg() {
         local pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
             mv "$pkg_config" "$pkg_backup"
-            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" \
+            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}' ${HARNESS_TIMEOUT_ARGS[*]-}" \
                 || echo "Warning: $pkg verification failed"
             mv "$pkg_backup" "$pkg_config"
         else
-            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" \
+            run_capped bash -c "cd '$pkg' && cargo kani $* --default-unwind '${KANI_DEFAULT_UNWIND:-10}' ${HARNESS_TIMEOUT_ARGS[*]-}" \
                 || echo "Warning: $pkg verification failed"
         fi
     else
@@ -178,6 +194,7 @@ run_kani_pkg() {
         if [ "$pkg" == "catalyst" ]; then
             run_capped cargo kani -p "$pkg" "$@" $CATALYST_KANI_EXTRA \
                 --default-unwind "${KANI_DEFAULT_UNWIND:-10}" \
+                "${HARNESS_TIMEOUT_ARGS[@]-}" \
                 || echo "Warning: $pkg verification failed"
         else
             # --default-unwind 10: Kani 0.67's implicit default; 0.69
@@ -185,6 +202,7 @@ run_kani_pkg() {
             # keeps CAS-loop harnesses bounded on both versions.
             run_capped cargo kani -p "$pkg" "$@" \
                 --default-unwind "${KANI_DEFAULT_UNWIND:-10}" \
+                "${HARNESS_TIMEOUT_ARGS[@]-}" \
                 || echo "Warning: $pkg verification failed"
         fi
     fi
@@ -251,6 +269,7 @@ else
         # precedent: 439+ unwinds in 46 min) and never matches
         # sweep semantics for unannotated harnesses. Pin it here
         # too; per-harness #[kani::unwind(n)] still overrides.
+        # KANI_HARNESS_TIMEOUT: see run_kani_pkg — env-gated deferral.
         pkg_config="$pkg/.cargo/config.toml"
         pkg_backup="$pkg/.cargo/config.toml.kani-backup"
         if [ -f "$pkg_config" ] && [ ! -f "$pkg_backup" ]; then
@@ -266,7 +285,7 @@ else
             # The if-shape suppresses set -e for the invocation,
             # captures the REAL exit code, and ALWAYS restores
             # before propagating it.
-            if run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'"; then
+            if run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}' ${HARNESS_TIMEOUT_ARGS[*]-}"; then
                 rc=0
             else
                 rc=$?
@@ -274,7 +293,7 @@ else
             mv "$pkg_backup" "$pkg_config"
             exit "$rc"
         else
-            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}'" || exit 1
+            run_capped bash -c "cd '$pkg' && cargo kani ${args[*]} --default-unwind '${KANI_DEFAULT_UNWIND:-10}' ${HARNESS_TIMEOUT_ARGS[*]-}" || exit 1
         fi
     else
         # SYNTHOS-088: catalyst (workspace member) needs the

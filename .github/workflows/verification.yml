@@ -85,7 +85,17 @@ jobs:
           # either — the toolchain-block attribution class).
           echo "kani-sweep: catalyst arm NOT RUN at CI scale (fishtank-authoritative; tier-0 gates per-commit deltas)"
           echo "kani-sweep: harness-stubs arm NOT RUN (flat stub corpus, not a workspace member)"
-          KANI_SWEEP_PKGS="catalyst-verified bootloader-uefi-verify polymer-format-verify libdatapath" \
+          # KANI_HARNESS_TIMEOUT=15m (the #7 round's fourth finding):
+          # the 0.69 bundle's CBMC 6.11 blows up ctp_protocol::proofs::
+          # token_service_match_found (0.24 s under 0.67/CBMC 6.8 —
+          # 51+ min under 0.19 here before the run was cancelled).
+          # The cap defers wall-class harnesses LOUDLY ("CBMC timed
+          # out") and the batch continues; the 0.67 baseline's
+          # slowest four-package harness (verify_activations_totality,
+          # 579 s) stays in-sweep with margin. Fishtank's authoritative
+          # sweeps leave the cap unset (MPR legitimately runs 57m).
+          KANI_HARNESS_TIMEOUT=15m \
+            KANI_SWEEP_PKGS="catalyst-verified bootloader-uefi-verify polymer-format-verify libdatapath" \
             ./scripts/run-kani.sh | tee kani-output.log
           echo "::endgroup::"
 
