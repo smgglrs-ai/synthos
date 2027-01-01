@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# synthos — pre-commit gate (the owner's 2027-01-01 tool-gating ruling;
+# org AGENTS.md practice 22, landed at org@e8b7581 on the org repo's
+# main). The gate set MIRRORS .github/workflows/ci.yml's fmt + clippy
+# jobs — the exact CI invocations, never invented, never weakened:
+#   - fmt, ALWAYS (script-driven, ~6 s): ./scripts/fmt-all.sh --check
+#     over every manifest root (the fmt job's own step).
+#   - clippy, when *.rs / Cargo.toml / Cargo.lock is staged — the
+#     clippy job's exact three steps:
+#       1) cd tools/polymer-link && cargo build --release
+#          (catalyst's build.rs dep; pre-built so its nested build
+#          never runs under clippy-driver)
+#       2) cd examples && cargo build --release --target
+#          x86_64-unknown-none && cp target/x86_64-unknown-none/
+#          release/hello_user hello_user.elf && as hello.s -o hello.elf
+#          (catalyst's build.rs inputs — build.rs panics without them)
+#       3) cargo clippy --workspace --no-deps -- -D warnings
+#          (build-std custom target via .cargo/config.toml)
+#   - actionlint on staged .github/workflows/*.yml
+#
+# Stays CI/fishtank-class — documented here, NEVER mirrored, NEVER run
+# by this hook: the whole verification.yml battery (Kani
+# kani-verification + tier0-changed-harnesses — the catalyst arm is
+# fishtank-authoritative and Kani/cbmc is ABSOLUTELY BANNED on the
+# laptop, org law — plus TLA+, unit tests, build-test, the
+# verification-debt gate).
+#
+# THE PIN GOVERNS (org #9 ambient-build class, found live at wiring):
+# a plain-PATH cargo ignores rust-toolchain.toml — on the dev laptop
+# /usr/bin/cargo (Fedora) precedes the rustup shim, and under it the
+# examples prebuild reds E0463 (no build-std, wrong toolchain) while
+# polymer-link silently builds unpinned. The hook therefore prepends
+# the rustup shim dir so EVERY nested cargo (fmt-all.sh's per-root
+# calls included) resolves its per-root pin exactly like CI.
+#
+# Fail closed: a missing tool blocks with its install one-liner;
+# --no-verify is FORBIDDEN for agent commits (org law) — a red gate is
+# fixed, never bypassed.
+# Setup (once per clone): git config core.hooksPath .githooks
+set -uo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+fail() { echo "pre-commit gate FAILED: $*" >&2; exit 1; }
+
+# THE PIN GOVERNS: rustup's shims must precede any ambient cargo
+CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+[ -x "$CARGO_HOME/bin/cargo" ] || fail \
+  "the rustup cargo shim ($CARGO_HOME/bin/cargo) is missing — the gate runs under the rust-toolchain.toml pins, never an ambient cargo; setup: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+export PATH="$CARGO_HOME/bin:$PATH"
+
+staged=$(git diff --cached --name-only --diff-filter=ACMRD)
+
+# fmt arm — mirror of ci.yml fmt (always)
+./scripts/fmt-all.sh --check || fail "fmt: ./scripts/fmt-all.sh --check (ci.yml fmt mirror; fix: ./scripts/fmt-all.sh)"
+
+# clippy arm — mirror of ci.yml clippy (rust sources / manifests staged)
+if grep -qE '(^|/)(Cargo\.toml|Cargo\.lock)$|\.rs$' <<<"$staged"; then
+  (cd tools/polymer-link && cargo build --release) \
+    || fail "clippy prebuild: polymer-link (ci.yml clippy mirror)"
+  command -v as >/dev/null 2>&1 || fail \
+    "as (binutils) not installed — the examples prebuild assembles hello.s; setup: sudo dnf install binutils"
+  (cd examples \
+    && cargo build --release --target x86_64-unknown-none \
+    && cp target/x86_64-unknown-none/release/hello_user hello_user.elf \
+    && as hello.s -o hello.elf) \
+    || fail "clippy prebuild: example ELFs (ci.yml clippy mirror)"
+  cargo clippy --workspace --no-deps -- -D warnings \
+    || fail "clippy: cargo clippy --workspace --no-deps -- -D warnings (ci.yml clippy mirror)"
+fi
+
+# actionlint arm — staged workflow YAML
+if grep -qE '^\.github/workflows/[^/]+\.ya?ml$' <<<"$staged"; then
+  ACTIONLINT=$(command -v actionlint || true)
+  [ -z "$ACTIONLINT" ] && [ -x "$HOME/.local/bin/actionlint" ] && ACTIONLINT="$HOME/.local/bin/actionlint"
+  [ -n "$ACTIONLINT" ] || fail \
+    "actionlint not installed — setup: curl -sL https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz | tar xz -C ~/.local/bin actionlint"
+  mapfile -t yml < <(grep -E '^\.github/workflows/[^/]+\.ya?ml$' <<<"$staged")
+  "$ACTIONLINT" "${yml[@]}" || fail "actionlint (workflow yml)"
+fi
+
+echo "synthos pre-commit gates green (fmt always; clippy/actionlint per staged scope)"

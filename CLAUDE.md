@@ -52,6 +52,38 @@ polymer-link keygen --pubkey <pub> --seckey <key>
 # Requires: Verus source submodule — git submodule update --init (third_party/verus)
 ```
 
+## The commit gate
+
+The tool-gating ruling (org practice 22, `org@e8b7581`): the
+fmt/clippy/actionlint set gates COMMITS via the tracked `.githooks/`
+directory — the gate set mirrors `.github/workflows/ci.yml`'s fmt +
+clippy jobs exactly, never invented, never weakened. Setup once per
+clone:
+
+    git config core.hooksPath .githooks
+
+`.githooks/pre-commit`, scoped to the staged set (a docs-only commit
+runs nothing heavy), everything under the `rust-toolchain.toml` pins —
+the hook prepends the rustup shim dir to PATH because a plain-PATH
+cargo (this laptop's `/usr/bin/cargo`) ignores the pins and reds the
+examples prebuild E0463 (the org #9 ambient-build class):
+
+- `./scripts/fmt-all.sh --check` — always (~6 s; the fmt job's own
+  script over every manifest root)
+- ci.yml clippy's exact three steps — when `*.rs`, `Cargo.toml`, or
+  `Cargo.lock` is staged: polymer-link prebuild, example-ELF prebuild
+  (needs `as`/binutils), then `cargo clippy --workspace --no-deps --
+  -D warnings` (build-std custom target)
+- actionlint — when `.github/workflows/*.yml` is staged
+
+Kani (both `verification.yml` jobs — the catalyst arm is
+fishtank-authoritative), TLA+, unit tests, Build&Boot, and the
+verification-debt gate stay CI/fishtank-class — documented in the
+hook, never mirrored, never run locally; Kani/cbmc is ABSOLUTELY
+BANNED on the laptop (org law). `--no-verify` is forbidden for agent
+commits; a missing tool fails the gate closed with its install
+one-liner.
+
 ## Verus Inline Verification
 
 Verus specs live **inline** in `catalyst-verified/src/` — directly on the real implementation code, not in a separate crate. Ghost code (`spec fn`, `proof fn`, `requires`, `ensures`) is erased at compile time by Verus's `builtin_macros` proc-macro.

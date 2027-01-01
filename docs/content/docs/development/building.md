@@ -42,6 +42,28 @@ On Fedora:
 sudo dnf install qemu-system-x86-core edk2-ovmf mtools dosfstools
 ```
 
+**`as` (binutils)** is also required by the commit gate's example-ELF
+prebuild (`sudo dnf install binutils` on Fedora).
+
+## The commit gate
+
+Commits are gated by the tracked `.githooks/pre-commit` hook (the org's
+tool-gating ruling) — set it up once per clone:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The gate mirrors the CI set: `./scripts/fmt-all.sh --check` on every
+commit, and — when Rust sources or manifests are staged — the clippy
+job's exact steps (polymer-link prebuild, example-ELF prebuild,
+`cargo clippy --workspace --no-deps -- -D warnings` under build-std),
+plus actionlint on staged workflow YAML. Everything runs under the
+`rust-toolchain.toml` pins (the hook forces the rustup shims ahead of
+any ambient cargo, which ignores the pins). The Kani/TLA+/boot
+batteries stay CI-class — Kani never runs on the laptop. `--no-verify`
+is forbidden; a missing tool fails the gate closed.
+
 ## Custom target
 
 The kernel targets `x86_64-synthos-catalyst.json`, a bare-metal x86_64 specification in the project root. Key properties:
