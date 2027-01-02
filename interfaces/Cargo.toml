@@ -10,9 +10,16 @@ serde.workspace = true
 heapless.workspace = true
 
 [features]
-default = ["std"]
-std = []
-no_std = []
+# `std`/`no_std` REMOVED (org #10 V8 → synthos#13, 2027-01-02): the
+# pair gated NOTHING — zero `cfg(feature = "std"/"no_std")` sites in
+# the crate (it is unconditionally `#![no_std]`, lib.rs:1), so
+# `default = ["std"]` only meant bootloader-uefi's default build
+# enabled an empty flag. Consumers verified at removal: catalyst
+# (`default-features = false`, no named features) and bootloader-uefi
+# (defaults — an empty set now); no external consumer exists (the
+# org audit's island finding: zero cross-repo edges). A feature that
+# gates nothing is the vacuous-pass class the org keeps killing
+# (org #10's class-1 round is the precedent for this comment).
 verification = []
 [lints]
 workspace = true
