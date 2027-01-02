@@ -104,6 +104,21 @@ master; repo-synthos + fishtank-cpu leased, deadline 2027-01-02
   CI-scale SWEEP-ARM-RED(rc=...) lines the fix produces); TLA+,
   Unit Tests, Build & Boot as usual. The commit gate ran green on
   both commits (`046e15e`, `da836fb`).
+- **Close-out (04:48 CET, the watcher's verdict):** 34 polls
+  (23:07→04:38) — PR#5477 OPEN, tag kani-0.69.0, crates.io 0.69.0
+  on every one; **0.70.0 never shipped in the window** and the
+  round closes as a recorded partial, the bump queued and
+  one-commit-ready. CI final at `da836fb`: Tier-0, Unit Tests,
+  Build & Boot, debt gate ALL GREEN; the Kani job red-standing
+  with the accounting fix LIVE for the first time at CI scale —
+  the artifact names its arms: "catalyst-verified — arm completed
+  all 305 verdicts but exited rc=1 (recorded findings)" (the
+  class that was dead yesterday morning; the sweep12 run
+  classified the identical content GREEN) and "libdatapath —
+  rc=143, 212 checked but only 211 verdicted" (the watchdog kill
+  now carries its real rc). TLA+ still running at this writing
+  (the IPCProtocol 6h class; the pipefail fix makes its verdict
+  honest either way). Claims released.
 
 ---
 
