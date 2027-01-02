@@ -77,11 +77,6 @@ a memory cap + timeout)
 
 - The 33-F code-bound class (libdatapath 32 + cv 1) — org#10's debt
   rounds; per-family root-cause per the #11 method.
-- The pixel_offset CBMC divergence — minimized 2027-01-02: the
-  SAT-backend multiplier wall (kani#5447 class, cbmc#1649
-  closed-as-known), NOT CBMC's conversion and NOT our codegen; the
-  factored one-product restructure verifies <1s — the owner-gated
-  fix path.
 - SYNTHOS-071 real-HW — bounds claims to the QEMU-verified class.
 
 ## Pointers

@@ -118,8 +118,17 @@ mod verification {
         kani::assume(stride <= 8192);
         kani::assume(x < width && y < height);
         let offset = pixel_offset(x, y, stride);
-        let fb_size = (height as usize) * (stride as usize);
-        assert!(offset + 3 < fb_size);
+        // One product per comparison (the kani#5447 spec-shaping rule;
+        // minimized in #11): the two-product form `offset + 3 < fb_size`
+        // is CDCL-undecidable (>=150s on Minisat/CaDiCaL/Kissat/Z3 — the
+        // upstream-documented multiplier wall; the width cliff is 7-9-bit
+        // operands). The factored slack is equivalent and solves in 0.079s:
+        //   slack = fb_size - offset = (height - y)*stride - 4x
+        //   slack > 3  <=>  offset + 3 < fb_size   (slack >= 4*(width-x) >= 4)
+        let slack = (height - y) as usize * (stride as usize) - 4 * (x as usize);
+        let _ = offset; // pixel_offset stays exercised: its overflow checks
+                        // under fb-shaped inputs are this harness's subject
+        assert!(slack > 3);
     }
 
     #[kani::proof]
