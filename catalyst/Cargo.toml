@@ -35,7 +35,15 @@ optional = true
 
 [features]
 default = []
-verification = []
+# `verification` REMOVED (org #10 V8 → synthos#13, 2027-01-02): never
+# enabled by any produced build — CI builds the default shape and the
+# Kani sweep reaches the cfg'd helper module in interrupts.rs via
+# cfg(kani) directly (mod kani_verification's harnesses are its sole
+# consumers; the catalyst sweep arm is the toolchain-blocked
+# SYNTHOS-090 standing class). Enabling the feature by hand compiled
+# nothing but an unused-import warning — it was not a wired arm, just
+# a synonym for kani mode that nothing used. The cfg is tightened to
+# #[cfg(kani)] in the same round.
 # SYNTHOS-086 slice (c2c): the PATCHED-IMAGE gauntlet build. The
 # only difference from the normal build is the cell-1 AP serial
 # marker (ap_schedule_loop) — the image is otherwise identical,

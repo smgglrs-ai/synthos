@@ -9,17 +9,20 @@ license.workspace = true
 serde.workspace = true
 heapless.workspace = true
 
-[features]
-# `std`/`no_std` REMOVED (org #10 V8 → synthos#13, 2027-01-02): the
-# pair gated NOTHING — zero `cfg(feature = "std"/"no_std")` sites in
-# the crate (it is unconditionally `#![no_std]`, lib.rs:1), so
-# `default = ["std"]` only meant bootloader-uefi's default build
-# enabled an empty flag. Consumers verified at removal: catalyst
-# (`default-features = false`, no named features) and bootloader-uefi
-# (defaults — an empty set now); no external consumer exists (the
-# org audit's island finding: zero cross-repo edges). A feature that
-# gates nothing is the vacuous-pass class the org keeps killing
-# (org #10's class-1 round is the precedent for this comment).
-verification = []
+# [features] REMOVED entirely (org #10 V8 → synthos#13, 2027-01-02):
+# - `std`/`no_std` gated NOTHING — zero cfg sites in the crate (it is
+#   unconditionally `#![no_std]`, lib.rs:1); `default = ["std"]` only
+#   meant bootloader-uefi's default build enabled an empty flag.
+# - `verification` gated the `pub mod verification` bool-helper stubs
+#   (the file tail, since deleted) — initial-commit residue with ZERO
+#   callers repo-wide: interfaces is not a Kani sweep package
+#   (scripts/run-kani.sh SWEEP_PKGS) and no produced build ever
+#   enabled the feature (catalyst builds default-features = false;
+#   bootloader-uefi takes defaults). The REAL capability/message
+#   verification lives in catalyst-verified's types.rs Kani harnesses
+#   (verify_capability_allows_send, verify_message_validity, ... —
+#   the #11 census), which mirror these types and ARE swept.
+# Consumers verified at removal: catalyst + bootloader-uefi; no
+# external consumer exists (the org audit's island finding).
 [lints]
 workspace = true

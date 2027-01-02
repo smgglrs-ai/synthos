@@ -1402,7 +1402,12 @@ where
 }
 
 /// Verification helpers for formal methods
-#[cfg(any(kani, feature = "verification"))]
+// kani-only (synthos#13, 2027-01-02): the `verification` cargo feature
+// was removed — no produced build ever enabled it (CI builds the default
+// shape; the Kani sweep sets cfg(kani) directly), and enabling it by
+// hand only produced an unused-import warning. The kani_verification
+// harnesses below are the sole consumers, reached via cfg(kani).
+#[cfg(kani)]
 pub mod verification {
     use super::*;
 

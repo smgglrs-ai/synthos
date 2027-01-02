@@ -192,25 +192,3 @@ pub mod constants {
     /// Kernel process ID (always 0)
     pub const KERNEL_PID: super::ProcessId = super::ProcessId(0);
 }
-
-/// Verification helpers for formal methods
-#[cfg(feature = "verification")]
-pub mod verification {
-    use super::*;
-
-    /// Verify that a capability is well-formed
-    pub fn verify_capability(cap: &Capability) -> bool {
-        // Capability token must be non-zero
-        cap.token != [0; 32] &&
-        // Must have at least one right
-        (cap.rights.read || cap.rights.write || cap.rights.execute || cap.rights.delegate)
-    }
-
-    /// Verify that a message is well-formed
-    pub fn verify_message(msg: &Message) -> bool {
-        // Sender and receiver must be different (no self-messages)
-        msg.sender != msg.receiver &&
-        // All transferred capabilities must be valid
-        msg.capabilities.iter().all(verify_capability)
-    }
-}
