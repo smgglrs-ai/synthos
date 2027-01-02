@@ -6,6 +6,72 @@ on merge).
 
 ---
 
+**STATUS 2027-01-02b (main `5b1f45d` — THE #11 MINIMIZATION ROUND: the
+within_fb "CBMC conversion divergence" re-attributed by a bounded
+plain-C minimization. The spin is the SAT solve on the two-product
+assert shape — the upstream-documented CDCL multiplier wall (kani#5447
+class) — NOT CBMC's conversion pipeline (measured 4.0-5.7ms) and NOT
+our codegen (a zero-Kani C repro spins identically on Minisat, CaDiCaL,
+Kissat AND Z3). The one-product factored restructure is measured
+solvable end-to-end and owner-gated. Session = subagent of the master;
+fishtank-cpu + repo-synthos leased, every cbmc run capped + timed.)**
+
+- **The baseline + the mechanism correction (the round's first
+  finding):** the preserved #11 goto binary, single-property run,
+  capped 300s: symex 3.5ms, SSA-to-SAT conversion **5.7ms**, 1 VCC /
+  6869 vars — then "Solving with MiniSAT 2.2.1" churning **299s at
+  99% CPU / 48.7MB RSS** to the cap; three gdb backtraces sample the
+  CDCL loop (`Minisat::Solver::search`/`propagate`/`analyze`), never
+  conversion. The recorded "spins the conversion pipeline before any
+  solver call" was a low-verbosity artifact: the "Solving with" line
+  needs `--verbosity 9`, which the single-property logs omitted. A
+  fresh full-pipeline repro on current main (run-kani.sh, 420s
+  harness-timeout) shows the identical mechanism under Kani's own
+  defaults — Convert SSA 4.0ms, "Solving with CaDiCaL 3.0.0", loud
+  "CBMC timed out" deferral at 427s wall. Logs:
+  `/tmp/opencode/fbmin-base-p4.log`, `/tmp/opencode/fbmin/kani-repro.log`
+  (fishtank).
+- **The minimal repro + the trigger (the owner's question answered):**
+  plain C — 5 symbolic u32s, the harness assumes, the 64-bit
+  two-product assert `y*stride + 4x + 3 < height*stride` — **SPINS**
+  on Minisat, CaDiCaL (Kani's default), Kissat, AND Z3 (≥150s each,
+  100% CPU); built-in OpenSMT2 errors outright; `--no-sat-preprocessor`
+  no help; the 32-bit-products variant spins too. The
+  product-vs-CONSTANT control (the sibling no_overflow shape) verifies
+  in 0s. The width ladder puts the CDCL cliff between 7- and 9-bit
+  operands: b=3,5 → 0s; **b=7 → 25s**; b=9, b=11 (the harness's
+  scale) → spin >90s. Attribution: the solver's, on a legitimate
+  assertion shape — zero Kani/Verus/synthos code in the loop.
+- **The 2027-01-01 slack probe's failure explained, and the fix path
+  measured:** the probe kept BOTH products (`fb_size − offset`) —
+  measured again, it still spins. The kani#5447 spec-shaping rule
+  ("one product per comparison") gives the factored form
+  `(height−y)*stride − 4x > 3`: **<1s in C (Minisat + CaDiCaL), and
+  0.079s solver time through the full Kani 0.69/CBMC 6.11 pipeline
+  with all 9 properties green** (probe, file-restored, nothing
+  landed). The 2-line restructure is the owner-gated fix; landing it
+  retires the TIER0_DEFERRED entry. bitwuzla is NOT an alternative
+  (kani#5096: unsound on checked arithmetic; Z3 spins on this shape
+  anyway).
+- **Upstream check (both directions recorded):** kani#5447 (OPEN —
+  the exact class; "products of symbolic values... time out with
+  CaDiCaL, Kissat and Z3"; requests spec-shaping docs), cbmc#1649
+  (CLOSED as known — "*"-operators make "a small but very hard
+  formula"), Kani's debugging-slow-proofs docs (a literal
+  `test_multiplication_slow` example). No new filing warranted; a
+  DRAFT data-point comment for #5447 rides in the #11 comment (owner
+  files). within_fb is the tree's ONLY product-vs-product harness
+  (census; the compositor's multiply harnesses are all
+  product-vs-constant — the easy class).
+- **Landed:** `5b1f45d` — the TIER0_DEFERRED reason corrected (skip
+  behavior unchanged) + the AGENTS.md standing-debt line. Evidence:
+  `/tmp/opencode/fbmin/` on fishtank (summary.tsv, 24 run logs, gdb
+  backtraces); the #11 comment carries the matrix + the draft. The
+  `~/synthos-fbmin` clone (with built target cache) stays for the
+  owner's restructure round.
+
+---
+
 **STATUS 2027-01-02 (main `da836fb` — THE KANI 0.70 BUMP ROUND: the
 bump BLOCKED on upstream — 0.70.0 does not exist; the #7 queue
 note's "lands 2027-01-01" misread upstream RELEASE.md's "Release PR
