@@ -6,6 +6,57 @@ on merge).
 
 ---
 
+**STATUS 2027-01-02d (main `0cbfcaf` — THE within_fb RETIREMENT: the
+owner-directed landing of the kani#5447 spec-shaping anticipation
+("use the fix if it's just anticipation of the kani#5447 fix" — it
+was). The one-product factored slack replaces the two-product assert;
+the TIER0_DEFERRED entry is REMOVED — the harness verifies at 0.060s
+through the full pipeline. Session = subagent of the master;
+repo-synthos coordinated with the #13 round via the lease, fishtank-cpu
+leased, every run capped + timed.)**
+
+- **The landing (the #11 minimization's fix, green-lit on the
+  equivalence condition):** `verify_pixel_offset_within_fb` now asserts
+  `slack > 3` where `slack = (height−y)*stride − 4x` — exactly
+  kani#5447's "one product per comparison" rule, nothing more. The
+  equivalence is recorded in the commit message: slack = fb_size −
+  offset, so `slack > 3 ⟺ offset + 3 < fb_size` on every state
+  satisfying the assumes — which are byte-identical before/after (no
+  weakening, no strengthened-assumption smuggling); the
+  wrap-impossibility facts that make the algebra exact are themselves
+  VERIFIED checks (each green in the run), not new assumptions
+  (height−y: y < height assumed; the product ≤ 2047·8192; the final
+  subtraction ≥ 4(width−x) ≥ 4 from stride ≥ 4·width > 4x). pixel_offset
+  stays exercised — its overflow checks under fb-shaped inputs remain
+  the harness's subject.
+- **The battery (fishtank, capped 32G + timed, Kani 0.69 / CBMC
+  6.11):** the repo tier-0 gate (build + host tests + the changed-file
+  harness set) in BOTH modes — **CI skip-list mode (KANI_COMPAT=0.67):
+  PASS at 18s wall; default timeout mode: PASS at 7s wall.** With the
+  entry removed, the CI mode now RUNS within_fb instead of deferring
+  it: all five framebuffer.rs harnesses green ("5 successfully
+  verified, 0 failures"); within_fb itself 9/9 properties green
+  (width*4; the height−y subtraction; the factored multiply; the 4*x;
+  the slack subtraction; the assert; pixel_offset's 3 exercised
+  checks) at **0.060s verification time** — versus ≥420s loud
+  "CBMC timed out" deferral for the two-product form. The pre-landing
+  staging on the fishtank clone was verified byte-identical to the
+  landed diff before the commit.
+- **The skip-list retirement:** the `TIER0_DEFERRED` entry is REMOVED
+  (not re-reasoned) — the list stays load-bearing for the 19 measured
+  VT giants; within_fb was the tree's only product-vs-product harness
+  (the compositor's multiply harnesses are product-vs-constant, the
+  decidable class). AGENTS.md's standing-debt bullet is retired with
+  it.
+- **The record:** the #11 close-out comment (the owner directive
+  cited, the equivalence, the before/after numbers: ≥150s CDCL spin →
+  0.060s); the DRAFT upstream data-point comment for kani#5447 noted
+  as applied-locally (filing remains owner-gated). Evidence:
+  /tmp/opencode/fbmin/ (the ladder) + /tmp/opencode/fbmin-restructure/
+  (the landed-form battery logs) on fishtank.
+
+---
+
 **STATUS 2027-01-02c (main `1e7ade3` — THE #13 WIRE-OR-REMOVE ROUND: the
 interfaces feature trio + the dead `develop` trigger arm, all four
 dispositions executed REMOVE with recorded rationales. Three class
