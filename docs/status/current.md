@@ -6,6 +6,71 @@ on merge).
 
 ---
 
+**STATUS 2027-01-02c (main `1e7ade3` — THE #13 WIRE-OR-REMOVE ROUND: the
+interfaces feature trio + the dead `develop` trigger arm, all four
+dispositions executed REMOVE with recorded rationales. Three class
+commits, gate-neutral by construction and by measurement. Session =
+subagent of the master; repo-synthos leased, 2h TTL, heartbeats.)**
+
+- **Class 1 — `std`/`no_std` (`c9de62e`):** zero `cfg(feature =
+  "std"/"no_std")` sites at HEAD (all live grep hits are vendored
+  third_party testing its own features); the crate is unconditionally
+  `#![no_std]`; `default = ["std"]` enabled a flag gating nothing.
+  Consumers verified: catalyst (`default-features = false`) +
+  bootloader-uefi (defaults → now an empty set, byte-identical
+  build); no external consumer (the audit's island finding,
+  re-confirmed by org-wide grep). Both features gone; rationale
+  comment in interfaces/Cargo.toml (the class-1 postcard-pattern).
+- **Class 2 — `verification` (`9a85e3b`), decided against #11/#12:**
+  the harness census owns the answer — the `::verification::*`
+  harnesses are catalyst-verified's per-module proof submodules on
+  its OWN mirror types, a different live thing; #12's verus-const
+  shadowing lives entirely in catalyst-verified (the interfaces
+  module is initial-commit `96eae2f` residue, NOT that round's — no
+  cross-cited disposition question needed). interfaces:
+  `verify_capability`/`verify_message` had zero callers, interfaces
+  is not a SWEEP_PKGS member, no produced build enabled the feature;
+  the real capability/message verification lives in
+  catalyst-verified's types.rs harnesses (the #11 census), which ARE
+  swept. WIRE would have meant adding interfaces to the sweep +
+  authoring a new proof harness — new design, owner-gated, not
+  evidence-supported. Feature + module + `[features]` table gone.
+  catalyst: the #13 body's "empty, not forwarding" framing missed
+  interrupts.rs:1405 — the feature gated catalyst's OWN helper
+  module via `any(kani, feature = "verification")`; the kani arm is
+  the live one (`mod kani_verification`'s `verify_timer_regularity_*`
+  harnesses are the sole consumers; the catalyst sweep arm stays the
+  toolchain-blocked SYNTHOS-090 standing class). The feature arm had
+  zero enablements — enabling it by hand produced only an
+  unused-import warning (measured pre-removal). Feature removed, cfg
+  tightened to `#[cfg(kani)]`, module + harnesses untouched.
+- **Class 3 — the dead `develop` arm (`1e7ade3`):** removed from BOTH
+  verification.yml:5 (the audit's V8 name) AND ci.yml:16 (the
+  pre-flight re-measure found the same dead arm there). No develop
+  branch exists locally or on the remote (ls-remote verified); the
+  PR arms untouched; actionlint clean.
+- **The gates:** fmt-all 96 roots OK; clippy `-D warnings` clean
+  (rc=0); actionlint clean; host tests 34+5+1+50 green
+  (run-tests.sh); bootloader-uefi (the defaults consumer) compiles
+  clean against the new interfaces shape; the debt gate's inventory
+  UNCHANGED (kani 1309→1309, verus 317→317). CI on the tip
+  `1e7ade3` (run 53297907523): ci (fmt+clippy both arms) GREEN,
+  deny GREEN, Unit Tests GREEN, Verification-Debt GREEN, Build &
+  Boot GREEN, Tier 0 GREEN; Kani RED = the standing documented
+  class with the sweep summary BYTE-IDENTICAL to the 9304227
+  baseline (catalyst-verified rc=1 over all 305 verdicts,
+  libdatapath rc=143 coverage class) and the 532-line harness
+  ledger identical except ONE delta:
+  `operators::verification::verify_fake_quant_roundtrip` FAILED→
+  SUCCESSFUL — the exact harness #11 records as slow-but-finite
+  (fishtank-authoritative green; the CI 15m cap is a timing
+  coin-flip). ZERO round-caused verdict changes. TLA cancelled =
+  the standing 6h-giant class (fishtank-authoritative by law).
+- **The board:** per-class disposition comments + the roll-up on
+  synthos#13; the org ledger cross-ref org#10 (V8's tail closed).
+
+---
+
 **STATUS 2027-01-02b (main `5b1f45d` — THE #11 MINIMIZATION ROUND: the
 within_fb "CBMC conversion divergence" re-attributed by a bounded
 plain-C minimization. The spin is the SAT solve on the two-product
